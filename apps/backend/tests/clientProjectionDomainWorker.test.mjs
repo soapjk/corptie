@@ -3,11 +3,71 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createClientProjectionDomain} from '../src/store/clientProjectionDomain.mjs';
 import {ClientReadAPI} from '../src/application/clientReadAPI.mjs';
+import {ClientSessionAPI} from '../src/application/clientSessionAPI.mjs';
+import {clientSessionOwnershipCommand} from '../src/application/clientSessionOwnershipCommands.mjs';
+import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
+import {migrateSessionOwnership} from '../src/store/sessionOwnershipMigration.mjs';
 import {createControlPlaneProjection} from '../src/application/controlPlaneProjection.mjs';
 import {createSessionReadinessProjection} from '../src/application/sessionReadinessProjection.mjs';
 import {clientProjectionFixture} from './helpers/clientProjectionFixture.mjs';
 
 test('database projection executors reject main-thread entry',()=>assert.throws(()=>createClientProjectionDomain({}),/Worker/));
+
+for (const migrated of [false, true]) {
+  test(`paired Super Agent command uses the worker's mode owner (${migrated ? 'Session' : 'Task'})`, async t => {
+    const f = await clientProjectionFixture(t);
+    const session = f.addSession();
+    f.seed.bindSessionToTask(session.id, f.task.id, f.project.id);
+    const other = f.addSession("session:other", {sessionKind:"assistantChat",taskId:null});
+    if (migrated) assert.equal(migrateSessionOwnership(f.seed.db.database).ambiguous, 0);
+    const projects = new ProjectApplicationService({store:f.store});
+    let checks = 0;
+    projects.assertCoordinationCanEnable = task => {
+      assert.equal(task.current_session_id, session.id);
+      checks++;
+      if (checks === 1) throw Object.assign(new Error("unsupported"), {code:"COORDINATION_ISOLATION_UNSUPPORTED",statusCode:409});
+    };
+    const api = new ClientSessionAPI({store:f.store, messageStore:f.store, entityCommands:{
+      updateTask: projects.updateTask.bind(projects), assertCoordinationCanEnable:projects.assertCoordinationCanEnable
+    }});
+    await api.schemaReady;
+    const mobile = new ClientReadAPI(f.store);
+    const page = async () => (await mobile.list("sessions",new URLSearchParams())).items;
+    const initial = await page();
+    const worker = initial.find(row => row.id === session.id);
+    assert.equal(worker.superAgentEnabled,false);
+    assert.equal(Object.hasOwn(initial.find(row => row.id === other.id),"superAgentEnabled"),false);
+    const identity = {deviceId:"paired-super-mode"};
+    const change = (requestId, coordinationEnabled, owner = worker.logicalSessionId) =>
+      clientSessionOwnershipCommand(api,identity,owner,"update",{requestId,coordinationEnabled},()=>identity);
+    const rejected = await change("reject_123", true);
+    assert.equal(rejected.status,"rejected");
+    assert.equal(rejected.errorCode,"COORDINATION_ISOLATION_UNSUPPORTED");
+    const enabled = await change("enable_123",true);
+    assert.equal(enabled.status,"completed");
+    assert.equal(enabled.entityResult.logicalSessionId,worker.logicalSessionId);
+    assert.equal(enabled.entityResult.sessionId,session.id);
+    assert.equal(enabled.entityResult.taskId,f.task.id);
+    assert.equal(enabled.entityResult.coordinationEnabled,true);
+    assert.ok(enabled.entityResult.resourceVersion > worker.superAgentRevision);
+    const repeated = await change("enable_123",true);
+    assert.deepEqual(repeated.entityResult,enabled.entityResult);
+    assert.equal(checks,2);
+    const current = (await mobile.realtimeSnapshot()).sessions.find(row => row.id === session.id);
+    assert.equal(current.superAgentEnabled,true);
+    assert.equal(current.superAgentRevision,enabled.entityResult.resourceVersion);
+    assert.equal(f.seed.getSession(session.id).superAgentEnabled,true);
+    assert.equal(Boolean(f.seed.getTask(f.task.id).coordination_enabled),!migrated);
+    assert.equal(Boolean(f.seed.getSessionOwnership(worker.logicalSessionId).coordinationEnabled),migrated);
+    const disabled = await change("disable_123",false);
+    assert.equal(disabled.status,"completed");
+    assert.equal((await page()).find(row => row.id === session.id).superAgentEnabled,false);
+    assert.equal(checks,2);
+    const chat = await change("not_worker",true,"logical:" + other.id);
+    assert.equal(chat.status,"rejected");
+    assert.equal(chat.errorCode,"COORDINATION_SESSION_REQUIRED");
+  });
+}
 
 test("Work titles can join a current worker across both list snapshots and turn-only changes", async t => {
   const f = await clientProjectionFixture(t);
@@ -47,6 +107,8 @@ test("Work titles can join a current worker across both list snapshots and turn-
     assert.equal(desktop.upserts.sessions[0].status, "complete");
     assert.equal(desktop.upserts.sessions[0].executionStatus, executionStatus);
     assert.equal(device.upserts.sessions[0].executionStatus, executionStatus);
+    assert.equal(device.upserts.sessions[0].superAgentEnabled, false);
+    assert.ok(Number.isSafeInteger(device.upserts.sessions[0].superAgentRevision));
     checkBinding(snapshot.state.tasks.find(row => row.id === f.task.id), desktop.upserts.sessions[0]);
     checkBinding(device.upserts.tasks[0], device.upserts.sessions[0]);
     assert.equal(Object.hasOwn(device.upserts.sessions[0], "external"), false);

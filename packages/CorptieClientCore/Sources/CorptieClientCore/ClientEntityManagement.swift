@@ -276,6 +276,9 @@ public struct ClientEntityRequest: Codable, Sendable, Equatable {
 
 /// `entityResult` on a receipt; which fields are present depends on `kind`.
 public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
+    public let logicalSessionId: String?
+    public let coordinationEnabled: Bool?
+    public let resourceVersion: Int?
     public let sessionId: String?
     public let taskId: String?
     public let projectId: String?
@@ -285,6 +288,49 @@ public struct ClientEntityCommandResult: Codable, Sendable, Equatable {
     public let status: String?
     public let operationId: String?
     public let state: String?
+}
+
+/// A mode belongs to a logical Session. A Task can outlive its current Session.
+public struct ClientSessionSuperMode: Equatable, Sendable {
+    public let ownerID: String
+    public let sessionID: String
+    public let taskID: String?
+    public let enabled: Bool
+    public let revision: Int
+
+    public init?(session: ClientSession) {
+        guard session.sessionKind == "worker", session.sessionPurpose != .coordinationShadow,
+              let owner = try? ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId),
+              let value = session.superAgentEnabled, let version = session.superAgentRevision, version >= 0 else { return nil }
+        ownerID = owner
+        sessionID = session.id
+        taskID = session.taskId
+        enabled = value
+        revision = version
+    }
+
+    public init?(result: ClientEntityCommandResult) {
+        guard let owner = try? ClientSessionOwnershipContract.requireLogicalID(result.logicalSessionId),
+              let id = result.sessionId, !id.isEmpty, let value = result.coordinationEnabled,
+              let version = result.resourceVersion, version >= 0 else { return nil }
+        ownerID = owner
+        sessionID = id
+        taskID = result.taskId
+        enabled = value
+        revision = version
+    }
+
+    /// Only a newer receipt for this exact binding may precede its inventory update.
+    public func supersedes(_ other: Self) -> Bool {
+        ownerID == other.ownerID && sessionID == other.sessionID && taskID == other.taskID && revision > other.revision
+    }
+
+    public func confirms(_ receipt: ClientCommandReceipt, requestID: String, enabled target: Bool) -> Bool {
+        guard receipt.schemaVersion == 1, receipt.requestId == requestID,
+              receipt.kind == ClientTaskCommand.update.kind, receipt.status == "completed",
+              let result = receipt.entityResult, let updated = Self(result: result) else { return false }
+        return updated.enabled == target && updated.supersedes(self)
+    }
 }
 
 public enum ClientTaskCommand: String, Sendable {
@@ -344,12 +390,16 @@ extension ClientProjectManagement {
 
 extension ClientEntityCommandResult {
     private enum CodingKeys: String, CodingKey {
+        case logicalSessionId, coordinationEnabled, resourceVersion
         case sessionId, taskId, projectId, title, name, archived
         case status, operationId, state
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        coordinationEnabled = try values.decodeIfPresent(Bool.self, forKey: .coordinationEnabled)
+        resourceVersion = try values.decodeIfPresent(Int.self, forKey: .resourceVersion)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
         projectId = try values.decodeIfPresent(String.self, forKey: .projectId)

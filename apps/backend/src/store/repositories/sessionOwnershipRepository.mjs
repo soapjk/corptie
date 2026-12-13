@@ -58,12 +58,14 @@ export class SessionOwnershipRepository {
     return this.getSessionOwnership(logicalSessionId);
   }
 
-  getSessionOwnership(logicalSessionId, { management = false, creationParent = false } = {}) {
+  getSessionOwnership(logicalSessionId, { management = false, creationParent = false, mode = false } = {}) {
     return this.selectOne(`SELECT l.logical_session_id AS logicalSessionId,l.legacy_session_id AS historicalSessionId,
       COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
       CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
       COALESCE(l.project_id,s.project_id) AS projectId,l.title,l.lifecycle_state AS lifecycleState,
-      ${creationParent ? `EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.current_session_id=s.id
+      ${mode ? `CASE WHEN l.resource_id IS NULL THEN s.task_id END AS modeTaskId,
+        s.archived AS sessionArchived, s.deleted_at AS sessionDeletedAt,` : ''}
+      ${creationParent || mode ? `EXISTS(SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.current_session_id=s.id
         AND t.project_id=s.project_id AND s.session_kind='worker' AND s.deleted_at IS NULL
         AND t.archived=0 AND t.deletion_status IS NULL) AS isCurrentWorker,` : ''}
       l.parent_logical_session_id AS parentLogicalSessionId,

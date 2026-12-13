@@ -332,6 +332,8 @@ export class SessionReadRepository {
       agentId: row.agent_id ?? agentIdentity?.agent_id ?? null,
       sessionKind,
       superAgentEnabled: sessionKind === "worker" && row.super_agent_enabled === 1,
+      ...(sessionKind === "worker" ? {superAgentRevision: row.projection_owner_lifecycle != null
+        ? row.projection_owner_revision : row.projection_task_revision} : {}),
       modeOwnerSessionId: row.mode_owner_session_id ?? null,
       hasRunningRequestShadow: Boolean(row.running_request_shadow_count),
       runningRequestShadowCount: row.running_request_shadow_count ?? 0,

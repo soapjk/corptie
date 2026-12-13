@@ -3,6 +3,48 @@ import Testing
 @testable import CorptieClientCore
 
 struct TaskCoordinationTests {
+    @Test func onlyBoundWorkersWithAnExplicitModeCanSwitch() throws {
+        var fields: [String: Any] = ["id":"session:a", "logicalSessionId":"logical:a", "title":"T",
+            "executionStatus":"idle", "updatedAt":"now", "sessionKind":"worker"]
+        func mode() throws -> ClientSessionSuperMode? {
+            let session = try JSONDecoder().decode(ClientSession.self, from: JSONSerialization.data(withJSONObject: fields))
+            return ClientSessionSuperMode(session: session)
+        }
+        #expect(try mode() == nil)
+        fields["superAgentEnabled"] = false
+        fields["superAgentRevision"] = 2
+        let worker = try #require(try mode())
+        #expect(!worker.enabled)
+        fields["sessionPurpose"] = "coordinationShadow"
+        #expect(try mode() == nil)
+        fields["sessionPurpose"] = "ordinary"
+        for kind in ["assistantChat", "projectChat"] {
+            fields["sessionKind"] = kind
+            #expect(try mode() == nil)
+        }
+        fields["sessionKind"] = "worker"
+        fields["logicalSessionId"] = "task:a"
+        #expect(try mode() == nil)
+    }
+
+    @Test func modeReceiptMustAdvanceTheExactOwnerAndConfirmTheRequestedValue() throws {
+        let input = #"{"id":"session:a","logicalSessionId":"logical:a","taskId":"task:a","sessionKind":"worker","title":"T","executionStatus":"idle","updatedAt":"now","superAgentEnabled":true,"superAgentRevision":7}"#
+        let session = try JSONDecoder().decode(ClientSession.self, from: Data(input.utf8))
+        let mode = try #require(ClientSessionSuperMode(session: session))
+        let body = #"{"schemaVersion":1,"requestId":"update_123","kind":"task_update","sessionId":"","status":"completed","updatedAt":"now","entityResult":{"logicalSessionId":"logical:a","sessionId":"session:a","taskId":"task:a","coordinationEnabled":false,"resourceVersion":8}}"#
+        func confirms(_ json: String) throws -> Bool {
+            let receipt = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(json.utf8))
+            return mode.confirms(receipt, requestID: "update_123", enabled: false)
+        }
+        #expect(try confirms(body))
+        for (from, to) in [("logical:a","logical:b"), ("task:a","task:b"), ("session:a","session:b"),
+                           ("update_123","update_456"), ("completed","rejected"), ("false","true"),
+                           ("task_update","task_archive"), (":8}",":7}"), (":8}",":6}")] {
+            let valid = try confirms(body.replacingOccurrences(of: from, with: to))
+            #expect(!valid)
+        }
+    }
+
     @Test func parallelRequestsHaveIndependentIdentityAndFailureState() throws {
         let payload = #"{"status":"enforced","reason":"并行处理","requests":[{"requestId":"request:1","messageId":"message:1","status":"running","question":"第一个问题"},{"requestId":"request:2","messageId":"message:2","status":"failed","question":"第二个问题","errorMessage":"模型暂不可用","phase":"reading"}]}"#
         let execution = try JSONDecoder().decode(ClientCoordinationExecution.self, from: Data(payload.utf8))

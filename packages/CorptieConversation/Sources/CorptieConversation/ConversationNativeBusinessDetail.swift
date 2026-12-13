@@ -327,7 +327,7 @@ private struct NativeBusinessCard: View {
             let action = command("task.coordination.update", target: value.taskId)
             let updating = action.map { isSubmitting($0.id) } ?? false
             TaskCoordinationToggle(enabled: value.coordinationEnabled ?? false, updating: updating,
-                supported: value.coordinationExecution?.status != "unsupported") { enabled in
+                supported: value.coordinationExecution?.status != "unsupported", taskID: value.taskId) { enabled in
                     if let action { perform(action, ["coordinationEnabled": .bool(enabled)]) }
                 }
                 .disabled(action.map { !canCommand($0) } ?? true)

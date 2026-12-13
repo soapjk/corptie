@@ -18,6 +18,22 @@ public struct SessionComposerLayout<Editor: View, Toolbar: View>: View {
     }
 }
 
+/// Widths at which the composer toolbar folds / unfolds its low-value captions.
+/// The 80pt band is hysteresis: a drag crossing the boundary once does not
+/// oscillate the layout while the pointer hovers near the threshold.
+public enum ComposerToolbarDensity {
+    public static let collapseBelow: CGFloat = 520
+    public static let restoreAbove: CGFloat = 600
+
+    /// Keep the current density for an unmeasured width or inside the band.
+    public static func compactPreference(for width: CGFloat) -> Bool? {
+        guard width.isFinite, width > 0 else { return nil }
+        if width < collapseBelow { return true }
+        if width > restoreAbove { return false }
+        return nil
+    }
+}
+
 public struct SessionComposerToolbar<More: View, Status: View, Controls: View>: View {
     let more: More
     let status: Status

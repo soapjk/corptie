@@ -672,6 +672,24 @@ final class PadWorkspace {
     func detailSession(_ reference: String) -> ClientSession? {
         sessionsByID[reference] ?? logicalSessionAliases[reference].flatMap { sessionsByID[$0] }
     }
+    // Only retain confirmed changes that the paged Session inventory hasn't caught up to.
+    private var modeReceipts: [String: (scope: ClientDetailBusinessScope, mode: ClientSessionSuperMode)] = [:]
+
+    func superMode(for session: ClientSession, scope: ClientDetailBusinessScope) -> ClientSessionSuperMode? {
+        guard let current = ClientSessionSuperMode(session: session) else { return nil }
+        if let receipt = modeReceipts[session.id], receipt.scope == scope, receipt.mode.supersedes(current) { return receipt.mode }
+        return current
+    }
+
+    func acceptSuperMode(_ outcome: PadEntityCommandState.Outcome, connection: PadConnection) {
+        guard outcome.pending.kind == ClientTaskCommand.update.kind, outcome.status == "completed",
+              let result = outcome.result, let receipt = ClientSessionSuperMode(result: result),
+              outcome.pending.target == .task(receipt.taskID ?? receipt.sessionID),
+              let session = sessionsByID[receipt.sessionID] else { return }
+        let scope = connection.businessDisplayScope(sessionID: session.id, taskID: session.taskId, projectID: session.projectId)
+        guard let current = superMode(for: session, scope: scope), receipt.supersedes(current) else { return }
+        modeReceipts[receipt.sessionID] = (scope, receipt)
+    }
     /// Client-recorded formal-message timestamps by Session id. Only user
     /// messages and final model replies may advance Project/Task ordering.
     private(set) var recordedFormalMessageActivityBySession: [String: String] = [:]
@@ -1886,6 +1904,12 @@ final class PadWorkspace {
         // The desktop outline hides archived Tasks (`archived != true`) and completed Tasks (`lifecycleState != "done"`).
         // Also filter tasks whose bound currentSessionId is known unavailable (session was archived by effectiveSessionArchivedSQL).
         sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        if !modeReceipts.isEmpty {
+            modeReceipts = modeReceipts.filter { id, receipt in
+                guard let session = sessionsByID[id], let current = ClientSessionSuperMode(session: session) else { return false }
+                return receipt.mode.supersedes(current)
+            }
+        }
         logicalSessionAliases = ClientDetailNavigationPolicy.sessionAliases(sessions.map { (id: $0.id, logicalID: $0.logicalSessionId) })
         tasksByProject = Dictionary(grouping: tasks.filter { task in
             guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived && task.lifecycleState != "done" else { return false }

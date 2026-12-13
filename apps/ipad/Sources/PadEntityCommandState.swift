@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import Observation
 import CorptieClientCore
+import CorptieConversation
 
 /// One Project / Task management command at a time (the macOS outline context menus).
 /// The request id is persisted before the POST so a lost response is reconciled by
@@ -45,6 +46,7 @@ final class PadEntityCommandState {
     private(set) var reconciliationDenied = false
     /// Last final outcome; the view refreshes inventory when it changes.
     private(set) var outcome: Outcome?
+    @ObservationIgnored private var validateCompletion: ((ClientCommandReceipt) -> Bool)?
     var notice = ""
 
     init(connection: PadConnection, defaults: UserDefaults = .standard) {
@@ -74,6 +76,7 @@ final class PadEntityCommandState {
     /// request was refused before dispatch or the outcome is still unknown.
     @discardableResult
     func run(_ connection: PadConnection, target: Target, kind: String, label: String,
+             canSubmit: () -> Bool = { true }, validate: ((ClientCommandReceipt) -> Bool)? = nil,
              send: (ClientSessionAPI, String) async throws -> ClientCommandReceipt) async -> ClientCommandReceipt? {
         guard matches(connection), !isBusy else { return nil }
         submitting = true; notice = ""
@@ -81,7 +84,8 @@ final class PadEntityCommandState {
         let requestID = UUID().uuidString
         do {
             let api = ClientSessionAPI(transport: try await connection.transport())
-            guard matches(connection), !Task.isCancelled, pending == nil else { return nil }
+            guard matches(connection), !Task.isCancelled, pending == nil, canSubmit() else { return nil }
+            validateCompletion = validate
             pending = Pending(requestID: requestID, kind: kind, target: target, label: label)
             flush()
             let receipt = try await send(api, requestID)
@@ -143,6 +147,13 @@ final class PadEntityCommandState {
         guard let pending, receipt.requestId == pending.requestID, receipt.kind == pending.kind else {
             notice = "操作回执不匹配，已保留原请求。"; return
         }
+        // POST, push, and receipt recovery must all check the same captured Session.
+        if receipt.status == "completed", validateCompletion?(receipt) == false {
+            self.pending = nil
+            flush()
+            notice = "模式切换回执与当前会话不匹配"
+            return
+        }
         switch receipt.status {
         case "completed":
             outcome = Outcome(pending: pending, status: "completed", errorCode: nil, result: receipt.entityResult)
@@ -171,6 +182,9 @@ final class PadEntityCommandState {
 
     static func explain(_ failure: ClientServiceFailure, label: String) -> String {
         switch failure.code {
+        case "COORDINATION_ISOLATION_UNSUPPORTED": return "当前 Provider 不支持 Super Agent 模式。"
+        case "COORDINATION_SESSION_REQUIRED": return "请选择当前可用的任务会话。"
+        case "COORDINATION_SWITCH_BUSY": return "请求正在启动，请稍后重试切换模式。"
         case "TASK_DELETING": return "该 Task 正在删除，无法\(label)。"
         case "PROJECT_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
         case "TASK_ARCHIVED": return "Task 已归档。"
@@ -187,11 +201,61 @@ final class PadEntityCommandState {
     }
 
     func flush() {
+        if pending == nil { validateCompletion = nil }
         guard !recoveryBlocked else { return }
         if let pending, let data = try? JSONEncoder().encode(pending) {
             defaults.set(data, forKey: storageKey)
         } else {
             defaults.removeObject(forKey: storageKey)
+        }
+    }
+}
+
+@MainActor
+enum PadSuperMode {
+    static func setting(connection: PadConnection, workspace: PadWorkspace, commands: PadEntityCommandState,
+                        sessionID: String) -> ConversationSuperModeSetting? {
+        guard let session = workspace.detailSession(sessionID) else { return nil }
+        let scope = connection.businessDisplayScope(sessionID: session.id, taskID: session.taskId, projectID: session.projectId)
+        guard let mode = workspace.superMode(for: session, scope: scope) else { return nil }
+        @MainActor func isCurrent() -> Bool {
+            guard connection.connected, commands.matches(connection), workspace.selection == sessionID,
+                  let current = workspace.detailSession(sessionID), !current.archived,
+                  workspace.superMode(for: current, scope: scope) == mode,
+                  connection.businessDisplayScope(sessionID: current.id, taskID: current.taskId, projectID: current.projectId) == scope
+            else { return false }
+            if let id = mode.taskID, let task = workspace.shortcutTaskByID[id] {
+                return !task.archived && task.deletionStatus == nil &&
+                    (task.currentSessionId == mode.sessionID || task.currentSessionId == mode.ownerID)
+            }
+            return true
+        }
+        return ConversationSuperModeSetting(mode: mode, scope: scope, available: !commands.isBusy && isCurrent()) { [connection] enabled, owner in
+            guard owner == mode.ownerID, !commands.isBusy, isCurrent() else { return "当前会话暂时无法切换模式" }
+            let label = "切换 Super Agent 模式"
+            var submittedID: String?
+            let receipt = await commands.run(connection, target: .task(mode.taskID ?? mode.sessionID),
+                kind: ClientTaskCommand.update.kind, label: label, canSubmit: isCurrent, validate: { [weak connection] receipt in
+                    guard let connection, let submittedID,
+                          connection.businessDisplayScope(sessionID: mode.sessionID, taskID: mode.taskID,
+                              projectID: scope.projectID) == scope else { return false }
+                    return mode.confirms(receipt, requestID: submittedID, enabled: enabled)
+                }) { api, requestID in
+                submittedID = requestID
+                var request = ClientTaskUpdate(requestId: requestID)
+                request.coordinationEnabled = enabled
+                return try await api.taskCommand(logicalSessionID: owner, command: .update, body: request)
+            }
+            guard commands.matches(connection),
+                  connection.businessDisplayScope(sessionID: session.id, taskID: session.taskId, projectID: session.projectId) == scope
+            else { return "会话连接已切换" }
+            guard let receipt, let submittedID else {
+                return commands.notice.isEmpty ? "模式切换失败" : commands.notice
+            }
+            guard mode.confirms(receipt, requestID: submittedID, enabled: enabled) else {
+                return receipt.status == "completed" ? "模式切换回执与当前会话不匹配" : commands.notice
+            }
+            return nil
         }
     }
 }
