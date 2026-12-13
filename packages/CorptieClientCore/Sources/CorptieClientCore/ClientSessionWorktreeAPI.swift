@@ -111,15 +111,15 @@ public struct ClientSessionWorktreeAPI: Sendable {
             throw ClientServiceFailure(statusCode:409,code:current.blockedReason ?? "WORKTREE_BINDING_CHANGED")
         }
         var scope = h.scope(action, receiptId: receiptId)
-        let root = try ClientSessionOwnershipContract.requireLogicalID(scope.rootLogicalSessionId)
-        scope.rootLogicalSessionId = root
+        let rootSessionID = try ClientSessionOwnershipContract.requireLogicalID(scope.rootLogicalSessionId)
+        scope.rootLogicalSessionId = rootSessionID
         var sources=[source]
         let own = action == "merge_own_children" || action == "sync_own_children"
         if own || (h.role == "parent" && ["merge_children","sync_children"].contains(action)) {
             sources=[]
             var cursor:String?
             repeat {
-                let page=try await hierarchyAPI.page(projectID:projectID,parentLogicalSessionID:root,cursor:cursor,includeArchived:true)
+                let page=try await hierarchyAPI.page(projectID:projectID,parentLogicalSessionID:rootSessionID,cursor:cursor,includeArchived:true)
                 for task in page.tasks {
                     guard let id=task.hierarchy?.deliveryWorktreeId else { throw ClientServiceFailure(statusCode:409,code:"PARENT_WORKTREE_REQUIRED") }
                     sources.append(id)
