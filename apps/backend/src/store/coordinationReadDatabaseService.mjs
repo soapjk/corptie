@@ -20,16 +20,25 @@ const bounded=(value,n=2000)=>String(value??"").slice(0,n);
 // shell, Provider calls, lifecycle mutations, read acknowledgements or polling.
 export class CoordinationReadDatabaseService {
   constructor({store,mailbox,contextRead=null,artifacts=null,checklists=null,verificationBudget=null}){if(isMainThread)throw new Error("Coordination reads require the central database Worker.");Object.assign(this,{store,mailbox,contextRead,artifacts,checklists,verificationBudget});}
-  execute(reference,rootTaskId,input,{turnExecutionId,signal}={}){
+  execute(reference,rootTaskId,input,{rootPlanId}={}){
     const {source,route,root}=this.scope(reference,rootTaskId);
     if(!tools.includes(input.tool))fail("COORDINATION_READ_TOOL_UNSUPPORTED");
     if(['read_checklist','read_continuations','read_decisions'].includes(input.tool)){
-      const task=this.task(root,input.taskId),plan=this.checklists?.read(task.id,input.targetId?{planId:input.targetId}:{});
+      const task=this.task(root,input.taskId);
+      // Undefined keeps general browsing. Null explicitly means this shadow
+      // inspection owns no parent plan. A read must never select the latest one.
+      const scoped = rootPlanId !== undefined;
       if(input.tool==='read_decisions'){
         const owner=coordinationDelegation(this.store,route.logicalSessionId)?.mainSessionId??route.logicalSessionId;
-        const rows=this.store.selectAll("SELECT body_json FROM coordination_decisions WHERE main_session_id=? AND status='pending' ORDER BY created_at LIMIT ?",[owner,input.limit??6]);
+        const rows=this.store.selectAll(`SELECT body_json FROM coordination_decisions WHERE main_session_id=? AND status='pending'
+          ${scoped ? "AND plan_id IS ?" : ""} ORDER BY created_at LIMIT ?`,[owner,...(scoped?[rootPlanId]:[]),input.limit??6]);
         return {tool:input.tool,referenceOnly:true,items:rows.map(row=>({...JSON.parse(row.body_json),alreadyPresented:true,waitResource:{kind:'decision',id:JSON.parse(row.body_json).id}}))};
       }
+      const parentRead = scoped && task.id === root.id;
+      if (parentRead && (!rootPlanId || input.targetId && input.targetId !== rootPlanId))
+        return {tool:input.tool,referenceOnly:true,plan:null,runtime:null,waits:[],reason:"No matching parent checklist for this inspection."};
+      const planId = parentRead ? rootPlanId : input.targetId;
+      const plan = this.checklists?.read(task.id,planId?{planId}:{});
       return {tool:input.tool,referenceOnly:true,plan:plan?this.checklists.display(plan):null,
         runtime:plan?this.checklists.repository.runtime(plan.planId):null,waits:plan?this.checklists.repository.waits(plan.planId):[]};
     }

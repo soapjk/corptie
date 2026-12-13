@@ -1,5 +1,6 @@
 import Ajv from "ajv";
 import {COORDINATION_READ_QUERY_SCHEMA} from "./coordinationReadContract.mjs";
+import { eligibleChecklistSteps } from "./executionChecklistPolicy.mjs";
 const text = { type: "string", maxLength: 16000 };
 export const COORDINATION_PLAN_SCHEMA = {
   type: "object", additionalProperties: false, required: ["kind", "reply", "items", "queries", "progressUpdates", "focus", "requestRelation", "decisionRequest", "continuationPlans", "verificationRequired"], properties: {
@@ -33,3 +34,26 @@ export const COORDINATION_PLAN_SCHEMA = {
   }
 };
 export const validateCoordinationPlan = new Ajv({ strict: false }).compile(COORDINATION_PLAN_SCHEMA);
+
+// A child's own checklist and the parent's most recent checklist may both be
+// readable without either being the instruction this inspection can advance.
+export function shadowPlanSchema(context) {
+  const plan = context?.plan;
+  const ids = plan && plan.lifecycle !== "completed"
+    ? eligibleChecklistSteps(plan.steps).map(step => step.stepId) : [];
+  const schema = structuredClone(COORDINATION_PLAN_SCHEMA);
+  const { items, decisionRequest, continuationPlans } = schema.properties;
+  const dispatch = items.items.properties;
+  if (!ids.length) {
+    dispatch.checklistBinding = { type: "null" };
+    decisionRequest.properties.stepIds.maxItems = 0;
+    continuationPlans.maxItems = 0;
+  } else {
+    dispatch.checklistBinding.properties.planId.enum = [plan.planId];
+    dispatch.checklistBinding.properties.stepId.enum = ids;
+    decisionRequest.properties.stepIds.items.enum = ids;
+    continuationPlans.items.properties.stepId.enum = ids;
+    continuationPlans.items.properties.dependencyPlanId.enum = [plan.planId, null];
+  }
+  return schema;
+}

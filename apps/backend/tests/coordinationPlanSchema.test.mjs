@@ -2,6 +2,32 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import Ajv from "ajv";
 import { COORDINATION_PLAN_SCHEMA } from "../src/application/coordinationTurnService.mjs";
+import { shadowPlanSchema } from "../src/domain/coordinationPlanContract.mjs";
+
+test("shadow output is constrained to this plan's eligible steps without mutating the shared schema", () => {
+  const plan = { planId: "parent", steps: [
+    {stepId:"done",status:"completed"}, {stepId:"current",status:"pending"},
+    {stepId:"later",status:"pending",dependsOnStepIds:["current"]}, {stepId:"verify",phase:"verification"}
+  ] };
+  const base = {kind:"discussion",reply:"",items:[],queries:[],progressUpdates:[],focus:"",requestRelation:null,
+    decisionRequest:null,continuationPlans:[],verificationRequired:false};
+  const decision = stepIds => ({...base,decisionRequest:{category:"business",question:"Proceed?",topicKey:"scope",
+    existingDecisionId:null,recommendation:null,impact:null,stepIds,allowsText:true,options:[]}});
+  const dispatch = (planId, stepId) => ({...base,kind:"dispatch",items:[{action:"send",taskId:"child",title:"",text:"Work",
+    agentId:"role",evidence:null,closeoutMode:null,reviewCriteria:null,afterDeliveryOf:null,checklistBinding:{planId,stepId}}]});
+  const wait = {...base,continuationPlans:[{stepId:"current",action:"wait",resourceKind:"dispatch",resourceId:"d",dependencyPlanId:null,taskId:null}]};
+  const ajv = new Ajv({strict:false});
+  for (const context of [null, {plan:{...plan,lifecycle:"completed"}}]) {
+    const validate = ajv.compile(shadowPlanSchema(context));
+    assert.ok(validate(base) && validate(decision([])));
+    for(const output of [decision(["current"]), dispatch("parent","current"), wait]) assert.equal(validate(output),false);
+  }
+  const validate = ajv.compile(shadowPlanSchema({plan}));
+  for (const output of [decision(["current"]),dispatch("parent","current"),wait]) assert.ok(validate(output));
+  for (const id of ["later","verify","done","foreign"]) assert.equal(validate(decision([id])),false);
+  assert.equal(validate(dispatch("child","current")),false);
+  assert.ok(ajv.compile(COORDINATION_PLAN_SCHEMA)(dispatch("other","foreign")));
+});
 
 test("coordination output satisfies strict required-fields contract at every object", () => {
   function visit(schema, path = "$") {

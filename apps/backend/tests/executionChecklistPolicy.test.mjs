@@ -1,10 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checklistStepCoverage, eligibleChecklistSteps, selectChecklistWork, validateChecklistDependencies } from "../src/domain/executionChecklistPolicy.mjs";
+import { checklistContinuationCovered, checklistStepCoverage, eligibleChecklistSteps, selectChecklistWork, validateChecklistDependencies } from "../src/domain/executionChecklistPolicy.mjs";
 
 const steps = () => [{stepId:"implementation",status:"pending",phase:"implementation"},
   {stepId:"verification",status:"pending",phase:"verification",dependsOnStepIds:["implementation"]}];
 const input = () => ({plan:{steps:steps()},runtime:{enabled:true,state:"idle"}});
+
+test("only a live assignment for every requested step can take over a checklist continuation",()=>{
+  const link={planId:"p",generation:1,stepIds:["implementation"],stepRevisions:{implementation:0}};
+  const context={plan:{planId:"p",steps:steps()},runtime:{operationId:"self",generation:1},
+    coverage:[{status:"running",operationId:"self",stepIds:link.stepIds,authorized:true}]};
+  const covered=()=>checklistContinuationCovered(context,link,"turn");
+  context.plan.steps[0].assignment={dispatchId:"d"};
+  assert.equal(covered(),false);
+  const work={status:"running",turnId:"turn",operationId:"other",stepIds:["implementation"],authorized:true};
+  context.coverage.push(work);
+  assert.equal(covered(),false);
+  work.turnId="child";
+  assert.equal(covered(),true);
+  work.status="completed";
+  assert.equal(covered(),false);
+  work.status="running";
+  link.stepIds.push("verification");
+  assert.equal(covered(),false);
+  link.stepIds.pop();
+  link.stepRevisions.implementation=1;
+  assert.equal(covered(),false);
+});
 
 test("phase order is a dependency even if there are no explicit edges between phases",()=>{
   const work=steps();

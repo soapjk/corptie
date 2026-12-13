@@ -45,6 +45,21 @@ export function checklistStepCoverage(step, operations = []) {
     && (step.executionRevision ?? 0) === (operation.executionRevision ?? 0)) ?? null;
 }
 
+// A continuation can be queued before the parent finishes dispatching.
+// Its own running operation is never evidence that a child took over.
+export function checklistContinuationCovered(context, link, turnId) {
+  if (!link?.stepIds?.length || context?.plan.planId !== link.planId
+      || context.runtime?.generation !== link.generation) return false;
+  const otherWork = context.coverage.filter(fact => fact.turnId !== turnId
+    && (!context.runtime.operationId || fact.operationId !== context.runtime.operationId));
+  return link.stepIds.every(id => {
+    const step = context.plan.steps.find(step => step.stepId === id);
+    return step && (step.status === "completed" || step.assignment
+      && (step.executionRevision ?? 0) === (link.stepRevisions?.[id] ?? 0)
+      && checklistStepCoverage(step, otherWork));
+  });
+}
+
 export function selectChecklistWork({ plan, runtime, operations = [], waits = [], budgetPaused = false }) {
   if (!plan || !runtime?.enabled) return { kind: "progress_only", stepIds: [] };
   const steps = plan.steps;
