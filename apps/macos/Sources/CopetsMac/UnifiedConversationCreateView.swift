@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import CorptieClientCore
 import CorptieConversation
@@ -95,6 +96,34 @@ final class UnifiedCreationDraft: ObservableObject {
         projectID = context.projectID; roleID = context.roleID
         providerID = context.providerID ?? ""; modelID = context.modelID ?? ""
         reasoningLevel = nil
+    }
+}
+
+struct CreationComposerContent: View {
+    let controller: ComposerEditorController
+    let images: [ComposerDraftImage]
+    let onSendableTextChange: (Bool) -> Void
+    let onPasteImages: (NSPasteboard) -> Bool
+    let onRemove: (ComposerDraftImage) -> Void
+    let onSubmit: () -> Void
+
+    var body: some View {
+        // The preview strip includes its own insets and shares the draft's height.
+        VStack(alignment: .leading, spacing: 0) {
+            ComposerInputTextView(controller: controller,
+                placeholder: L10n("你想做什么？"),
+                font: WorkbenchTypography.nativeFont(for: .composerInput),
+                onSendableTextChange: onSendableTextChange,
+                onPasteImages: onPasteImages,
+                onSubmit: { _ in onSubmit() })
+                .frame(maxHeight: .infinity)
+                .accessibilityLabel(L10n("你想做什么？"))
+            if !images.isEmpty {
+                ComposerAttachmentsSurface(images: images, onRemove: onRemove)
+            }
+        }
+        .frame(height: 112)
+        .padding(.horizontal, 10)
     }
 }
 
@@ -271,28 +300,21 @@ struct UnifiedConversationCreateView: View {
                 ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
                     creationToolbar
                 } content: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ComposerInputTextView(controller: draftState.editor,
-                            placeholder: L10n("你想做什么？"),
-                            font: WorkbenchTypography.nativeFont(for: .composerInput),
-                            onSendableTextChange: { hasSendableText = $0 },
-                            onPasteImages: { board in
-                                guard !submissionStarted, let snapshot = ComposerImagePasteboard.capture(board) else { return false }
-                                addLocalImages(snapshot)
-                                return true
-                            },
-                            onSubmit: { _ in submit() })
-                            .frame(height: 112)
-                            .accessibilityLabel(L10n("你想做什么？"))
-                        if !draftState.localDraftImages.isEmpty {
-                            ComposerAttachmentsSurface(images: draftState.localDraftImages) { image in
-                                draftState.localDraftImages.removeAll { $0.id == image.id }
-                                imageURLs.removeAll { $0 == image.local?.fileURL }
-                                draftState.editor.draft.images = draftState.localDraftImages
-                                Task { try? await ComposerDraftImageStore.shared.remove(image) }
-                            }.disabled(submissionStarted)
-                        }
-                    }.padding(.horizontal, 10)
+                    CreationComposerContent(controller: draftState.editor, images: draftState.localDraftImages,
+                        onSendableTextChange: { hasSendableText = $0 },
+                        onPasteImages: { board in
+                            guard !submissionStarted, let snapshot = ComposerImagePasteboard.capture(board) else { return false }
+                            addLocalImages(snapshot)
+                            return true
+                        },
+                        onRemove: { image in
+                            guard !submissionStarted else { return }
+                            draftState.localDraftImages.removeAll { $0.id == image.id }
+                            imageURLs.removeAll { $0 == image.local?.fileURL }
+                            draftState.editor.draft.images = draftState.localDraftImages
+                            Task { try? await ComposerDraftImageStore.shared.remove(image) }
+                        },
+                        onSubmit: submit)
                 }
                 .disabled(busy)
                 .background(ComposerTransitionAnchor(sessionID: nil))

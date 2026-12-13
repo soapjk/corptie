@@ -102,6 +102,61 @@ final class ComposerRegionIsolationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
     }
 
+    func testCreationImagesUseExistingSpaceAndRetainNativeEditor() async throws {
+        _ = NSApplication.shared
+        let controller = ComposerEditorController(draft: ComposerDraftBuffer())
+        let images = (0..<ComposerShellMetrics.maximumAttachments).map {
+            ComposerDraftImage(managedPath: "preview-\($0).png", originalPath: nil)
+        }
+        func content(_ count: Int, width: CGFloat) -> some View {
+            CreationComposerContent(controller: controller, images: Array(images.prefix(count)),
+                onSendableTextChange: { _ in }, onPasteImages: { _ in false },
+                onRemove: { _ in }, onSubmit: {})
+                .frame(width: width)
+        }
+
+        let host = NSHostingView(rootView: content(0, width: 720))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 720, height: 112),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+        let text = try XCTUnwrap(editor(in: host))
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
+        XCTAssertEqual(scroll.frame.height, 112, accuracy: 0.5)
+        host.rootView = content(1, width: 720)
+        try await settle(host)
+        XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
+        XCTAssertEqual(scroll.frame.height, 112 - ComposerShellMetrics.attachmentStripHeight, accuracy: 0.5)
+        XCTAssertTrue(editor(in: host) === text)
+        text.string = "保留文字和选区"
+        text.didChangeText()
+        let selection = NSRange(location: 2, length: 2)
+        text.setSelectedRange(selection)
+
+        for (count, width) in [(0, 720), (1, 720), (images.count, 320), (0, 320)] {
+            host.rootView = content(count, width: CGFloat(width))
+            try await settle(host)
+            XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
+            let stripHeight = count == 0 ? 0 : ComposerShellMetrics.attachmentStripHeight
+            XCTAssertEqual(scroll.frame.height, 112 - stripHeight, accuracy: 0.5)
+            XCTAssertTrue(editor(in: host) === text)
+            XCTAssertEqual(text.selectedRange(), selection)
+            XCTAssertEqual(text.string, "保留文字和选区")
+        }
+
+        text.string = String(repeating: "多行文字\n", count: 20)
+        text.didChangeText()
+        host.rootView = content(1, width: 320)
+        try await settle(host)
+        XCTAssertEqual(host.fittingSize.height, 112, accuracy: 0.5)
+        XCTAssertTrue(editor(in: host) === text)
+        XCTAssertGreaterThan(text.frame.height, scroll.contentSize.height)
+        XCTAssertEqual(controller.draft.text, text.string)
+    }
+
     func testMentionActionRejectsSuspendedEditorAndReadsCurrentQuery() {
         let controller = ComposerEditorController(draft: ComposerDraftBuffer(text: "@a"))
         let text = NSTextView()
