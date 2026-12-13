@@ -1,5 +1,8 @@
+import AppKit
 import XCTest
+import SwiftUI
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMac
 
 private actor RemoteRequests {
@@ -60,6 +63,50 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertTrue(target.transport === route)
         let paths = await log.paths
         XCTAssertEqual(paths, ["/client/v1/projects/create"])
+    }
+
+    @MainActor func testMainWorktreeHintFitsLongPathsWithoutGrowingWithPathLength() throws {
+        _ = NSApplication.shared
+        for width in [CGFloat(300), CGFloat(468)] {
+            var heights: [CGFloat] = []
+            for path in ["/root", "/root" + String(repeating: "/long-folder-name", count: 30)] {
+                let data = try JSONSerialization.data(withJSONObject: ["kind": "linkedWorktree", "mainPath": path])
+                let restriction = try JSONDecoder().decode(ClientProjectDirectory.GitRestriction.self, from: data)
+                let host = NSHostingView(rootView: ProjectDirectoryRestrictionView(restriction, localize: L10n) { _ in
+                    XCTFail("Presenting a suggestion must not navigate automatically")
+                }.frame(width: width))
+                let size = host.fittingSize
+                XCTAssertEqual(size.width, width, accuracy: 1)
+                XCTAssertGreaterThan(size.height, 0)
+                heights.append(size.height)
+            }
+            XCTAssertEqual(heights[0], heights[1], accuracy: 1)
+        }
+    }
+
+    @MainActor func testRootRejectionExplainsLegacyReceiptAndHTTPError() async throws {
+        let input = ClientProjectCreation.retrying(nil, name: "Demo", detail: "", roles: ["a"], path: "/linked")
+        for status in [202, 409] {
+            let route = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+                data: { request in
+                    let code = "PROJECT_REPOSITORY_ROOT_REQUIRED"
+                    let body = status == 409 ? #"{"code":"\#(code)"}"# : """
+                    {"schemaVersion":1,"requestId":"\(input.requestId)","kind":"project_create","sessionId":"source",
+                     "status":"rejected","updatedAt":"now","errorCode":"\(code)"}
+                    """
+                    return (Data(body.utf8), try XCTUnwrap(HTTPURLResponse(url: request.url!,
+                        statusCode: status, httpVersion: nil, headerFields: nil)))
+                }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+            do {
+                _ = try await RemoteProjectTarget.create(host: .shared(.init(hostId: UUID(), name: "remote")),
+                    route: route, input: input)
+                XCTFail("A rejected directory must never produce a project")
+            } catch let error as BackendError {
+                XCTAssertEqual(error.code, "PROJECT_REPOSITORY_ROOT_REQUIRED")
+                XCTAssertEqual(error.localizedDescription, L10n(ClientProjectDirectory.rootRequiredMessage))
+                XCTAssertTrue(error.localizedDescription.contains("git worktree list"))
+            }
+        }
     }
 
     @MainActor func testRemoteSelectionKeepsDraftAndRetriesOnlyMessage() async throws {

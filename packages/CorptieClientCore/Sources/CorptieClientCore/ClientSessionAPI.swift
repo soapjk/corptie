@@ -1127,11 +1127,15 @@ public struct ClientSessionAPI: Sendable {
     public func createProject(_ body: ClientProjectCreation) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "projects", "create"], body: body)
     }
-    public func browseProjectDirectory(_ path: String?) async throws -> ClientProjectDirectory {
+    public func browseProjectDirectory(_ path: String?, checkProjectRoot: Bool = false) async throws -> ClientProjectDirectory {
+        struct BrowseRequest: Encodable {
+            let path: String?
+            let checkProjectRoot: Bool?
+        }
         var request = try transport.endpoint.request(path: ["client", "v1", "projects", "browse-directory"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(path.map { ["path": $0] } ?? [:])
+        request.httpBody = try JSONEncoder().encode(BrowseRequest(path: path, checkProjectRoot: checkProjectRoot ? true : nil))
         return try await read(request)
     }
     public func projectDirectoryRoots() async throws -> [String] {

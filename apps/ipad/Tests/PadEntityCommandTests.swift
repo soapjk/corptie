@@ -169,6 +169,16 @@ struct PadEntityCommandTests {
         #expect(EntityProtocol.posts == 2, "a definite pre-dispatch rejection allows a fresh request")
     }
 
+    @Test func projectRootRejectionLetsTheUserChooseAnotherDirectory() async throws {
+        let (state, connection, defaults, name) = try fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        await state.run(connection, target: .project("new"), kind: "project_create", label: "新增项目") { _, _ in
+            throw ClientServiceFailure(statusCode: 409, code: "PROJECT_REPOSITORY_ROOT_REQUIRED")
+        }
+        #expect(state.pending == nil && !state.isBusy)
+        #expect(state.notice == ClientProjectDirectory.rootRequiredMessage)
+    }
+
     @Test func rejectedReceiptIsFinalAndExplained() async throws {
         let (state, connection, defaults, name) = try fixture()
         defer { defaults.removePersistentDomain(forName: name) }

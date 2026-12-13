@@ -2553,6 +2553,11 @@
 "正在读取项目…" = "Loading projects…";
 "此设备不支持目录浏览" = "This device does not support folder browsing.";
 "选择远端目录" = "Choose Remote Folder";
+"当前目录位于 Git 关联工作树中。创建项目只能选择主工作树的根目录。" = "This folder is in a linked Git worktree. Select the root of the main worktree to create a project.";
+"当前目录是 Git 仓库的子目录。创建项目只能选择主工作树的根目录。" = "This folder is inside a Git repository. Select the root of the main worktree to create a project.";
+"无法确认可访问的主工作树路径，请选择其他目录。" = "No accessible main worktree could be confirmed. Choose another folder.";
+"前往主工作树" = "Open Main Worktree";
+"Git 项目只能选择主工作树的根目录。请在目标设备上运行 git worktree list 查看主工作树路径。" = "Select the root of the main Git worktree. Run git worktree list on the target device to find its path.";
 "项目角色" = "Project roles";
 "此设备没有可用角色" = "No roles are available on this device.";
 "正在连接设备…" = "Connecting to device…";

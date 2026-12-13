@@ -333,7 +333,8 @@ export class ClientDeviceGateway {
       }
       if (path === "/client/v1/projects/browse-directory" && request.method === "POST" && this.sessionAPI) {
         const input = await body(request, 8192);
-        const listing = await browseProjectDirectory(input.path, this.sessionAPI.store, identity);
+        const listing = await browseProjectDirectory(input.path, this.sessionAPI.store, identity,
+          { checkProjectRoot: input.checkProjectRoot === true });
         this.authenticateRequest(request);
         return reply(response, 200, listing);
       }

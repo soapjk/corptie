@@ -32,19 +32,3 @@ struct CreationConversationTimeline<Footer: View>: View {
         .onAppear { draft.followupEditor.resumePresentation() }
     }
 }
-
-struct CreationRecoveryButton: View {
-    @ObservedObject var draft: UnifiedCreationDraft
-
-    var body: some View {
-        if draft.error != nil {
-            Button {
-                guard let submission = draft.submission, let service = draft.creationService else { return }
-                draft.start(submission, service: service)
-            } label: {
-                Label(L10n("重试原操作") + " · " + (draft.submission?.text ?? ""), systemImage: "exclamationmark.circle")
-                    .lineLimit(1)
-            }
-        }
-    }
-}
