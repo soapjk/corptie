@@ -42,15 +42,43 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     typealias AppendLayoutManager = ConversationAppendLayoutManager
     private weak var scrollingTable: TableView?
     private var revealLink: CADisplayLink?
+    private var messageSource: NSAttributedString?
 
     func replaceMessageText(_ text: NSAttributedString, animateAppend: Bool) {
-        let previousLength = textStorage?.length ?? 0
+        guard let storage = textStorage else { return }
+        let previousLength = storage.length
         let appended = animateAppend && previousLength > 0 && text.length > previousLength
             && (text.string as NSString).compare(string, options: .literal,
                 range: NSRange(location: 0, length: previousLength)) == .orderedSame
         if !appended && (!animateAppend || text.string != string) { finishAppend() }
-        textStorage?.setAttributedString(text)
+        // TextKit substitutes fonts for CJK and emoji in its own storage.
+        // Compare the two source revisions before those substitutions.
+        if appended, let source = messageSource, source.length == previousLength,
+           preservesAttributes(of: source, in: text) {
+            let suffix = NSRange(location: previousLength, length: text.length - previousLength)
+            storage.append(text.attributedSubstring(from: suffix))
+        } else {
+            let selection = appended && selectedRange().length > 0 ? selectedRanges : nil
+            storage.setAttributedString(text)
+            if let selection { selectedRanges = selection }
+        }
+        messageSource = text is NSMutableAttributedString ? NSAttributedString(attributedString: text) : text
         if appended { presentAppend(from: previousLength) }
+    }
+
+    // Completing Markdown can restyle characters already on screen. Check runs
+    // without copying the prefix or invalidating its TextKit layout.
+    private func preservesAttributes(of previous: NSAttributedString, in next: NSAttributedString) -> Bool {
+        var index = 0
+        while index < previous.length {
+            var oldRange = NSRange()
+            var newRange = NSRange()
+            let old = previous.attributes(at: index, effectiveRange: &oldRange)
+            let new = next.attributes(at: index, effectiveRange: &newRange)
+            guard (old as NSDictionary).isEqual(to: new) else { return false }
+            index = min(NSMaxRange(oldRange), NSMaxRange(newRange))
+        }
+        return true
     }
 
     private var canAnimateAppend: Bool {

@@ -25,22 +25,25 @@ struct TelegramTimeline: NSViewRepresentable {
         private var processTimer: Timer?
         private var processIndex: Int?
         private weak var processTable: TableView?
+        private var processClockEnabled = false
 
         func updateProcessClock(in table: TableView, rows: [AppKitChatTimelineRow], enabled: Bool, rowsChanged: Bool) {
+            // A text-only revision cannot introduce a running process. Remember
+            // a negative lookup too, so an idle clock never scans the history.
+            guard rowsChanged || enabled != processClockEnabled else { return }
+            processClockEnabled = enabled
             guard enabled else {
                 stopProcessClock()
                 return
             }
-            if rowsChanged || processTimer == nil {
-                guard let index = rows.lastIndex(where: {
-                    $0.nativeStyle == .process && $0.processState == .running && $0.processStartedAt != nil
-                }) else {
-                    stopProcessClock()
-                    return
-                }
-                // The bottom spacer is row zero; prepending older history preserves this index.
-                processIndex = rows.count - index
+            guard let index = rows.lastIndex(where: {
+                $0.nativeStyle == .process && $0.processState == .running && $0.processStartedAt != nil
+            }) else {
+                stopProcessClock()
+                return
             }
+            // The bottom spacer is row zero; prepending older history preserves this index.
+            processIndex = rows.count - index
             guard processTimer == nil else { return }
             let interval = ConversationProcessPresentation.elapsedRefreshInterval
             processTable = table
@@ -93,6 +96,52 @@ struct TelegramTimeline: NSViewRepresentable {
         var nearTop: ((TableView) -> Void)?
         var reportLatest: ((Bool) -> Void)?
         private var latestReportScheduled = false
+        fileprivate var deferredTail: TelegramTimelineItem?
+
+        // The table grows upwards. A visible row can contain several screens
+        // of text below the reader. Keep one screen of rendered text ahead.
+        private func readingAboveTail(in table: TableView) -> Bool {
+            guard !table.isAtBottom, table.count > 1 else { return false }
+            let viewport = table.clipView.bounds
+            let reply = table.rectOf(index: 1)
+            return viewport.height > 0 && reply.intersects(viewport)
+                && viewport.minY - reply.minY > viewport.height
+        }
+
+        fileprivate func applyStreamingItem(_ item: TableRowItem, at index: Int, in table: TableView) {
+            if index == 1, let next = item as? TelegramTimelineItem,
+               next.row.nativeStyle == .agent, next.row.processCount == nil,
+               let shown = table.optionalItem(at: 1) as? TelegramTimelineItem,
+               shown.row.isStreamingReply, shown.row.id == next.row.id, shown.row.sessionID == next.row.sessionID,
+               shown.row.contentSurfaceRole == .assistant, next.row.contentSurfaceRole == .assistant,
+               shown.row.isCommentary == next.row.isCommentary, shown.row.isExpanded == next.row.isExpanded,
+               shown.row.replyIdentity == next.row.replyIdentity, shown.row.showsHeader == next.row.showsHeader,
+               shown.row.images.isEmpty, next.row.images.isEmpty,
+               readingAboveTail(in: table) || (deferredTail != nil && table.clipView.isAnimateScrolling),
+               next.row.nativeText.utf8.count > shown.row.nativeText.utf8.count,
+               next.row.nativeText.hasPrefix(shown.row.nativeText) {
+                // Keep models current. Leave the mounted TextKit storage,
+                // selection and scroll origin untouched until the reader nears the end.
+                deferredTail = next
+                // Finalizing a long reply can add several screens at once.
+                // Reconcile outside the enclosing SwiftUI layout pass, just
+                // like a scroll-driven reveal, so AppKit can settle the row
+                // before ChatReadingSpace restores its top edge.
+                if !next.row.isStreamingReply { scheduleLatestReport(in: table) }
+                return
+            }
+            if index == 1 { deferredTail = nil }
+            readingSpace?.replaceStreamingItem(item, at: index)
+        }
+
+        func revealTailIfNeeded(in table: TableView, navigating: Bool = false) {
+            guard let item = deferredTail,
+                  navigating || (!table.clipView.isAnimateScrolling
+                    && (!item.row.isStreamingReply || !readingAboveTail(in: table))) else { return }
+            deferredTail = nil
+            guard table.optionalItem(at: 1)?.stableId == item.stableId else { return }
+            readingSpace?.replaceStreamingItem(item, at: 1)
+        }
 
         func scheduleLatestReport(in table: TableView) {
             guard !latestReportScheduled else { return }
@@ -100,7 +149,10 @@ struct TelegramTimeline: NSViewRepresentable {
             DispatchQueue.main.async { [weak self, weak table] in
                 guard let self else { return }
                 latestReportScheduled = false
-                if let table { reportLatest?(table.isAtBottom) }
+                if let table {
+                    revealTailIfNeeded(in: table)
+                    reportLatest?(table.isAtBottom)
+                }
             }
         }
 
@@ -188,6 +240,9 @@ struct TelegramTimeline: NSViewRepresentable {
         table.mergesSaveVisibleInOneGroup = true
         table.getBackgroundColor = { .clear }
         let state = context.coordinator
+        table.wheelDidSettle = { [weak state, weak table] in
+            if let table { state?.revealTailIfNeeded(in: table) }
+        }
         var viewportSize = CGSize.zero
         table.didLayoutViewport = { [weak state] table in
             if viewportSize != table.bounds.size {
@@ -195,6 +250,7 @@ struct TelegramTimeline: NSViewRepresentable {
                 // A viewport resize only changes reserved space. Going through
                 // a content transition here would animate stationary messages.
                 state?.readingSpace?.viewportDidResize()
+                if state?.deferredTail != nil { state?.scheduleLatestReport(in: table) }
             }
             state?.scheduleRestore(in: table)
         }
@@ -247,6 +303,7 @@ struct TelegramTimeline: NSViewRepresentable {
         table.afterSetupItem = nil
         coordinator.stopProcessClock()
         coordinator.stopHistoryPreparation()
+        coordinator.deferredTail = nil
         coordinator.readingSpace?.reset()
         coordinator.readingSpace = nil
         coordinator.nearTop = nil
@@ -351,10 +408,11 @@ struct TelegramTimeline: NSViewRepresentable {
         let jump = state.bottomCommand != input.scrollToBottomRevision
         let atBottom = table.isAtBottom
         let presentationChanged = state.skin != skin || state.baseDirectory != input.baseDirectory
-        let needsHistoryTarget = state.remainingPrefix > 0 && (
+        let navigating = (
             input.navigationRowID != nil && state.navigationRevision != input.navigationRevision ||
             input.searchRowID != nil && state.searchRevision != input.searchRowRevision ||
             input.scrollToTurnID != nil && state.turnRevision != input.scrollToTurnRevision)
+        let needsHistoryTarget = state.remainingPrefix > 0 && navigating
         let rowsChanged = disclosureRevision != state.disclosureRevision || newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision
         var appliedTail = false
         if rowsChanged, !newSession, !presentationChanged, !needsHistoryTarget,
@@ -362,11 +420,9 @@ struct TelegramTimeline: NSViewRepresentable {
            revision == input.streamingTailRevision, let previous = state.revision, previous &+ 1 == revision,
            let tail = input.rows.last, tail.nativeStyle == .agent, tail.processCount == nil,
            state.models.last?.id == tail.id, table.count > 1,
-           table.item(at: 1).stableId == AnyHashable(tail.id), let reading = state.readingSpace {
+           table.item(at: 1).stableId == AnyHashable(tail.id), state.readingSpace != nil {
             let item = TelegramTimelineItem(row: tail, width: max(1, table.bounds.width), input: input, skin: skin)
-            reading.performStreamingUpdate {
-                table.merge(with: TableUpdateTransition(deleted: [], inserted: [], updated: [(1, item)], state: .none(nil)))
-            }
+            state.applyStreamingItem(item, at: 1, in: table)
             state.models[state.models.count - 1] = tail
             state.revision = revision
             appliedTail = true
@@ -431,7 +487,10 @@ struct TelegramTimeline: NSViewRepresentable {
                         previous += 1
                         nextRemoved = removed.next()
                     }
-                    if presentationChanged || old[previous].contentRevision != next[index].contentRevision
+                    // A structural edit can move the pending reply away from
+                    // row 1 even when the server revision has not changed.
+                    if presentationChanged || (state.deferredTail != nil && previous == old.count - 1)
+                        || old[previous].contentRevision != next[index].contentRevision
                         || old[previous].isExpanded != next[index].isExpanded
                         || old[previous].phaseButtonTitle != next[index].phaseButtonTitle
                         || old[previous].replyIdentity != next[index].replyIdentity
@@ -444,6 +503,7 @@ struct TelegramTimeline: NSViewRepresentable {
             }
             // Telegram numbers the bottom spacer zero, then messages newest first.
             // Corptie projects its rows oldest first. Translate each edit once.
+            state.deferredTail = nil
             if newSession { state.readingSpace?.reset() }
             let removals = deleted.reversed().map { old.count - $0 }
             let additions = inserted.reversed().map { (next.count - $0.0, $0.1) }
@@ -455,7 +515,10 @@ struct TelegramTimeline: NSViewRepresentable {
                     }
                 let preservingHistory = !newSession && !atBottom && !jump && !needsHistoryTarget
                     && disclosureRevision == state.disclosureRevision && !presentationChanged
-                if streamingOnly || preservingHistory, let reading = state.readingSpace {
+                if streamingOnly, replacements.count == 1, let (index, item) = replacements.first,
+                   state.readingSpace != nil {
+                    state.applyStreamingItem(item, at: index, in: table)
+                } else if streamingOnly || preservingHistory, let reading = state.readingSpace {
                     reading.performStreamingUpdate {
                         table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements, state: .none(nil)))
                     }
@@ -490,6 +553,7 @@ struct TelegramTimeline: NSViewRepresentable {
             state.baseDirectory = input.baseDirectory
         }
         state.updateProcessClock(in: table, rows: state.models, enabled: input.canAdvanceProcessClock, rowsChanged: rowsChanged && !appliedTail)
+        if jump || navigating { state.revealTailIfNeeded(in: table, navigating: true) }
         // Apply explicit navigation after reading-space settlement. A merge
         // preserves the previous reading anchor, including for an empty diff.
         if (jump && !newSession) || submissionAnchor != nil {
@@ -535,6 +599,7 @@ struct TelegramTimeline: NSViewRepresentable {
 
 private final class TelegramTimelineTableView: TableView {
     var didLayoutViewport: ((TableView) -> Void)?
+    var wheelDidSettle: (() -> Void)?
     var onOlderWheelAtEdge: (() -> Void)?
     override func scrollWheel(with event: NSEvent) {
         // An underfilled document has no bounds change. Animated line-wheel
@@ -564,7 +629,9 @@ private final class TelegramTimelineTableView: TableView {
         }
         proposed.origin.y += delta
         let target = clipView.constrainBoundsRect(proposed).origin
-        clipView.scroll(to: target, animated: true, timingFunction: .easeOut, duration: 0.14)
+        clipView.scroll(to: target, animated: true, timingFunction: .easeOut, duration: 0.14) { [weak self] finished in
+            if finished { self?.wheelDidSettle?() }
+        }
     }
 
     override func layout() {

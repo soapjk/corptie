@@ -747,7 +747,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin, reusing: measuredLayout)
         if measuredTypography != layout.typography {
             let selection = label.selectedRanges
-            label.textStorage?.setAttributedString(layout.attributedText)
+            label.replaceMessageText(layout.attributedText, animateAppend: false)
             label.selectedRanges = selection
             measuredTypography = layout.typography
         }
