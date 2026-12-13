@@ -3,13 +3,13 @@ import { PROJECT_BACKUP_FORMAT } from "./artifactBackupManifest.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { access, link, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { artifactError } from "./artifactAuthorization.mjs";
+import { artifactError, verifyArtifactBytes } from "./artifactAuthorization.mjs";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
 import { constants } from "node:fs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
-import { readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
+import { verifyCreationReplay, verifyArtifactFile, readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
 import { AsyncChildArtifactCleanup } from "./asyncChildArtifactCleanup.mjs";
 import { artifactAuthorityDTO } from "./artifactAuthorityPort.mjs";
 import { artifactDatabaseMethods } from "../store/artifactDomainContract.mjs";
@@ -160,7 +160,7 @@ export class AsyncArtifactService {
     try {
       page = await readVerifiedArtifactPage({ path: plan.authorized.version.storageKey
         ? safeArtifactStoragePath(this.contentRoot, plan.authorized.version.storageKey) : null,
-      version: plan.authorized.version, offset: plan.input.offset, limit: plan.input.limit, format: plan.input.format });
+      version: plan.authorized.version, contentHash: plan.input.contentHash, offset: plan.input.offset, limit: plan.input.limit, format: plan.input.format });
       signal?.throwIfAborted();
       await artifactAuthorityDTO(contextInput);
     } catch (error) {
@@ -168,8 +168,8 @@ export class AsyncArtifactService {
       throw error;
     }
     const committed = await knowledgeCommand(this.store, "commitArtifactPage", [{ readReceiptId: plan.readReceiptId,
-      byteLength: page.byteLength, context, id: artifactId, options: settings }]);
-    return { artifactId, version: plan.input.version, contentHash: plan.input.contentHash,
+      byteLength: page.byteLength, context, id: artifactId, options: { ...settings, referenceId: plan.input.referenceId } }]);
+    return { artifactId, version: plan.input.version, referenceId: plan.input.referenceId, contentHash: page.contentHash,
       mimeType: plan.authorized.version.mimeType, totalBytes: page.totalBytes ?? 0,
       encoding: page.encoding, content: page.content,
       range: { offset: plan.input.offset, byteLength: page.byteLength, nextOffset: page.nextOffset },
@@ -236,10 +236,14 @@ export class AsyncArtifactService {
   async readMessageImage(input) {
     const plan = await this.store.readArtifactMessageImage(input), selected = plan.version;
     const bytes = await this.readVersionBytes(selected);
-    await this.store.readArtifactMessageImage({ ...input, version: selected.version });
+    const contentHash = verifyArtifactBytes(bytes, input.contentHash, selected.contentHash);
+    const current = await this.store.readArtifactMessageImage({ ...input, version: selected.version });
+    if (current.version.storageKey !== selected.storageKey || bytes.length !== selected.byteLength)
+      throw artifactError("MESSAGE_IMAGE_UNAVAILABLE", "Image changed during read.", 409);
     const image = messageImageBytes(bytes, selected.mimeType);
     return { ...image, fileName: `image.${image.mimeType === "image/jpeg" ? "jpg" : image.mimeType.split("/")[1]}`,
-      artifactId: input.artifactId, version: selected.version, contentHash: selected.contentHash };
+      artifactId: input.artifactId, version: selected.version, referenceId: input.referenceId, contentHash,
+      ...(input.forProvider && { path: safeArtifactStoragePath(this.contentRoot, selected.storageKey) }) };
   }
   async downloadForUser(contextInput, id, input = {}) {
     if ((this.userDownloads ?? 0) >= 2) throw Object.assign(new Error("Export limit exceeded."), { code: "ARTIFACT_EXPORT_LIMIT" });
@@ -247,9 +251,11 @@ export class AsyncArtifactService {
     try {
       const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactDownloadPlan(context, id, input);
       const bytes = await this.readVersionBytes(plan.version);
+      const contentHash = verifyArtifactBytes(bytes, input.contentHash, plan.version.contentHash);
       await artifactAuthorityDTO(contextInput);
-      await knowledgeCommand(this.store, "commitArtifactDownload", [context, id, input, { contentHash: plan.version.contentHash, byteLength: bytes.length }]);
-      return { schemaVersion: 1, mimeType: plan.version.mimeType, dataBase64: bytes.toString("base64"), fileName: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
+      await knowledgeCommand(this.store, "commitArtifactDownload", [context, id, input, { contentHash, byteLength: bytes.length }]);
+      return { schemaVersion: 1, artifactId: id, version: plan.version.version, referenceId: input.referenceId, contentHash,
+        mimeType: plan.version.mimeType, dataBase64: bytes.toString("base64"), fileName: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
     } finally { this.userDownloads--; }
   }
   async materialize(contextInput, id, input = {}) {
@@ -267,6 +273,7 @@ export class AsyncArtifactService {
     const destination = resolve(String(input.destinationPath ?? ""));
     await assertArtifactExportOutsideProjects({ destinationPath: destination, projectRoots: plan.projectRoots });
     const bytes = await this.readVersionBytes(plan.version);
+    const contentHash = verifyArtifactBytes(bytes, input.contentHash, plan.version.contentHash);
     await mkdir(dirname(destination), { recursive: true });
     const current = await this.store.readArtifactExportPlan(await artifactAuthorityDTO(contextInput), id, input);
     await assertArtifactExportOutsideProjects({ destinationPath: destination, projectRoots: current.projectRoots });
@@ -278,8 +285,8 @@ export class AsyncArtifactService {
     const handle = await open(temp, "r+"); try { await handle.sync(); } finally { await handle.close(); }
     await rename(temp, destination);
     await knowledgeCommand(this.store, "commitArtifactExport", [context, id, input, { effectId, destinationPath: destination,
-      repositoryId: null, contentHash: plan.version.contentHash, byteLength: bytes.length }]);
-    return { artifactId: id, version: plan.version.version, contentHash: plan.version.contentHash, destinationPath: destination, repositoryWrite: false };
+      repositoryId: null, contentHash, byteLength: bytes.length }]);
+    return { artifactId: id, referenceId: input.referenceId, version: plan.version.version, contentHash, destinationPath: destination, repositoryWrite: false };
   }
   async promoteToRepository(contextInput, id, input = {}) {
     const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactPromotionPlan(context, id, input);
@@ -351,8 +358,11 @@ export class AsyncArtifactService {
     const info = await stat(path);
     if (!info.isFile()) throw Object.assign(new Error("Artifact file changed."), { code: "ARTIFACT_INTEGRITY_FAILED" });
     await access(path, constants.R_OK);
-    await this.store.readArtifactLocalFilePlan(await artifactAuthorityDTO(contextInput), id, input);
-    return { artifactId: id, version: plan.version.version, path, mimeType: plan.version.mimeType,
+    const contentHash = await verifyArtifactFile(path, input.contentHash ?? plan.version.contentHash);
+    const current = await this.store.readArtifactLocalFilePlan(await artifactAuthorityDTO(contextInput), id, input);
+    if (current.version.storageKey !== plan.version.storageKey || current.artifact.repositoryLocator !== plan.artifact.repositoryLocator)
+      throw artifactError("ARTIFACT_READ_CONCURRENT_UPDATE", "Artifact location changed.", 409);
+    return { artifactId: id, referenceId: input.referenceId, version: plan.version.version, contentHash, path, mimeType: plan.version.mimeType,
       suggestedFilename: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
   }
   async backupProject(contextInput, input = {}) {
@@ -433,6 +443,7 @@ export class AsyncArtifactService {
     const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactPatchPlan(context, artifactId, patch);
     if (plan.replay) return plan.replay;
     const buffer = await this.readVersionBytes(plan.base);
+    if (input.contentHash != null) verifyArtifactBytes(buffer, input.contentHash, plan.base.contentHash);
     let content = buffer.toString("utf8");
     for (const edit of edits) {
       if (typeof edit.oldText !== "string" || !edit.oldText.length || typeof edit.newText !== "string") throw Object.assign(new Error("Invalid text edit."), { code: "ARTIFACT_INVALID_INPUT" });
@@ -447,7 +458,19 @@ export class AsyncArtifactService {
       expectedPinnedHash: input.contentHash, referenceId: input.referenceId,
       idempotencyKey: `patch:${digest(Buffer.from(plan.sessionId + input.idempotencyKey))}` }, patch);
   }
-  async create(context, input = {}) { return this.mutateContent("prepareArtifactCreate", context, null, input); }
+  async create(context, input = {}) {
+    const key = input.idempotencyKey ?? input.artifactId;
+    const create = () => this.mutateContent("prepareArtifactCreate", context, null, input);
+    if (!key) return create();
+    // Serialize only matching intents. Every waiter resolves its own current
+    // credentials and compares its own bytes, even after a lost first reply.
+    this.createFlights ??= new Map();
+    const slot = JSON.stringify([context.logicalSessionId ?? context.sessionId ?? context.actorId, key]);
+    const flight = (this.createFlights.get(slot) ?? Promise.resolve()).then(create, create);
+    this.createFlights.set(slot, flight);
+    try { return await flight; }
+    finally { if (this.createFlights.get(slot) === flight) this.createFlights.delete(slot); }
+  }
   async changeVisibility(context, id, visibility, { confirmed = false } = {}) {
     return this.mutateContent("prepareArtifactVisibility", context, id, { visibility, confirmed });
   }
@@ -492,7 +515,11 @@ export class AsyncArtifactService {
     const descriptor = bytes ? contentDescriptor(bytes, input.mimeType ?? "text/markdown") : null;
     const plan = await knowledgeCommand(this.store, method, [{ mutationId, context, artifactId,
       input: metadata, content: descriptor, ...(patch ? { patch } : {}) }], { operationId: `prepare:${mutationId}` });
-    if (plan.status === "completed") return plan.result;
+    if (plan.status === "completed") {
+      if (method === "prepareArtifactCreate" && descriptor && plan.result?.idempotentReplay)
+        await verifyCreationReplay(plan.result, descriptor.contentHash, key => safeArtifactStoragePath(this.contentRoot, key));
+      return plan.result;
+    }
     for (const file of plan.files) {
       if (file.pinCheck && digest(await readFile(safeArtifactStoragePath(this.contentRoot,file.pinCheck.storageKey))) !== file.pinCheck.hash)
         throw artifactError('ARTIFACT_REFERENCE_PIN_CONFLICT', 'Pinned content hash changed.', 409);
@@ -503,7 +530,12 @@ export class AsyncArtifactService {
     // Revalidate live host capabilities after file I/O. The fixed Worker
     // command independently repeats scope/version/reference checks.
     await artifactAuthorityDTO(contextInput);
-    try { return await knowledgeCommand(this.store, "commitArtifactMutation", [mutationId], { operationId: `commit:${mutationId}` }); }
+    try {
+      const result = await knowledgeCommand(this.store, "commitArtifactMutation", [mutationId], { operationId: `commit:${mutationId}` });
+      if (method === "prepareArtifactCreate" && descriptor && result?.idempotentReplay)
+        await verifyCreationReplay(result, descriptor.contentHash, key => safeArtifactStoragePath(this.contentRoot, key));
+      return result;
+    }
     catch (error) {
       error.artifactMutationId = mutationId;
       // Unknown writes are never replayed or compensated. Retain the file and

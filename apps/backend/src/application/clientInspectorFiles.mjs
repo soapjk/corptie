@@ -3,9 +3,25 @@ import { join, basename, extname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
+// This selector comes from readClientInspectorScope, never command fields.
+// A migrated worker has no Task row. It must not fall back to project scope.
+export function inspectorArtifactTarget(scope, idempotencyKey) {
+  if (!scope.projectId) throw deviceError("PROJECT_REQUIRED", 409);
+  if (!scope.task && scope.session?.sessionKind !== "worker") return { visibility: "project_private", idempotencyKey };
+  if (!scope.logicalSessionId) throw deviceError("LOGICAL_SESSION_ID_REQUIRED", 409);
+  return { visibility: "session_private", logicalSessionId: scope.logicalSessionId,
+    expectedRoutingVersion: scope.routingVersion, idempotencyKey };
+}
+
+// Do not persist import paths, storage metadata or audits in device receipts.
+export function inspectorArtifactReceipt(artifact) {
+  const { artifactId, referenceId, version, contentHash } = artifact;
+  return { artifactId, ...(referenceId && { referenceId }), ...(version && { version }), ...(contentHash && { contentHash }) };
+}
+
 /** Device-selected bytes only. No client-controlled host destination path. */
 export function inspectorFileImporter({ store, references, artifacts }) {
-  return async (scope, action, input) => {
+  return async (scope, action, input, fingerprint) => {
     if (typeof input.dataBase64 !== "string" || input.dataBase64.length > 12 * 1024 * 1024
         || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.dataBase64)) throw deviceError("INVALID_DOCUMENT", 400);
     const data = Buffer.from(input.dataBase64, "base64");
@@ -29,15 +45,8 @@ export function inspectorFileImporter({ store, references, artifacts }) {
       const result = await artifacts.importLocalFile(scope.context, { path, title: input.title || name,
         mimeType: ({ ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json", ".csv": "text/csv",
           ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" })[extname(name).toLowerCase()] ?? "application/octet-stream",
-        visibility: scope.task ? "task_private" : "project_private", boundTaskId: scope.task?.id });
-      // importLocalFile returns the same Artifact descriptor plus an import receipt.
-      const artifact = result.artifact ?? result;
-      if (scope.task) {
-        try { await artifacts.createReference(scope.context, artifact.artifactId, {
-          taskId: scope.task.id, relation: "implementation_spec", required: false, versionPolicy: "fixed"
-        }); } catch { throw deviceError("ARTIFACT_CREATED_REFERENCE_UNCERTAIN", 500); }
-      }
-      return { artifactId: artifact.artifactId };
+        ...inspectorArtifactTarget(scope, fingerprint) });
+      return inspectorArtifactReceipt(result.artifact ?? result);
     } catch (error) {
       if (action === "reference.import" && (error.outcome === "unknown" || error.committed === true)) retain = true;
       throw error;

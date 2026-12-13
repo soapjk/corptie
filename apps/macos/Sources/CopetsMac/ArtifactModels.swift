@@ -1,4 +1,5 @@
 import Foundation
+import CorptieClientCore
 
 enum ArtifactVisibility: String, Codable, CaseIterable, Identifiable, Sendable {
     case projectPrivate = "project_private"
@@ -32,13 +33,16 @@ struct ProjectArtifact: Identifiable, Codable, Hashable, Sendable {
     let references: [ArtifactReference]
     let audit: [ArtifactAuditEvent]
     let availableActions: [String]?
+    var referenceId: String? = nil
+    var version: Int? = nil
+    var contentHash: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case artifactId, projectId, title, summary, visibility
         case boundTaskId, boundSessionId, repositoryLocator, currentVersion, approvedVersion
         case status, sourceSessionId, sourceEventId, createdByActorId, createdAt
         case updatedAt, resourceVersion, versions, references, audit
-        case availableActions
+        case availableActions, referenceId, version, contentHash
     }
 
 }
@@ -67,6 +71,9 @@ extension ProjectArtifact {
         references = try values.decode([ArtifactReference].self, forKey: .references)
         audit = try values.decode([ArtifactAuditEvent].self, forKey: .audit)
         availableActions = try values.decodeIfPresent([String].self, forKey: .availableActions)
+        referenceId = try values.decodeIfPresent(String.self, forKey: .referenceId)
+        version = try values.decodeIfPresent(Int.self, forKey: .version)
+        contentHash = try values.decodeIfPresent(String.self, forKey: .contentHash)
     }
 }
 
@@ -108,6 +115,7 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     let projectId: String
     let taskId: String?
     let sessionId: String?
+    var logicalSessionId: String? = nil
     let relation: String
     let required: Bool
     let versionPolicy: String
@@ -123,7 +131,7 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     let resourceVersion: Int
 
     private enum CodingKeys: String, CodingKey {
-        case referenceId, artifactId, projectId, taskId, sessionId
+        case referenceId, artifactId, projectId, taskId, sessionId, logicalSessionId
         case relation, required, versionPolicy, pinnedVersion, pinnedHash
         case pendingVersion, pendingHash, authorizedByActorId, authorizedAt, revokedAt
         case revokedByActorId, revocationReason, resourceVersion
@@ -139,6 +147,7 @@ extension ArtifactReference {
         projectId = try values.decode(String.self, forKey: .projectId)
         taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
         relation = try values.decode(String.self, forKey: .relation)
         required = try values.decode(Bool.self, forKey: .required)
         versionPolicy = try values.decode(String.self, forKey: .versionPolicy)
@@ -192,12 +201,25 @@ extension ArtifactAuditEvent {
 }
 
 struct ArtifactListEnvelope: Codable, Sendable {
+    var schemaVersion: Int? = nil
+    var logicalSessionId: String? = nil
     let artifacts: [ProjectArtifact]
     let totalCount: Int?
     let nextOffset: Int?
+
+    func validatePage(owner: String?, offset: Int, projectID: String? = nil) throws {
+        guard schemaVersion == nil || schemaVersion == 1, logicalSessionId == owner,
+              artifacts.count <= 100, nextOffset.map({ $0 > offset }) ?? true,
+              artifacts.allSatisfy({ artifact in
+                  (projectID == nil || artifact.projectId == projectID) && artifact.references.allSatisfy {
+                      $0.artifactId == artifact.artifactId && (owner == nil || ($0.logicalSessionId ?? $0.sessionId) == owner)
+                  }
+              }) else { throw ClientConnectionError.invalidResponse }
+    }
 }
 
 struct ArtifactDetailEnvelope: Codable, Sendable {
+    var referenceId: String? = nil
     let artifactId: String
     let version: Int
     let contentHash: String?
@@ -245,6 +267,9 @@ struct ArtifactImportEnvelope: Codable, Sendable {
 }
 
 struct ArtifactPublicationEnvelope: Codable, Sendable {
+    var logicalSessionId: String? = nil
+    var contentHash: String? = nil
+    var referenceId: String? = nil
     let artifact: ProjectArtifact
     let version: ArtifactVersion
     let reference: ArtifactReference?
@@ -253,6 +278,7 @@ struct ArtifactPublicationEnvelope: Codable, Sendable {
 }
 
 struct ArtifactExportReceipt: Codable, Sendable {
+    var referenceId: String? = nil
     let artifactId: String
     let version: Int
     let contentHash: String?
@@ -261,6 +287,8 @@ struct ArtifactExportReceipt: Codable, Sendable {
 }
 
 struct ArtifactLocalFileReceipt: Codable, Sendable, Equatable {
+    var referenceId: String? = nil
+    var contentHash: String? = nil
     let artifactId: String
     let version: Int
     let path: String

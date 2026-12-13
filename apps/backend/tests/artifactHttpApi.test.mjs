@@ -14,7 +14,66 @@ test("Project Artifact HTTP list always scopes rows and count to the same Projec
   assert.deepEqual(result.body, { artifacts: [], totalCount: 0, nextOffset: null });
 });
 
-test("Task Artifact HTTP list preserves the scoped service projection", async () => {
+test("desktop create and import pass only the requested Session audience to the authenticated creation transaction", async () => {
+  const path = "/projects/work%3Aone/artifacts", hash = "a".repeat(64);
+  const fields = { visibility: "session_private", logicalSessionId: "logical:owner",
+    relation: "test_plan", required: true, versionPolicy: "fixed", idempotencyKey: "mac-retry" };
+  const calls = [];
+  const creation = (context, body) => {
+    calls.push({ context, body });
+    return { artifactId: "artifact:one", referenceId: "artifact_reference:one", version: 1, contentHash: hash,
+      versions: [{ version: 1, contentHash: hash, storageKey: "/private/bytes" }] };
+  };
+  const service = { create: creation, importLocalFile: (context, body) => ({
+    artifact: creation(context, body), receipt: { contentHash: hash, sourcePreserved: true }
+  }) };
+  for (const input of [{ title: "text", content: "one" }, { title: "fixed.png", importPath: "/fixture/fixed.png" }]) {
+    const result = await exchange({ method: "POST", path, service,
+      body: { ...fields, ...input, projectId: "work:wrong", actorId: "other", providerBindingId: "other" } });
+    assert.equal(result.statusCode, 201);
+    const { context, body } = calls.at(-1);
+    assert.equal(context.projectId, "work:one");
+    assert.equal(context.kind, "local_user");
+    assert.equal(context.actorId, "macos-local-user");
+    for (const [key, value] of Object.entries(fields)) assert.equal(body[key], value);
+    for (const key of ["projectId", "actorId", "providerBindingId", "boundTaskId"]) assert.equal(body[key], undefined);
+    assert.equal(body.path, input.importPath);
+    const artifact = result.body.artifact ?? result.body;
+    assert.equal(artifact.referenceId, "artifact_reference:one");
+    assert.equal(artifact.version, 1);
+    assert.equal(artifact.contentHash, hash);
+    assert.equal(artifact.versions[0].storageKey, undefined);
+  }
+  for (const selector of ["boundSessionId", "boundTaskId", "sessionId", "taskId", "referenceId"]) {
+    const result = await exchange({ method: "POST", path, service, body: { ...fields, [selector]: "forged" } });
+    assert.equal(result.statusCode, 400);
+  }
+  for (const body of [{ visibility: "task_private", boundTaskId: "task:old" },
+    { visibility: "session_private", boundSessionId: "session:old" }, { ...fields, scope: "project" }]) {
+    const result = await exchange({ method: "POST", path, service, body });
+    assert.equal(result.statusCode, 400);
+  }
+  const obsolete = await exchange({ method: "POST", path, service, body: { visibility: "session_private" } });
+  assert.equal(obsolete.statusCode, 409);
+  assert.equal(calls.length, 2);
+});
+
+function historicalStore() {
+  const owner = { logicalSessionId: "logical:one", historicalSessionId: "session:one", taskId: "task:one", projectId: "work:one" };
+  return {
+    resolveHistoricalSessionOwner(kind, id) {
+      assert.equal(kind, "task");
+      assert.equal(id, owner.taskId);
+      return { status: "resolved", logicalSessionId: owner.logicalSessionId, candidates: [owner] };
+    },
+    getSessionOwnership(id) {
+      assert.equal(id, owner.logicalSessionId);
+      return owner;
+    }
+  };
+}
+
+test("historical Task Artifact HTTP list resolves only the matching Session projection", async () => {
   const artifact = {
     artifactId: "artifact:one", currentVersion: 1, approvedVersion: null, resourceVersion: 4,
     versions: [{ version: 1, approvalStatus: "draft" }],
@@ -25,27 +84,64 @@ test("Task Artifact HTTP list preserves the scoped service projection", async ()
   const calls = [];
   const service = {
     store: {
-      getTask: (id) => id === "task:one" ? { id, project_id: "work:one" } : null,
-      countArtifactsReferencedByTask: () => 1
+      ...historicalStore(),
+      countArtifactsReferencedBySession: (id, options) => {
+        assert.equal(id, "session:one");
+        assert.equal(options.historicalTaskId, "task:one");
+        return 1;
+      }
     },
-    listForTask(context, taskId) {
-      calls.push({ context, taskId });
+    listForOwnedSession(context, owner) {
+      calls.push({ context, taskId: owner.taskId });
       return [artifact];
     }
   };
   const result = await exchange({ method: "GET", path: "/tasks/task%3Aone/artifacts", service });
   assert.equal(result.statusCode, 200);
-  assert.deepEqual(result.body, { artifacts: [artifact], totalCount: 1, nextOffset: null });
+  assert.deepEqual(result.body, { schemaVersion: 1, logicalSessionId: "logical:one", artifacts: [artifact], totalCount: 1, nextOffset: null });
   assert.equal(calls[0].taskId, "task:one");
 });
 
-test("Task private publish HTTP maps optimistic pin and idempotency fields", async () => {
+test("historical Task aliases cannot publish, guess an ambiguous target or follow a different project", async () => {
+  const service = { store: historicalStore() };
+  const path = "/tasks/task%3Aone/artifacts";
+  assert.equal((await exchange({ method: "POST", path: path + "/artifact%3Aone/publish", service })).statusCode, 405);
+  const original = service.store.resolveHistoricalSessionOwner("task", "task:one");
+  service.store.resolveHistoricalSessionOwner = () => ({ ...original, status: "ambiguous" });
+  assert.equal((await exchange({ method: "GET", path, service })).statusCode, 409);
+  service.store.resolveHistoricalSessionOwner = () => ({ ...original, candidates: [{ ...original.candidates[0], projectId: "other" }] });
+  assert.equal((await exchange({ method: "GET", path, service })).statusCode, 404);
+});
+
+test("Mac reference command forwards the logical Session and selected version without a Task lookup", async () => {
+  const service = {
+    store: { getArtifact: () => ({ projectId: "work:one" }) },
+    createReference(context, artifactId, input) {
+      assert.equal(context.projectId, "work:one");
+      assert.equal(input.logicalSessionId, "logical:one");
+      assert.equal(input.version, 2);
+      return { artifactId, logicalSessionId: input.logicalSessionId, referenceId: "artifact_reference:one" };
+    }
+  };
+  const request = { method: "POST", path: "/artifacts/artifact%3Aone/references", service };
+  const result = await exchange({ ...request, body: { logicalSessionId: "logical:one", version: 2, relation: "handoff" } });
+  assert.equal(result.statusCode, 201);
+  assert.equal(result.body.referenceId, "artifact_reference:one");
+  assert.equal((await exchange({ ...request, body: { taskId: "task:one" } })).statusCode, 400);
+});
+
+test("Session private publish HTTP maps optimistic pin and idempotency fields", async () => {
   let received = null;
   const service = {
-    store: { getTask: () => ({ project_id: "work:one" }) },
+    store: { getSessionOwnership: historicalStore().getSessionOwnership },
     async publishAndRepin(context, artifactId, input) {
       received = { context, artifactId, input };
-      return { artifactId, version: { version: 2 }, reference: { pinnedVersion: 2 }, operationStatus: "completed" };
+      const contentHash = "b".repeat(64), projectId = context.projectId, referenceId = input.referenceId;
+      const reference = { artifactId, referenceId, projectId, sessionId: input.sessionId, versionPolicy: "fixed",
+        pinnedVersion: 2, pinnedHash: contentHash };
+      return { artifactId, referenceId, contentHash, version: { artifactId, version: 2, contentHash },
+        artifact: { projectId, artifactId, boundSessionId: input.sessionId, references: [reference] },
+        reference, operationStatus: "completed" };
     }
   };
   const input = {
@@ -54,12 +150,13 @@ test("Task private publish HTTP maps optimistic pin and idempotency fields", asy
     expectedPinnedHash: "a".repeat(64), idempotencyKey: "publish-v2"
   };
   const result = await exchange({
-    method: "POST", path: "/tasks/task%3Aone/artifacts/artifact%3Aone/publish",
+    method: "POST", path: "/sessions/logical%3Aone/artifacts/artifact%3Aone/publish",
     service, body: input
   });
   assert.equal(result.statusCode, 201);
   assert.equal(received.artifactId, "artifact:one");
-  assert.equal(received.input.taskId, "task:one");
+  assert.equal(received.input.logicalSessionId, "logical:one");
+  assert.equal(received.input.sessionId, "session:one");
   assert.equal(received.input.expectedResourceVersion, 4);
   assert.equal(received.input.expectedPinnedHash, input.expectedPinnedHash);
   assert.equal(received.input.idempotencyKey, "publish-v2");
@@ -77,10 +174,12 @@ test("Artifact HTTP returns a structured deadline failure instead of hanging", a
   assert.equal(result.body.code, "ARTIFACT_REQUEST_TIMEOUT");
 });
 
-function exchange({ method, path, service, body = null, requestTimeoutMs = 100 }) {
+function exchange({ method, path, service, body = null, requestTimeoutMs = 100, headers = {} }) {
   return new Promise((resolve, reject) => {
     const request = Readable.from(body == null ? [] : [Buffer.from(JSON.stringify(body))]);
     request.method = method;
+    request.socket = { remoteAddress: "127.0.0.1" };
+    request.headers = headers;
     const response = {
       writableEnded: false,
       statusCode: null,
@@ -105,10 +204,20 @@ test('count-free project and task pages use a lookahead and retain the next offs
     assert.equal(options.limit, 3);
     return [1,2,3];
   };
-  const service = {list, listForTask: (context, _id, options) => list(context, options),
-    store: {getTask: () => ({project_id:'p'})}};
-  for (const path of ['/projects/p/artifacts','/tasks/t/artifacts']) {
+  const service = {list, listForOwnedSession: (context, _id, options) => list(context, options),
+    store: historicalStore()};
+  for (const path of ['/projects/p/artifacts','/tasks/task%3Aone/artifacts']) {
     const result = await exchange({method:'GET',path:path+'?limit=2&offset=4&includeTotal=false',service});
-    assert.deepEqual(result.body,{artifacts:[1,2],nextOffset:6});
+    assert.deepEqual(result.body.artifacts,[1,2]);
+    assert.equal(result.body.nextOffset,6);
+    assert.ok(!Object.hasOwn(result.body, "totalCount"));
   }
+});
+
+
+test("local attachment selectors cannot be duplicated or supplied by a browser origin", async () => {
+  const path = "/artifacts/artifact%3Aone/local-file?version=1&referenceId=artifact_reference%3Aone";
+  const request = { service: {}, method: "GET", path };
+  assert.equal((await exchange({ ...request, headers: { origin: "http://untrusted.invalid" } })).statusCode, 403);
+  assert.equal((await exchange({ ...request, path: path + "&referenceId=artifact_reference%3Atwo" })).statusCode, 400);
 });

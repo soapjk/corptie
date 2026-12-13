@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
         Task {
             defer { pending.remove(url) }
             do {
-                let data = try await ChatTimelineImageLoader.shared.data(for: url)
+                let data = try await ChatTimelineImageLoader.shared.data(for: url, pin: images[selected].pin)
                 let file = try await Task.detached(priority: .userInitiated) {
                     try Self.materialize(data, directory: FileManager.default.temporaryDirectory
                         .appendingPathComponent("Corptie-Message-Images", isDirectory: true))

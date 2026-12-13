@@ -31,12 +31,12 @@ export class ClientResourceDatabase {
     return { schemaVersion: 1, items, hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ kind: "resource-projects", id: items.at(-1).id })).toString("base64url") : null };
   }
   summary(row) {
-    const source = Object.hasOwn(row, "sourceTitle") ? (row.sourceTitle == null || row.sourceDeleted ? null : { id: row.sourceSessionId, title: row.sourceTitle })
+    const source = Object.hasOwn(row, "sourceTitle") ? (row.sourceTitle == null || row.sourceDeleted ? null : { id: row.sourceSessionId, logicalSessionId: row.sourceLogicalSessionId, title: row.sourceTitle })
       : row.sourceSessionId ? this.store.getSession(row.sourceSessionId) : null;
     return { id: row.artifactId, type: "artifact", title: bounded(row.title), summary: bounded(row.summary, 1000),
       owner: { type: row.scope, id: row.scope === "task" ? row.boundTaskId : row.scope === "session" ? row.boundSessionId : row.projectId },
       projectId: row.projectId ?? null, projectName: bounded(row.projectName ?? (row.projectId ? this.store.getProject(row.projectId)?.name : null)),
-      sourceSessionId: source && !source.deletedAt ? source.id : null, sourceTitle: bounded(source?.title),
+      sourceSessionId: source && !source.deletedAt ? source.logicalSessionId ?? source.id : null, sourceTitle: bounded(source?.title),
       updatedAt: row.updatedAt, createdAt: row.createdAt, revision: row.resourceVersion,
       status: row.status, currentVersion: row.currentVersion, approvedVersion: row.approvedVersion,
       ...(row.matchedVersion ? { matchedVersion: row.matchedVersion, matchedHash: row.matchedHash } : {}),
@@ -50,8 +50,9 @@ export class ClientResourceDatabase {
     const limit = Number(params.get("limit") ?? 50);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved", "delivered", "kept"].includes(status) || !["updated", "created"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
     const sourceSessionId = params.get("sourceSessionId") || null;
-    const source = sourceSessionId ? this.store.getSession(sourceSessionId) : null;
-    if (sourceSessionId && !source) throw deviceError("SESSION_NOT_FOUND", 404);
+    const source = sourceSessionId?.startsWith("logical:") ? this.store.getSessionOwnership(sourceSessionId)
+      : sourceSessionId ? this.store.getSession(sourceSessionId) : null;
+    if (sourceSessionId && (!source || source.deletedAt)) throw deviceError("SESSION_NOT_FOUND", 404);
     const filter = createHash("sha256").update(JSON.stringify([projectId, query, status, sort, sourceSessionId])).digest("hex");
     let after = null;
     if (params.has("cursor")) {
@@ -63,12 +64,12 @@ export class ClientResourceDatabase {
         after = cursor;
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }
-    const rows = this.store.resourceArtifactPage({ projectId, query, status, sort, after, sourceSessionId, taskId: source?.taskId, limit: limit + 1 });
+    const rows = this.store.resourceArtifactPage({ projectId, query, status, sort, after, sourceSessionId: source?.historicalSessionId ?? sourceSessionId, taskId: source?.taskId, limit: limit + 1 });
     const items = rows.slice(0, limit).map(row => this.summary(row));
     const last = items.at(-1), hasMore = rows.length > limit;
     return { schemaVersion: 1, items, capabilities: ["artifactRetention", ...(this.writesAllowed ? ["create"] : [])], hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
   }
-  detail(id, requestedVersion = null) {
+  detail(id, requestedVersion = null, referenceId = null) {
     if (requestedVersion != null && (!Number.isSafeInteger(requestedVersion) || requestedVersion < 1)) throw deviceError("RESOURCE_VERSION_INVALID", 400);
     const row = this.row(id), versions = this.store.listArtifactVersions(id, { limit: 100 });
     if (requestedVersion && !versions.some(v => v.version === requestedVersion)) {
@@ -78,14 +79,34 @@ export class ClientResourceDatabase {
     }
     const kept = new Set(this.store.selectAll("SELECT version FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=?", [id]).map(pin => pin.version));
     const current = versions.find(v => v.version === row.currentVersion);
-    const references = this.store.listArtifactReferences({ artifactId: id, limit: 101, targetedOnly: true });
+    // Keep the requested pin in the bounded result even when there are over 100 references.
+    // Resolve legacy task audiences here, never by following a mutable Task execution pointer.
+    const references = this.store.selectAll(`WITH selected AS MATERIALIZED (
+        SELECT reference_id,task_id,session_id,project_id,pinned_version,version_policy,required,authorized_at,
+          reference_id=? AS requested
+        FROM artifact_references
+        WHERE artifact_id=? AND revoked_at IS NULL AND project_id IS ?
+          AND (session_id IS NOT NULL OR task_id IS NOT NULL OR reference_id=?)
+        ORDER BY requested DESC,required DESC,authorized_at DESC,reference_id LIMIT 101
+      )
+      SELECT r.reference_id AS id,r.task_id AS taskId,
+        COALESCE(r.session_id,l.legacy_session_id) AS sessionId,l.logical_session_id AS logicalSessionId,
+        r.pinned_version AS version,r.version_policy AS policy
+      FROM selected r LEFT JOIN logical_sessions l ON l.deleted_at IS NULL AND l.project_id IS r.project_id
+        AND (l.legacy_session_id=r.session_id OR (r.session_id IS NULL AND l.historical_task_id=r.task_id))
+      ORDER BY r.requested DESC,r.required DESC,r.authorized_at DESC,r.reference_id LIMIT 101`,
+      [referenceId, id, row.projectId ?? null, referenceId]);
+    if (referenceId && !references.some(ref => ref.id === referenceId && ref.version === (requestedVersion ?? row.currentVersion))) {
+      throw deviceError("REFERENCE_NOT_FOUND", 404);
+    }
     return { schemaVersion: 1, resource: this.summary({ ...row, previewHash: current?.contentHash, previewState: current?.approvalStatus }),
       versions: versions.map(({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt }) => ({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt, isKept: kept.has(version) })),
       versionsTruncated: row.currentVersion > 100, referencesTruncated: references.length > 100,
-      references: references.slice(0, 100).map(ref => ({ id: ref.referenceId, taskId: ref.taskId,
-        sessionId: ref.sessionId ?? (ref.taskId ? this.store.getTask(ref.taskId)?.current_session_id : null) ?? null,
-        version: ref.pinnedVersion, hash: ref.pinnedHash, policy: ref.versionPolicy })),
-      targets: this.store.selectAll("SELECT id, title, task_id FROM sessions WHERE project_id IS ? AND deleted_at IS NULL AND archived = 0 ORDER BY updated_at DESC LIMIT 100", [row.projectId ?? null])
-        .map(s => ({ id: s.id, title: bounded(s.title), taskId: s.task_id ?? null })) };
+      references: references.slice(0, 100),
+      targets: this.store.selectAll(`SELECT s.id,s.title,s.task_id,l.logical_session_id AS logicalSessionId FROM sessions s
+        LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND l.project_id IS s.project_id
+        WHERE s.project_id IS ? AND s.deleted_at IS NULL AND s.archived=0 AND l.deleted_at IS NULL
+          AND COALESCE(l.archived,0)=0 ORDER BY s.updated_at DESC LIMIT 100`, [row.projectId ?? null])
+        .map(s => ({ id: s.id, title: bounded(s.title), taskId: s.task_id ?? null, logicalSessionId: s.logicalSessionId ?? null })) };
   }
 }

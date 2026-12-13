@@ -5,6 +5,7 @@ import { SessionRouteRepository } from '../src/store/repositories/sessionRouteRe
 test('canonical identity and binding reuse one read without legacy ownership queries', () => {
   let reads = 0;
   const repository = new SessionRouteRepository({
+    getDatabase: () => ({ sessionWorkTable: 'tasks' }),
     selectOne: () => {
       reads++;
       return { logical_session_id: 'logical:one', legacy_session_id: 'old-session',

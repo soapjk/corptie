@@ -40,8 +40,13 @@ export class ArtifactRepository {
   getArtifact(artifactId, logicalSessionId = null, expectedOwnership = null) {
     const row = logicalSessionId ? this.selectOne(`SELECT a.* FROM artifacts a
       JOIN logical_sessions l ON l.legacy_session_id=a.bound_session_id AND l.project_id=a.project_id
-      WHERE a.artifact_id=? AND l.logical_session_id=? AND l.deleted_at IS NULL
-      ${expectedOwnership ? 'AND l.routing_version=? AND l.ownership_revision=?' : ''}`,
+      JOIN sessions s ON s.id=l.legacy_session_id AND s.project_id=l.project_id AND s.session_kind=l.session_kind
+      WHERE a.artifact_id=? AND l.logical_session_id=? AND l.deleted_at IS NULL AND s.deleted_at IS NULL
+        AND l.archived=0 AND s.archived=0 AND l.transition_state IS NULL
+        AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id)
+        AND NOT EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)
+        AND NOT EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=l.logical_session_id)
+        ${expectedOwnership ? 'AND l.routing_version=? AND l.ownership_revision=?' : ''}`,
       [artifactId,logicalSessionId,...(expectedOwnership ? [expectedOwnership.routingVersion,expectedOwnership.ownershipRevision] : [])])
       : this.selectOne(`SELECT * FROM artifacts WHERE artifact_id = ?`, [artifactId]);
     return row ? artifactFromRow(row) : null;
@@ -55,14 +60,27 @@ export class ArtifactRepository {
     ).map(artifactFromRow);
   }
 
-  resourceArtifactPage({ projectId = null, sourceSessionId = null, taskId = null, query = "", status = "all", sort = "updated", after = null, limit = 50, offset = 0 } = {}) {
+  resourceArtifactPage({ projectId = null, sourceSessionId = null, sourceOwner = null, taskId = null, query = "", status = "all", sort = "updated", after = null, limit = 50, offset = 0 } = {}) {
     const column = sort === "created" ? "created_at" : "updated_at";
     const clauses = ["a.status <> 'revoked'"];
     const params = [];
     if (projectId) { clauses.push("a.project_id = ?"); params.push(projectId); }
     if (sourceSessionId) {
-      clauses.push("(a.source_session_id = ? OR EXISTS (SELECT 1 FROM artifact_references r WHERE r.artifact_id = a.artifact_id AND r.revoked_at IS NULL AND (r.session_id = ? OR r.task_id = ?)))");
+      clauses.push(`(a.source_session_id = ? OR EXISTS (SELECT 1 FROM artifact_references r
+        WHERE r.artifact_id = a.artifact_id AND r.project_id IS a.project_id AND r.revoked_at IS NULL
+          AND ((r.session_id = ? AND r.task_id IS NULL) OR (r.task_id = ? AND r.session_id IS NULL))))`);
       params.push(sourceSessionId, sourceSessionId, taskId);
+      if (sourceOwner) {
+        clauses.push(`a.project_id IS ? AND EXISTS (SELECT 1 FROM sessions owner
+          LEFT JOIN logical_sessions route ON route.legacy_session_id=owner.id
+          WHERE owner.id=? AND owner.project_id IS ? AND owner.deleted_at IS NULL AND owner.archived=0
+            AND COALESCE(route.logical_session_id,owner.id)=? AND route.deleted_at IS NULL
+            AND COALESCE(route.archived,0)=0 AND (route.project_id IS NULL OR
+              (route.project_id=owner.project_id AND route.session_kind=owner.session_kind))
+            AND (route.historical_task_id IS NULL OR owner.task_id IS NULL OR owner.task_id=route.historical_task_id)
+            AND COALESCE(route.historical_task_id,owner.task_id) IS ?)`);
+        params.push(projectId, sourceSessionId, projectId, sourceOwner, taskId);
+      }
     }
     if (query) {
       clauses.push("(a.title LIKE ? ESCAPE '\\' OR a.summary LIKE ? ESCAPE '\\' OR a.tags_json LIKE ? ESCAPE '\\')");
@@ -76,14 +94,15 @@ export class ArtifactRepository {
     if (status === "draft") clauses.push("v.approval_status = 'draft'");
     if (status === "approved") clauses.push("v.approval_status = 'approved'");
     if (after) { clauses.push(`(a.${column} < ? OR (a.${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
-    return this.selectAll(`SELECT a.*, w.name AS project_name, s.title AS source_title, s.deleted_at AS source_deleted,
+    return this.selectAll(`SELECT a.*, w.name AS project_name, s.title AS source_title, s.deleted_at AS source_deleted, l.logical_session_id AS source_logical_id,
         ${match ? "selected.version AS matched_version," : ""}
         v.mime_type AS preview_mime, v.approval_status AS preview_state
       FROM artifacts a ${matchJoin} LEFT JOIN projects w ON w.id = a.project_id
       LEFT JOIN sessions s ON s.id = a.source_session_id
+      LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id AND l.project_id IS a.project_id AND l.deleted_at IS NULL
       LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = a.current_version
       WHERE ${clauses.join(" AND ")} ORDER BY a.${column} DESC, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
-      .map(row => ({ ...artifactFromRow(row), projectName: row.project_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted,
+      .map(row => ({ ...artifactFromRow(row), projectName: row.project_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted, sourceLogicalSessionId: row.source_logical_id,
         ...(match ? { matchedVersion: row.matched_version } : {}),
         previewMime: row.preview_mime, previewState: row.preview_state }));
   }
@@ -148,17 +167,18 @@ export class ArtifactRepository {
     )?.count ?? 0);
   }
 
-  listArtifactsReferencedBySession(sessionId, { limit = 101, offset = 0 } = {}) {
+  listArtifactsReferencedBySession(sessionId, { limit = 101, offset = 0, historicalTaskId = null, projectId } = {}) {
+    const { clause, args } = sessionGrantScope(sessionId, historicalTaskId, projectId);
     return this.selectAll(`SELECT DISTINCT a.* FROM artifacts a
       JOIN artifact_references r ON r.artifact_id=a.artifact_id
-      WHERE r.session_id=? AND r.revoked_at IS NULL AND a.status<>'revoked'
-      ORDER BY a.updated_at DESC,a.artifact_id LIMIT ? OFFSET ?`, [sessionId,limit,offset]).map(artifactFromRow);
+      WHERE ${clause}
+      ORDER BY a.updated_at DESC,a.artifact_id LIMIT ? OFFSET ?`, [...args,limit,offset]).map(artifactFromRow);
   }
 
-  countArtifactsReferencedBySession(sessionId) {
+  countArtifactsReferencedBySession(sessionId, { historicalTaskId = null, projectId } = {}) {
+    const { clause, args } = sessionGrantScope(sessionId, historicalTaskId, projectId);
     return Number(this.selectOne(`SELECT COUNT(DISTINCT a.artifact_id) AS count FROM artifacts a
-      JOIN artifact_references r ON r.artifact_id=a.artifact_id
-      WHERE r.session_id=? AND r.revoked_at IS NULL AND a.status<>'revoked'`, [sessionId])?.count ?? 0);
+      JOIN artifact_references r ON r.artifact_id=a.artifact_id WHERE ${clause}`, args)?.count ?? 0);
   }
 
   listArtifactVersionsByArtifactIds(artifactIds) {
@@ -169,13 +189,15 @@ export class ArtifactRepository {
     ).map(artifactVersionFromRow);
   }
 
-  listArtifactReferencesByArtifactIds(artifactIds, { taskId = null, sessionId = null, includeRevoked = false } = {}) {
+  listArtifactReferencesByArtifactIds(artifactIds, { taskId = null, sessionId = null, historicalTaskId = null, includeRevoked = false } = {}) {
     if (!Array.isArray(artifactIds) || artifactIds.length === 0) return [];
     const params = [...artifactIds];
     const taskClause = taskId ? "AND task_id = ?" : "";
     if (taskId) params.push(taskId);
-    const sessionClause = sessionId ? 'AND session_id = ?' : '';
-    if (sessionId) params.push(sessionId);
+    const sessionClause = sessionId ? (historicalTaskId
+      ? "AND ((session_id=? AND task_id IS NULL) OR (session_id IS NULL AND task_id=?))"
+      : "AND session_id=?") : "";
+    if (sessionId) params.push(sessionId, ...(historicalTaskId ? [historicalTaskId] : []));
     return this.selectAll(
       `SELECT * FROM artifact_references
        WHERE artifact_id IN (${artifactIds.map(() => "?").join(",")})
@@ -397,10 +419,26 @@ export class ArtifactRepository {
     return this.getArtifactWorkerPublishOperation(input.actorScopeId, input.idempotencyKey, input.logicalSessionId);
   }
 
-  getArtifactAuthorizationRecords(artifactId, referenceId, version) {
+  getArtifactAuthorizationRecords(artifactId, referenceId, version, viewer = null) {
     // Both joins use primary keys; LEFT JOIN preserves the authorizer's distinct
     // missing-reference, pin-mismatch and missing-version errors in one read.
-    const row = this.selectOne(`SELECT a.*,
+    // Managed images have no separately resolved tool context. Include the
+    // authenticated product Session in this same read, never in client input.
+    const viewerFields = viewer ? `json_object('sessionId',s.id,'logicalSessionId',l.logical_session_id,
+      'projectId',COALESCE(l.project_id,s.project_id),'taskId',COALESCE(l.historical_task_id,s.task_id),
+      'kind',CASE WHEN l.project_id IS NULL THEN s.session_kind ELSE l.session_kind END,
+      'routingVersion',l.routing_version,'bindingId',b.binding_id,
+      'readOnly',s.archived OR COALESCE(l.archived,0) OR l.transition_state IS NOT NULL
+        OR EXISTS(SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=l.logical_session_id)
+        OR EXISTS(SELECT 1 FROM coordination_requests rq WHERE rq.shadow_session_id=l.logical_session_id)) AS viewer_json,` : "";
+    const viewerJoin = viewer ? `JOIN sessions s ON s.id=? AND s.deleted_at IS NULL
+      LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id ${viewer.logicalSessionId ? "AND l.logical_session_id=?" : ""}
+      LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.logical_session_id=l.logical_session_id
+        AND b.state='active' AND b.routing_version=l.routing_version` : "";
+    const viewerGuard = viewer ? `AND l.deleted_at IS NULL AND (l.project_id IS NULL OR (l.project_id IS s.project_id AND l.session_kind=s.session_kind))
+      AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id)` : "";
+    const viewerArgs = viewer ? [viewer.sessionId, ...(viewer.logicalSessionId ? [viewer.logicalSessionId] : [])] : [];
+    const row = this.selectOne(`SELECT a.*, ${viewerFields}
       json_object('reference_id', r.reference_id, 'artifact_id', r.artifact_id,
         'project_id', r.project_id, 'task_id', r.task_id, 'session_id', r.session_id,
         'relation', r.relation, 'required', r.required, 'version_policy', r.version_policy,
@@ -416,37 +454,11 @@ export class ArtifactRepository {
       FROM artifacts a
       LEFT JOIN artifact_references r ON r.reference_id = ? AND r.artifact_id = a.artifact_id
       LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = ?
-      WHERE a.artifact_id = ?`, [referenceId, version, artifactId]);
+      ${viewerJoin}
+      WHERE a.artifact_id = ? ${viewerGuard}`, [referenceId, version, ...viewerArgs, artifactId]);
     if (!row) return null;
     const reference = JSON.parse(row.reference_json), selected = JSON.parse(row.version_json);
-    return { artifact: artifactFromRow(row),
-      reference: reference.reference_id ? artifactReferenceFromRow(reference) : null,
-      version: selected.artifact_id ? artifactVersionFromRow(selected) : null };
-  }
-
-  getArtifactAuthorizationRecords(artifactId, referenceId, version) {
-    // Both joins use primary keys; LEFT JOIN preserves the authorizer's distinct
-    // missing-reference, pin-mismatch and missing-version errors in one read.
-    const row = this.selectOne(`SELECT a.*,
-      json_object('reference_id', r.reference_id, 'artifact_id', r.artifact_id,
-        'project_id', r.project_id, 'task_id', r.task_id, 'session_id', r.session_id,
-        'relation', r.relation, 'required', r.required, 'version_policy', r.version_policy,
-        'pinned_version', r.pinned_version, 'pending_version', r.pending_version,
-        'authorized_by_actor_id', r.authorized_by_actor_id, 'authorized_at', r.authorized_at,
-        'revoked_at', r.revoked_at, 'revoked_by_actor_id', r.revoked_by_actor_id,
-        'revocation_reason', r.revocation_reason, 'resource_version', r.resource_version) AS reference_json,
-      json_object('artifact_id', v.artifact_id, 'version', v.version,
-        'byte_length', v.byte_length, 'mime_type', v.mime_type, 'storage_key', v.storage_key,
-        'source_session_id', v.source_session_id, 'source_event_id', v.source_event_id,
-        'supersedes_version', v.supersedes_version, 'approval_status', v.approval_status,
-        'created_by_actor_id', v.created_by_actor_id, 'created_at', v.created_at) AS version_json
-      FROM artifacts a
-      LEFT JOIN artifact_references r ON r.reference_id = ? AND r.artifact_id = a.artifact_id
-      LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = ?
-      WHERE a.artifact_id = ?`, [referenceId, version, artifactId]);
-    if (!row) return null;
-    const reference = JSON.parse(row.reference_json), selected = JSON.parse(row.version_json);
-    return { artifact: artifactFromRow(row),
+    return { artifact: artifactFromRow(row), ...(viewer && { viewer: JSON.parse(row.viewer_json) }),
       reference: reference.reference_id ? artifactReferenceFromRow(reference) : null,
       version: selected.artifact_id ? artifactVersionFromRow(selected) : null };
   }
@@ -456,7 +468,18 @@ export class ArtifactRepository {
     return row ? artifactReferenceFromRow(row) : null;
   }
 
-  listArtifactReferences({ artifactId = null, taskId = null, sessionId = null, includeRevoked = false, limit = null, targetedOnly = false, requiredOnly = false } = {}) {
+  listArtifactReferences({ artifactId = null, taskId = null, sessionId = null, includeRevoked = false, limit = null, targetedOnly = false, requiredOnly = false, latestApproval = false } = {}) {
+    if (latestApproval) {
+      // A Session-targeted grant already has a consumer. Preserve its pin
+      // until acknowledgement. Historical Task grants use a single join.
+      return this.selectAll(`SELECT r.*, (r.session_id IS NOT NULL
+          OR t.execution_status IN ('starting','running') OR t.lifecycle_state='in_progress'
+          OR EXISTS(SELECT 1 FROM sessions s WHERE s.task_id=t.id AND s.project_id=r.project_id AND s.deleted_at IS NULL)) AS started
+        FROM artifact_references r LEFT JOIN tasks t ON t.id=r.task_id AND t.project_id=r.project_id
+        WHERE r.artifact_id=? AND r.version_policy='latest_approved' AND r.revoked_at IS NULL
+        ORDER BY r.required DESC,r.authorized_at DESC`, [artifactId])
+        .map(row => ({ ...artifactReferenceFromRow(row), started: Boolean(row.started) }));
+    }
     const clauses = [];
     const params = [];
     if (artifactId) { clauses.push("artifact_id = ?"); params.push(artifactId); }
@@ -732,6 +755,25 @@ export class ArtifactRepository {
       createdAt: row.created_at
     }));
   }
+}
+
+// Only the historical audience recorded on the resolved owner participates.
+// Filter before LIMIT and use the identical predicate for requested totals.
+function sessionGrantScope(sessionId, historicalTaskId, projectId) {
+  const audience = historicalTaskId
+    ? "((r.session_id=? AND r.task_id IS NULL) OR (r.session_id IS NULL AND r.task_id=?))"
+    : "r.session_id=? AND r.task_id IS NULL";
+  return {
+    clause: audience + " AND r.project_id IS a.project_id AND r.revoked_at IS NULL AND a.status<>'revoked'"
+      + (projectId === undefined ? "" : ` AND a.project_id IS ? AND EXISTS (
+          SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+          WHERE s.id=? AND s.project_id IS ? AND l.project_id IS s.project_id
+            AND s.deleted_at IS NULL AND l.deleted_at IS NULL AND l.session_kind=s.session_kind
+            AND COALESCE(l.historical_task_id,s.task_id) IS ?
+            AND (l.historical_task_id IS NULL OR s.task_id IS NULL OR l.historical_task_id=s.task_id))`),
+    args: [sessionId, ...(historicalTaskId ? [historicalTaskId] : []),
+      ...(projectId === undefined ? [] : [projectId, sessionId, projectId, historicalTaskId ?? null])]
+  };
 }
 
 function artifactFromRow(row) {

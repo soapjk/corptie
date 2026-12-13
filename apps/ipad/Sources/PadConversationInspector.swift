@@ -193,10 +193,11 @@ struct PadConversationInspector: View {
             case "session":
                 if let id = permittedDetailSession(target.id, expectedTaskID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) { workspace.selection = id }
             case "artifact":
-                if let artifact = detailArtifact(target.id) {
-                    let parameters = artifactReadParameters(artifact, taskID: inspector.snapshot?.taskId)
-                    NotificationCenter.default.post(name: .corptieOpenResource, object: ClientResourceFocus(id: target.id,
-                        version: parameters["version"]?.number.map(Int.init), hash: parameters["contentHash"]?.text, projectId: artifact["projectId"].text ?? ""))
+                if let artifact = detailArtifact(target.id),
+                   let focus = ConversationInspectorPolicy.artifactFocus(artifact,
+                       logicalID: workspace.detailSession(sessionID)?.logicalSessionId, sessionID: sessionID),
+                   focus.id == target.id {
+                    NotificationCenter.default.post(name: .corptieOpenResource, object: focus)
                 }
             case "reference": if let url = detailReferenceURL(target.id) { openURL(url) }
             case "memory":
@@ -210,6 +211,8 @@ struct PadConversationInspector: View {
                     do {
                         let result = try await ClientSessionAPI(transport: connection.transport()).historicalTaskSession(taskID: target.id)
                         guard generation == detailOpeningGeneration, inspector.connected else { return }
+                        if let id = result.historicalSessionId, let current = workspace.detailSession(id)?.logicalSessionId,
+                           current != result.logicalSessionId { throw ClientConnectionError.invalidResponse }
                         workspace.selection = result.historicalSessionId ?? workspace.detailSession(result.logicalSessionId)?.id ?? result.logicalSessionId
                     } catch { if generation == detailOpeningGeneration { inspector.error = "历史会话不可用或无权读取" } }
                 }

@@ -144,7 +144,23 @@ public struct ClientInspectorAPI: Sendable {
         }
     }
     public func read(sessionID: String, resource: String, parameters: [String: ClientInspectorValue] = [:]) async throws -> ClientInspectorValue {
-        try await post(path(sessionID, "read"), ["resource": .string(resource), "parameters": .object(parameters)])
+        let value: ClientInspectorValue = try await post(path(sessionID, "read"),
+            ["resource": .string(resource), "parameters": .object(parameters)])
+        if resource == "artifact" {
+            let offset = parameters["offset"]?.number ?? 0, range = value["range"]
+            let expectedReference = parameters["referenceId"]?.text
+            let expectedHash = parameters["contentHash"]?.text
+            guard let id = parameters["id"]?.text, value["artifactId"].text == id,
+                  let version = parameters["version"]?.number, version > 0, value["version"].number == version,
+                  expectedReference == nil || value["referenceId"].text == expectedReference,
+                  expectedHash == nil || value["contentHash"].text == expectedHash,
+                  range["offset"].number == offset, let length = range["byteLength"].number, length >= 0, length <= 65536,
+                  (value["complete"].flag ? range["nextOffset"] == .null
+                    : (length > 0 && range["nextOffset"].number == offset + length)) else {
+                throw ClientConnectionError.invalidResponse
+            }
+        }
+        return value
     }
     public func command(sessionID: String, requestID: String, action: String, fields: [String: ClientInspectorValue]) async throws -> ClientCommandReceipt {
         try await post(path(sessionID, "commands"), ["requestId": .string(requestID), "action": .string(action), "fields": .object(fields)])

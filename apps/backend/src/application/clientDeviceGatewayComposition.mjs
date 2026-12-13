@@ -172,9 +172,9 @@ export function startClientDeviceGateway({
       }, pairedDeviceActor(identity)),
       images: {
         available: session => withResolvedSessionActions(session, agentProviderRegistry).capabilities?.canSendImages === true,
-        import: async (id, image, reference) => chatResourceService.importImageData(reference ?? await requireAsyncSessionReference(id),
-          Buffer.from(image.dataBase64, "base64"), image.fileName),
-        read: async (id, managedPath) => chatResourceService.readImage(await requireAsyncSessionReference(id), managedPath),
+        import: async (id, image, reference, pin) => chatResourceService.importImageData(reference ?? await requireAsyncSessionReference(id),
+          Buffer.from(image.dataBase64, "base64"), image.fileName, pin),
+        read: async (id, managedPath, expectedPin) => chatResourceService.readImage(await requireAsyncSessionReference(id), managedPath, { expectedPin }),
         readResource: async (id, itemId, path) => chatResourceService.readMessageResource(await requireAsyncSessionReference(id), itemId, path)
       },
       composer: {

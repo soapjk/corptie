@@ -62,16 +62,27 @@ export function canManageArtifact(context, artifact, store, assertActiveWorkerBi
     if (context.kind !== "worker") return false;
     assertActiveWorkerBinding(context);
     return artifact.scope === "project"
-      || (context.canonicalOwnership && artifact.scope === 'session' && artifact.boundSessionId === context.sessionId)
+      || (artifact.scope === "session" && !!context.sessionId && artifact.boundSessionId === context.sessionId)
       || (!context.canonicalOwnership && context.taskId != null && artifact.scope === "task" && artifact.boundTaskId === context.taskId);
 }
 
 export function canReadArtifact(context, artifact, store) {
     if (context.kind === "child_delivery") return canManageArtifact(context, artifact, store) ||
       (artifact.projectId === context.projectId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
-    return artifact.status !== "revoked"
-      && (context.kind === 'assistantChat'
-        ? artifact.scope === 'session' && artifact.boundSessionId === context.sessionId
-        : ["projectChat", "worker", "local_user", "platform_admin"].includes(context.kind)
-          && (artifact.projectId === context.projectId || context.kind === 'local_user' && context.projectId == null));
+    if (artifact.status === "revoked") return false;
+    if (context.kind === "assistantChat") {
+      return !!context.sessionId && artifact.scope === "session" && artifact.boundSessionId === context.sessionId
+        && (context.projectId === undefined || context.projectId === artifact.projectId);
+    }
+    if (context.kind === "local_user" && context.projectId == null) return true;
+    if (context.projectId !== artifact.projectId) return false;
+    if (["local_user", "platform_admin"].includes(context.kind)) return true;
+    if (!["projectChat", "worker"].includes(context.kind)) return false;
+    const session = context.productSessionId ?? context.sessionId;
+    if (!session) return false;
+    if (context.kind === "projectChat" && context.projectId) return true;
+    if (artifact.scope === "session") return !!artifact.boundSessionId
+      && [session, context.logicalSessionId, context.delegatedOwner].includes(artifact.boundSessionId);
+    if (artifact.scope === "task") return !!artifact.boundTaskId && artifact.boundTaskId === context.taskId;
+    return !!context.projectId && artifact.scope === "project";
 }

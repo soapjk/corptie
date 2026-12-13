@@ -1,3 +1,4 @@
+import { publicArtifactResult } from "./attachmentPin.mjs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 
 function tool(name, description, properties = {}, required = [], executionEffect = "write") {
@@ -16,11 +17,12 @@ const attachments = { type: "array", description: "Fixed Artifact dependencies e
 const attachmentPins = values => values?.map(pin => ({ artifactId: pin.artifact_id, version: pin.version }));
 
 export const artifactDynamicTools = Object.freeze([
-  tool("corptie_artifact_list", "List project Artifacts readable by every authenticated Session, with per-Artifact management permissions derived from ownership.", {
+  tool("corptie_artifact_list", "List Artifacts readable by the authenticated Session, with per-Artifact management permissions derived from ownership.", {
     include_revoked: { type: "boolean", description: "Include logically deleted Artifacts that this Session is allowed to restore." }
   }, [], "read"),
-  tool("corptie_artifact_get", "Read one immutable Artifact version from the current project. Every authenticated Session has inherent project-wide read access; artifact_id and version are mandatory, and raw-byte pages never drift to another version.", {
+  tool("corptie_artifact_get", "Read one immutable Artifact version from the current project. Supply artifact_id and version. Preserve reference_id and content_hash when present. Each page checks the active grant, audience and exact pin.", {
     artifact_id: artifactId, version,
+    content_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     reference_id: { type: "string", pattern: "^artifact_reference:", description: "Exact active Reference authorizing this body read." },
     offset: { type: "integer", minimum: 0 },
     limit: { type: "integer", minimum: 1, maximum: 65536 },
@@ -36,6 +38,7 @@ export const artifactDynamicTools = Object.freeze([
   tool("corptie_artifact_patch", "Apply ordered exact text replacements to a current fixed Artifact version. Each old_text must match exactly once. Publishes an immutable version with concurrency protection and a durable idempotent receipt; Session and audit source are runtime-bound.", {
     artifact_id: artifactId, version,
     reference_id: { type: "string", pattern: "^artifact_reference:" },
+    content_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 },
     edits: { type: "array", minItems: 1, maxItems: 100, items: {
       type: "object", additionalProperties: false,
@@ -51,7 +54,7 @@ export const artifactDynamicTools = Object.freeze([
     artifact_id: artifactId, version,
     path: { type: "string", minLength: 1, pattern: "^artifacts/.+", description: "Must start with artifacts/, e.g. artifacts/report.pdf, within project .corptie/artifacts/. No absolute paths or parent traversal." }
   }, ["artifact_id", "version", "path"]),
-  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its Task, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
+  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its bound logical Session, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
     title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
     content_encoding: { type: "string", enum: ["utf-8", "base64"], description: "Use base64 for original raster image bytes, bounded to 16 MiB decoded; default utf-8 preserves document creation." },
     visibility: { type: "string", enum: ["project_private", "task_private", "session_private", "repository_tracked"] },
@@ -80,16 +83,17 @@ export const artifactDynamicTools = Object.freeze([
     tags: { type: "array", items: { type: "string" } }, aliases: { type: "array", items: { type: "string" } },
     keywords: { type: "array", items: { type: "string" } }
   }, ["artifact_id"]),
-  tool("corptie_artifact_publish_version", "Publish a new immutable version. For the current Task's private Artifact, expected_resource_version, expected_pinned_version, and idempotency_key are required and the active fixed Reference is atomically repinned. Project-public Artifacts use their normal shared management policy.", {
+  tool("corptie_artifact_publish_version", "Publish a new immutable version. For a private Artifact of the current Session, expected_resource_version, expected_pinned_version, and idempotency_key are required and the active fixed Reference is atomically repinned. Project-public Artifacts use their normal shared management policy.", {
     artifact_id: artifactId, content: { type: "string" }, summary: { type: "string" },
     attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
     reference_id: { type: "string", pattern: "^artifact_reference:" },
     expected_resource_version: { type: "integer", minimum: 1 },
     expected_pinned_version: { type: "integer", minimum: 1 },
+    expected_pinned_hash: { type: "string", pattern: "^[a-f0-9]{64}$" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
   }, ["artifact_id", "content"]),
   tool("corptie_artifact_reference", "Create an explicit versioned Reference. Worker Sessions may target only their current Task or Session.", {
-    artifact_id: artifactId, task_id: { type: "string" }, session_id: { type: "string" },
+    artifact_id: artifactId, task_id: { type: "string" }, session_id: { type: "string" }, logical_session_id: { type: "string", minLength: 1 },
     relation: { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"] },
     required: { type: "boolean" }, version_policy: { type: "string", enum: ["fixed", "latest_approved"] }, version
   }, ["artifact_id", "relation"]),
@@ -105,6 +109,10 @@ export const artifactDynamicTools = Object.freeze([
 ]);
 
 export async function callArtifactDynamicTool(service, input = {}, options = {}) {
+  return publicArtifactResult(await executeArtifactTool(service, input, options));
+}
+
+async function executeArtifactTool(service, input, options) {
   const args = input.arguments ?? {};
   const logicalSessionId = input.metadata?.logicalSessionId ?? input.metadata?.sessionId;
   if (options.toolMaterializationPort && input.invocationSurface !== "restricted_gateway") {
@@ -118,6 +126,7 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
     turnExecutionId: input.turnExecutionId ?? input.turnId ?? input.metadata?.turnExecutionId,
     projectId: input.metadata?.projectId,
     taskId: input.metadata?.taskId,
+    routingVersion: input.metadata?.routingVersion,
     providerBindingId: input.metadata?.providerBindingId
   };
   switch (input.tool) {
@@ -133,14 +142,14 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
       taskId: args.task_id, sessionId: args.session_id, idempotencyKey: args.idempotency_key
     });
     case "corptie_artifact_patch": return service.patch(context, args.artifact_id, {
-      version: args.version, referenceId: args.reference_id,
+      version: args.version, referenceId: args.reference_id, contentHash: args.content_hash,
       idempotencyKey: args.idempotency_key,
       edits: args.edits.map(edit => ({ oldText: edit.old_text, newText: edit.new_text }))
     });
     case "corptie_artifact_list": return { artifacts: await service.list(context, { includeRevoked: args.include_revoked }) };
     case "corptie_artifact_get": return service.get(context, args.artifact_id, {
       version: args.version, offset: args.offset,
-      referenceId: args.reference_id, limit: args.limit, format: args.format,
+      referenceId: args.reference_id, contentHash: args.content_hash, limit: args.limit, format: args.format,
       turnExecutionId: context.turnExecutionId
     });
     case "corptie_artifact_search": return service.search(context, args.query, {
@@ -164,11 +173,11 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
     case "corptie_artifact_publish_version": return service.publishVersion(context, args.artifact_id, {
       content: args.content, summary: args.summary, mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
       referenceId: args.reference_id, expectedResourceVersion: args.expected_resource_version,
-      expectedPinnedVersion: args.expected_pinned_version,
+      expectedPinnedVersion: args.expected_pinned_version, expectedPinnedHash: args.expected_pinned_hash,
       idempotencyKey: args.idempotency_key
     });
     case "corptie_artifact_reference": return service.createReference(context, args.artifact_id, {
-      taskId: args.task_id, sessionId: args.session_id, relation: args.relation,
+      taskId: args.task_id, sessionId: args.session_id, logicalSessionId: args.logical_session_id, relation: args.relation,
       required: args.required, versionPolicy: args.version_policy, version: args.version
     });
     case "corptie_artifact_revoke_reference": return service.revokeReference(context, args.reference_id, args.reason);
@@ -183,7 +192,7 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
 }
 
 export function authorizeArtifactDynamicTool({ tool, metadata } = {}) {
-  const scoped = Boolean(metadata?.sessionId);
+  const scoped = Boolean(metadata?.logicalSessionId || metadata?.sessionId);
   if (!scoped) return false;
   if (["corptie_artifact_promote_to_repository", "corptie_artifact_materialize", "corptie_artifact_transfer", "corptie_artifact_patch", "corptie_artifact_list", "corptie_artifact_get", "corptie_artifact_search", "corptie_artifact_create",
     "corptie_artifact_update_metadata", "corptie_artifact_publish_version", "corptie_artifact_reference",

@@ -91,9 +91,12 @@ struct PadConversationShortcuts: View {
             switch tool {
             case .quick, .queue: EmptyView()
             case .checklist:
-                if let plan, let taskID = plan.taskId {
+                if let plan, plan.isExecutionChecklist {
                     ScrollView {
-                        TaskExecutionChecklist(plan: plan, columns: 1, canEdit: connection.connected && plan.continuation != nil) { command in
+                        TaskExecutionChecklist(plan: plan, columns: 1,
+                            canEdit: connection.connected && plan.continuation != nil && workspace.canEditChecklist(plan, in: sessionID),
+                            openAssignment: workspace.openChecklistAssignment) { command in
+                            guard workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
                             _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
                                 route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
                         }

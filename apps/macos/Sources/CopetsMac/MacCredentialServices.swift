@@ -11,8 +11,7 @@ enum MacCredentialServices {
         directory: CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
             .appendingPathComponent("LoopbackMessageOutbox", isDirectory: true),
         credentialStore: store, synchronizedSend: { record, messageID, beforeSubmission in
-            struct ManagedImage: Decodable { let managedPath: String }
-            struct Body: Decodable { let text: String; let mentions: [ClientDraftMention]?; let images: [ManagedImage]? }
+            struct Body: Decodable { let text: String; let mentions: [ClientDraftMention]?; let images: [ClientImportedImage]? }
             var stage = "decodeDraft"
             do {
                 let body = try JSONDecoder().decode(Body.self, from: Data(record.text.utf8))
@@ -21,17 +20,23 @@ enum MacCredentialServices {
                 let api = ClientSessionAPI(transport: transport)
                 stage = "resolveManagedImages"
                 var images: [ClientDraftImage] = []
+                var pins: [ClientMessageImageResource.Pin?] = []
                 for image in body.images ?? [] {
-                    guard let resource = try await api.image(sessionId: record.sessionID, managedPath: image.managedPath) else {
+                    let pin = try image.validatedPin()
+                    guard let resource = try await api.image(sessionId: record.sessionID, managedPath: image.managedPath, pin: pin) else {
                         throw ClientServiceFailure(statusCode: 404, code: "IMAGE_NOT_FOUND")
                     }
-                    images.append(ClientDraftImage(fileName: URL(fileURLWithPath: image.managedPath).lastPathComponent, data: resource.data))
+                    pins.append(pin)
+                    let name = pin == nil ? URL(fileURLWithPath: image.managedPath).lastPathComponent : "image"
+                    images.append(ClientDraftImage(fileName: name, data: resource.data))
                 }
+                pins.append(contentsOf: repeatElement(nil, count: record.images.count))
                 images.append(contentsOf: record.images)
                 stage = "submit"
                 let receipt = try await api.sendSynchronized(using: DesktopSessionSync.client(),
                     sessionID: record.sessionID, commandID: record.id, messageID: messageID, createdAt: record.createdAt,
-                    text: body.text, images: images, mentions: body.mentions ?? [], retryRejectedAt: record.retryRejectedAt, beforeSubmission: beforeSubmission)
+                    text: body.text, images: images, mentions: body.mentions ?? [], imagePins: pins,
+                    retryRejectedAt: record.retryRejectedAt, beforeSubmission: beforeSubmission)
                 stage = "validateReceipt"
                 guard let id = receipt.messageId else { throw ClientConnectionError.invalidResponse }
                 return id

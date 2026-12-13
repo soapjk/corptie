@@ -51,7 +51,11 @@ export function resolveArtifactStorageContainer(store, artifact) {
     const session = store.getSession(artifact.boundSessionId);
     if (!session || (session.projectId ?? session.project_id ?? null) !== (artifact.projectId ?? null)) throw storageError("Artifact Session binding is unavailable.");
     const taskId = session.taskId ?? session.task_id;
-    if (taskId) {
+    if (taskId && session.lifecycleState != null) {
+      // Keep the directory identity across migration. The Session now owns
+      // the title, including for new resources without a historical Task.
+      owner = join(owner, "tasks", segment("task", taskId, session.title));
+    } else if (taskId) {
       const task = store.getTask(taskId);
       if (!task || task.project_id !== artifact.projectId) throw storageError("Artifact Session Task is unavailable.");
       owner = join(owner, "tasks", segment("task", taskId, task.title));

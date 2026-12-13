@@ -1,3 +1,4 @@
+import { uploadPins } from "./attachmentPin.mjs";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
@@ -26,7 +27,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const receivedAt = Date.now();
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   if (!input || Array.isArray(input) || input.schemaVersion !== 1
-      || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "mentions"].includes(key))
+      || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "imagePins", "mentions"].includes(key))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")
       || typeof input.text !== "string" || input.text.length > 16000 || parseSlashCommand(input.text)) {
     throw deviceError("INVALID_MESSAGE", 400);
@@ -35,12 +36,13 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   if (!Array.isArray(uploadIds) || uploadIds.length > 8 || new Set(uploadIds).size !== uploadIds.length
       || uploadIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(id))
       || (uploadIds.length && (input.images?.length ?? 0))) throw deviceError("INVALID_MESSAGE", 400);
+  const pins = uploadPins(input.imagePins, uploadIds.length);
   // Accepted requests reconcile before staging is read: clients can release
   // uploads after the durable receipt without making a lost-ACK retry fail.
   const intentTime = syncIntent ? [syncIntent.clientMessageId, syncIntent.createdAt ?? null] : input.createdAt;
   const referenceFingerprint = uploadIds.length && Array.isArray(input.mentions ?? [])
     ? createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text,
-      ["uploads", uploadIds], (input.mentions ?? []).map(mention => [mention?.targetType, mention?.targetId, mention?.displayName])])).digest("hex") : null;
+      ["uploads", uploadIds, ...(pins ? [pins] : [])], (input.mentions ?? []).map(mention => [mention?.targetType, mention?.targetId, mention?.displayName])])).digest("hex") : null;
   const images = input.images ?? [];
   const mentions = input.mentions ?? [];
   if (!validImages(images) || (!input.text.trim() && !images.length && !uploadIds.length)
@@ -127,7 +129,11 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
           if (!validImages([image])) throw deviceError("INVALID_MESSAGE", 400);
           imageBytes += Buffer.byteLength(image.dataBase64, "base64");
           if (imageBytes > 20 * 1024 * 1024) throw deviceError("INVALID_MESSAGE", 400);
-          attachments.push(await api.images.import(sessionId, image, binding?.reference));
+          const pin = pins?.[attachments.length];
+          // importImageData verifies the digest on its one decoded buffer.
+          const imported = await api.images.import(sessionId, image, binding?.reference, pin);
+          if (pin && Object.keys(pin).some(key => pin[key] !== imported?.[key])) throw deviceError("INVALID_MESSAGE", 400);
+          attachments.push(imported);
         }
       } else {
         for (const image of images) attachments.push(await api.images.import(sessionId, image, binding?.reference));
@@ -158,9 +164,9 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
           confirmation: { requestId: request.requestId, status: request.status } };
       }
       const result = admitted?.inserted && admitted.task
-        ? { schemaVersion: 1, requestId: input.requestId, sessionId: admitted.task.sessionId,
+        ? { schemaVersion: 1, requestId: input.requestId, sessionId: syncIntent ? targetId : admitted.task.sessionId,
           kind: "send", status: "accepted", errorCode: null, updatedAt: receipt.acceptedAt, messageId: admitted.task.taskId }
-        : await reliableReceipt(api.messageStore, identity, input.requestId);
+        : await reliableReceipt(api.messageStore, identity, input.requestId, Boolean(syncIntent));
       if (!result) throw new Error("Reliable admission did not commit its receipt");
       console.info(`[client-message] request=${input.requestId} phase=accepted`);
       void Promise.resolve().then(() => api.onReceiptChanged?.(identity.deviceId, result))
@@ -206,7 +212,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       // An admission or projection acknowledgement may be lost after commit.
       // Reconcile by receipt; never replay Provider work or the write command.
       let committed;
-      try { committed = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId); }
+      try { committed = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId, Boolean(syncIntent)); }
       catch (readError) {
         if (error.dispatchState === "unknown" || error.outcome === "unknown" || error.committed === true) throw error;
         throw readError;

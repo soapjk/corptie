@@ -1,3 +1,4 @@
+import { attachmentPin } from "./attachmentPin.mjs";
 import { coordinationMessageMetadata, coordinationEventForMessage } from "../utils/coordinationMessageMetadata.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
 import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
@@ -11,11 +12,14 @@ function publicExecutionPlan(value) {
   if (!value || value.schemaVersion !== 1 || typeof value.planId !== "string"
     || !Number.isSafeInteger(value.revision) || !Array.isArray(value.steps)
     || value.steps.length > 200) return null;
+  const hasOwner = typeof value.logicalSessionId === "string" && value.logicalSessionId.length > 0;
+  const isChecklist = hasOwner || typeof value.taskId === "string";
   return {
     schemaVersion: 1,
     planId: value.planId,
-    ...(typeof value.taskId === "string" ? {
-      taskId: value.taskId,
+    ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
+    ...(hasOwner ? { logicalSessionId: value.logicalSessionId } : {}),
+    ...(isChecklist ? {
       closed: value.closed === true,
       executionAvailable: value.executionAvailable === true,
       stopReason: typeof value.stopReason === "string" ? value.stopReason : null,
@@ -34,11 +38,11 @@ function publicExecutionPlan(value) {
       text: boundedUnicodeText(step?.text ?? "", 2_000),
       status: typeof step?.status === "string" ? step.status : "unknown",
       ...(step.phase?{phase:step.phase}:{}),...(Array.isArray(step.dependsOnStepIds)?{dependsOnStepIds:step.dependsOnStepIds}:{}),
-      ...(typeof value.taskId === "string" ? {
+      ...(isChecklist ? {
         condition: typeof step?.condition === "string" ? boundedUnicodeText(step.condition, 2000) : null,
         reason: typeof step?.reason === "string" ? boundedUnicodeText(step.reason, 2000) : null,
         ...(step?.assignment && typeof step.assignment === "object" ? { assignment: Object.fromEntries(
-          ["taskId", "dispatchId", "title", "status", "sessionId", "reason"].map(key =>
+          ["taskId", "dispatchId", "title", "status", "sessionId", "reason", ...(typeof step.assignment.logicalSessionId === "string" ? ["logicalSessionId"] : [])].map(key =>
             [key, typeof step.assignment[key] === "string" ? boundedUnicodeText(step.assignment[key], key === "reason" ? 2000 : 400) : null])) } : {})
       } : {})
     }))
@@ -125,7 +129,7 @@ export function publicClientMessage(item) {
     images: Array.isArray(item.images) ? item.images
       .filter(image => image && typeof image.managedPath === "string" && image.managedPath)
       .slice(0, 8)
-      .map(image => ({ managedPath: image.managedPath,
+      .map(image => ({ managedPath: image.managedPath, ...attachmentPin(image),
         fileName: typeof image.fileName === "string" ? image.fileName : null,
         mimeType: typeof image.mimeType === "string" ? image.mimeType : null,
         byteLength: Number.isSafeInteger(image.byteLength) ? image.byteLength : null,

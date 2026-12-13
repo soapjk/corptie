@@ -136,6 +136,7 @@ export class SessionRouteRepository {
       logicalSessionId: row.logical_session_id,
       projectId: row.project_id ?? null,
       resourceId: row.resource_id ?? null,
+      ...(row.historical_task_id && { historicalTaskId: row.historical_task_id }),
       ...(owned && row.session_kind==='worker' ? {workResourceId:row.work_id ?? null,
         currentSessionId:row.work_current ?? null,parentResourceId:row.work_parent ?? null,
         deletionStatus:row.work_deletion ?? null} : {}),

@@ -53,13 +53,23 @@ import CorptieClientCore
         case .publicRemote(let value): source = "remote:" + value.absoluteString
         }
         // Length-prefix existing identities; no digest or generated file name.
-        return [resource.sessionID, resource.sourceItemID, source, resource.variant.rawValue].map { "\($0.utf8.count):\($0)" }.joined()
+        var fields = [resource.sessionID, resource.sourceItemID, source, resource.variant.rawValue]
+        if let pin = resource.pin { fields.append(pin.cacheIdentity) }
+        return fields.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     private func request(_ resource: ClientMessageImageResource, fetch: @escaping Fetch) -> ImageRequest {
         let key = Self.key(resource), owner = generation
+        // Even a preview or a historical managed path can carry a revocable
+        // grant. Coalesce concurrent fetches, but reauthorize later requests.
+        let protected: Bool
+        switch resource.source {
+        case .managed(let path): protected = resource.pin != nil || path.contains("/references/")
+        case .messageReference(let destination): protected = resource.variant == .original || destination.hasPrefix("artifact:")
+        case .publicRemote: protected = false
+        }
         return ImageRequest(id: key, data: { [weak self] in
-            if let cached = await self?.cached(key, owner: owner) { return cached }
+            if !protected, let cached = await self?.cached(key, owner: owner) { return cached }
             let bytes = try await fetch { [weak self] value in
                 Task { @MainActor in
                     guard let self, self.generation == owner else { return }
@@ -68,7 +78,7 @@ import CorptieClientCore
             }
             try Task.checkCancellation()
             guard !bytes.isEmpty, bytes.count <= 20 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
-            try await self?.remember(bytes, key: key, owner: owner)
+            if !protected { try await self?.remember(bytes, key: key, owner: owner) }
             return bytes
         })
     }

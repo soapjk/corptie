@@ -14,14 +14,25 @@ function safeReference(row) {
     snapshotAt: date(row.snapshotAt), contentHash: string(row.contentHash, 64) };
 }
 function artifact(row, scope) {
-  const references = (row.references ?? []).filter(value => !value.revokedAt && ((scope.task && value.taskId === scope.task.id) || value.sessionId === scope.session.id));
-  const pinned = references.find(value => value.versionPolicy === "fixed" && value.pinnedVersion);
+  const references = (row.references ?? []).filter(value => !value.revokedAt && (
+    value.logicalSessionId ? value.logicalSessionId === scope.logicalSessionId
+      : (scope.task && value.taskId === scope.task.id) || value.sessionId === scope.session.id));
+  const pinned = references.find(value => value.versionPolicy === "fixed" && value.pinnedVersion)
+    ?? references.find(value => value.pinnedVersion);
   const version = integer(pinned?.pinnedVersion ?? row.approvedVersion ?? row.currentVersion);
+  const storedHash = row.versions?.find(value => value.version === version)?.contentHash;
+  const contentHash = pinned?.pinnedHash ?? storedHash;
+  const valid = (contentHash == null || typeof contentHash === "string" && /^[a-f0-9]{64}$/.test(contentHash))
+    && (!storedHash || !pinned?.pinnedHash || storedHash === pinned.pinnedHash);
+  // Ensure the selected grant survives the card's 20-reference bound.
+  const visible = references.slice(0, 20);
+  if (pinned && !visible.includes(pinned)) visible[visible.length - 1] = pinned;
   return { resource: ref("artifact", row.artifactId), title: string(row.title, 512), summary: string(row.summary),
     status: string(row.status, 64), visibility: string(row.visibility, 64), version,
-    readAvailable: version !== null,
+    readAvailable: version !== null && valid && (!pinned || Boolean(pinned.referenceId)),
+    ...(valid && contentHash ? { contentHash } : {}),
     sourceCreated: row.sourceSessionId === scope.session.id, referenced: references.length > 0,
-    references: references.slice(0, 20).map(value => ({ resource: ref("artifactReference", value.referenceId),
+    references: visible.map(value => ({ resource: ref("artifactReference", value.referenceId),
       required: value.required === true, versionPolicy: string(value.versionPolicy, 64),
       pinnedVersion: integer(value.pinnedVersion),
       pendingVersion: integer(value.pendingVersion),
@@ -48,8 +59,8 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
     } },
     artifacts: { dependencies: ["artifact", "task", "project"], read: async (scope, identity) => {
       if (!scope.project && !artifacts.listForSession) return page([]);
-      const options = { limit: 21, offset: 0, currentProjectOnly: true };
-      const rows = (scope.task || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
+      const options = { limit: 21, offset: 0, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
+      const rows = (scope.task || scope.session.sessionKind === "worker" || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
         : scope.task ? await artifacts.listForTask(context(scope, identity), scope.task.id, options) : await artifacts.list(context(scope, identity), options);
       return page(rows.slice(0, 20).map(row => artifact(row, scope)), rows.length > 20);
     } },
@@ -121,8 +132,8 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
   ports.artifacts.readPage = async (scope, identity, cursor = null, limit = 20) => {
     bounds(cursor, limit); const start = offset(cursor);
     if (!scope.project && !artifacts.listForSession) return { items: [], hasMore: false, sourceCursor: null };
-    const options = { limit: limit + 1, offset: start, currentProjectOnly: true };
-    const rows = (scope.task || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
+    const options = { limit: limit + 1, offset: start, currentProjectOnly: true, logicalSessionId: scope.logicalSessionId };
+    const rows = (scope.task || scope.session.sessionKind === "worker" || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
       : scope.task ? await artifacts.listForTask(context(scope, identity), scope.task.id, options) : await artifacts.list(context(scope, identity), options);
     return { items: rows.slice(0, limit).map(row => artifact(row, scope)), hasMore: rows.length > limit,
       sourceCursor: rows.length > limit ? String(start + limit) : null };

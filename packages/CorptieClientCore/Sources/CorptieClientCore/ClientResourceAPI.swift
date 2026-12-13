@@ -48,18 +48,20 @@ public struct ClientResourcePage: Decodable, Sendable {
         hasMore = try values.decode(Bool.self, forKey: .hasMore)
         nextCursor = try values.decodeIfPresent(String.self, forKey: .nextCursor)
         capabilities = try values.decodeIfPresent([String].self, forKey: .capabilities) ?? []
-        guard schemaVersion == 1, rows.count <= 100, hasMore == (nextCursor != nil) else { throw ClientConnectionError.invalidResponse }
+        guard schemaVersion == 1, rows.count <= 100, hasMore == (nextCursor != nil),
+              nextCursor?.isEmpty != true else { throw ClientConnectionError.invalidResponse }
     }
 }
 
 public struct ClientResourceDetail: Decodable, Sendable {
     public struct Target: Decodable, Sendable, Identifiable {
         public let id: String; public let title: String; public let taskId: String?
+        public var logicalSessionId: String? = nil
     }
     public struct Version: Decodable, Sendable, Identifiable {
         public var id: Int { version }
         public let version: Int
-        public let contentHash: String?
+        public var contentHash: String?
         public let byteLength: Int
         public let mimeType: String
         public let approvalStatus: String
@@ -68,6 +70,8 @@ public struct ClientResourceDetail: Decodable, Sendable {
     }
     public struct Reference: Decodable, Sendable, Identifiable {
         public let id: String; public let taskId: String?; public let sessionId: String?
+        public var logicalSessionId: String? = nil
+        public var revokedAt: String? = nil
         public let version: Int; public let hash: String?; public let policy: String
     }
     public let schemaVersion: Int
@@ -77,17 +81,54 @@ public struct ClientResourceDetail: Decodable, Sendable {
     public let targets: [Target]
     public let versionsTruncated: Bool
     public let referencesTruncated: Bool
+
+    public func selection(for focus: ClientResourceFocus) throws -> Version {
+        let version = focus.version ?? resource.currentVersion
+        guard schemaVersion == 1, resource.id == focus.id, resource.status != "revoked",
+              resource.capabilities.contains("read"),
+              focus.projectId?.isEmpty != false || focus.projectId == resource.projectId,
+              version > 0, var selected = versions.first(where: { $0.version == version }),
+              focus.hash == nil || selected.contentHash == nil || focus.hash == selected.contentHash
+        else { throw ClientConnectionError.invalidResponse }
+        selected.contentHash = focus.hash ?? selected.contentHash
+        if let id = focus.referenceId {
+            guard !id.isEmpty, let reference = references.first(where: { $0.id == id && $0.version == version && $0.revokedAt == nil }),
+                  reference.hash == nil || selected.contentHash == nil || reference.hash == selected.contentHash
+            else { throw ClientConnectionError.invalidResponse }
+            selected.contentHash = selected.contentHash ?? reference.hash
+        }
+        return selected
+    }
+
+    public func fileFocus(for selected: Version, original: ClientResourceFocus) -> ClientResourceFocus {
+        // An explicit grant stays attached even if a refresh no longer
+        // lists it. Opening the file must then fail at the authority check.
+        let sameVersion = (original.version ?? resource.currentVersion) == selected.version
+        if sameVersion, let referenceId = original.referenceId {
+            return .init(id: original.id, version: selected.version, hash: original.hash ?? selected.contentHash,
+                         projectId: original.projectId ?? resource.projectId, referenceId: referenceId)
+        }
+        let reference = references.first {
+            $0.revokedAt == nil && $0.version == selected.version && ($0.hash == nil || $0.hash == selected.contentHash)
+        }
+        return .init(id: resource.id, version: selected.version, hash: selected.contentHash,
+                     projectId: resource.projectId, referenceId: reference?.id)
+    }
 }
 
 public struct ClientResourceExport: Decodable, Sendable {
-    public let schemaVersion: Int; public let fileName: String; public let mimeType: String; public let dataBase64: String
+    public let schemaVersion: Int; public let fileName: String; public let mimeType: String
+    public let bytes: Data
+    public let artifactId: String?, version: Int?, referenceId: String?, contentHash: String?
+    public var dataBase64: String { bytes.base64EncodedString() }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, fileName, mimeType, artifactId, version, referenceId, contentHash, bytes = "dataBase64" }
 }
 
 public struct ClientResourceRead: Decodable, Sendable {
     public struct Range: Decodable, Sendable { public let offset: Int; public let nextOffset: Int? }
     public let artifactId: String; public let version: Int; public let contentHash: String?
     public let mimeType: String; public let content: String?; public let encoding: String?
-    public let range: Range; public let complete: Bool
+    public let range: Range; public let complete: Bool; public let referenceId: String?
 }
 
 public struct ClientResourceFocus: Hashable, Sendable {
@@ -95,8 +136,10 @@ public struct ClientResourceFocus: Hashable, Sendable {
     public let version: Int?
     public let hash: String?
     public let projectId: String?
-    public init(id: String, version: Int? = nil, hash: String? = nil, projectId: String? = nil) {
+    public let referenceId: String?
+    public init(id: String, version: Int? = nil, hash: String? = nil, projectId: String? = nil, referenceId: String? = nil) {
         self.id = id; self.version = version; self.hash = hash; self.projectId = projectId
+        self.referenceId = referenceId
     }
 }
 
@@ -112,10 +155,16 @@ public struct ClientResourceAPI: Sendable {
         var parameters = [URLQueryItem(name: "query", value: query), .init(name: "status", value: status), .init(name: "sort", value: sort), .init(name: "limit", value: "50")]
         if let projectId { parameters.append(.init(name: "projectId", value: projectId)) }
         if let cursor { parameters.append(.init(name: "cursor", value: cursor)) }
-        return try await get([], query: parameters)
+        let page: ClientResourcePage = try await get([], query: parameters)
+        guard !page.hasMore || page.nextCursor != cursor else { throw ClientConnectionError.invalidResponse }
+        return page
     }
-    public func detail(_ id: String, version: Int? = nil) async throws -> ClientResourceDetail {
-        try await get([id], query: version.map { [.init(name: "version", value: String($0))] } ?? [])
+    public func detail(_ id: String, version: Int? = nil, referenceId: String? = nil) async throws -> ClientResourceDetail {
+        var query: [URLQueryItem] = version.map { [.init(name: "version", value: String($0))] } ?? []
+        if let referenceId { query.append(.init(name: "referenceId", value: referenceId)) }
+        let detail: ClientResourceDetail = try await get([id], query: query)
+        if let referenceId { _ = try detail.selection(for: .init(id: id, version: version, referenceId: referenceId)) }
+        return detail
     }
     public func projects(cursor: String? = nil) async throws -> ClientInventoryPage<Project> {
         let page: ClientInventoryPage<Project> = try await get(["projects"], query: cursor.map { [.init(name: "cursor", value: $0)] } ?? [])
@@ -130,20 +179,64 @@ public struct ClientResourceAPI: Sendable {
         let data = try await post([], input: input)
         return try JSONDecoder().decode(ClientResourceDetail.self, from: data)
     }
-    public func export(_ resource: ClientResourceSummary, version: Int, hash: String? = nil) async throws -> ClientResourceExport {
+    public func export(_ resource: ClientResourceSummary, version: Int, hash: String? = nil, referenceId: String? = nil) async throws -> ClientResourceExport {
         var input: [String: ClientInspectorValue] = ["action": .string("export"), "expectedRevision": .number(Double(resource.revision)), "version": .number(Double(version)), "confirmed": .bool(true)]
-        if let hash { input["contentHash"] = .string(hash) }
+        if let hash { input["hash"] = .string(hash) }
+        if let referenceId { input["referenceId"] = .string(referenceId) }
         let data = try await post([resource.id, "commands"], input: input)
         guard data.count <= 24 * 1024 * 1024 else { throw ClientConnectionError.invalidResponse }
-        return try JSONDecoder().decode(ClientResourceExport.self, from: data)
+        let exported = try JSONDecoder().decode(ClientResourceExport.self, from: data)
+        guard exported.schemaVersion == 1, exported.bytes.count <= 16 * 1024 * 1024,
+              exported.artifactId == nil || exported.artifactId == resource.id,
+              exported.version == nil || exported.version == version,
+              referenceId == nil || (exported.referenceId == referenceId && exported.artifactId == resource.id && exported.version == version),
+              hash == nil || exported.contentHash == nil || hash == exported.contentHash
+        else { throw ClientConnectionError.invalidResponse }
+        try ClientAttachmentIntegrity.verify(exported.bytes, hash: hash ?? exported.contentHash)
+        return exported
     }
-    public func read(_ id: String, version: Int, hash: String? = nil, offset: Int, readId: String) async throws -> ClientResourceRead {
+    public func read(_ id: String, version: Int, hash: String? = nil, referenceId: String? = nil, offset: Int, readId: String) async throws -> ClientResourceRead {
+        try await readPage(id, version: version, hash: hash, referenceId: referenceId, offset: offset, readId: readId, verifyingBytes: false)
+    }
+    private func readPage(_ id: String, version: Int, hash: String?, referenceId: String?, offset: Int, readId: String,
+                          verifyingBytes: Bool) async throws -> ClientResourceRead {
         var query = [URLQueryItem(name: "version", value: String(version)), .init(name: "offset", value: String(offset)), .init(name: "readId", value: readId)]
-        if let hash { query.append(.init(name: "contentHash", value: hash)) }
+        if let hash { query.append(.init(name: "hash", value: hash)) }
+        if let referenceId { query.append(.init(name: "referenceId", value: referenceId)) }
         let result: ClientResourceRead = try await get([id, "read"], query: query)
-        guard result.artifactId == id, result.version == version,
-              hash == nil || result.contentHash == hash else { throw ClientConnectionError.invalidResponse }
+        guard result.artifactId == id, result.version == version, result.range.offset == offset,
+              referenceId == nil || referenceId == result.referenceId,
+              result.complete == (result.range.nextOffset == nil), result.range.nextOffset.map({ $0 > offset }) ?? true,
+              hash == nil || result.contentHash == hash || (verifyingBytes && result.contentHash == nil)
+        else { throw ClientConnectionError.invalidResponse }
         return result
+    }
+    /// One read identity across all 64 KiB pages. Never expose a partial image.
+    public func readImage(_ id: String, version: ClientResourceDetail.Version, referenceId: String? = nil, readId: String) async throws -> Data {
+        guard (1...(2 * 1024 * 1024)).contains(version.byteLength) else { throw ClientConnectionError.invalidResponse }
+        var expectedHash = version.contentHash
+        var expectedReference = referenceId
+        var data = Data()
+        data.reserveCapacity(version.byteLength)
+        for _ in 0..<32 {
+            try Task.checkCancellation()
+            let page = try await readPage(id, version: version.version, hash: expectedHash, referenceId: expectedReference,
+                                          offset: data.count, readId: readId, verifyingBytes: true)
+            try Task.checkCancellation()
+            expectedHash = expectedHash ?? page.contentHash
+            expectedReference = expectedReference ?? page.referenceId
+            guard expectedReference?.isEmpty != true, page.mimeType == version.mimeType, page.encoding == "base64", let content = page.content,
+                  let bytes = Data(base64Encoded: content), !bytes.isEmpty, bytes.count <= version.byteLength - data.count
+            else { throw ClientConnectionError.invalidResponse }
+            data.append(bytes)
+            guard page.range.nextOffset == (data.count == version.byteLength ? nil : data.count)
+            else { throw ClientConnectionError.invalidResponse }
+            if page.complete {
+                try ClientAttachmentIntegrity.verify(data, hash: expectedHash)
+                return data
+            }
+        }
+        throw ClientConnectionError.invalidResponse
     }
     public func command(_ resource: ClientResourceSummary, action: String, fields: [String: ClientInspectorValue] = [:]) async throws {
         var input = fields; input["action"] = .string(action); input["expectedRevision"] = .number(Double(resource.revision))

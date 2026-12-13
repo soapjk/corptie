@@ -12,10 +12,14 @@ test('migrated publication replays original fingerprint without Task reads or wr
     request_fingerprint:createHash('sha256').update(JSON.stringify(request)).digest('hex')};
   const artifact={artifactId:'a',projectId:'p',boundSessionId:'s',scope:'session',visibility:'session_private',
     status:'active',resourceVersion:5,currentVersion:2,summary:'summary'};
-  const reference={referenceId:'ref',artifactId:'a',sessionId:'s',projectId:'p',pinnedVersion:2};
-  const version={version:2,contentHash,byteLength:5};
-  const store={getProject:()=>({id:'p'}),getArtifact:()=>artifact,getArtifactReference:()=>reference,
-    getArtifactVersion:()=>version,getArtifactWorkerPublishOperation:()=>operation,
+  const reference={referenceId:'ref',artifactId:'a',sessionId:'s',projectId:'p',versionPolicy:'fixed',pinnedVersion:2};
+  const version={artifactId:'a',version:2,contentHash,byteLength:5};
+  const store={getProject:()=>({id:'p'}),getArtifact:()=>artifact,
+    getArtifactAuthorizationRecords:(id,ref,number)=>{
+      assert.deepEqual([id,ref,number],['a','ref',2]);
+      return {artifact,reference,version};
+    },
+    getArtifactWorkerPublishOperation:()=>operation,
     listArtifactVersions:()=>[version],listArtifactReferences:()=>[reference],listArtifactAudit:()=>[],
     records:{artifact:{closingDelivery:()=>null}},
     getTask:()=>{throw new Error('unexpected Task read');},runInTransaction:()=>{throw new Error('unexpected write');}};

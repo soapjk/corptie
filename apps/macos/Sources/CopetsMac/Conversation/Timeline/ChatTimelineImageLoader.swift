@@ -12,7 +12,7 @@ final class ChatTimelineImageLoader {
     private let transport: BackendTransport
     private let cache = NSCache<NSURL, NSImage>()
     private var waiting: [URL: [(NSImage?) -> Void]] = [:]
-    private var pending: [URL] = []
+    private var pending: [(url: URL, key: URL, pin: ClientMessageImageResource.Pin?)] = []
     private var active = 0
     private var geometries: [URL: MessageImageGeometry] = [:]
     private var geometryOrder: [URL] = []
@@ -25,8 +25,12 @@ final class ChatTimelineImageLoader {
         cache.countLimit = 160
     }
 
-    func data(for url: URL, progress: @escaping @MainActor (ClientImageProgress) -> Void = { _ in }) async throws -> Data {
-        if url.isFileURL { return try await ComposerDraftImageStore.shared.previewData(at: url) }
+    func data(for url: URL, pin: ClientMessageImageResource.Pin? = nil,
+              progress: @escaping @MainActor (ClientImageProgress) -> Void = { _ in }) async throws -> Data {
+        if url.isFileURL {
+            guard pin == nil else { throw URLError(.badURL) }
+            return try await ComposerDraftImageStore.shared.previewData(at: url)
+        }
         let resource: ClientMessageImageResource
         let baseURL = transport.endpoint.baseURL
         if url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port {
@@ -38,9 +42,10 @@ final class ChatTimelineImageLoader {
             if parts[3] == "images" { source = .managed(path: path) }
             else if parts[3] == "resources" { source = .messageReference(destination: path) }
             else { throw URLError(.unsupportedURL) }
-            resource = .init(sessionID: parts[2], sourceItemID: query.first(where: { $0.name == "itemId" })?.value ?? "", source: source)
+            resource = .init(sessionID: parts[2], sourceItemID: query.first(where: { $0.name == "itemId" })?.value ?? "",
+                             source: source, pin: pin)
         } else {
-            guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { throw URLError(.unsupportedURL) }
+            guard pin == nil, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { throw URLError(.unsupportedURL) }
             resource = .init(sessionID: "public", sourceItemID: "", source: .publicRemote(url: url))
         }
         return try await repository.data(resource, fetch: { [transport] callback in
@@ -48,23 +53,25 @@ final class ChatTimelineImageLoader {
         }, progress: progress)
     }
 
-    func load(_ url: URL, completion: @escaping (NSImage?) -> Void) {
-        if let image = cache.object(forKey: url as NSURL) {
+    func load(_ url: URL, pin: ClientMessageImageResource.Pin? = nil, completion: @escaping (NSImage?) -> Void) {
+        // This cache key is local. Only the original URL is used for transport.
+        let key = pin.map { url.appending(queryItems: [.init(name: "pin", value: $0.cacheIdentity)]) } ?? url
+        if let image = cache.object(forKey: key as NSURL) {
             completion(image)
             return
         }
-        if waiting[url] != nil { waiting[url]?.append(completion); return }
-        waiting[url] = [completion]
-        pending.append(url)
+        if waiting[key] != nil { waiting[key]?.append(completion); return }
+        waiting[key] = [completion]
+        pending.append((url, key, pin))
         drain()
     }
 
     private func drain() {
         while active < 3, !pending.isEmpty {
-            let url = pending.removeFirst()
+            let (url, key, pin) = pending.removeFirst()
             active += 1
             Task { [weak self] in
-                let data = try? await self?.data(for: url)
+                let data = try? await self?.data(for: url, pin: pin)
                 let decoded = await Task.detached(priority: .utility) { data.flatMap(Self.decode) }.value
                 guard let self else { return }
                 if let geometry = decoded?.1, self.geometries[url] != geometry {
@@ -73,9 +80,9 @@ final class ChatTimelineImageLoader {
                     if self.geometryOrder.count > 2048 { self.geometries.removeValue(forKey: self.geometryOrder.removeFirst()) }
                 }
                 let image = decoded.map { NSImage(cgImage: $0.0, size: .zero) }
-                self.store(image, for: url)
+                self.store(image, for: key)
                 self.active -= 1
-                let callbacks = self.waiting.removeValue(forKey: url) ?? []
+                let callbacks = self.waiting.removeValue(forKey: key) ?? []
                 callbacks.forEach { $0(image) }
                 self.drain()
             }
@@ -280,9 +287,10 @@ final class ChatTimelineImageLoader {
         }
         window?.title = url.lastPathComponent
         counter?.stringValue += " · \(L10n("Loading…"))"
+        let pin = images[index].pin
         loadTask = Task { [weak self] in
             do {
-                let data = try await ChatTimelineImageLoader.shared.data(for: url) { [weak self] progress in
+                let data = try await ChatTimelineImageLoader.shared.data(for: url, pin: pin) { [weak self] progress in
                     if let fraction = progress.fraction { self?.counter?.stringValue = "\(Int(fraction * 100))%" }
                 }
                 try Task.checkCancellation()

@@ -7,6 +7,8 @@ struct ConversationNativeArtifactReader: View {
     let title: String
     let artifactID: String
     let version: Int
+    let contentHash: String?
+    let referenceID: String?
     let action: ClientDetailAction
     let cardID: String
     let documentID: String
@@ -32,7 +34,8 @@ struct ConversationNativeArtifactReader: View {
                     Button("在资源管理器中打开", systemImage: "arrow.up.right.square") {
                         guard let openInResources else { return }
                         visible = false; dismiss()
-                        openInResources(.init(id: artifactID, version: version, projectId: projectID))
+                        openInResources(.init(id: artifactID, version: version, hash: contentHash,
+                                              projectId: projectID, referenceId: referenceID))
                     }
                     .disabled(version <= 0 || openInResources == nil)
                     .help(openInResources == nil ? "当前界面尚未提供资源管理入口" : "在资源管理器中打开此固定版本")
@@ -78,16 +81,23 @@ struct ConversationNativeArtifactReader: View {
         loading = true; error = nil
         defer { if attempt == readAttempt { loading = false } }
         do {
+            var fields: [String: ClientInspectorValue] = [
+                "version": .number(Double(version)), "offset": .number(Double(requested)), "readId": .string(readID)
+            ]
+            if let referenceID { fields["referenceId"] = .string(referenceID) }
+            if let contentHash { fields["contentHash"] = .string(contentHash) }
             let request = ClientDetailActionRequest(requestId: UUID().uuidString, documentId: documentID, cardId: cardID,
-                actionId: action.id, expectedResourceRevision: action.expectedResourceRevision,
-                fields: ["version": .number(Double(version)), "offset": .number(Double(requested)), "readId": .string(readID)])
+                actionId: action.id, expectedResourceRevision: action.expectedResourceRevision, fields: fields)
             let value = try await read(request)
             try Task.checkCancellation()
             guard visible, attempt == readAttempt else { return }
             guard value["artifactId"].text == artifactID,
+                  contentHash == nil || value["contentHash"].text == contentHash,
+                  referenceID == nil || value["referenceId"].text == referenceID,
                   value["version"].number == Double(version), value["range"]["offset"].number == Double(requested) else { throw ClientConnectionError.invalidResponse }
-            let next = value["range"]["nextOffset"].number.map(Int.init)
-            guard next == nil || next! > requested else { throw ClientConnectionError.invalidResponse }
+            let cursor = value["range"]["nextOffset"]
+            let next = cursor.number.flatMap { Int(exactly: $0) }
+            guard cursor == .null || next.map({ $0 > requested }) == true else { throw ClientConnectionError.invalidResponse }
             let isBinary = value["encoding"].text == "base64"
             if !isBinary, let text = value["content"].text {
                 let source = (document?.text ?? "") + text
@@ -107,7 +117,8 @@ struct ConversationNativeArtifactReader: View {
         }
         catch {
             guard !Task.isCancelled, visible, attempt == readAttempt else { return }
-            if let failure = error as? ClientServiceFailure, [401, 403, 404].contains(failure.statusCode) {
+            if (error as? ClientServiceFailure).map({ [401, 403, 404, 410].contains($0.statusCode) }) == true ||
+                (error as? ClientConnectionError) == .invalidResponse {
                 document = nil; self.error = "文档访问已失效"; offset = nil
             } else if let failure = error as? ClientServiceFailure, failure.statusCode == 409 {
                 self.error = "文档或会话状态已变化，请关闭预览后重新打开"

@@ -1,5 +1,6 @@
 import { awaitingDispatchReceipt } from "../utils/dispatchDecision.mjs";
 import { queueBlock, startQueueMessage } from "./messageQueue.mjs";
+import { pinnedMessageGuard } from "./storeUserMessageDelivery.mjs";
 import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { withSubmittedUserInputAnswers } from "../application/interactionInput.mjs";
@@ -116,11 +117,17 @@ export const messageDomainHandlers = Object.freeze({
         if (receipt.retryRejectedAt) {
           if (receipt.retryRejectedAt !== previous.record.rejectedAt || task.source?.deleted || task.source?.withdrawnMessage
               || delivery.bindingId !== input.binding.bindingId) fail("MESSAGE_RETRY_STATE_CHANGED");
-          const route = store.getLogicalSessionByLegacySessionId(input.sessionId);
+          const route = input.binding?.logicalSessionId ? store.getLogicalSession(input.binding.logicalSessionId)
+            : store.getLogicalSessionByLegacySessionId(input.sessionId);
           const owner = store.getSession(input.sessionId);
-          if (!owner || owner.archived || owner.deletedAt || route?.archived || route?.transitionState
+          if (!owner || owner.archived || owner.deletedAt || route?.legacySessionId !== input.sessionId || route?.archived || route?.transitionState
               || route?.activeBinding?.state !== "active" || route.activeBinding.bindingId !== delivery.bindingId
               || route.activeBinding.routingVersion !== input.binding.routingVersion) fail("STALE_WORKSPACE_ROUTE");
+          const images = task.source?.messageContent?.images;
+          if (images?.some(image => image.referenceId)) {
+            const pin = pinnedMessageGuard(store, input.sessionId, previous.receipt.messageId, input.binding, images);
+            if (pin.deleted || pin.denied) fail("MESSAGE_IMAGE_UNAVAILABLE", "Attachment is unavailable.", 404);
+          }
           const {dispatchBlock, liveDispatchReserved, runtimeDispatchAttempted, ...source} = task.source;
           const queued = store.updateAgentTask(task.taskId, {status:"queued", startedAt:null, completedAt:null, lastError:null, source});
           // This failure occurred before Provider submission. Release the old
@@ -138,10 +145,11 @@ export const messageDomainHandlers = Object.freeze({
       }
     }
     const session = store.getSession(input.sessionId);
-    const route = store.getLogicalSessionByLegacySessionId(input.sessionId);
+    const route = input.binding?.logicalSessionId ? store.getLogicalSession(input.binding.logicalSessionId)
+      : store.getLogicalSessionByLegacySessionId(input.sessionId);
     if (!session || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
     const recoveryAdmission = isUserConversation({ kind: "user", source: input.source });
-    if (route?.archived || route?.activeBinding?.state !== "active"
+    if (route?.legacySessionId !== input.sessionId || route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])
         || (route?.transitionState && !recoveryAdmission)) fail("STALE_WORKSPACE_ROUTE");
     const created = store.createUserMessageDelivery(input, { includeMessage: !input.source?.syncCommandId, dispatchStartedAt: dispatchStartedAt ?? (admitIdle?.(session, route) ? input.createdAt : null) });

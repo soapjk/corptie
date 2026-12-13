@@ -4,6 +4,21 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite struct ClientImageUploadTests {
+    @Test func synchronizedPinsStayAlignedWithMixedUploads() throws {
+        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let pin = ClientMessageImageResource.Pin(referenceId: "artifact_reference:png", artifactId: "artifact:png",
+                                                 version: 3, contentHash: digest)
+        let png = ClientDraftImage(fileName: "fixed.png", data: bytes)
+        let other = ClientDraftImage(fileName: "new.png", data: Data([1]))
+        let encoded = try ClientSessionAPI.imagePinParameters([pin, nil], images: [png, other])
+        #expect(encoded == .array([.object(["referenceId": .string("artifact_reference:png"), "artifactId": .string("artifact:png"),
+                                          "version": .number(3), "contentHash": .string(digest)]), .null]))
+        #expect(try ClientSessionAPI.imagePinParameters([nil], images: [png]) == nil)
+        #expect(throws: (any Error).self) { try ClientSessionAPI.imagePinParameters([pin], images: [other]) }
+        #expect(throws: (any Error).self) { try ClientSessionAPI.imagePinParameters([pin], images: [png, other]) }
+    }
+
     @Test
     func largeImageResumesConfirmedChunksAndCommitsReferencesOnly() async throws {
         let probe = ImageUploadProbe()

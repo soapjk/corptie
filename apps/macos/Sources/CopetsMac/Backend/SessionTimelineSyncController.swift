@@ -192,7 +192,7 @@ extension CodexThreadItem {
             type: m.type, title: m.title ?? "", text: m.text,
             options: m.options?.map { .init(id: $0.id, label: $0.label, role: $0.role, index: nil, selected: $0.selected) },
             status: m.status, createdAt: m.createdAt)
-        images = m.images.map { .init(managedPath: $0.managedPath, originalPath: nil, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight) }
+        images = m.images.map { .init(messageImage: $0) }
         clientMessageId = m.clientMessageId
         rawMetadataJSON = m.rawMetadataJSON
         syncCoordinationEvent = m.coordinationEvent

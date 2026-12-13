@@ -56,7 +56,8 @@ public actor LoopbackMessageSender {
         let previous = try await outbox.record(id: candidate.id)
         if let previous {
             guard previous.serverID == candidate.serverID, previous.deviceID == candidate.deviceID,
-                  previous.sessionID == candidate.sessionID, Self.samePayload(previous.text, candidate.text),
+                  previous.sessionID == candidate.sessionID, previous.displaySessionID == candidate.displaySessionID,
+                  Self.samePayload(previous.text, candidate.text),
                   previous.images.count == images.count,
                   zip(previous.images, images).allSatisfy({ pair in pair.0.fileName == pair.1.fileName && pair.0.data == pair.1.data }) else {
                 throw ReliableOutboxError.invalidIdentity
@@ -78,9 +79,9 @@ public actor LoopbackMessageSender {
 
     public func sendInitialMessage(baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String,
                                    deliveryID: String, text: String, managedPaths: [String],
-                                   images: [ClientDraftImage]) async throws -> (Data, URLResponse) {
+                                   images: [ClientDraftImage], managedReferences: [ClientImportedImage] = []) async throws -> (Data, URLResponse) {
         try await submitMessage(baseURL: baseURL, sessionID: sessionID, logicalSessionID: logicalSessionID, messageID: messageID,
-            deliveryID: deliveryID, text: text, managedImages: managedPaths.map { ($0, nil) }, images: images,
+            deliveryID: deliveryID, text: text, managedImages: managedPaths.map { ($0, nil) }, images: images, managedReferences: managedReferences,
             initial: true)
     }
 
@@ -91,6 +92,16 @@ public actor LoopbackMessageSender {
                               trace: (id: String, clicked: Int64, started: Int64)? = nil,
                               onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         let targetSessionID = logicalSessionID ?? sessionID
+        // Preserve attachment order even when two references share the same stored file.
+        guard managedReferences.isEmpty || (managedReferences.count == managedImages.count &&
+            zip(managedReferences, managedImages).allSatisfy({ $0.0.managedPath == $0.1.path })) else {
+            throw ReliableOutboxError.invalidIdentity
+        }
+        let fixedPins = try managedImages.enumerated().map { index, image in
+            let reference = managedReferences.isEmpty
+                ? ClientImportedImage(managedPath: image.path, originalPath: nil) : managedReferences[index]
+            return try reference.validatedPin()
+        }
         let endpoint = try BackendEndpoint(baseURL)
         guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         var request = try endpoint.request(path: ["sessions", targetSessionID, "messages"])
@@ -107,10 +118,10 @@ public actor LoopbackMessageSender {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "text": text, "messageId": messageID, "deliveryId": deliveryID, "isChoiceSelection": choice,
-            "images": managedImages.map { image -> [String: Any] in
+            "images": managedImages.enumerated().map { index, image -> [String: Any] in
                 var value: [String: Any] = ["managedPath": image.path]
-                if !initial { value["originalPath"] = image.original as Any? ?? NSNull() }
-                if let fixed = managedReferences.first(where: { $0.managedPath == image.path }) {
+                if !initial && fixedPins[index] == nil { value["originalPath"] = image.original as Any? ?? NSNull() }
+                if let fixed = fixedPins[index] {
                     if let id = fixed.referenceId { value["referenceId"] = id }
                     if let id = fixed.artifactId { value["artifactId"] = id }
                     if let version = fixed.version { value["version"] = version }
@@ -208,10 +219,11 @@ public actor LoopbackMessageSender {
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         let outbox = try await resolveOutbox()
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
-              record.deviceID == identity, record.displaySessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN" else { return false }
+              record.deviceID == identity, record.displaySessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN",
+              try failure(record).messageID == messageID else { return false }
         let receipt = try await synchronizedReceipt(record)
-        guard receipt.requestId == id, receipt.sessionId == record.sessionID, receipt.kind == "send",
-              receipt.status == "accepted", receipt.messageId != nil else { return false }
+        guard receipt.matchesSend(requestID: id, sessionID: record.sessionID),
+              receipt.status == "accepted", receipt.messageId?.isEmpty == false else { return false }
         try await outbox.remove(id)
         return true
     }
@@ -224,6 +236,7 @@ public actor LoopbackMessageSender {
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
               record.displaySessionID == sessionID, record.deviceID == identity,
+              try failure(record).messageID == messageID,
               let resumed = try await outbox.resumeFailedMessage(serverID: record.serverID, deviceID: record.deviceID,
                   sessionID: sessionID, messageID: record.messageID) else { throw ReliableOutboxError.invalidIdentity }
         var request = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages"))
@@ -239,8 +252,8 @@ public actor LoopbackMessageSender {
             struct Result: Decodable { let messageId: String? }
             return try JSONDecoder().decode(Result.self, from: data).messageId ?? messageID
         } catch {
-            // The attempt may already have stored a newer submission marker
-            // and an unknown outcome. Never overwrite it with the retry draft.
+            // Preserve the latest submission marker or reconciled receipt.
+            // Only a still-waiting retry can return to the rejected state.
             if var latest = try await outbox.record(id: id), latest.state == .waiting {
                 latest.state = .rejected
                 try await outbox.save(latest)
@@ -280,13 +293,11 @@ public actor LoopbackMessageSender {
             guard let synchronizedReceipt else { throw LoopbackSubmissionError.awaitingConfirmation }
             do {
                 let receipt = try await synchronizedReceipt(record)
-                guard receipt.requestId == record.id, receipt.sessionId == record.sessionID,
-                      receipt.kind == "send" else { throw LoopbackSubmissionError.awaitingConfirmation }
-                if confirmed, receipt.status == "rejected", receipt.errorCode == "SESSION_BINDING_CHANGED" {
-                    current.retryRejectedAt = receipt.updatedAt
-                    current.submissionStartedAt = nil
-                } else {
-                    guard receipt.status == "accepted", let id = receipt.messageId else { throw LoopbackSubmissionError.awaitingConfirmation }
+                if !confirmed || !current.prepareBindingRetry(receipt) {
+                    guard receipt.matchesSend(requestID: record.id, sessionID: record.sessionID),
+                          receipt.status == "accepted", let id = receipt.messageId, !id.isEmpty else {
+                        throw LoopbackSubmissionError.awaitingConfirmation
+                    }
                     let data = try JSONEncoder().encode(["messageId": id])
                     try await outbox.remove(record.id)
                     return (data, HTTPURLResponse(url: baseURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -390,19 +401,38 @@ public actor LoopbackMessageSender {
             var upload = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/images"))
             upload.httpMethod = "POST"; upload.timeoutInterval = 15
             upload.setValue("application/json", forHTTPHeaderField: "content-type")
+            let digest = SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
             upload.httpBody = try JSONSerialization.data(withJSONObject: [
                 "sourcePath": source.path, "preserveOriginal": false, "importId": importID,
-                "sha256": SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
+                "sha256": digest
             ])
-            let (data, response) = try await transport(upload)
+            let data: Data, response: URLResponse
+            do {
+                (data, response) = try await transport(upload)
+            } catch let error as URLError where error.code == .networkConnectionLost {
+                // The host persists the import receipt with the file under the
+                // same importId and digest. Never retry a message POST here.
+                try Task.checkCancellation()
+                (data, response) = try await transport(upload)
+            }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard (200..<300).contains(http.statusCode) else {
                 throw LoopbackImageImportFailure(status: http.statusCode)
             }
             let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let reference = body?["image"] as? [String: Any] ?? body
-            guard let reference, reference["managedPath"] is String else { throw URLError(.cannotParseResponse) }
-            references.append(reference)
+            guard let reference, let path = reference["managedPath"] as? String, !path.isEmpty else { throw URLError(.cannotParseResponse) }
+            let imported = try JSONDecoder().decode(ClientImportedImage.self, from: JSONSerialization.data(withJSONObject: reference))
+            let pin = try imported.validatedPin()
+            guard pin == nil || pin?.contentHash == digest else { throw URLError(.cannotDecodeContentData) }
+            var safe: [String: Any] = ["managedPath": path]
+            safe["pixelWidth"] = imported.pixelWidth
+            safe["pixelHeight"] = imported.pixelHeight
+            safe["artifactId"] = pin?.artifactId
+            safe["referenceId"] = pin?.referenceId
+            safe["version"] = pin?.version
+            safe["contentHash"] = pin?.contentHash
+            references.append(safe)
         }
         payload["images"] = references
         var outgoing = request

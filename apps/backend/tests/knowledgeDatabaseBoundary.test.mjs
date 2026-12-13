@@ -7,6 +7,8 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
+import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
+import { createHash } from "node:crypto";
 import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
 import { AsyncMemoryOperationService } from "../src/application/asyncMemoryOperationService.mjs";
 import { AsyncContextReadService } from "../src/application/asyncContextReadService.mjs";
@@ -21,7 +23,7 @@ import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicServ
 import { KnowledgeEffectDispatcher } from "../src/application/knowledgeEffectDispatcher.mjs";
 import { knowledgeCommand } from "../src/application/knowledgeCommandPort.mjs";
 
-async function fixture({ memories = [], bindWorker = false, extraMessages = [] } = {}) {
+async function fixture({ memories = [], bindWorker = false, extraMessages = [], attachmentOwners = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-knowledge-boundary-"));
   const paths = { dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json"), dataRoot: directory };
   const seed = new CorptieStore(paths);
@@ -44,6 +46,15 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [] }
       seed.upsertTimelineItemProjection("session:knowledge", { id, type: "userMessage", text });
       seed.appendSessionEvent({ eventId: id, sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
         source: { type: "desktop" }, payload: { message: { id, text } } });
+    }
+    for (const logicalSessionId of attachmentOwners) {
+      // This fixture exercises the pre-cutover database Worker. Each
+      // logical route must point at a distinct product Session.
+      const task = seed.createTask({ projectId: "work:one", title: "Private attachment", mainAgentId: agent.agentId });
+      const session = seed.createSession({ id: "session:" + logicalSessionId, projectId: "work:one",
+        title: "Private attachment", taskId: task.id, agentId: agent.agentId, provider: "test-provider" });
+      seed.createLogicalSessionRoute({ logicalSessionId, legacySessionId: session.id, projectId: "work:one",
+        sessionKind: "worker", providerId: "test-provider", providerThreadId: "thread:" + logicalSessionId, boundCwd: directory });
     }
     const contentRoot = seed.layout.artifactsDirectory;
     await seed.close();
@@ -165,6 +176,65 @@ test("lost Artifact commit ACK reconciles the durable receipt without publishing
     assert.equal(created.currentVersion, 1);
     assert.equal(await readFile(join(f.contentRoot, created.versions[0].storageKey), "utf8"), "committed");
   } finally { await service.close(); await f.close(); }
+});
+
+test("private Mac PNG survives lost Worker ACK and paired page retries without changing its grant", { timeout: 30000 }, async () => {
+  const owner = "logical:png-owner", peer = "logical:png-peer";
+  const f = await fixture({ attachmentOwners: [owner, peer] });
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  let commits = 0;
+  const proxy = intercept(f.store, async (method, args, options) => {
+    const result = await f.store.command(method, args, options);
+    if (method === "commitArtifactMutation" && ++commits === 1)
+      throw Object.assign(new Error("lost ACK"), { committed: true, code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE" });
+    return result;
+  });
+  const desktop = new AsyncArtifactService({ store: proxy, contentRoot: f.contentRoot });
+  try {
+    const path = join(f.directory, "fixture.png");
+    await writeFile(path, bytes);
+    const input = { path, title: "fixture.png", logicalSessionId: owner, visibility: "session_private",
+      versionPolicy: "fixed", idempotencyKey: "desktop-png-request" };
+    const { artifact, receipt } = await desktop.importLocalFile(f.local, input);
+    const { artifactId, referenceId, version, contentHash } = artifact;
+    assert.equal(receipt.contentHash, hash);
+    assert.equal(contentHash, hash);
+    assert.equal(version, 1);
+    assert.ok(referenceId && artifactId);
+    const replay = await desktop.importLocalFile(f.local, input);
+    assert.equal(replay.artifact.idempotentReplay, true);
+    assert.equal(replay.artifact.artifactId, artifactId);
+    assert.equal(replay.artifact.referenceId, referenceId);
+    assert.equal(replay.artifact.references.length, 1);
+    assert.equal(replay.artifact.versions.length, 1);
+    assert.equal(commits, 1);
+    const inspector = new ClientInspectorAPI({ databaseStore: f.store, artifacts: f.artifacts });
+    const read = (deviceId, target = owner) => inspector.read({ deviceId }, target, "artifact", {
+      id: artifactId, version, contentHash, referenceId, readId: "same-png-page", offset: 0
+    });
+    for (const id of ["paired-ipad", "paired-iphone"]) {
+      const page = await read(id);
+      assert.equal(page.artifactId, artifactId);
+      assert.equal(page.referenceId, referenceId);
+      assert.equal(page.version, version);
+      assert.equal(page.contentHash, hash);
+      assert.deepEqual(Buffer.from(page.content, "base64"), bytes);
+      assert.doesNotMatch(JSON.stringify(page), /sourcePath|storageKey|permissionSnapshot|providerBindingId/);
+      const duplicate = await read(id);
+      assert.equal(duplicate.readReceiptId, page.readReceiptId);
+      assert.equal(duplicate.deduplicated, true);
+    }
+    await assert.rejects(read("paired-ipad", peer), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    const changed = Buffer.from(bytes);
+    changed[changed.length - 1] ^= 1;
+    await writeFile(path, changed);
+    await assert.rejects(desktop.importLocalFile(f.local, input), { code: "ARTIFACT_IDEMPOTENCY_CONFLICT" });
+    await f.artifacts.revokeReference(f.local, referenceId, "withdraw");
+    await assert.rejects(read("paired-iphone"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    await assert.rejects(desktop.importLocalFile(f.local, input), { code: "ARTIFACT_IDEMPOTENCY_STATE_INVALID" });
+    assert.equal(commits, 1);
+  } finally { await desktop.close(); await f.close(); }
 });
 
 test("Artifact publish rechecks session binding after host file I/O and recovery fences abandoned paths", { timeout: 30000 }, async () => {

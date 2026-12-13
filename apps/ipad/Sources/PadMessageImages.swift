@@ -147,9 +147,9 @@ final class PadMessageImageStore {
 
     // Reading entry first keeps observation scoped to this resource's readiness;
     // geometry survives thumbnail eviction and is never inferred from its size.
-    func geometry(sessionID: String, managedPath: String, itemID: String? = nil) -> MessageImageGeometry? {
-        _ = entry(sessionID: sessionID, managedPath: managedPath, itemID: itemID)
-        return geometryValues[Self.key(sessionID, managedPath, itemID: itemID)]
+    func geometry(sessionID: String, managedPath: String, itemID: String? = nil, pin: ClientMessageImageResource.Pin? = nil) -> MessageImageGeometry? {
+        _ = entry(sessionID: sessionID, managedPath: managedPath, itemID: itemID, pin: pin)
+        return geometryValues[Self.key(sessionID, managedPath, itemID: itemID, pin: pin)]
     }
 
     func retry(sessionID: String, managedPath: String, connection: PadConnection, itemID: String? = nil) {
@@ -160,16 +160,21 @@ final class PadMessageImageStore {
         ensure(sessionID: sessionID, managedPath: managedPath, connection: connection, itemID: itemID)
     }
 
-    private static func key(_ sessionID: String, _ path: String, itemID: String? = nil) -> String {
-        sessionID + "\u{0}" + (itemID ?? "") + "\u{0}" + path
+    private static func key(_ sessionID: String, _ path: String, itemID: String? = nil,
+                            pin: ClientMessageImageResource.Pin? = nil) -> String {
+        let base = sessionID + "\u{0}" + (itemID ?? "") + "\u{0}" + path
+        guard let pin else { return base }
+        return base + "\u{0}" + pin.cacheIdentity
     }
 
-    func entry(sessionID: String, managedPath: String, itemID: String? = nil) -> Entry? {
-        entries[Self.key(sessionID, managedPath, itemID: itemID)]
+    func entry(sessionID: String, managedPath: String, itemID: String? = nil,
+               pin: ClientMessageImageResource.Pin? = nil) -> Entry? {
+        entries[Self.key(sessionID, managedPath, itemID: itemID, pin: pin)]
     }
 
     /// Idempotent per (scope, session, path): safe to call from every card appearance.
-    func ensure(sessionID: String, managedPath: String, connection: PadConnection, itemID: String? = nil, localPreview: UIImage? = nil) {
+    func ensure(sessionID: String, managedPath: String, connection: PadConnection, itemID: String? = nil,
+                pin: ClientMessageImageResource.Pin? = nil, localPreview: UIImage? = nil) {
         let currentScope = connection.messageImageOwnerID
         if currentScope != scope {
             scope = currentScope
@@ -178,7 +183,7 @@ final class PadMessageImageStore {
             geometryValues = [:]; geometryOrder = []; pendingGeometry = [:]
             if !entries.isEmpty { entries = [:] }
         }
-        let key = Self.key(sessionID, managedPath, itemID: itemID)
+        let key = Self.key(sessionID, managedPath, itemID: itemID, pin: pin)
         guard entries[key] == nil else { return }
         entries[key] = .loading
         order.append(key)
@@ -190,7 +195,7 @@ final class PadMessageImageStore {
             pending.removeAll { $0.0 == evicted }
             totalBytes -= byteCosts.removeValue(forKey: evicted) ?? 0
         }
-        let resource = Self.resource(sessionID: sessionID, path: managedPath, itemID: itemID)
+        let resource = Self.resource(sessionID: sessionID, path: managedPath, itemID: itemID, pin: pin)
         if case .publicRemote = resource.source { entries[key] = .missing; return }
         pending.append((key, {
                 if let localPreview { return localPreview }
@@ -202,13 +207,15 @@ final class PadMessageImageStore {
         drain()
     }
 
-    static func resource(sessionID: String, path: String, itemID: String?) -> ClientMessageImageResource {
+    static func resource(sessionID: String, path: String, itemID: String?,
+                         pin: ClientMessageImageResource.Pin? = nil) -> ClientMessageImageResource {
         let source: ClientMessageImageResource.Source
-        if let url = URL(string: path), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+        if pin != nil { source = .managed(path: path) }
+        else if let url = URL(string: path), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
             source = .publicRemote(url: url)
         } else if itemID != nil { source = .messageReference(destination: path) }
         else { source = .managed(path: path) }
-        return .init(sessionID: sessionID, sourceItemID: itemID ?? "", source: source)
+        return .init(sessionID: sessionID, sourceItemID: itemID ?? "", source: source, pin: pin)
     }
 
     private func drain() {

@@ -34,6 +34,28 @@ test('canonical Artifact authorization rejects stale routes and projection drift
   }
 });
 
+test('the live resource binds the worker without granting access to Task artifacts', () => {
+  const f=fixture();
+  Object.assign(f.logical,{workResourceId:'historical',currentSessionId:'s'});
+  const input={authenticatedLogicalSessionId:'logical:one',routingVersion:2};
+  const resolved=f.resolver.resolve(input);
+  assert.equal(resolved.taskId,null);
+  assert.equal(resolved.sessionOwned,true);
+  assert.equal(resolved.workResourceId,'historical');
+  f.logical.activeBinding.permissionSnapshot={restricted:true};
+  const changed=f.resolver.resolve(input);
+  assert.notEqual(changed.permissionRevision,resolved.permissionRevision);
+  assert.notEqual(changed.authorizationRevision,resolved.authorizationRevision);
+  for (const patch of [{currentSessionId:'other'},{workResourceId:null},{workResourceId:'another'},
+    {deletionStatus:'deleting'},{transitionState:'switching'},{archived:true},{deletedAt:'now'}]) {
+    const previous={...f.logical};
+    Object.assign(f.logical,patch);
+    assert.throws(()=>f.resolver.resolve(input),{code:'ARTIFACT_SESSION_BINDING_INVALID'});
+    for (const key of Object.keys(patch)) delete f.logical[key];
+    Object.assign(f.logical,previous);
+  }
+});
+
 test('Artifact access never crosses Project or private chat ownership', () => {
   const artifact={projectId:'p',scope:'session',boundSessionId:'s',status:'active'};
   const worker={kind:'worker',canonicalOwnership:true,projectId:'p',sessionId:'s',taskId:null};

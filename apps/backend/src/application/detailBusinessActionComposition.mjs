@@ -27,16 +27,28 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
   if (native && clientCapabilities.length) throw deviceError("DETAIL_CAPABILITIES_INVALID", 400);
   const profile = native ? { catalog, clientCapabilities: [] } : detailV2CatalogOptions({ catalog, clientCapabilities });
   const ports = createDetailBusinessActionPorts({ inspector, schedules: inspector.schedules });
+  const artifactItem = (scope, target) => scope.nativeDocument?.cards.find(card => card.kind === "artifacts")
+    ?.data.items.find(row => row.artifactId === target.id);
   if (native) ports["artifact.content"] = {
-    authorize: async (scope, target) => Boolean(await inspector.artifact(inspector.scope(scope.sessionId, scope.identity), target.id)),
+    authorize: async (scope, target) => {
+      const current = inspector.scope(scope.sessionId, scope.identity);
+      // A named grant on the authenticated card can authorize a shared
+      // reference. The read itself rechecks this exact audience and pin.
+      return Boolean(artifactItem(scope, target)?.referenceId || await inspector.artifact(current, target.id));
+    },
     validateQuery: (scope, target, fields) => {
       const action = scope.nativeDocument?.cards.flatMap(card => card.actions).find(action => action.operation === "artifact.content" && action.target.id === target.id);
-      return action?.expectedResourceRevision === String(fields.version);
+      const item = artifactItem(scope, target);
+      return item?.readAvailable === true && action?.expectedResourceRevision === String(fields.version)
+        && (fields.referenceId == null || item?.referenceId === fields.referenceId)
+        && (!item?.contentHash || !fields.contentHash || item.contentHash === fields.contentHash);
     },
     read: (scope, target, fields) => {
       const current = inspector.scope(scope.sessionId, scope.identity);
       if (scope.identity.principalId === "local-user" && !scope.identity.deviceId) current.context = { ...current.context, actorId: scope.identity.principalId };
-      return inspector.artifacts.get(current.context, target.id, { version: fields.version,
+      const item = artifactItem(scope, target);
+      return inspector.artifacts.get(inspector.artifactReadContext(current), target.id, { version: fields.version,
+        referenceId: item?.referenceId ?? fields.referenceId, contentHash: item?.contentHash ?? fields.contentHash,
         offset: fields.offset, limit: 65536, turnExecutionId: `native-detail:${fields.readId}` });
     }
   };
