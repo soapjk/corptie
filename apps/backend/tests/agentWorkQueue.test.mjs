@@ -265,6 +265,8 @@ test("startup migrates the legacy Agent-wide running index to a Session-wide ind
     store.db.run("DROP INDEX IF EXISTS idx_agent_operations_one_running_per_session");
     store.db.run(`CREATE UNIQUE INDEX idx_agent_operations_one_running
       ON agent_operations(agent_id) WHERE status = 'running'`);
+    // Reproduce the unversioned schema that owned this Agent-wide index.
+    store.db.run("PRAGMA user_version = 0");
     await store.close();
 
     reopened = new CorptieStore({ dbPath, configPath: join(directory, "config.json") });
@@ -277,7 +279,7 @@ test("startup migrates the legacy Agent-wide running index to a Session-wide ind
       "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_operations_one_running_per_session'"
     )?.name, "idx_agent_operations_one_running_per_session");
   } finally {
-    if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);
+    await reopened?.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
