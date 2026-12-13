@@ -926,15 +926,20 @@ test("slow workspace and Provider preparation retain one creation identity witho
   const workspaceEntered = new Promise(resolve => { enteredWorkspace = resolve; });
   const providerEntered = new Promise(resolve => { enteredProvider = resolve; });
   const warm = Promise.withResolvers();
-  f.service.providerProjectSessionPort.warmSessionRuntime = async () => {
+  let warmups = 0;
+  const handshake = Promise.withResolvers();
+  f.service.providerProjectSessionPort.runtimeWarmupFor = () => async ({ cwd }) => {
+    warmups++;
     await workspaceEntered;
-    warm.resolve();
+    warm.resolve(cwd);
+    return handshake.promise;
   };
   const prepare = f.service.prepareWorktree;
   const create = f.service.providerProjectSessionPort.createSession;
   const durations = {};
   f.service.prepareWorktree = async (...args) => {
     const started = performance.now(); enteredWorkspace();
+    args[0].onDirectoryReady(f.allocation.canonicalWorktreePath);
     await workspaceGate;
     const result = await prepare(...args);
     durations.workspaceMs = performance.now() - started;
@@ -942,6 +947,7 @@ test("slow workspace and Provider preparation retain one creation identity witho
   };
   f.service.providerProjectSessionPort.createSession = async (...args) => {
     const started = performance.now(); enteredProvider();
+    assert.equal(await args[0].runtimeWarmup, "prepared");
     await providerGate;
     const result = await create(...args);
     durations.providerMs = performance.now() - started;
@@ -951,13 +957,15 @@ test("slow workspace and Provider preparation retain one creation identity witho
   try {
     const command = { ...input("start:controlled-slow"), dispatchInitialTurn: false };
     first = f.service.start(command);
-    await warm.promise;
+    assert.equal(await warm.promise, f.allocation.canonicalWorktreePath);
     duplicate = f.service.start(command);
     assert.equal(f.calls.create, 0);
     assert.equal(f.store.getTask("task:one").current_session_id, null);
     await new Promise(resolve => setTimeout(resolve, 60));
     releaseWorkspace();
     await providerEntered;
+    assert.equal(warmups, 1);
+    handshake.resolve("prepared");
     assert.equal(f.calls.prepare, 1);
     await new Promise(resolve => setTimeout(resolve, 60));
     releaseProvider();
@@ -971,7 +979,7 @@ test("slow workspace and Provider preparation retain one creation identity witho
     assert.ok(durations.providerMs >= 50);
     console.info(`[creation-delay-evidence] ${JSON.stringify(durations)}`);
   } finally {
-    releaseWorkspace(); releaseProvider();
+    handshake.resolve(); releaseWorkspace(); releaseProvider();
     await Promise.allSettled([first, duplicate].filter(Boolean));
     await cleanup(f);
   }
@@ -1034,5 +1042,43 @@ test("startup attaches the committed active Session binding before ready notific
     const logical = f.store.getLogicalSessionByLegacySessionId(attachment.session.id);
     assert.equal(attachment.providerBindingId, logical.activeBinding.bindingId);
     assert.notEqual(attachment.providerBindingId, result.receipt.providerBindingId);
+  } finally { await cleanup(f); }
+});
+
+test("failed checkout aborts an in-flight handshake without waiting for a session or sending a prompt", async () => {
+  const f = await fixture();
+  let aborted = false;
+  f.service.providerProjectSessionPort.runtimeWarmupFor = () => ({ signal }) => new Promise((_, reject) => {
+    signal.addEventListener("abort", () => { aborted = true; reject(signal.reason); }, { once: true });
+  });
+  f.service.prepareWorktree = async ({ onDirectoryReady }) => {
+    onDirectoryReady(f.allocation.canonicalWorktreePath);
+    throw new Error("checkout failed");
+  };
+  try {
+    await assert.rejects(f.service.start(input()), { code: "START_WORKTREE_PREPARATION_FAILED" });
+    assert.equal(aborted, true);
+    assert.equal(f.calls.create, 0);
+    assert.equal(f.calls.activate, 0);
+  } finally { await cleanup(f); }
+});
+
+test("failed speculative handshake falls back to exactly one ordinary create", async () => {
+  const f = await fixture();
+  f.service.providerProjectSessionPort.runtimeWarmupFor = () => () => { throw new Error("offline"); };
+  const prepare = f.service.prepareWorktree;
+  f.service.prepareWorktree = options => {
+    options.onDirectoryReady(f.allocation.canonicalWorktreePath);
+    return prepare(options);
+  };
+  const create = f.service.providerProjectSessionPort.createSession;
+  f.service.providerProjectSessionPort.createSession = async options => {
+    assert.equal(await options.runtimeWarmup, null);
+    return create(options);
+  };
+  try {
+    assert.equal((await f.service.start({ ...input(), dispatchInitialTurn: false })).status, "ready");
+    assert.equal(f.calls.create, 1);
+    assert.equal(f.calls.activate, 0);
   } finally { await cleanup(f); }
 });

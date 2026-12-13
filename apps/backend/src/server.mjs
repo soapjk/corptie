@@ -1242,7 +1242,7 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   store:domainStore, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
-  createCodexProviderSession,
+  createCodexProviderSession, resolvedNewCodexRuntimeConfig,
   forkCodexSession: (input, context) => codexSessionCreator.create(input, context.forkSource),
   resumeCodexProviderSession, probeCodexProviderBinding,
   prepareCodexProviderExecution, stabilizeCodexRecoverySession,
@@ -2466,8 +2466,8 @@ async function startPreparedProjectSession(input) {
   });
 }
 
-async function createCodexProviderSession(input = {}) {
-  return codexSessionCreator.create(input);
+async function createCodexProviderSession(input = {}, { runtimeWarmup } = {}) {
+  return codexSessionCreator.create(input, null, runtimeWarmup);
 }
 
 

@@ -1,6 +1,8 @@
 import { collaborationRuntimeInstructions } from "../application/collaborationRuntimeInstructions.mjs";
 import { collaborationMcpEnvironment, collaborationMcpServerName } from "../utils/collaborationRuntime.mjs";
 
+export const codexCollaborationFeatures = Object.freeze({ multi_agent: false });
+
 // Adapter-specific startup instructions and MCP attachment shapes. Tool catalogs
 // remain owned by ToolHostService; this factory does not materialize any tools.
 export function createCollaborationProviderOptions({
@@ -62,9 +64,7 @@ export function createCollaborationProviderOptions({
       : {};
     return {
       config: {
-        features: {
-          multi_agent: false
-        },
+        features: codexCollaborationFeatures,
         mcp_servers: authenticatedMcpServers
       },
       developerInstructions: collaborationRuntimeInstructions(agentId, metadata)

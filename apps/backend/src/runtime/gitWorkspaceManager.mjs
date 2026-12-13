@@ -2156,7 +2156,7 @@ export class GitWorkspaceManager {
     const checkout = branchExists ? { targetPath, branch: branchName } : { targetPath, newBranch: branchName, baseRef: main.headOid };
     try {
       this.invalidateInspectionCache(input.repositoryId, "create_task_worktree");
-      await measureStartup(timing, "git.worktree-add", () => createGitWorktree(this.runGit.bind(this), main.path, checkout));
+      await measureStartup(timing, "git.worktree-add", () => createGitWorktree(this.runGit.bind(this), main.path, checkout, input.onDirectoryReady));
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "Could not create the Task Worktree"));

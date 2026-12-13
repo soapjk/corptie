@@ -3,7 +3,8 @@ import { acpNoticeItem, acpContentText, acpToolContentText, acpPlanSnapshot } fr
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { sessionBusyBeforeDispatch } from "../../utils/dispatchDecision.mjs";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { measureCurrentStartup } from "../../utils/startupTiming.mjs";
 import { createRequire } from "node:module";
 import Ajv from "ajv";
 import { join } from "node:path";
@@ -42,6 +43,7 @@ export class CodexProviderRuntime {
     this.threadResumePromises = new Map();
     this.serverRequestsByThread = new Map();
     this.freshThreadIds = new Set();
+    this.pendingWarmups = new Set();
     this.cache = new CodexLiveThreadCache({ expireTurnRequests: id => this.expirePermissions(id) });
     this.connect = options.connect ?? connectAcpAgent;
   }
@@ -65,6 +67,52 @@ export class CodexProviderRuntime {
   async initialize() {
     const connection = await this.connect(await this.connectionOptions());
     try { return connection.handshake; } finally { connection.close(); }
+  }
+
+  connectRouted(options, route) {
+    return measureCurrentStartup("codex.acp.initialize", () => this.connect({ ...options,
+      onUpdate: event => route.onUpdate?.(event),
+      onPermission: request => route.onPermission(request),
+      onElicitation: request => route.onElicitation(request),
+      onDisconnect: error => route.onDisconnect(error)
+    }));
+  }
+
+  // One startup attempt owns this transport until open() takes it. No session,
+  // workspace instructions, tools or permission decisions during the handshake.
+  async warmSessionRuntime({ signal, ...input }) {
+    const options = await this.connectionOptions(input);
+    signal.throwIfAborted();
+    const pending = new AbortController();
+    let connection;
+    const discard = () => {
+      if (!this.pendingWarmups.delete(discard)) return;
+      signal.removeEventListener("abort", discard);
+      if (connection) connection.close();
+      else pending.abort();
+    };
+    const route = { onDisconnect: discard, onPermission: cancelled, onElicitation: () => ({ action: "cancel" }) };
+    this.pendingWarmups.add(discard);
+    signal.addEventListener("abort", discard, { once: true });
+    try {
+      connection = await this.connectRouted({ ...options, signal: pending.signal }, route);
+      if (pending.signal.aborted) { connection.close(); return null; }
+    } catch (error) {
+      discard();
+      throw error;
+    }
+    return {
+      take: (runtime, actual) => {
+        if (runtime !== this || actual.signal || actual.cwd !== options.cwd ||
+            actual.executable !== options.executable || !isDeepStrictEqual(actual.env, options.env)) {
+          discard();
+          return null;
+        }
+        if (!this.pendingWarmups.delete(discard)) return null;
+        signal.removeEventListener("abort", discard);
+        return { connection, route };
+      }
+    };
   }
 
   emit(record, method, params) {
@@ -100,7 +148,10 @@ export class CodexProviderRuntime {
       }, setup, async options => {
         // Resume on the attachment's process. An unprompted thread exists only
         // there, and an active history writer cannot be opened by a second CLI.
-        const route = record.route = previous?.route ?? {};
+        const prepared = !sessionId && input.runtimeWarmup
+          ? await measureCurrentStartup("codex.acp.claim-warmup", async () => (await input.runtimeWarmup)?.take(this, options))
+          : null;
+        const route = record.route = previous?.route ?? prepared?.route ?? {};
         route.onUpdate = event => {
           if (!record.conversation && ["available_commands_update", "session_info_update"].includes(event.update.sessionUpdate)) {
             (record.setupUpdates ??= []).push(event);
@@ -109,12 +160,7 @@ export class CodexProviderRuntime {
         route.onPermission = options.onPermission;
         route.onElicitation = options.onElicitation;
         route.onDisconnect = options.onDisconnect;
-        record.connection = previous?.connection ?? await this.connect({ ...options,
-          onUpdate: event => route.onUpdate(event),
-          onPermission: request => route.onPermission(request),
-          onElicitation: request => route.onElicitation(request),
-          onDisconnect: error => route.onDisconnect(error)
-        });
+        record.connection = previous?.connection ?? prepared?.connection ?? await this.connectRouted(options, route);
         return record.connection;
       });
       for (const event of record.setupUpdates ?? []) {
@@ -686,6 +732,7 @@ export class CodexProviderRuntime {
     return record.connection.closed;
   }
   async close() {
+    for (const discard of this.pendingWarmups) discard();
     await Promise.allSettled(this.threadResumePromises.values());
     await Promise.all([...this.sessions.values()].map(record => this.release(record)));
   }

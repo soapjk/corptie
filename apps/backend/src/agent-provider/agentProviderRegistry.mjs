@@ -134,7 +134,7 @@ export class AgentProviderRegistry {
   invoke(providerId, capability, ...args) {
     const { provider, method } = this.requireCapability(providerId, capability);
     const policy = this.executionPolicy;
-    const startsExecution = new Set(["session.create", "session.fork", "session.restart", "conversation.send",
+    const startsExecution = new Set(["session.runtime.warmup", "session.create", "session.fork", "session.restart", "conversation.send",
       "conversation.send.image", "background.prompt", "conversation.command", "tools.computerUse.runtime"]);
     if (policy && startsExecution.has(capability)) {
       policy.assertAllowed(provider.descriptor.id);

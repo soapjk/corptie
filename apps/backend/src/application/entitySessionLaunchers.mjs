@@ -31,6 +31,7 @@ export function createEntitySessionLaunchers({
     startupGatewayTicket = null,
     forkSource = null,
     startupTiming = null,
+    runtimeWarmup,
     observePerformance = () => {}
   }) {
     const providerId = resolveSessionProviderId(requestedProviderId);
@@ -77,6 +78,7 @@ export function createEntitySessionLaunchers({
         deferToolHostFinalization,
         ...(startupGatewayTicket ? { startupGatewayTicket } : {}),
         ...(startupTiming ? { startupTiming } : {}),
+        ...(runtimeWarmup ? { runtimeWarmup } : {}),
         forkSource
       }
     );

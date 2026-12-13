@@ -276,6 +276,9 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       await prepareProfile(profile);
       return withExecutionRuntime(profile, runtime => runtime.initialize());
     },
+    warmSessionRuntime(input) {
+      return withExecutionRuntime(registry.current, runtime => runtime.warmSessionRuntime(input));
+    },
     async startThread(input = {}) {
       const sourceThreadId = input.sourceThreadId ?? await measure("codex.source-route", () => resolveSourceThread(input));
       const profile = sourceThreadId ? registry.forThread(sourceThreadId) : registry.current;
