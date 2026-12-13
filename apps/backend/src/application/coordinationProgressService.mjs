@@ -187,6 +187,11 @@ export class CoordinationProgressService {
     }
     const assignments=new Map(),waits=new Map(repository.waits(planId).map(w=>[w.stepId,w]));
     const childStates=new Map();
+    const objectives=new Map();
+    for(const step of plan.steps) {
+      const id=step.assignment?.dispatchId;
+      if(id) objectives.set(id,objectives.has(id)?null:step.text);
+    }
     for(const step of plan.steps)if(step.assignment){
       const resolved=this.checklists.resolveAssignment(plan.taskId,step.assignment);
       const id=resolved.taskId??step.assignment.dispatchId??step.stepId;
@@ -211,7 +216,8 @@ export class CoordinationProgressService {
       const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
         dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
         deliveryVerified:false,acceptanceVerified:false};
-      assignments.set(id,{...fallback,...fact,...(liveOperation?{dispatchState:childOperation.status,executionState:childOperation.status,operationStatus:childOperation.status,inconsistent:false,reason:''}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:!liveOperation && step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId});
+      const objective=objectives.get(step.assignment.dispatchId);
+      assignments.set(id,{...fallback,...fact,...(objective ? {title:objective.slice(0,1000)} : {}),...(liveOperation?{dispatchState:childOperation.status,executionState:childOperation.status,operationStatus:childOperation.status,inconsistent:false,reason:''}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:!liveOperation && step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId});
     }
     if(!assignments.size)return null;
     const runtime=repository.runtime(planId),report=this.store.records.coordinationProgress.summaryReport(plan.logicalSessionId, `summary-plan:${planId}`);
@@ -323,20 +329,41 @@ export class CoordinationProgressService {
     return null;
   }
   report(sessionId,batchId,assignmentId,offset=0){
-    this.page(sessionId,batchId,0); // Reuse the exact parent Session scope check.
-    if(this.checklists&&this.store.records.coordinationProgress.knownPlan(batchId)){
-      const route=this.store.getLogicalSession(sessionId)??this.store.getLogicalSessionByLegacySessionId(sessionId);
-      const row=this.store.records.coordinationProgress.summaryBody(route.logicalSessionId, `summary-plan:${batchId}`);
-      return {text:offset===0?row?.body??'暂无汇总报告':'',nextOffset:null};
-    }
     if(!Number.isInteger(offset)||offset<0||offset>1000000)fail();
-    const row=this.store.records.coordinationProgress.reportMessages(batchId, assignmentId);
-    if(!row?.report_message_id)fail();
-    const message=this.store.records.coordinationProgress.storedReport(row.report_message_id, row.task_id);
+    const records=this.store.records.coordinationProgress;
+    const route=this.store.getLogicalSession(sessionId)??this.store.getLogicalSessionByLegacySessionId(sessionId);
+    if(!route || route.archived || route.deletedAt)fail();
+    let message;
+    if(this.checklists && records.knownPlan(batchId)){
+      const plan=records.planOwner(batchId);
+      if(plan?.owner_session_id!==route.logicalSessionId)fail();
+      const snapshot=this.refreshGroup(batchId,{readOnly:true,all:true});
+      const item=snapshot?.items.find(value=>value.assignmentId===assignmentId);
+      if(!item)fail();
+      if(!item.reportMessageId){
+        const row=records.summaryBody(route.logicalSessionId, `summary-plan:${batchId}`);
+        return {text:offset===0?row?.body??'暂无汇总报告':'',nextOffset:null};
+      }
+      message=records.storedReport(item.reportMessageId,item.taskId);
+    } else {
+      this.assertBatchOwner(route,batchId);
+      if(assignmentId?.startsWith('child-result:')){
+        message=records.childResult(route.legacySessionId,batchId,assignmentId);
+      } else {
+        const row=records.reportMessages(batchId,assignmentId);
+        if(!row?.report_message_id)fail();
+        message=records.storedReport(row.report_message_id,row.task_id);
+      }
+    }
     if(!message)fail();
     const chunk=this.store.readContextMessageChunk(message.session_id,message.id,offset,1600);if(!chunk)fail();
     const next=offset+Array.from(chunk.text).length;
     return {text:chunk.text,nextOffset:next<chunk.totalCharacters?next:null};
+  }
+  assertBatchOwner(route,batchId){
+    const batch=this.batch(batchId);if(!batch||batch.source_session_id!==route?.logicalSessionId||route.archived)fail();
+    const session=this.store.getSession(route.legacySessionId);if(!session||session.archived||session.deletedAt||session.taskId!==batch.parent_task_id)fail();
+    return batch;
   }
   page(sessionId,batchId,offset=0){
     const route=this.store.getLogicalSession(sessionId)??this.store.getLogicalSessionByLegacySessionId(sessionId);
@@ -345,8 +372,7 @@ export class CoordinationProgressService {
       if(!Number.isInteger(offset)||offset<0)fail();
       const snapshot=this.refreshGroup(batchId,{readOnly:true,all:true});const items=snapshot?.items??[];
       return {items:items.slice(offset,offset+20),nextOffset:offset+20<items.length?offset+20:null};}
-    const batch=this.batch(batchId);if(!batch||batch.source_session_id!==route?.logicalSessionId||route.archived)fail();
-    const session=this.store.getSession(route.legacySessionId);if(!session||session.archived||session.deletedAt||session.taskId!==batch.parent_task_id)fail();
+    const batch=this.assertBatchOwner(route,batchId);
     if(!Number.isInteger(offset)||offset<0||offset>10000)fail();
     // Bounded persisted authority rows, not conversation-history scans.
     let excluded=null;

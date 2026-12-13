@@ -1264,6 +1264,15 @@ struct ConversationView: View {
                     }
                 }
             }
+            if !workspace.activeDelegations.isEmpty, workspace.selection == sessionID {
+                CoordinationProgressStrip(batches: workspace.activeDelegations, api: {
+                    ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
+                }, openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }, openSession: { id in
+                    if let target = workspace.sessions.first(where: { $0.id == id || $0.logicalSessionId == id }) {
+                        workspace.selection = target.id
+                    }
+                }).padding(.horizontal, 10)
+            }
             PadComposer(connection: connection, workspace: workspace, sessionID: sessionID,
                         scheduleMessage: { composerSheet = .schedule },
                         canStop: canStopCurrentSession, stop: stopCurrentSession) {

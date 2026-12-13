@@ -84,6 +84,7 @@ struct SessionConversationSurface: View {
     @State private var updatingDisclosureRow = false
     private var cachedDisclosureRowIndices: [String: Int] { cachedChecklistDock.disclosureRowIndices }
     @State private var checklistEventPlan: ConversationExecutionPlan?
+    @State private var activeDelegations: [ClientCoordinationProgress] = []
     @State private var cachedChecklistDock = ConversationChecklistDockProjection(rows: [])
     @State private var cachedAppKitRows: [AppKitChatTimelineRow] = [] {
         didSet {
@@ -727,6 +728,13 @@ struct SessionConversationSurface: View {
     /// a healthy session must not leave a blank strip above the editor.
     @ViewBuilder
     private var composerNotices: some View {
+        if activeDelegations.first?.parentSessionId == checklistOwner {
+            CoordinationProgressStrip(batches: activeDelegations, api: {
+                ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
+            }, openArtifact: { AppTabRouter.shared.openResource($0) },
+               openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
+                .padding(.bottom, 6)
+        }
         sessionReadinessNotice
             .padding(.bottom, showsReadinessNotice ? 6 : 0)
     }
@@ -1432,7 +1440,9 @@ struct SessionConversationSurface: View {
             return
         }
         PerfStopwatch.event("会话切换.updateCachedDisplayEntries", value: detail.items.count)
-        if let incremental = makeIncrementalTailDisplay(for: detail) {
+        // A delegation can change far above the streaming tail.
+        let active = ClientCoordinationProgress.activeBatches(detail.items.lazy.compactMap(\.coordinationProgress), owner: checklistOwner)
+        if active == activeDelegations, let incremental = makeIncrementalTailDisplay(for: detail) {
             displayProjectionTask?.cancel()
             displayProjectionTask = nil
             pendingProjectionSourceSignature = nil
@@ -1449,6 +1459,7 @@ struct SessionConversationSurface: View {
             return
         }
 
+        if activeDelegations != active { activeDelegations = active }
         scheduleFullDisplayProjection(for: detail, sourceSignature: sourceSignature)
     }
 

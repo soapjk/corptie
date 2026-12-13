@@ -42,7 +42,8 @@ export class TaskCoordinationDatabaseService {
     this.progress = coordinationProgressFor(store);
     this.progress.onChanged = taskId => this.changed(taskId);
     this.progress.publishAttention = (sessionId,notice) => emitEvent("ChildTaskAttentionRequired",{notice},{sessionId});
-    this.progress.publishMilestone = (sessionId,item) => emitEvent("SessionCoordinationMilestone",{turnId:item.turnId,item,hasAgentMessage:true},{sessionId});
+    this.progress.publishMilestone = (sessionId,item,eventId) => emitEvent("SessionCoordinationMilestone",
+      {turnId:item.turnId,item,hasAgentMessage:true},{sessionId,...(eventId ? {eventId} : {})});
     this.running = new Map();
     this.creationChains = new Map();
     this.reportScheduled = false;
@@ -854,6 +855,50 @@ export class TaskCoordinationDatabaseService {
     this.shadow.recover(this.mailbox, main.logicalSessionId);
     this.scheduleReports(); this.changed(taskId);
   }
+  // This belongs to the dispatch's original conversation, even when a shadow
+  // reads its mailbox. The worker commits the timeline, unread cursor and
+  // product outbox together. A missing/busy reviewer must not suppress it.
+  publishChildFeedback(row, work, reply) {
+    if (row.report_message_id || !row.progress_batch_id || !row.target_task_id || row.status === "waiting_input") return;
+    const request = readDispatchRequest(row);
+    if (!["send", "create"].includes(request.action) || request.conflictJobId) return;
+    const phase = reply ? "reported" : row.status;
+    const id = `child-result:${row.dispatch_id}:${row.report_generation}:${phase}`;
+    if (this.store.hasSessionEvent(id)) return;
+    const owner = this.reportOwner(row);
+    const route = this.store.getLogicalSession(owner);
+    if (!route || route.archived || route.deletedAt) return;
+    const scope = this.store.selectOne(`SELECT child.title FROM tasks parent
+      JOIN sessions s ON s.id=parent.current_session_id AND s.task_id=parent.id
+      JOIN task_presentation child ON child.parent_task_id=parent.id AND child.project_id=parent.project_id
+      WHERE parent.id=? AND s.id=? AND child.id=? AND parent.archived=0 AND parent.deletion_status IS NULL
+        AND child.archived=0 AND child.deletion_status IS NULL AND s.archived=0 AND s.deleted_at IS NULL`,
+      [row.parent_task_id, route.legacySessionId, row.target_task_id]);
+    if (!scope) return;
+    const links = this.progress.checklists?.repository.assignments(row.parent_task_id, [row.dispatch_id],
+      {ownerId:owner, activeOnly:false}) ?? [];
+    const objective = links.length === 1 && links[0].step.text?.trim();
+    const planId = links.length && links.every(link=>link.planId === links[0].planId) ? links[0].planId : null;
+    const title = (objective || scope.title || request.creation?.title || "子任务").slice(0,160);
+    const fallback = {
+      completed: "执行已结束，尚未取得最终报告，结果待核验。",
+      failed: "执行失败，结果待核验。",
+      blocked: "执行受阻，进展待确认。",
+      cancelled: "本次执行已取消。"
+    }[phase];
+    if (!reply && !fallback) return;
+    const excerpt = reply?.excerpt?.trim();
+    const body = reply ? (excerpt ? excerpt + (reply.truncated ? "…" : "") : "已收到子任务报告，结果待核验。")
+      : [fallback, row.error_message?.slice(0, 300)].filter(Boolean).join(" ");
+    const coordinationEvent = {kind:"child_result", phase, sessionId:owner, batchId:row.progress_batch_id,
+      ...(planId ? {planId} : {}), ...(reply ? {reportId:id} : {})};
+    const resultSource = reply && {dispatchId:row.dispatch_id, childSessionId:work.sessionId,
+      turnId:work.targetTurnId, finalMessageId:reply.id};
+    const item = {id, turnId:id, type:"agentMessage", presentationRole:"final_answer", status:"completed",
+      turnStatus:"completed", title:"子任务回报", text:`${title}\n${body}`, createdAt:new Date().toISOString(),
+      rawMetadataJSON:JSON.stringify({coordinationEvent, resultSource})};
+    this.progress.publishMilestone(route.legacySessionId, item, id);
+  }
   flushReports() {
     const cursor = this.reportCursor;
     const rows = this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
@@ -881,14 +926,20 @@ export class TaskCoordinationDatabaseService {
       const work = row.operation_id && this.store.getAgentTask(row.operation_id);
       if (row.status === "cancelled" && !work?.targetTurnId) continue;
       if (row.status === "completed" && !work?.targetTurnId) continue;
-      const hasResult = row.status === "completed" && this.store.selectOne(
-        `SELECT 1 FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage'
-         AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning') LIMIT 1`,
+      const final = row.status === "completed" && this.store.selectOne(
+        `SELECT id,presentation_role,substr(text,1,1200) excerpt,length(text)>1200 truncated
+         FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage'
+         AND COALESCE(status,'completed')='completed' AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
+         ORDER BY (presentation_role='final_answer') DESC,created_at DESC,id DESC LIMIT 1`,
         [work.sessionId, work.targetTurnId]);
+      const hasResult = Boolean(final);
       // A stop notice is inspectable, but it is never a result receipt.
       if (row.status === "completed" && !hasResult && row.report_message_id) continue;
       if (row.status === "blocked" && (row.error_code === "MAILBOX_PAUSED" || work?.source?.dispatchBlock?.kind === "waiting")) continue;
       if (!terminal.has(row.status) && ["SESSION_BUSY", "CHANNEL_BATCH_WAIT", "SESSION_RECOVERING"].includes(row.error_code)) continue;
+      if (!["CHILD_SIGNOFF_REQUIRED","CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION","CHILD_CLOSEOUT_CHOICE_REQUIRED",MANUAL_CHILD_STOP].includes(row.error_code)) {
+        this.publishChildFeedback(row, work, final || null);
+      }
       if (hasResult && row.target_task_id) {
         const contract=JSON.parse(row.request_json);
         const policy = this.store.selectOne(`SELECT auto_reclaim_on_completion AS enabled,
@@ -928,7 +979,7 @@ export class TaskCoordinationDatabaseService {
         }
         if (row.report_message_id) continue;
         if(!closeoutMode && !contract.conflictJobId && !policy?.needsDelivery) {
-          const reply=this.store.selectOne("SELECT id,substr(text,1,1200) excerpt FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' ORDER BY created_at DESC,id DESC LIMIT 1",[work.sessionId,work.targetTurnId]);
+          const reply=final.presentation_role==="final_answer" && final;
           if(reply){
             const recipient=recipientFor(this.reportOwner(row));
             if (!recipient) continue;
@@ -991,7 +1042,7 @@ export class TaskCoordinationDatabaseService {
           const result = results.find(result => result.dispatchId === row.dispatch_id);
           this.recordResultReceipt(row, result, message.messageId);
           this.update(row.dispatch_id, { report_message_id: message.messageId,runtime_json:JSON.stringify({...JSON.parse(row.runtime_json),retryReview:false}) });
-          this.progress.correlateReports(row.dispatch_id,result?.finalMessageId??null);
+          if (!result?.finalMessageId) this.progress.correlateReports(row.dispatch_id,null);
         }
       });
       delivered = true;
@@ -1004,6 +1055,9 @@ export class TaskCoordinationDatabaseService {
       (recipient_session_id,execution_session_id,turn_id,final_message_id,dispatch_id,mailbox_message_id,channel_message_id,created_at)
       VALUES(?,?,?,?,?,?,?,?)`, [row.source_session_id,result.childSessionId,result.turnId,result.finalMessageId,
       row.dispatch_id,mailboxMessageId,channelMessageId,new Date().toISOString()]);
+    // The dispatch references the mailbox receipt. The progress row needs
+    // the child's actual final message. update() schedules one refresh.
+    this.store.records.coordinationProgress.setReportMessage(result.finalMessageId, row.dispatch_id);
   }
   reconcileReportedResult(row) {
     const operation = this.store.getAgentTask(row.operation_id);

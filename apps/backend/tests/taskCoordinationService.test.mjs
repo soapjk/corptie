@@ -54,6 +54,8 @@ import { createProductEventPublisher } from "../src/application/productEventPubl
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 import { repairDuplicateCoordinationSummaries } from "../src/application/coordinationSummaryRepair.mjs";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
+import { readSessionSync } from "../src/store/sessionSyncRead.mjs";
 
 const nextTick = () => new Promise(resolve => setImmediate(resolve));
 function legacyUpwardMessage(channels, input) {
@@ -1707,6 +1709,118 @@ test('separate batches keep their own execution receipt and scope amendments to 
  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_items WHERE session_id=? AND id LIKE 'coordination-summary:%'",[f.source.sessionId]).n,1);
  const milestone=f.store.getItems(f.source.sessionId).find(item=>item.id.startsWith('coordination-summary:'));
  assert.equal(JSON.parse(milestone.rawMetadataJSON).coordinationEvent.kind,'decision');
+});
+
+for (const provider of ["codex-app-server","claude-sdk","openclacky"]) test(`${provider}: ordinary child result reaches the parent once even without a plan summary`, async t => {
+  const f=await recoveryFixture(t,provider);
+  const owner="logical:parent", checklists=new ExecutionChecklistService({store:f.store});
+  const plan=checklists.mutate(f.parent.id,{action:"create",operationId:"release",expectedRevision:0,
+    steps:[{text:"Release website"},{text:"Confirm real login"}]},
+    {logicalSessionId:owner,instructionId:"release",turnId:"original",bindingId:f.source.providerBindingId}).checklist;
+  const child=f.child("Long_lived_client"); f.open("release",child.id);
+  const accepted=await f.coordinator.acceptDispatch(f.source,{items:[{action:"send",taskId:child.id,text:"Release website",idempotencyKey:"release:child"}]});
+  const id=accepted.dispatches[0].dispatchId;
+  checklists.repository.bindBatch(plan.planId,accepted.batchId);
+  checklists.mutate(f.parent.id,{action:"assign",planId:plan.planId,itemId:plan.steps[0].stepId,dispatchId:id,
+    operationId:"release:assign",expectedRevision:plan.revision},{logicalSessionId:owner});
+  await f.coordinator.runDispatch(id);
+  const row=await f.coordinator.get(id);
+  const work=f.store.updateAgentTask(row.operation_id,{status:"running",targetTurnId:"turn:release-final"});
+  const result="Release complete. Login unverified. "+"😀".repeat(1700);
+  historyItem(f,work.sessionId,"release-final",result);
+  historyItem(f,work.sessionId,"other-turn","Wrong turn: a later automatic checklist report","2026-11-02T00:00:00.000Z");
+  f.store.upsertTimelineItemProjection(f.source.sessionId,{id:"while-working",turnId:"another-turn",type:"userMessage",
+    text:"A different question",createdAt:new Date().toISOString()});
+  await f.coordinator.onRuntimeEvent("AgentWorkCompleted",{task:f.store.updateAgentTask(work.taskId,{status:"completed"})});
+  await f.coordinator.flushReports();
+  await f.coordinator.flushReports();
+  await f.coordinator.progress.refresh(accepted.batchId);
+  const feedback=committedProductEvents(f.store).filter(([type,payload])=>
+    type==="SessionCoordinationMilestone" && payload.item.id.startsWith("child-result:"));
+  assert.equal(feedback.length,1);
+  const [,payload,options]=feedback[0];
+  assert.equal(options.sessionId,f.source.sessionId);
+  assert.equal(f.store.selectOne("SELECT has_agent_message FROM session_events WHERE event_id=? AND session_id=?",
+    [options.eventId,f.source.sessionId]).has_agent_message,1);
+  const item=f.store.getSessionItem(f.source.sessionId,payload.item.id);
+  const message=publicClientMessage(item);
+  assert.equal(message.coordinationEvent.kind,"child_result");
+  assert.equal(message.coordinationEvent.phase,"reported");
+  assert.equal(message.coordinationEvent.reportId,item.id);
+  assert.equal(message.coordinationEvent.planId,plan.planId);
+  assert.match(message.text,/Release website\nRelease complete. Login unverified/);
+  assert.doesNotMatch(message.text,/Wrong turn/);
+  assert.ok(Array.from(message.text).length<1300);
+  assert.ok(!Object.hasOwn(message,"resultSource"));
+  const receipt=f.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?",[(await f.coordinator.get(id)).report_message_id]);
+  assert.equal(receipt.intent,"acknowledgement");
+  assert.equal(receipt.operation_id,null);
+  const group=f.store.getSessionItem(f.source.sessionId,"coordination-progress:"+plan.planId).coordinationProgress;
+  assert.equal(group.items[0].reportMessageId,"release-final");
+  assert.equal(group.items[0].title,"Release website");
+  assert.equal(group.counts.accepted,0);
+  assert.equal(group.counts.delivered,0);
+  assert.notEqual(checklists.read(f.parent.id,{planId:plan.planId}).steps[1].status,"completed");
+  const page=await f.coordinator.progress.report(owner,plan.planId,group.items[0].assignmentId);
+  assert.equal(page.nextOffset,1600);
+  assert.equal(page.text,(await f.coordinator.progress.report(owner,accepted.batchId,item.id)).text);
+  const otherOwner=f.store.getLogicalSessionByLegacySessionId(work.sessionId).logicalSessionId;
+  await assert.rejects(f.coordinator.progress.report(otherOwner,accepted.batchId,item.id),{code:"COORDINATION_PROGRESS_NOT_FOUND"});
+  await assert.rejects(f.coordinator.progress.report(owner,plan.planId,"unknown"),{code:"COORDINATION_PROGRESS_NOT_FOUND"});
+  // Reusing a child must not redirect an earlier report to the newest assignment.
+  f.store.db.run("UPDATE coordination_progress_assignments SET report_message_id='other-turn' WHERE dispatch_id=?",[id]);
+  const end=await f.coordinator.progress.report(owner,accepted.batchId,item.id,page.nextOffset);
+  assert.equal(page.text+end.text,result);
+  assert.equal(end.nextOffset,null);
+});
+
+test("parent feedback survives a missing summary session, live dialogue, reconnect and later receipt recovery",async t=>{
+  const f=await recoveryFixture(t);
+  const parent=f.source.sessionId;
+  const accepted=await f.coordinator.acceptDispatch(f.source,{items:[f.item("late-summary")]});
+  const id=accepted.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(id);
+  const dispatch=await f.coordinator.get(id);
+  const work=f.store.updateAgentTask(dispatch.operation_id,{status:"running",targetTurnId:"turn:deployed"});
+  historyItem(f,work.sessionId,"deployed","Published. Verification pending.");
+  await f.remove();
+  f.store.upsertSessionTurn({sessionId:parent,bindingId:f.source.providerBindingId,routingVersion:1,
+    turnId:"concurrent-dialogue",executionStatus:"running"});
+  const before=readSessionSync(f.store,parent,null);
+  const cursor=f.store.lastAgentMessageSequence(parent);
+  await f.coordinator.onRuntimeEvent("AgentWorkCompleted",{task:f.store.updateAgentTask(work.taskId,{status:"completed"})});
+  await f.coordinator.flushReports();
+  assert.equal((await f.coordinator.get(id)).report_message_id,null);
+  const delta=readSessionSync(f.store,parent,before.revision);
+  const reports=delta.changes.flatMap(change=>change.ops).filter(op=>op.item?.coordinationEvent?.kind==="child_result");
+  assert.equal(reports.length,1);
+  assert.equal(reports[0].op,"message.upsert");
+  assert.equal(reports[0].item.coordinationEvent.reportId,reports[0].messageId);
+  const sequence=f.store.lastAgentMessageSequence(parent);
+  assert.ok(sequence>cursor);
+  const snapshot=readSessionSync(f.store,parent,null).page;
+  assert.equal(snapshot.execution.activeTurnId,"concurrent-dialogue");
+  assert.equal(snapshot.items.find(item=>item.id===reports[0].messageId)?.coordinationEvent.reportId,reports[0].messageId);
+  await f.shadow.requestRecovery("logical:parent");
+  await f.coordinator.flushReports();
+  assert.ok((await f.coordinator.get(id)).report_message_id);
+  assert.equal(f.store.lastAgentMessageSequence(parent),sequence);
+  assert.equal(f.store.getItems(parent).filter(item=>item.id.startsWith("child-result:")).length,1);
+});
+
+test("failed child dispatch informs the parent without claiming acceptance or offering an unrelated report",async t=>{
+  const f=await recoveryFixture(t);
+  const accepted=await f.coordinator.acceptDispatch(f.source,{items:[f.item("blocked-child")]});
+  const id=accepted.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(id);
+  await f.coordinator.update(id,{status:"failed",error_message:"Login unavailable"});
+  await f.coordinator.flushReports();
+  await f.coordinator.flushReports();
+  const notices=f.store.getItems(f.source.sessionId).filter(i=>i.id.startsWith("child-result:")).map(publicClientMessage);
+  assert.equal(notices.length,1);
+  assert.equal(notices[0].coordinationEvent.phase,"failed");
+  assert.equal(notices[0].coordinationEvent.reportId,undefined);
+  assert.match(notices[0].text,/Login unavailable/);
 });
 
 test('progress report reading is bounded and cannot read an unrelated child message',async t=>{

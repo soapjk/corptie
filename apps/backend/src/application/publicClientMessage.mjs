@@ -89,8 +89,10 @@ export function publicClientMessage(item) {
       }
     }
     const event = coordinationEventForMessage(item, metadata);
-    if (["summary","delivery","receipt","failure","decision","verification_budget"].includes(event?.kind))
+    if (["summary","delivery","receipt","failure","decision","verification_budget","child_result"].includes(event?.kind))
       coordinationEvent = {kind:event.kind,batchId:typeof event.batchId === "string" ? event.batchId.slice(0,512) : null,
+        ...(event.kind === "child_result" && event.reportId === item.id ? {reportId:item.id} : {}),
+        ...(event.kind === "child_result" && typeof event.planId === "string" ? {planId:event.planId.slice(0,512)} : {}),
         ...Object.fromEntries(["requestId","sessionId","phase","errorCode","instructionId"].filter(key=>typeof event[key]==="string").map(key=>[key,event[key].slice(0,512)])),
         ...(event.retryable===true?{retryable:true}:{})};
     if (typeof metadata?.replyToMessageId === "string" && metadata.replyToMessageId.trim()) {

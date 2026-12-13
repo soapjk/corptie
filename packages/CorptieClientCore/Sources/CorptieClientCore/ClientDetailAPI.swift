@@ -19,6 +19,9 @@ public struct ClientDetailAPI: Sendable {
         var current = negotiating(selected.negotiation)
         current.writesAvailable = selected.writesAvailable; current.paginationAvailable = selected.paginationAvailable; return current
     }
+    public var coordinationChecklist: ClientExecutionChecklistAPI {
+        .init(transport: transport, route: route)
+    }
     public var coordinationWorktrees: ClientSessionWorktreeAPI {
         .init(transport: transport, route: route == .desktop ? .desktop : .pairedDevice)
     }

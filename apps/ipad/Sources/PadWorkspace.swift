@@ -749,6 +749,7 @@ final class PadWorkspace {
         }
     }
     private(set) var latestConversationChecklist: ConversationExecutionPlan?
+    private(set) var activeDelegations: [ClientCoordinationProgress] = []
     var pinnedChecklist: ConversationExecutionPlan? {
         latestConversationChecklist?.closed == true ? nil : latestConversationChecklist
     }
@@ -1037,6 +1038,8 @@ final class PadWorkspace {
         }
             .max { $0.revision < $1.revision }
         if latestConversationChecklist != latest { latestConversationChecklist = latest }
+        let active = ClientCoordinationProgress.activeBatches(messages.lazy.compactMap(\.coordinationProgress), owner: owner)
+        if activeDelegations != active { activeDelegations = active }
         guard source != projectedMessages || visibleMessageLimit != projectedMessageLimit
                 || projectedChecklistOwnerID != owner || projectedChecklistTaskID != session?.taskId
                 || projectedSessionID != selection else { return }
