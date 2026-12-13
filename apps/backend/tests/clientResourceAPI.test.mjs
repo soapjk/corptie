@@ -50,6 +50,17 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       await artifacts.publishVersion(local("work:a"), created.artifactId, { content: "new draft", approvalStatus: "draft", expectedResourceVersion: store.getArtifact(created.artifactId).resourceVersion });
       assert.equal(store.listArtifactReferences({ artifactId: created.artifactId })[0].pinnedVersion, 1);
     });
+    await t.test("catalog publication cannot drop or replace a stale grant from the opened version", async () => {
+      const id = created.artifactId, referenceId = created.references[0].referenceId;
+      const input = { action: "publish", content: "replacement", expectedRevision: store.getArtifact(id).resourceVersion,
+        referenceId, version: 1 };
+      await assert.rejects(api.command(identity, id, { ...input, version: undefined }), { code: "RESOURCE_VERSION_INVALID" });
+      await assert.rejects(api.command(identity, id, { ...input, version: 2 }), { code: "ARTIFACT_VERSION_NOT_PINNED" });
+      await assert.rejects(api.command(identity, id, { ...input, hash: "0".repeat(64) }), { code: "ARTIFACT_REFERENCE_PIN_CONFLICT" });
+      await assert.rejects(api.command(identity, id, { ...input, referenceId: "artifact_reference:invalid" }),
+        { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+      assert.equal(store.getArtifact(id).currentVersion, 2);
+    });
     await t.test("metadata-only SQL pages filter before paging, bind cursors and include drafts", async () => {
       const projects = await api.projects(new URLSearchParams({ limit: "1" }));
       assert.equal(projects.items.length, 1); assert.equal(projects.hasMore, true);

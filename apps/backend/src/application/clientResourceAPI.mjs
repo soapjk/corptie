@@ -65,7 +65,11 @@ export class ClientResourceAPI {
     else if (input.action === "export") return this.artifacts.downloadForUser(context, id, { version: input.version, contentHash: input.hash, referenceId: input.referenceId, confirmed: input.confirmed });
     else if (input.action === "publish") {
       if (typeof input.content !== "string" || Buffer.byteLength(input.content) > 131072) throw deviceError("RESOURCE_INPUT_INVALID", 400);
-      await this.artifacts.publishVersion(context, id, { content: input.content, approvalStatus: input.approved === true ? "approved" : "draft", expectedResourceVersion: input.expectedRevision });
+      if ((input.referenceId != null || input.hash != null || input.version != null)
+          && (!Number.isSafeInteger(input.version) || input.version < 1)) throw deviceError("RESOURCE_VERSION_INVALID", 400);
+      await this.artifacts.publishVersion(context, id, { content: input.content,
+        approvalStatus: input.approved === true ? "approved" : "draft", expectedResourceVersion: input.expectedRevision,
+        referenceId: input.referenceId, expectedPinnedVersion: input.version, expectedPinnedHash: input.hash });
     }
     else if (input.action === "revoke") {
       if (input.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);

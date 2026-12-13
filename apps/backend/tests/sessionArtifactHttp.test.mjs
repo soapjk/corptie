@@ -35,14 +35,31 @@ test('session publish retains resource/reference/idempotency identity and derive
   args.service.publishAndRepin = (context,id,value) => {
     assert.equal(id,'resource:a'); assert.equal(context.actorId,'user:one');
     assert.deepEqual(value,{ ...input,logicalSessionId:'logical:one',sessionId:'legacy-one' });
+    const reference = { referenceId:value.referenceId, sessionId:'legacy-one', artifactId:id, projectId:'p',
+      versionPolicy:'fixed', pinnedVersion:3, pinnedHash:'b'.repeat(64) };
     return { artifactId:id,referenceId:value.referenceId,idempotentReplay:true,
-      artifact:{artifactId:id,boundSessionId:'legacy-one'},reference:{referenceId:value.referenceId,sessionId:'legacy-one'} };
+      version:{artifactId:id,version:3,contentHash:reference.pinnedHash,storageKey:'internal'}, contentHash:reference.pinnedHash,
+      artifact:{artifactId:id,projectId:'p',boundSessionId:'legacy-one',references:[reference,
+        {...reference,referenceId:'another',sessionId:'other'}, {...reference,referenceId:'obsolete',revokedAt:'now'}]}, reference };
   };
   await handleSessionArtifactHttp(args);
   assert.equal(args.result.status,201); assert.equal(args.result.body.idempotentReplay,true);
   assert.equal(args.result.body.reference.sessionId,'logical:one');
   assert.equal(args.result.body.artifact.boundSessionId,'logical:one');
   assert.equal(args.result.body.reference.referenceId,'ref:a');
+  assert.equal(args.result.body.reference.logicalSessionId,'logical:one');
+  assert.deepEqual(args.result.body.artifact.references,[args.result.body.reference]);
+  assert.equal(args.result.body.reference.pinnedHash,args.result.body.version.contentHash);
+  assert.ok(!JSON.stringify(args.result.body).includes("storageKey"));
+  const publish = args.service.publishAndRepin;
+  for (const changes of [{sessionId:"other"},{sessionId:null},{projectId:"other"},{revokedAt:"now"},
+    {referenceId:"other"},{pinnedVersion:4},{pinnedHash:"0".repeat(64)}]) {
+    args.service.publishAndRepin = (...params) => {
+      const reply = publish(...params);
+      return { ...reply, reference:{ ...reply.reference, ...changes } };
+    };
+    await assert.rejects(handleSessionArtifactHttp(args), {code:'ARTIFACT_REFERENCE_PIN_CONFLICT'});
+  }
 });
 test('read-only device cannot publish or resolve an owner', async () => {
   const { args, calls } = harness(); args.request.method='POST';args.writesAllowed=false;
