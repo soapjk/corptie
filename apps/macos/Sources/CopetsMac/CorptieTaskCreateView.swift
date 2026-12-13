@@ -141,7 +141,7 @@ struct CorptieTaskCreateView: View {
                     if isSubmitting { ProgressView().controlSize(.small) }
                     Spacer()
                     Button(L10n("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(isSubmitting)
-                    Button(L10n(isSubmitting ? "正在创建…" : "创建并启动")) { submit() }
+                    Button(L10n(isSubmitting ? "正在创建…" : "创建")) { submit() }
                         .keyboardShortcut(.defaultAction)
                         .disabled(isSubmitting || !defaultsLoaded || selectedProviderId.isEmpty || modelLoading)
                 }
@@ -282,7 +282,7 @@ struct CorptieTaskCreateView: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             } else {
-                Text(L10n("创建 CorptieTask 后会立即创建并启动其伴生项目 Session。"))
+                Text(L10n("创建会话后，发送第一条消息开始执行。"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }

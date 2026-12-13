@@ -9,7 +9,7 @@ struct CorptieTaskAutoStartInteractionTests {
 
         #expect(!viewSource.contains("case createOnly"))
         #expect(!viewSource.contains("仅创建不执行"))
-        #expect(viewSource.contains("Button(L10n(\"创建\"))"))
+        #expect(viewSource.contains("Button(L10n(isSubmitting ? \"正在创建…\" : \"创建\"))"))
         #expect(viewSource.contains("let providerId = selectedProviderId"))
         #expect(viewSource.contains("await client.createCorptieTask("))
         #expect(viewSource.contains("providerId: providerId"))

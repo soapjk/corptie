@@ -1162,7 +1162,9 @@ struct ConversationView: View {
                 Text(title)
                     .font(.headline)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -1170,6 +1172,10 @@ struct ConversationView: View {
             .accessibilityLabel("复制标题：\(title)")
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("conversation-task-title")
+            if task?.hasPendingScheduledWake == true {
+                ScheduledWakeIcon(isActive: scenePhase == .active)
+                    .accessibilityIdentifier("conversation-task-scheduled-wake")
+            }
             if let onOpenDetail {
                 Button(action: onOpenDetail) {
                     Image(systemName: "sidebar.right")

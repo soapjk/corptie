@@ -103,19 +103,18 @@ struct PadInspectorTests {
         #expect(source.contains("scheduleFailure(scheduleError)"))
     }
 
-    @Test func conversationHeaderOffersDesktopMetadataAndCopyActions() throws {
+    @Test func conversationHeaderCopiesTheTitleAndUsesTheSessionInspectorForWorkspaceActions() throws {
         let sourceURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CorptieMobileApp.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        #expect(source.contains("resource: \"header\""))
+        let detail = try String(contentsOf: sourceURL.deletingLastPathComponent()
+            .appendingPathComponent("PadConversationInspector.swift"), encoding: .utf8)
         #expect(source.contains("UIPasteboard.general.string = title"))
-        #expect(source.contains("UIPasteboard.general.string = cwd"))
-        #expect(source.contains("conversation-copy-workspace"))
-        #expect(source.contains("conversation-open-worktrees"))
-        #expect(source.contains("ProviderCodex"))
-        #expect(source.contains("ProviderClaudeCode"))
-        #expect(source.contains("ProviderOpenClacky"))
+        #expect(source.contains("conversation-open-detail"))
+        #expect(detail.contains("case .provider(let id)"))
+        #expect(detail.contains("case .worktree(let id, let authority)"))
+        #expect(detail.contains("pinnedWorktreeAPI(expectedWorktreeID: id, authority: authority)"))
     }
 }

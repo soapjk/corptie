@@ -509,7 +509,7 @@ private final class SessionProtocol: URLProtocol, @unchecked Sendable {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
         let path = request.url!.path
         let json: String
-        if path.hasPrefix("/client/v1/tasks/") || path.hasPrefix("/client/v1/projects/") {
+        if path.hasPrefix("/client/v1/sessions/logical:one/") || path.hasPrefix("/client/v1/projects/") {
             let route = path.split(separator: "/").last.map(String.init) ?? ""
             let body = (try? JSONSerialization.jsonObject(with: Self.body(of: request))) as? [String: Any]
             switch (path, route, request.httpMethod) {
