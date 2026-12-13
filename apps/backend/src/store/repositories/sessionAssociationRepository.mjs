@@ -99,6 +99,8 @@ export class SessionAssociationRepository {
       FROM sessions s
       WHERE s.deleted_at IS NULL AND s.session_kind='worker'
         AND (s.task_id IS NULL OR TRIM(s.task_id)='')
+        AND NOT EXISTS (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=s.id AND l.project_id=s.project_id
+          AND l.deleted_at IS NULL AND l.session_kind='worker' AND l.resource_id IS NOT NULL)
       UNION ALL
       SELECT 'session_project_not_found', s.id, s.project_id, s.task_id, s.session_kind, s.title
       FROM sessions s LEFT JOIN projects o ON o.id=s.project_id

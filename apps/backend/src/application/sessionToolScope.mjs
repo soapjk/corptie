@@ -29,6 +29,11 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
     const binding = resolveToolHostBinding(logical.logicalSessionId, logical.activeBinding?.bindingId);
     if (!session || !binding || binding.state !== "active" || !binding.isCurrent
       || binding.tombstoned || session.deletedAt || session.archived || logical.archived) scopeRequired();
+    if (binding.providerBindingId !== logical.activeBinding?.bindingId
+      || (binding.routingVersion != null && binding.routingVersion !== logical.routingVersion)
+      || (logical.activeBinding?.routingVersion != null && logical.activeBinding.routingVersion !== logical.routingVersion)
+      || (binding.projectId != null && binding.projectId !== session.projectId)
+      || (binding.parentLogicalSessionId ?? null) !== (logical.parentLogicalSessionId ?? null)) scopeRequired();
     if (evidence.sessionKind && (session.sessionKind !== evidence.sessionKind || session.projectId !== evidence.projectId)) {
       scopeRequired();
     }
@@ -59,15 +64,19 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
         }),
         revalidate: () => {
           const current = resolveSessionToolContext(credentials).context;
-          if (current.metadata.logicalSessionId !== metadata.logicalSessionId
-            || current.metadata.providerBindingId !== metadata.providerBindingId
-            || current.metadata.routingVersion !== metadata.routingVersion
-            || current.metadata.ownershipRevision !== metadata.ownershipRevision) scopeRequired();
+          assertSameSessionAuthority(metadata,current.metadata);
           return current;
         }
       })
     };
   };
+}
+
+function assertSameSessionAuthority(expected, current) {
+  for (const key of ["logicalSessionId","sessionId","providerBindingId","routingVersion",
+    "ownershipRevision","parentLogicalSessionId","projectId","taskId","roleId","sessionKind"]) {
+    if (current[key] !== expected[key]) scopeRequired();
+  }
 }
 
 function scopeRequired() {
@@ -91,8 +100,7 @@ export function createAsyncSessionToolContextResolver(store) {
     const initial = await read();
     async function revalidate() {
       const current = await read();
-      if (current.metadata.logicalSessionId !== initial.metadata.logicalSessionId
-          || current.metadata.providerBindingId !== initial.metadata.providerBindingId) scopeRequired();
+      assertSameSessionAuthority(initial.metadata,current.metadata);
       return Object.freeze({ ...current, revalidate });
     }
     return { ...input, actorId: initial.actorId, providerId: initial.binding.providerId,

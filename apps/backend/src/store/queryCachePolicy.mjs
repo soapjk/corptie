@@ -1,7 +1,7 @@
 // Actual SQLite dependencies cover all named commands. These families refine
 // Session-scoped timelines and support Workers without dependency metadata.
 const families = {
-  sessionOwnership: ["getSessionOwnership", "resolveHistoricalSessionOwner", "listOwnedSessionChildren"],
+  sessionOwnership: ["getSessionOwnership", "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "readOwnedSessionHierarchyPage"],
   runtime: ["getRuntimeState"],
   projects: ["getProject", "listProjects", "listClientProjectPage"],
   tasks: ["getTask", "listTasks", "listTasksByProject"],
@@ -30,6 +30,7 @@ const writes = {
   drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
 };
 const freshReads = new Set([
+  "getSessionOwnership", "readSessionToolInvocation", "readSessionToolBinding",
   // File reads bracket I/O with live grant checks. Never satisfy the second
   // authorization with the plan captured before revocation or a route change.
   "readArtifactMessageImage",

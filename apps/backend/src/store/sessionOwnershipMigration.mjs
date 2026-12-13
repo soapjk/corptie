@@ -5,7 +5,8 @@ import { installSessionOwnershipSchema } from './migrations/sessionOwnershipSche
 export function migrateSessionOwnership(db, { limit = 500 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) throw new Error('INVALID_BATCH_LIMIT');
   installSessionOwnershipSchema(db);
-  const rows = db.prepare(`SELECT l.logical_session_id, s.* FROM logical_sessions l
+  const rows = db.prepare(`SELECT l.logical_session_id,l.resource_id,l.historical_task_id,l.project_id AS owner_project_id,
+    l.parent_logical_session_id,l.session_kind AS owner_kind,s.* FROM logical_sessions l
     JOIN sessions s ON s.id=l.legacy_session_id
     LEFT JOIN session_ownership_migration m ON m.source_table='sessions' AND m.source_id=s.id
     WHERE m.source_id IS NULL OR m.state='pending' ORDER BY s.id LIMIT ?`).all(limit);
@@ -16,19 +17,28 @@ export function migrateSessionOwnership(db, { limit = 500 } = {}) {
       const task = row.task_id ? db.prepare('SELECT * FROM tasks WHERE id=?').get(row.task_id) : null;
       const duplicateDiscussion = row.session_kind === 'projectChat' && db.prepare(`SELECT 1 FROM sessions
         WHERE session_kind='projectChat' AND project_id=? AND id<>?`).get(row.project_id, row.id);
-      const mismatch = (row.task_id && (!task || task.project_id !== row.project_id)) || duplicateDiscussion;
+      const explicitConflict = row.owner_project_id != null && row.owner_project_id !== row.project_id
+        || row.historical_task_id != null && row.historical_task_id !== row.task_id
+        || row.resource_id != null && row.resource_id !== (row.task_id ?? row.id)
+        || row.session_kind === 'worker' && !row.project_id
+        || row.session_kind === 'worker' && !row.task_id && !row.resource_id
+        || row.session_kind === 'projectChat' && (!row.project_id || row.task_id || row.parent_logical_session_id)
+        || row.parent_logical_session_id != null && row.session_kind !== 'worker';
+      const mismatch = explicitConflict || (row.task_id && (!task || task.project_id !== row.project_id)) || duplicateDiscussion;
       const evidence = JSON.stringify({ legacySessionId: row.id, taskId: row.task_id,
         projectId: row.project_id, taskProjectId: task?.project_id });
       const state = mismatch ? 'ambiguous' : 'applied';
-      const rule = duplicateDiscussion ? 'duplicate-project-discussion' : mismatch ? 'task-project-conflict' : 'explicit-session-logical-route-v1';
+      const native = !row.task_id && row.resource_id === row.id && row.owner_kind === row.session_kind;
+      const rule = duplicateDiscussion ? 'duplicate-project-discussion' : explicitConflict ? 'session-owner-conflict'
+        : mismatch ? 'task-project-conflict' : native ? 'existing-session-owner-v1' : 'explicit-session-logical-route-v1';
       if (!mismatch) {
-        db.prepare(`UPDATE logical_sessions SET project_id=?,title=?,lifecycle_state=?,session_kind=?,
+        if (!native) db.prepare(`UPDATE logical_sessions SET project_id=?,title=?,lifecycle_state=?,session_kind=?,
           priority=?,role_id=?,auto_title_enabled=?,coordination_enabled=?,
           resource_id=COALESCE(resource_id,?),historical_task_id=?
           WHERE logical_session_id=?`).run(row.project_id, row.title,
           task?.lifecycle_state ?? 'in_progress', row.session_kind,
           task?.priority ?? 'medium', row.agent_id ?? task?.main_agent_id ?? null,
-          task?.auto_title_enabled ?? 1, row.super_agent_enabled ?? 0,
+          task?.auto_title_enabled ?? 1, task?.coordination_enabled ?? row.super_agent_enabled ?? 0,
           row.task_id ?? row.id, row.task_id ?? null, row.logical_session_id);
         const insert = db.prepare(`INSERT OR IGNORE INTO legacy_session_resolution
           (source_kind,source_id,logical_session_id,rule) VALUES (?,?,?,?)`);
@@ -78,23 +88,26 @@ export function migrateSessionTimelineOwnership(db, { limit = 500 } = {}) {
     }
     const order = table === 'session_events' ? 'sequence' : 'created_at,id';
     db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_logical_page ON ${table}(logical_session_id,${order})`);
-    const rows = db.prepare(`SELECT r.id,r.session_id,l.logical_session_id FROM ${table} r
+    const key = table === 'session_items' ? 'json_array(r.session_id,r.id)' : 'CAST(r.id AS TEXT)';
+    const rows = db.prepare(`SELECT r.id,r.session_id,${key} AS ledger_id,owner.target_logical_session_id AS logical_session_id FROM ${table} r
       LEFT JOIN logical_sessions l ON l.legacy_session_id=r.session_id
-      LEFT JOIN session_ownership_migration m ON m.source_table=? AND m.source_id=CAST(r.id AS TEXT)
+      LEFT JOIN session_ownership_migration owner ON owner.source_table='sessions' AND owner.source_id=r.session_id
+        AND owner.state='applied' AND owner.target_logical_session_id=l.logical_session_id
+      LEFT JOIN session_ownership_migration m ON m.source_table=? AND m.source_id=${key}
       WHERE r.logical_session_id IS NULL AND (m.source_id IS NULL OR m.state='pending')
       ORDER BY r.id LIMIT ?`).all(table, limit);
     for (const row of rows) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const state = row.logical_session_id ? 'applied' : 'ambiguous';
-        if (row.logical_session_id) db.prepare(`UPDATE ${table} SET logical_session_id=? WHERE id=?`)
-          .run(row.logical_session_id, row.id);
+        if (row.logical_session_id) db.prepare(`UPDATE ${table} SET logical_session_id=? WHERE session_id=? AND id=? AND logical_session_id IS NULL`)
+          .run(row.logical_session_id, row.session_id, row.id);
         db.prepare(`INSERT INTO session_ownership_migration
           (source_table,source_id,target_logical_session_id,rule,evidence_json,state,updated_at)
           VALUES (?,?,?,?,?,?,?) ON CONFLICT(source_table,source_id) DO UPDATE SET
           target_logical_session_id=excluded.target_logical_session_id,rule=excluded.rule,
           evidence_json=excluded.evidence_json,state=excluded.state,updated_at=excluded.updated_at`)
-          .run(table, String(row.id), row.logical_session_id ?? null,
+          .run(table, row.ledger_id, row.logical_session_id ?? null,
             row.logical_session_id ? 'explicit-message-session-route-v1' : 'missing-message-session-route',
             JSON.stringify({ sessionId: row.session_id }), state, new Date().toISOString());
         db.exec('COMMIT');
@@ -117,25 +130,33 @@ export function ordinarySessionFilter(db) {
 export function migrateSessionParentOwnership(db, { limit = 500 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) throw new Error('INVALID_BATCH_LIMIT');
   const ordinary = ordinarySessionFilter(db);
-  const candidates = db.prepare(`SELECT l.logical_session_id FROM legacy_session_resolution r
-    JOIN logical_sessions l ON l.logical_session_id=r.logical_session_id
-    JOIN sessions s ON s.id=l.legacy_session_id AND s.task_id=r.source_id
-    WHERE r.source_kind='task' AND r.source_id=? AND l.project_id=? AND l.deleted_at IS NULL
-      AND l.session_kind='worker' ${ordinary} ORDER BY l.logical_session_id`);
+  // An unresolved or deleted sibling route is evidence against uniqueness.
+  // Filtering it out first would silently authorize the remaining candidate.
+  const candidates = db.prepare(`SELECT l.logical_session_id,r.logical_session_id AS resolved,
+      l.deleted_at,l.project_id,l.session_kind
+    FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+    LEFT JOIN legacy_session_resolution r ON r.source_kind='task' AND r.source_id=s.task_id
+      AND r.logical_session_id=l.logical_session_id
+    WHERE s.task_id=? AND s.session_kind='worker' ${ordinary} ORDER BY s.id`);
   const rows = db.prepare(`SELECT l.logical_session_id,l.project_id,s.task_id,t.parent_task_id
     FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
     JOIN tasks t ON t.id=s.task_id
     LEFT JOIN session_ownership_migration m ON m.source_table='session_parent' AND m.source_id=l.logical_session_id
     WHERE t.parent_task_id IS NOT NULL AND l.parent_logical_session_id IS NULL
       AND l.session_kind='worker' AND l.deleted_at IS NULL ${ordinary}
+      AND EXISTS (SELECT 1 FROM session_ownership_migration owner
+        WHERE owner.source_table='sessions' AND owner.source_id=s.id AND owner.state='applied')
       AND (m.source_id IS NULL OR m.state='pending')
     ORDER BY l.logical_session_id LIMIT ?`).all(limit);
   const result = { applied: 0, ambiguous: 0 };
   for (const row of rows) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const ids = candidates.all(row.parent_task_id, row.project_id).map(candidate => candidate.logical_session_id);
-      const parent = { candidates: ids, logicalSessionId: ids.length === 1 ? ids[0] : null };
+      const found = candidates.all(row.parent_task_id);
+      const unique = found.length === 1 ? found[0] : null;
+      const parent = { candidates: found.map(candidate => candidate.logical_session_id),
+        logicalSessionId: unique?.project_id === row.project_id && !unique?.deleted_at
+          && unique?.session_kind === 'worker' ? unique.resolved : null };
       let state = parent.logicalSessionId ? 'applied' : 'ambiguous';
       let rule = state === 'applied' ? 'unique-explicit-parent-task-edge-v1' : 'ambiguous-parent-task-edge';
       if (state === 'applied') {
@@ -168,7 +189,10 @@ export function migrateSessionResourceIdentity(db, { limit = 500 } = {}) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) throw new Error('INVALID_BATCH_LIMIT');
   const rows = db.prepare(`SELECT l.logical_session_id,s.id,s.task_id,t.parent_task_id
     FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id LEFT JOIN tasks t ON t.id=s.task_id
-    WHERE l.resource_id IS NULL ORDER BY l.logical_session_id LIMIT ?`).all(limit);
+    WHERE l.resource_id IS NULL AND EXISTS (SELECT 1 FROM session_ownership_migration m
+      WHERE m.source_table='sessions' AND m.source_id=s.id AND m.state='applied'
+        AND m.target_logical_session_id=l.logical_session_id)
+    ORDER BY l.logical_session_id LIMIT ?`).all(limit);
   for (const row of rows) {
     db.exec('BEGIN IMMEDIATE');
     try {

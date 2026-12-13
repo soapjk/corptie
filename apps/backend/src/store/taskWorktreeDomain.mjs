@@ -109,7 +109,11 @@ export const taskWorktreeDomainHandlers=Object.freeze({
  assertTaskWorktreesIdle:(store,ids,queued)=>new TaskWorktreeDatabase(store).assertIdle(ids,queued),
  assertTaskStartupBaseBinding:(store,task,base)=>new TaskWorktreeDatabase(store).assertBaseBinding(store.getTask(task.id),base),
  readTaskHierarchyDecoration(store,repositoryId){
-  const rows=store.selectAll(`SELECT t.*,d.worktree_id,d.binding_revision FROM task_delivery_worktrees d JOIN task_presentation t ON t.id=d.task_id WHERE d.repository_id=? AND COALESCE(t.deletion_status,'')<>'deleted'`,[repositoryId]);
+  const rows=store.selectAll(`SELECT t.*,d.worktree_id,d.binding_revision,l.logical_session_id,l.parent_logical_session_id
+    FROM task_delivery_worktrees d JOIN task_presentation t ON t.id=d.task_id
+    LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id AND l.deleted_at IS NULL
+      AND l.project_id=t.project_id AND (l.historical_task_id IS NULL OR l.historical_task_id=t.id)
+    WHERE d.repository_id=? AND COALESCE(t.deletion_status,'')<>'deleted'`,[repositoryId]);
   const ids=new Set(rows.map(t=>t.id));const parents=[];
   for(const id of new Set(rows.map(t=>t.parent_task_id).filter(id=>id&&!ids.has(id)))){const task=store.getTask(id);if(task)parents.push(task);}
   const participation=store.readTaskDeliveryParticipation({parentTaskIds:rows.map(t=>t.id)});

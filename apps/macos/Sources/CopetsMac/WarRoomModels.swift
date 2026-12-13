@@ -101,6 +101,10 @@ func repositoryIDs(for project: Project?, in repositories: [GitRepository]) -> [
 struct CorptieTask: Identifiable, Codable, Hashable {
     var sessionPurpose: SessionPurpose? = nil
     var logicalSessionId: String? = nil
+    var parentLogicalSessionId: String? = nil
+    // An unmigrated parent can still have a distinct allocation ID. Native
+    // Sessions are indexed by their stable logical ID directly.
+    var outlineParentID: String? { parentTaskId ?? parentLogicalSessionId }
     let id: String
     var projectId: String
     var parentTaskId: String? = nil
@@ -131,7 +135,7 @@ struct CorptieTask: Identifiable, Codable, Hashable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessionPurpose
-        case id, logicalSessionId
+        case id, logicalSessionId, parentLogicalSessionId
         case projectId
         case parentTaskId
         case hierarchy
@@ -167,6 +171,7 @@ extension CorptieTask {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
         logicalSessionId = try values.decodeIfPresent(String.self, forKey: .logicalSessionId)
+        parentLogicalSessionId = try values.decodeIfPresent(String.self, forKey: .parentLogicalSessionId)
         projectId = try values.decode(String.self, forKey: .projectId)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
         hierarchy = try values.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)

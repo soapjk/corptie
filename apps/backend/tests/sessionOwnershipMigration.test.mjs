@@ -90,3 +90,21 @@ test('database prevents cycles and moving a parent away from its children', () =
     assert.throws(() => db.exec("UPDATE logical_sessions SET project_id='other' WHERE logical_session_id='l1'"), /PROJECT_MISMATCH/);
   } finally { db.close(); }
 });
+
+test('timeline migration keys messages by Session and preserves conflicting historical claims', () => {
+  const db = fixture();
+  try {
+    db.exec(`ALTER TABLE logical_sessions ADD COLUMN project_id TEXT;
+      UPDATE logical_sessions SET project_id='other' WHERE logical_session_id='l2';
+      ALTER TABLE session_items RENAME TO seed_items;
+      CREATE TABLE session_items(id TEXT,session_id TEXT,created_at TEXT,text TEXT,PRIMARY KEY(session_id,id));
+      INSERT INTO session_items SELECT * FROM seed_items;
+      INSERT INTO session_items VALUES('m1','s2','2026-01-02','another');`);
+    assert.deepEqual(migrateSessionOwnership(db), { applied: 1, ambiguous: 1 });
+    assert.deepEqual(migrateSessionTimelineOwnership(db), { applied: 1, ambiguous: 2 });
+    assert.deepEqual(db.prepare('SELECT session_id,logical_session_id,text FROM session_items ORDER BY session_id').all()
+      .map(r => [r.session_id,r.logical_session_id,r.text]), [['s1','l1','original'],['s2',null,'another']]);
+    assert.equal(db.prepare("SELECT project_id FROM logical_sessions WHERE logical_session_id='l2'").get().project_id, 'other');
+    assert.deepEqual(migrateSessionTimelineOwnership(db), { applied: 0, ambiguous: 0 });
+  } finally { db.close(); }
+});

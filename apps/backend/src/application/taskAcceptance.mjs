@@ -181,6 +181,8 @@ export function presentTaskAcceptance(task, options = {}) {
     sessionPurpose: task.processing_source ? "temporaryProcessing" : "ordinary",
     processingSource: task.processing_source ?? null,
     parentTaskId: task.parent_task_id ?? null,
+    ...(options.hierarchy?.logicalSessionId ? { logicalSessionId: options.hierarchy.logicalSessionId,
+      parentLogicalSessionId: options.hierarchy.parentLogicalSessionId ?? null } : {}),
     ...(options.hierarchy ? { hierarchy: options.hierarchy } : {}),
     title: task.title,
 

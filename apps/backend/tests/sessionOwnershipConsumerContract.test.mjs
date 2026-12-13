@@ -54,13 +54,19 @@ test('titleSessionId preserves same-resource title targeting and rolls back cros
 test('hierarchy derives the parent resource from the logical edge even with stale historical metadata', () => {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, task_id TEXT, status TEXT, project_id TEXT);
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, task_id TEXT, status TEXT, project_id TEXT,
+        title TEXT, session_kind TEXT DEFAULT 'worker', archived INTEGER DEFAULT 0, deleted_at TEXT, agent_id TEXT, updated_at TEXT);
+      CREATE TABLE tasks(id TEXT PRIMARY KEY, project_id TEXT DEFAULT 'p', current_session_id TEXT, parent_task_id TEXT,
+        creation_state TEXT DEFAULT 'ready', lifecycle_state TEXT DEFAULT 'in_progress', priority TEXT, archived INTEGER DEFAULT 0,
+        revision INTEGER,resource_version INTEGER, processing_source TEXT, deletion_status TEXT,auto_title_enabled INTEGER,coordination_enabled INTEGER);
+      INSERT INTO tasks(id,current_session_id,parent_task_id) VALUES ('task:real','s1',NULL),('task:child','s2','task:real');
       CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY, legacy_session_id TEXT,
         project_id TEXT DEFAULT 'p', title TEXT, resource_id TEXT, historical_task_id TEXT,
         historical_parent_task_id TEXT DEFAULT 'task:stale', parent_logical_session_id TEXT,
         lifecycle_state TEXT DEFAULT 'in_progress', archived INTEGER DEFAULT 0, deleted_at TEXT,
+        session_kind TEXT DEFAULT 'worker',routing_version INTEGER DEFAULT 1,created_at TEXT,role_id TEXT,priority TEXT,
         auto_title_enabled INTEGER, coordination_enabled INTEGER, updated_at TEXT, ownership_revision INTEGER);
-      INSERT INTO sessions VALUES ('s1','task:real','idle','p'),('s2','task:child','running','p');
+      INSERT INTO sessions(id,task_id,status,project_id) VALUES ('s1','task:real','idle','p'),('s2','task:child','running','p');
       INSERT INTO logical_sessions(logical_session_id,legacy_session_id,parent_logical_session_id)
         VALUES ('logical:parent','s1',NULL),('logical:child','s2','logical:parent');`);
     const repo = new SessionOwnershipRepository({selectAll: (sql, args) => db.prepare(sql).all(...args)});

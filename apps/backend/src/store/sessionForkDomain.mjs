@@ -57,9 +57,12 @@ export const sessionForkDomainHandlers=Object.freeze({
  appendSessionForkTimeline(store,source,targetId,bindingId,copies){
   sourceSnapshot(store,source.reference,source.item.id);
   const target=store.getLogicalSessionByLegacySessionId(targetId);if(target?.activeBinding?.bindingId!==bindingId)fail('FORK_BINDING_MISSING');
-  const op=store.selectOne('SELECT * FROM session_fork_operations WHERE target_session_id=?',[targetId]);if(!op||op.source_session_id!==source.session.id||op.source_item_id!==source.item.id||op.state!=='finalizing')fail('FORK_TARGET_CHANGED');
+  const op=store.selectOne('SELECT * FROM session_fork_operations WHERE target_session_id=?',[targetId]);
+  if(!op||op.source_session_id!==source.session.id||op.source_item_id!==source.item.id||op.source_binding_id!==source.reference.bindingId)fail('FORK_TARGET_CHANGED');
+  if(op.state==='ready')return {appended:0};
+  if(op.state!=='finalizing')fail('FORK_TARGET_CHANGED');
   if(!Array.isArray(copies)||copies.length>128)fail('FORK_PAGE_TOO_LARGE');
-  for(const{row,raw}of copies){store.db.run(`INSERT OR IGNORE INTO session_items (session_id,id,turn_id,turn_status,type,title,text,raw_metadata_json,binding_id,presentation_role,presentation_text,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,[targetId,`fork:${targetId}:${row.id}`,row.turn_id,row.turn_status,row.type,row.title,row.text,JSON.stringify(raw),bindingId,row.presentation_role,row.presentation_text,row.type==='userMessage'?'consumed':'completed',row.created_at]);
+  for(const{row,raw}of copies){store.db.run(`INSERT OR IGNORE INTO session_items (session_id,logical_session_id,id,turn_id,turn_status,type,title,text,raw_metadata_json,binding_id,presentation_role,presentation_text,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[targetId,target.logicalSessionId,`fork:${targetId}:${row.id}`,row.turn_id,row.turn_status,row.type,row.title,row.text,JSON.stringify(raw),bindingId,row.presentation_role,row.presentation_text,row.type==='userMessage'?'consumed':'completed',row.created_at]);
     if (row.type === 'userMessage') refreshMessageContribution(store.db,targetId,`fork:${targetId}:${row.id}`);
   }
   store.notifyTimelineDirty(targetId);return {appended:copies.length};

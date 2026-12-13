@@ -3,9 +3,13 @@ import { deviceError } from './clientDeviceAuthority.mjs';
 import { sessionOwnershipDTO } from './sessionOwnershipDTO.mjs';
 
 export async function requireSessionOwner(store, id, options = {}) {
-  if (typeof id !== 'string' || !/^(logical|session):.+/.test(id)) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',400);
+  if (typeof id !== 'string' || !/^(logical|session):\S{1,504}$/.test(id)) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',400);
   const session = await store.getSessionOwnership(id, options);
   if (!session || session.deletedAt) throw deviceError('SESSION_NOT_FOUND',404);
+  if (session.logicalSessionId !== id || (Object.hasOwn(session, 'isCurrentResource') && !session.isCurrentResource)) {
+    if (options.historical) throw deviceError('HISTORICAL_SESSION_NOT_FOUND',404);
+    throw deviceError(options.mode ? 'COORDINATION_SESSION_REQUIRED' : 'SESSION_RESOURCE_BINDING_CHANGED',409);
+  }
   return session;
 }
 

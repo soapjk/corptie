@@ -77,12 +77,9 @@ export class SessionForkService {
         return { ...result, session: (await this.store.getSession(result.session.id)) ?? result.session };
       }
       if (existing.state === "finalizing" && existing.target_session_id) {
-        const source = await this.source(existing.source_session_id, existing.source_item_id);
-        if (this.inFlight.has(input.requestId)) return this.inFlight.get(input.requestId);
-        if (source.reference.bindingId !== existing.source_binding_id) fail("FORK_SOURCE_CHANGED", "源会话的运行绑定发生了变化。");
-        const session = (await this.store.getSession(existing.target_session_id));
-        if (!session) fail("FORK_TARGET_MISSING", "分支会话已被移除。");
-        const promise = this.finish(input, source, session, existing.target_task_id)
+        // Reserve the retry before the first asynchronous route lookup. Two
+        // restored callers must share all history and attachment copying.
+        const promise = this.resumeFinalization(input, existing)
           .finally(() => this.inFlight.delete(input.requestId));
         this.inFlight.set(input.requestId, promise);
         return promise;
@@ -99,6 +96,14 @@ export class SessionForkService {
     const promise = this.drive(input, source, taskId).finally(() => this.inFlight.delete(input.requestId));
     this.inFlight.set(input.requestId, promise);
     return promise;
+  }
+
+  async resumeFinalization(input, existing) {
+    const source = await this.source(existing.source_session_id, existing.source_item_id);
+    if (source.reference.bindingId !== existing.source_binding_id) fail("FORK_SOURCE_CHANGED", "源会话的运行绑定发生了变化。");
+    const session = await this.store.getSession(existing.target_session_id);
+    if (!session) fail("FORK_TARGET_MISSING", "分支会话已被移除。");
+    return this.finish(input, source, session, existing.target_task_id);
   }
 
   async operation(requestId) {return (await this.store.readSessionForkOperation(requestId));}

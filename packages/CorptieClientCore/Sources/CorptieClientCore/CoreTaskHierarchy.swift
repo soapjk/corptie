@@ -111,6 +111,9 @@ public struct PendingOutlineChild: Codable, Identifiable, Sendable, Hashable {
 }
 
 public struct TaskHierarchySummary: Codable, Sendable, Hashable {
+    public var logicalSessionId: String? = nil
+    public var parentLogicalSessionId: String? = nil
+    public var rootLogicalSessionId: String? = nil
     public struct Actions: Codable, Sendable, Hashable {
         public let createChild: TaskHierarchyAction
     }
@@ -184,6 +187,9 @@ public struct TaskHierarchyScope: Codable, Sendable, Hashable {
 }
 
 public struct WorktreeHierarchy: Codable, Sendable, Hashable {
+    public var logicalSessionId: String? = nil
+    public var ownHierarchyRevision: Int? = nil
+    public var ownBindingRevision: Int? = nil
     public var rootLogicalSessionId: String? = nil
     public var changeState: String? = nil
     public var integrationRequirement: String? = nil
@@ -219,8 +225,12 @@ public struct WorktreeHierarchy: Codable, Sendable, Hashable {
     public let actions: Actions
     public func scope(_ action: String, receiptId: String? = nil) -> TaskHierarchyScope {
         let own = action == "merge_own_children" || action == "sync_own_children"
-        return .init(rootTaskId: own ? taskId : rootTaskId, action: action.replacingOccurrences(of: "_own_", with: "_"),
-                     revision: hierarchyRevision, bindingRevision: bindingRevision, receiptId: receiptId)
+        var scope = TaskHierarchyScope(rootTaskId: own ? taskId : rootTaskId,
+            action: action.replacingOccurrences(of: "_own_", with: "_"),
+            revision: own ? (ownHierarchyRevision ?? hierarchyRevision) : hierarchyRevision,
+            bindingRevision: own ? (ownBindingRevision ?? bindingRevision) : bindingRevision, receiptId: receiptId)
+        scope.rootLogicalSessionId = own ? logicalSessionId : rootLogicalSessionId
+        return scope
     }
 }
 

@@ -16,6 +16,14 @@ function sessionScope(store, metadata, options) {
   const logical = store.getLogicalSession(sourceId) ?? store.getLogicalSessionByLegacySessionId(session.id);
   const claimedProjectId = optional(metadata?.projectId);
   const claimedTaskId = optional(metadata?.taskId);
+  if ((options.mutation || options.validateContext) && (
+    metadata.logicalSessionId != null && metadata.logicalSessionId !== logical?.logicalSessionId
+    || metadata.routingVersion != null && metadata.routingVersion !== logical?.routingVersion
+    || metadata.ownershipRevision != null && metadata.ownershipRevision !== logical?.ownershipRevision
+    || metadata.parentLogicalSessionId != null && metadata.parentLogicalSessionId !== logical?.parentLogicalSessionId
+    || logical?.projectId != null && logical.projectId !== session.projectId
+    || logical?.activeBinding && logical.activeBinding.routingVersion !== logical.routingVersion
+  )) throw coded('STALE_SESSION_ROUTE','Authenticated Session ownership changed.',409);
   if ((options.mutation || options.validateContext) && claimedProjectId && claimedProjectId !== session.projectId) {
     throw coded("COLLABORATION_CONTEXT_MISMATCH",
       `Runtime Project ${claimedProjectId} does not match authenticated Session ${logical?.logicalSessionId ?? session.id} bound Project ${session.projectId ?? "none"}. Refresh the Session route before retrying.`, 409);

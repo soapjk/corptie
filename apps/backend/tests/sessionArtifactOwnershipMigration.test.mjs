@@ -19,10 +19,14 @@ test('artifact migration preserves content and exact references; ambiguous Task 
       INSERT INTO legacy_session_resolution VALUES('task','t1','l1'),('task','shared','l1'),('task','shared','l2');
       INSERT INTO artifacts VALUES('a','p','t1',NULL,'s1','task','task_private',4),
         ('b','p','shared',NULL,NULL,'task','task_private',9);
-      INSERT INTO artifact_references VALUES('ref:a','p','t1',NULL,'a',2,7),('ref:b','p','shared',NULL,'b',1,1);
+      INSERT INTO artifact_references VALUES('ref:a','p','t1',NULL,'a',2,7),('ref:b','p','shared',NULL,'b',1,1),
+        ('ref:conflict','p','t1','s2','a',2,7);
       INSERT INTO artifact_versions VALUES('a',2,'original/image.png','same-hash');`);
     const before = db.prepare('SELECT * FROM artifact_versions').all();
-    assert.deepEqual(migrateSessionArtifactOwnership(db),{applied:2,ambiguous:2});
+    assert.deepEqual(migrateSessionArtifactOwnership(db),{applied:2,ambiguous:3});
+    const conflict = db.prepare("SELECT * FROM artifact_references WHERE reference_id='ref:conflict'").get();
+    assert.equal(conflict.task_id,'t1');
+    assert.equal(conflict.session_id,'s2');
     const a = db.prepare("SELECT * FROM artifacts WHERE artifact_id='a'").get();
     assert.equal(a.bound_task_id,null);assert.equal(a.bound_session_id,'s1');assert.equal(a.resource_version,4);
     const ref = db.prepare("SELECT * FROM artifact_references WHERE reference_id='ref:a'").get();

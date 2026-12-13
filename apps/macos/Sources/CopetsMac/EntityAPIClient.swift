@@ -2,6 +2,23 @@ import Combine
 import Foundation
 import CorptieClientCore
 
+private struct CorptieSessionHierarchyPage: Decodable {
+    let schemaVersion: Int
+    let scope: ClientTaskHierarchyPage.Scope
+    let tasks: [CorptieTask]
+    let ancestors: [CorptieTask]
+    let hasMore: Bool
+    let nextCursor: String?
+
+    func validate(projectID: String, parentID: String?, cursor: String?) throws {
+        let node: (CorptieTask) -> TaskHierarchyIndex.Node = {
+            .init(id: $0.logicalSessionId ?? "", projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId)
+        }
+        try scope.validate(schemaVersion: schemaVersion, projectID: projectID, parentID: parentID,
+            tasks: tasks.map(node), ancestors: ancestors.map(node), hasMore: hasMore, cursor: cursor, nextCursor: nextCursor)
+    }
+}
+
 private struct CorptieTaskCreateResponse: Decodable {
     let task: CorptieTask
     let session: TaskSession
@@ -190,7 +207,6 @@ final class EntityAPIClient: ObservableObject {
         tasksLoadError = nil
     }
     func loadTaskParentChoices(projectID: String) async {
-        struct Page: Decodable { let tasks: [CorptieTask]; let nextCursor: String? }
         var cursor: String?
         do {
             repeat {
@@ -199,7 +215,8 @@ final class EntityAPIClient: ObservableObject {
                 if let cursor { url.queryItems?.append(.init(name:"cursor",value:cursor)) }
                 let (data,response)=try await URLSession.shared.data(from:url.url!)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let page=try decoder.decode(Page.self,from:data)
+                let page=try decoder.decode(CorptieSessionHierarchyPage.self,from:data)
+                try page.validate(projectID: projectID, parentID: nil, cursor: cursor)
                 guard !Task.isCancelled else { return }
                 let revisions=Dictionary(tasks.map { ($0.id,$0.resourceVersion) },uniquingKeysWith:max)
                 for task in page.tasks where task.resourceVersion >= (revisions[task.id] ?? 0) { appState.acceptCorptieTask(task) }
@@ -208,7 +225,6 @@ final class EntityAPIClient: ObservableObject {
         } catch { ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.loadTaskParentChoices"); if !Task.isCancelled { tasksLoadError=error.localizedDescription } }
     }
     func loadTaskChildren(_ parent: CorptieTask, more: Bool = false) async {
-        struct Page: Decodable { let tasks:[CorptieTask]; let ancestors:[CorptieTask]; let nextCursor:String? }
         guard taskChildrenLoads.insert(parent.id).inserted else { return }
         defer { taskChildrenLoads.remove(parent.id) }
         if more && taskChildrenCursors[parent.id] == nil { return }
@@ -219,7 +235,8 @@ final class EntityAPIClient: ObservableObject {
                 if let cursor {url.queryItems?.append(.init(name:"cursor",value:cursor))}
                 let (data,response)=try await URLSession.shared.data(from:url.url!)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {throw URLError(.badServerResponse)}
-                let page=try decoder.decode(Page.self,from:data)
+                let page=try decoder.decode(CorptieSessionHierarchyPage.self,from:data)
+                try page.validate(projectID: parent.projectId, parentID: parent.logicalSessionId, cursor: cursor)
                 guard !Task.isCancelled else {return}
                 let revisions=Dictionary(tasks.map { ($0.id,$0.resourceVersion) },uniquingKeysWith:max)
                 for task in page.ancestors+page.tasks where task.resourceVersion >= (revisions[task.id] ?? 0) {appState.acceptCorptieTask(task)}

@@ -25,7 +25,10 @@ export function migrateSessionArtifactOwnership(db, { limit = 500 } = {}) {
         let eligible = candidates;
         if (table === 'artifacts' && row.source_session_id)
           eligible = candidates.filter(c => c.legacy_session_id === row.source_session_id || c.logical_session_id === row.source_session_id);
-        const owner = eligible.length === 1 && eligible[0].project_id === row.project_id ? eligible[0] : null;
+        const existing = table === 'artifacts' ? row.bound_session_id : row.session_id;
+        const owner = eligible.length === 1 && eligible[0].project_id === row.project_id
+          && (existing == null || existing === eligible[0].legacy_session_id || existing === eligible[0].logical_session_id)
+          ? eligible[0] : null;
         const rule = !owner ? 'artifact-owner-adjudication-required'
           : table === 'artifacts' && row.source_session_id ? 'explicit-artifact-source-session-v1' : 'unique-artifact-task-edge-v1';
         if (owner) {

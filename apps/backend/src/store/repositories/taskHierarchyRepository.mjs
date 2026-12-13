@@ -125,7 +125,11 @@ export class TaskHierarchyRepository {
       const ids=[...scopes.keys()];
       for(let offset=0;offset<ids.length;offset+=400) {
         const batch=ids.slice(offset,offset+400);
-        const rows=this.selectAll(`SELECT * FROM task_presentation WHERE id IN (${batch.map(()=>"?").join(",")}) AND COALESCE(deletion_status,'')<>'deleted'`,batch);
+        const rows=this.selectAll(`SELECT t.*,l.logical_session_id FROM task_presentation t
+          LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
+            AND l.project_id=t.project_id AND l.deleted_at IS NULL
+            AND (l.historical_task_id IS NULL OR l.historical_task_id=t.id)
+          WHERE t.id IN (${batch.map(()=>"?").join(",")}) AND COALESCE(t.deletion_status,'')<>'deleted'`,batch);
         for(const parent of rows) if(parent.project_id===scopes.get(parent.id)) {
           pending.push(parent);
           if(!byId.has(parent.id)) {ancestors.push(parent);byId.set(parent.id,parent);}
@@ -218,6 +222,7 @@ export class TaskHierarchyRepository {
   hierarchySummaries(taskIds) {
     const ids = [...new Set(taskIds)];
     const output = new Map();
+    const current = [];
     for (let offset = 0; offset < ids.length; offset += 400) {
       const batch = ids.slice(offset, offset + 400);
       const placeholders = batch.map(() => "?").join(",");
@@ -239,11 +244,16 @@ export class TaskHierarchyRepository {
         .map(([id,children])=>[id,children.filter(child=>child.participates)]));
       const rows = this.selectAll(`SELECT t.*, p.hierarchy_revision AS root_revision,
         p.project_id AS parent_project_id, p.parent_task_id AS grandparent_task_id,
-        d.worktree_id AS delivery_worktree_id, d.binding_revision
+        d.worktree_id AS delivery_worktree_id, d.binding_revision,
+        l.logical_session_id, l.parent_logical_session_id
         FROM task_presentation t LEFT JOIN tasks p ON p.id=t.parent_task_id
         LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
+        LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
+          AND (l.project_id IS NULL OR l.project_id=t.project_id) AND l.deleted_at IS NULL
+          AND (l.historical_task_id IS NULL OR l.historical_task_id=t.id)
         WHERE t.id IN (${placeholders})`, batch);
       for (const row of rows) {
+        current.push(row);
         const participatingChildren=childrenByParent.get(row.id) ?? [];
         row.child_count=participatingChildren.length;
         row.completed_count=participatingChildren.filter(child=>child.lifecycle_state==="done").length;
@@ -268,6 +278,8 @@ export class TaskHierarchyRepository {
           : row.archived || row.lifecycle_state === "done" || row.deletion_status || row.creation_state !== "ready" ? "TASK_PARENT_UNAVAILABLE" : null;
         output.set(row.id, {
           version: 1, rootTaskId: row.parent_task_id ?? row.id, depth: row.parent_task_id ? 1 : 0,
+          ...(row.logical_session_id ? { logicalSessionId: row.logical_session_id,
+            parentLogicalSessionId: row.parent_logical_session_id ?? null } : {}),
           revision: row.root_revision ?? row.hierarchy_revision,
           runningChildCount: participatingChildren.filter(child => outline.byTask.get(child.id)?.state === "running").length,
           decisionChildCount: participatingChildren.filter(child => outline.byTask.get(child.id)?.state === "waiting_input").length,
@@ -282,7 +294,6 @@ export class TaskHierarchyRepository {
         });
       }
     }
-    const current=[...output.keys()].map(id=>this.getTask(id)).filter(Boolean);
     const family=new Map([...current,...this.taskHierarchyAncestors(current)].map(task=>[task.id,task]));
     for(const task of current) {
       let root=task,depth=0;
@@ -292,7 +303,8 @@ export class TaskHierarchyRepository {
         if(!parent || seen.has(parent.id) || parent.project_id!==task.project_id) break;
         seen.add(parent.id);root=parent;depth++;
       }
-      Object.assign(output.get(task.id),{rootTaskId:root.id,depth,revision:task.hierarchy_revision});
+      Object.assign(output.get(task.id),{rootTaskId:root.id,depth,revision:task.hierarchy_revision,
+        ...(root.logical_session_id ? {rootLogicalSessionId:root.logical_session_id} : {})});
     }
     return output;
   }

@@ -137,9 +137,14 @@ test("finalization retries retain the same target and do not duplicate history o
   await service.create("source", input);
   store.db.run("UPDATE session_fork_operations SET state='finalizing' WHERE request_id=?", [input.requestId]);
   (await assert.rejects(async () => (await service.assertCanDispatch("target")), { code: "FORK_NOT_READY" }));
+  let copies = 0;
+  const copy = service.copyTimeline.bind(service);
+  service.copyTimeline = async (...args) => { copies++; return copy(...args); };
   await Promise.all([service.create("source", input), service.create("source", input)]);
+  assert.equal(copies, 1);
   assert.equal(creates(), 1);
   assert.equal(store.getItems("target").length, 2);
   assert.equal(store.selectOne("SELECT COUNT(*) AS n FROM session_events WHERE event_id=?", ["fork:target"]).n, 1);
+  assert.equal(store.selectOne("SELECT COUNT(*) AS n FROM session_items WHERE session_id='target' AND logical_session_id='logical:target'").n, 2);
   (await service.assertCanDispatch("target"));
 });
