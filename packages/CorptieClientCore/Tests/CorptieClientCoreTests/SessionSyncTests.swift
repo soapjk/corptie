@@ -381,6 +381,36 @@ struct SessionSyncTests {
         await window.close()
     }
 
+    @Test func committedResultSupersedesLiveToolEvenIfCompletionWasMissed() async throws {
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let window = await client.openSession("s1")
+        let sub = try await socket.handshake()
+        socket.push(["type": .string("snapshot"), "subscriptionId": .string(sub),
+                     "revision": .string("1"), "snapshot": .object(["items": .array([])])])
+        socket.push(["type": .string("caughtUp"), "subscriptionId": .string(sub), "revision": .string("1")])
+        let start = try json(#"{"op":"timeline.upsert","itemId":"tool","item":{"id":"tool","type":"mcpToolCall","turnId":"t","text":"running","status":"running"}}"#)
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "sessionId": .string("s1"),
+                     "operation": try json(#"{"op":"turn.start","turnId":"t"}"#)])
+        socket.push(["type": .string("live"), "subscriptionId": .string(sub), "sessionId": .string("s1"), "operation": start])
+        for await update in window.updates where update.messages.first?.id == "tool" {
+            #expect(update.revision == "1")
+            #expect(try SessionSyncPagePresentation(update).activity == "正在使用工具")
+            break
+        }
+        let change = try json(#"{"revision":"2","ops":[{"op":"timeline.upsert","itemId":"tool","item":{"id":"tool","type":"mcpToolCall","turnId":"t","text":"result","status":"completed"}}]}"#)
+        socket.push(["type": .string("delta"), "subscriptionId": .string(sub), "baseRevision": .string("1"),
+                     "revision": .string("2"), "changes": .array([change])])
+        for await update in window.updates where update.revision == "2" {
+            #expect(update.messages.count == 1)
+            #expect(update.messages.first?.text == "result")
+            #expect(update.messages.first?.status == "completed")
+            #expect(try SessionSyncPagePresentation(update).activity == nil)
+            break
+        }
+        await window.close()
+    }
+
     @Test func inventoryHintResumesLivePageFromCommittedRevision() async throws {
         let socket = TestSessionSocket()
         let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })

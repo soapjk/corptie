@@ -1,5 +1,14 @@
 import Foundation
 
+extension ClientMessage {
+    static func isToolType(_ type: String?) -> Bool {
+        switch type {
+        case "commandExecution", "fileChange", "dynamicToolCall", "mcpToolCall", "webSearch", "workspaceWrite": true
+        default: false
+        }
+    }
+}
+
 /// The platform views render the same committed messages and turn records.
 public struct SessionSyncPagePresentation: Sendable {
     public let messages: [ClientMessage]
@@ -26,6 +35,10 @@ public struct SessionSyncPagePresentation: Sendable {
             else if current?.status == "queued" { activity = "排队中" }
             else if current?.status == "waiting" { activity = "等待用户输入" }
             else if currentID == nil { activity = "空闲" }
+            else if current?.status == "running", update.messages.contains(where: {
+                $0.turnId == currentID && ClientMessage.isToolType($0.type)
+                    && ["running", "inprogress", "in_progress", "pending", "started"].contains($0.status?.lowercased() ?? "")
+            }) { activity = "正在使用工具" }
             else { activity = current?.error?.message }
         }
 

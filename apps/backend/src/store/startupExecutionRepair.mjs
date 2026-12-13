@@ -376,11 +376,9 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.task_id]);
           counts.tasks += db.getRowsModified();
         }
-        // Keep accepted/running Provider facts exactly as recorded. A dispatch
-        // with no Provider proof becomes an explicit failure, never a
-        // third "unknown" state: failed is terminal and cannot be replayed
-        // as if it were proven unsent (B3 binary delivery state).
-        if (delivery && !delivery.provider_turn_id && !delivery.provider_acknowledged_at
+        // Keep an explicit receipt wait dispatching across restart. The
+        // operation is still owned and must never be queued for replay.
+        if (delivery && recovery.reason !== "PROVIDER_DISPATCH_TIMEOUT" && !delivery.provider_turn_id && !delivery.provider_acknowledged_at
             && ["dispatching", "queued"].includes(delivery.status)) {
           db.run("UPDATE message_deliveries SET status='failed', last_error=COALESCE(last_error, ?), updated_at=? WHERE delivery_id=?",
             [RESTART_RECEIPT_MESSAGE, timestamp, delivery.delivery_id]);

@@ -15,6 +15,10 @@ const TOOL_ITEM_TYPES = new Set([
   "workspaceWrite"
 ]);
 
+export function isProviderToolItem(item) {
+  return TOOL_ITEM_TYPES.has(item?.type);
+}
+
 export function mapCodexProviderNotification({ message, binding, liveItems = [], receivedAt,
   structuredPlanEvents = true }) {
   const method = message?.method;
@@ -311,6 +315,20 @@ function openClackyEventType(type) {
 
 function openClackyProjectedItem(event) {
   const type = String(event?.type ?? "");
+  if (["tool_started", "tool_progress", "tool_finished", "tool_failed"].includes(type)) {
+    // The transport may synthesize a different event ID for every update.
+    // Only a stable call/item ID can join a start with its result.
+    const id = optionalText(event.call_id ?? event.item_id);
+    if (!id || (!event.call_id && id === event.event_id)) return null;
+    const status = type === "tool_failed" ? "failed" : type === "tool_finished" ? "completed" : "running";
+    const item = { id, turnId: optionalText(event.turn_id ?? event.turnId), type: "mcpToolCall",
+      status, turnStatus: "inProgress", title: providerSafeToolText(event.name ?? event.tool ?? "Tool"),
+      createdAt: optionalText(event.created_at ?? event.occurred_at),
+      text: providerSafeToolText(event.result ?? event.error ?? event.content ?? event.input) };
+    return { ...item, rawMetadataJSON: withToolExecutionMetadata(null, toolExecutionForItem(item, {
+      input: event.input ?? event.arguments, result: event.result ?? event.error
+    })) };
+  }
   if (type !== "assistant_message" && type !== "user_message" && type !== "request_feedback") return null;
   const text = optionalText(event.content ?? event.question);
   if (!text) return null;

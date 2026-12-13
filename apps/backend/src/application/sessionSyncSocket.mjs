@@ -274,7 +274,16 @@ export class SessionSyncSocketServer {
             if (changes.length) flush();
           }
           sub.revision = result.revision;
-          if (!sub.caughtUp) { send({ type: "caughtUp", ...address, revision: sub.revision }); sub.caughtUp = true; }
+          if (!sub.caughtUp) {
+            send({ type: "caughtUp", ...address, revision: sub.revision });
+            sub.caughtUp = true;
+            // Live activity has no durable cursor. Reapply it synchronously
+            // after the authorized baseline, including on an unchanged resume.
+            if (sub.live) for (const item of gateway.sessionAPI.liveToolItems?.(sub.canonicalId) ?? []) {
+              send({ type: "live", ...address, turnId: item.turnId,
+                operation: { op: "timeline.upsert", itemId: item.id, item: publicClientMessage(item) } });
+            }
+          }
         }
       } catch (error) {
         if (current(sub)) {
@@ -308,7 +317,7 @@ export class SessionSyncSocketServer {
             failure_json: JSON.stringify(event.payload?.error ?? null)});
           if (turnStatus === "completed") operation.outcomeSummary = "本轮已结束。";
         } else if (item?.id && (isDecisionItemType(item.type) || item.type === "userInput" || ["assistant.message.started","assistant.message.delta","assistant.message.completed",
-          "tool.started","tool.completed","interaction.requested","interaction.resolved","interaction.submitted"].includes(event.type)) && item.type !== "userMessage") {
+          "tool.started","tool.progress","tool.completed","tool.failed","interaction.requested","interaction.resolved","interaction.submitted"].includes(event.type)) && item.type !== "userMessage") {
           operation = { op: "timeline.upsert", itemId: item.id,
             item: publicClientMessage({...item, turnId: event.turnId}) };
         }

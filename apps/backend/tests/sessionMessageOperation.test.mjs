@@ -379,6 +379,35 @@ test("an unknown send receipt keeps delivery uncertain without inventing a runni
   assert.equal(calls.some(([name, type]) => name === "event" && type === "SessionRunStarted"), false);
 });
 
+test("a confirmed receipt rollback retries only the local write and never sends the prompt twice", async () => {
+  let calls = 0, rollbacks = 0;
+  let delivery = {deliveryId: "delivery", status: "queued", attemptCount: 0};
+  const {operation} = fixture({
+    store: {
+      getLogicalSession: () => ({}),
+      getMessageDelivery() {
+        if (calls && !rollbacks) {
+          rollbacks++;
+          throw Object.assign(new Error("rolled back"), {code: "STORE_WRITE_NOT_COMMITTED", retryable: true});
+        }
+        return delivery;
+      },
+      updateMessageDelivery: (_id, patch) => delivery = {...delivery, ...patch},
+      settleMessageDeliveryFromTurn: () => delivery
+    },
+    sessionApplicationService: {sendMessage: async () => {
+      calls++;
+      return {turnId: "accepted-turn", delivery: "accepted"};
+    }}
+  });
+  const result = await operation.sendUnifiedSessionMessage("session", "hello", {type: "desktop", deliveryId: "delivery"},
+    {fromAgentWorkQueue: true});
+  assert.ok(result.accepted);
+  assert.equal(calls, 1);
+  assert.equal(rollbacks, 1);
+  assert.equal(delivery.providerTurnId, "accepted-turn");
+});
+
 test("a busy error recording a Provider receipt cannot turn an accepted message back into queued work", async () => {
   const source = {type:"desktop", deliveryId:"delivery:accepted"};
   const agentTask = {kind:"user", taskId:"accepted", sessionId:"session", source};

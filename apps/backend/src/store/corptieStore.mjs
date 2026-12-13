@@ -20,6 +20,7 @@ import { artifactAuditPageIndexSql, artifactSessionPublishSchemaSql } from "./mi
 import { dropCallbackTriggers, installExplicitWriteIndexes, installRuntimeSessionHierarchy, migrateStoreDatabase, prepareSessionOwnershipColumns } from "./migrations/migrateStoreDatabase.mjs";
 import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
 import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
+import { migrateDispatchReceipts } from "./migrations/dispatchReadIndexes.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
 import { StoreDataLocation, environmentName } from "./storeDataLocation.mjs";
@@ -420,7 +421,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 41) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 42) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -443,6 +444,7 @@ export class CorptieStore {
         this.runDataMigrationOnce("retire-assistant-role-type-v1", () =>
           retireAssistantRoleType({ db: this.db, selectAll: this.selectAll.bind(this),
             selectOne: this.selectOne.bind(this), dropColumnIfExists: this.dropColumnIfExists.bind(this) }));
+        migrateDispatchReceipts(this.db, this.ensureColumn.bind(this));
         writeSchemaVersion(this.db);
       });
       return true;

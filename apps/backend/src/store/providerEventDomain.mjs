@@ -1,6 +1,7 @@
 import { isMainThread } from "node:worker_threads";
 import { ProviderEventIngestionService } from "../application/providerEventIngestionService.mjs";
 import { ProviderEventProjector } from "../application/providerEventProjector.mjs";
+import { isProviderToolItem } from "../application/providerEventEnvelope.mjs";
 import { ProjectCodeStartupReceiptRepository } from "../project-code/projectCodeStartupReceiptRepository.mjs";
 
 const topics = new Set(["timeline", "state", "provider-commands", "provider-events"]);
@@ -65,6 +66,39 @@ export function createProviderEventDomain(store, { terminal }) {
     });
     return { ...result, binding, logicalRoute, session, terminalEffectId,
       measurement: { projectionStartedAtMs: startedAtMs, projectionEndedAtMs: performance.timeOrigin + performance.now() } };
+  }
+
+  // The host's activity cache is only a hint. Verify ownership again in the
+  // writer transaction. No inbox, cursor, Session or notification outbox is
+  // needed: timeline triggers and the existing commit listener publish changes.
+  function saveProviderToolResults(entry, items) {
+    if (!Array.isArray(items) || !items.length || items.length > 32 || items.some(item =>
+      !isProviderToolItem(item) || !item.id || item.turnId !== entry.turnId ||
+      !["completed", "failed", "cancelled"].includes(item.status))) {
+      throw Object.assign(new Error("Invalid tool result batch."), { code: "PROVIDER_TOOL_RESULT_INVALID" });
+    }
+    const turn = store.selectOne(`SELECT t.execution_status FROM provider_thread_bindings b
+      JOIN logical_sessions l ON l.logical_session_id=b.logical_session_id AND l.active_thread_id=b.provider_thread_id
+      JOIN sessions s ON s.id=l.legacy_session_id AND s.deleted_at IS NULL
+      JOIN session_turns t ON t.session_id=s.id AND t.binding_id=b.binding_id AND t.routing_version=b.routing_version
+      WHERE b.binding_id=? AND b.routing_version=? AND b.provider_id=? AND b.provider_session_id=? AND b.state='active'
+        AND l.deleted_at IS NULL AND l.logical_session_id=? AND s.id=? AND t.turn_id=?`,
+      [entry.bindingId, entry.routingVersion, entry.providerId, entry.providerSessionId,
+        entry.logicalSessionId, entry.sessionId, entry.turnId]);
+    if (!turn) return { status: "stale" };
+    const existing = new Map(store.selectAll(`SELECT id,type,binding_id,turn_id,status FROM session_items
+      WHERE session_id=? AND id IN (SELECT value FROM json_each(?))`,
+      [entry.sessionId, JSON.stringify(items.map(item => item.id))]).map(row => [row.id, row]));
+    let saved = 0;
+    for (const item of items) {
+      const row = existing.get(item.id);
+      if (row && (row.binding_id !== entry.bindingId || row.turn_id !== entry.turnId || row.type !== item.type
+          || ["completed", "failed", "cancelled"].includes(row.status))) continue;
+      const settled = ["completed", "failed", "cancelled"].includes(turn.execution_status);
+      if (projector.persistItem(entry.sessionId, { ...item, turnStatus: settled ? turn.execution_status : "inProgress" },
+        entry.bindingId, null, null, entry.logicalSessionId)) saved++;
+    }
+    return { status: "recorded", saved };
   }
 
   function readPendingProviderOutboxPage(input = {}) {
@@ -175,7 +209,7 @@ export function createProviderEventDomain(store, { terminal }) {
     return ingestProviderEvent(event);
   }
 
-  return Object.freeze({ ingestProviderEvent, ingestProviderObservation, readProviderEventBinding, readPendingProviderOutboxPage,
+  return Object.freeze({ ingestProviderEvent, ingestProviderObservation, saveProviderToolResults, readProviderEventBinding, readPendingProviderOutboxPage,
     acknowledgeProviderOutbox, readProviderEventReceipt, readProviderIngressContext, readProviderWorkspaceContext,
     readProviderTurnContext, readUnfinishedProviderTurnPage, markProviderIngressDegraded });
 }

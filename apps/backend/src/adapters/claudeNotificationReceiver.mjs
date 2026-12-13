@@ -21,16 +21,22 @@ export function createClaudeNotificationReceiver({
   }
 
   function submit(event, settled) {
+    const receivedAt = now();
     publishLiveProviderEvent?.("claude-sdk", event?.providerSessionId, binding =>
-      (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt: now() }));
-    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled }, process,
+      (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt }));
+    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled, receivedAt }, process,
       settled || ["assistant.message.completed", "turn.completed", "turn.failed", "turn.cancelled"].includes(event?.type))
       .catch(error => reportFailure(event, error));
   }
 
-  async function process({ event, settled }) {
+  async function process({ event, settled, receivedAt }) {
     let context;
     try {
+      if (!settled && event?.type?.startsWith("tool.")) {
+        const tool = providerEventIngestion.tools?.accept("claude-sdk", event.providerSessionId,
+          binding => mapClaudeProviderEvent({ event, binding, receivedAt }));
+        if (tool) return tool;
+      }
       context = await store.readProviderIngressContext("claude-sdk", event.providerSessionId);
       const logical = context.logicalRoute, sessionId = logical?.legacySessionId;
       if (sessionId) sessionStateDiagnostics.record(sessionId, "providerReceived", {

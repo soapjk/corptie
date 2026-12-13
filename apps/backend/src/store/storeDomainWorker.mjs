@@ -22,7 +22,7 @@ import { persistedProviderWorkspaceProof } from "../agent-provider/providerWorks
 import { ensureFirstRunAssistantGreeting } from "../application/firstRunAssistantGreeting.mjs";
 import { resolveDataRootLayout } from "../runtime/dataRootLayout.mjs";
 import { environmentName } from "./storeDataLocation.mjs";
-import { initializeQuickMessageIndex } from "./quickMessageIndex.mjs";
+import { resumeQuickMessageIndex } from "./quickMessageIndex.mjs";
 import { serializeStoreDomainError as serializeError } from "./storeDomainErrorWire.mjs";
 import { ensureStoreWriteReceiptTable,
   readStoreWriteReceipt, recordStoreWriteReceipt } from "./storeWriteReceipts.mjs";
@@ -369,7 +369,7 @@ function runDeferredWriteMaintenance() {
   try { ensureStoreWriteReceiptTable(store.db); }
   catch (error) { console.warn(`[store-receipts] table unavailable: ${error?.message ?? error}`); }
   if (workerData.maintainQuickMessageIndex) {
-    store.quickMessageBuild = initializeQuickMessageIndex(store);
+    store.quickMessageBuild = resumeQuickMessageIndex(store);
   }
 }
 

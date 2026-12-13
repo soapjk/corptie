@@ -62,6 +62,42 @@ test("a current schema version skips the migration pass on the next open", async
   }
 });
 
+test("v41 upgrades the receipt column and indexes the actual Turn lookups by identity", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-v41-"));
+  const store = new CorptieStore({dbPath: join(root, "database", "corptie.sqlite"),
+    configPath: join(root, "config.json"), dataRoot: root});
+  try {
+    await store.initialize();
+    await store.quickMessageBuild;
+    store.db.run(`DROP INDEX idx_delivery_pending_turn;
+      DROP INDEX idx_delivery_provider_turn;
+      DROP INDEX idx_delivery_active_session;
+      DROP INDEX idx_session_turns_identity;
+      ALTER TABLE message_deliveries DROP COLUMN pending_provider_turn_id;
+      PRAGMA user_version=41;`);
+    assert.equal(store.migrate(), true);
+    assert.equal(store.migrate(), false);
+    const plans = [];
+    const get = store.db.get.bind(store.db);
+    store.db.get = (sql, ...args) => {
+      if (/FROM (agent_operations|message_deliveries)/.test(sql))
+        plans.push(...store.selectAll("EXPLAIN QUERY PLAN " + sql, ...args).map(row => row.detail));
+      return get(sql, ...args);
+    };
+    store.getAgentTaskForTurn("session", "turn");
+    store.getMessageDeliveryForProviderTurn("session", "binding", "turn");
+    store.records.providerEventProjector.claimPendingDispatch("session", {
+      bindingId: "binding", turnId: "turn", routingVersion: 1
+    });
+    assert.match(plans.join("\n"), /idx_agent_operations_session_turn .*target_turn_id=/);
+    assert.match(plans.join("\n"), /idx_delivery_provider_turn .*provider_turn_id=/);
+    assert.match(plans.join("\n"), /idx_delivery_pending_turn .*pending_provider_turn_id=/);
+  } finally {
+    await store.close();
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
 test("v36 upgrades the session projection before its first provider read", async () => {
   const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-v36-"));
   const store = new CorptieStore({ dbPath: join(root, "database", "corptie.sqlite"),
@@ -181,7 +217,8 @@ test("worker ready handshake is free of receipt pruning and index DDL", async ()
   // Cheap, idempotent DDL and the batched (setImmediate) quick-message builder
   // are safe after ready and remain here.
   assert.match(deferred, /ensureStoreWriteReceiptTable\(store\.db\)/);
-  assert.match(deferred, /initializeQuickMessageIndex\(store\)/);
+  assert.match(deferred, /resumeQuickMessageIndex\(store\)/);
+  assert.doesNotMatch(deferred, /initializeQuickMessageIndex\(/);
 });
 
 test("schema migration is gated by the compiled version constant", async () => {

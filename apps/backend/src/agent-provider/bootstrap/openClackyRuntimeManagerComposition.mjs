@@ -51,10 +51,11 @@ export function createOpenClackyRuntimeManager({
       };
     },
     onSessionChanged: change => {
+      const receivedAt = now();
       if (change.event) {
         const physicalId = String(change.event.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");
         publishLiveProviderEvent?.("openclacky", physicalId, binding => mapOpenClackyProviderChange({
-          change, binding, receivedAt: now()
+          change, binding, receivedAt
         }));
       }
       return ingress.run(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "unbound", change, async change => {
@@ -73,6 +74,11 @@ export function createOpenClackyRuntimeManager({
       try {
         const physicalSessionId = String(providerEvent?.session_id ?? change.sessionId ?? sessionId ?? "")
           .replace(/^openclacky:/, "");
+        if (providerEventType.startsWith("tool_")) {
+          const tool = providerEventIngestion.tools?.accept("openclacky", physicalSessionId,
+            binding => mapOpenClackyProviderChange({ change, binding, receivedAt }));
+          if (tool) return tool;
+        }
         const context = physicalSessionId ? await eventStore.readProviderIngressContext("openclacky", physicalSessionId) : {};
         const logical = context.logicalRoute, providerBinding = context.binding;
         if (providerEvent) {

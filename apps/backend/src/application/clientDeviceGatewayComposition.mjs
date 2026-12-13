@@ -25,7 +25,7 @@ export function startClientDeviceGateway({
   decorateSessionForClient, readSessionUsage, getGatewayUsage, setTaskArchivedForEntityRoutes,
   restartTaskForEntityRoutes, taskDeletionService, clearProjectAvatarFile,
   createTaskAndSession, getClientDeviceGateway, onReady,
-  warmMessageSession = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
+  warmMessageSession = null, liveToolItems = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
   void startDeviceAccess({ getSshWorkspaceServices, directory: join(store.dataRoot, "client-devices"), preview: developmentPreview,
@@ -45,7 +45,7 @@ export function startClientDeviceGateway({
       repositoryApplicationService,
       emit: emitEvent
     }),
-    sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore, warmMessageSession,
+    sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore, warmMessageSession, liveToolItems,
       fork: developmentPreview ? null : sessionForkService,
       preparations: sessionPreparations,
       providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,

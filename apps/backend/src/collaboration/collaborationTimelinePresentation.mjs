@@ -18,6 +18,9 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       : `work:${task.taskId}`;
     return {
       id: canonicalId,
+      ...(task.kind === "user" && task.source?.syncCommandId && {
+        commandId: task.source.syncCommandId, clientMessageId: task.source.syncClientMessageId
+      }),
       turnId: task.targetTurnId ?? `work:${task.taskId}`,
       turnStatus: userMessageStatus,
       type: "userMessage",

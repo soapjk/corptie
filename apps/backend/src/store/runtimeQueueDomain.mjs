@@ -115,17 +115,46 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     return delivery?.sessionId === task.sessionId && delivery.messageId === (task.source.messageId ?? task.taskId)
       && delivery.providerAcknowledgedAt ? delivery.providerTurnId : null;
   }
-  function holdForProviderReceipt(task, message) {
-    const evidence = { ...task.executionEvidence, restartRecovery: { state: 'awaiting_provider_receipt',
-      reason: 'DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE', occurredAt: new Date().toISOString() } };
-    store.db.run('UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?', [JSON.stringify(evidence), task.taskId]);
-    task = store.updateAgentTask(task.taskId, { lastError: redactInlineSecrets(String(message ?? '执行结果尚未确认，保留原任务并等待终态。')) });
-    store.scheduleSave();
+  function holdForProviderReceipt(task, message, outcome = {}) {
+    const timedOut = outcome.code === "PROVIDER_DISPATCH_TIMEOUT";
     const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
-    if (delivery?.sessionId === task.sessionId && ['queued', 'dispatching'].includes(delivery.status) && !delivery.providerTurnId && !delivery.providerAcknowledgedAt) {
-      store.updateMessageDelivery(delivery.deliveryId, { status: 'failed', lastError: 'PROVIDER_RECEIPT_MISSING: ' + task.lastError });
+    if (timedOut) {
+      // A Provider event may have committed while we waited for admission.
+      // A timeout cannot revoke it or attach to a later dispatch claim.
+      if (task.targetTurnId || delivery?.providerAcknowledgedAt || delivery?.providerTurnId) return task;
+      if (outcome.deliveryId || delivery) {
+        if (!delivery || delivery.sessionId !== task.sessionId || delivery.deliveryId !== outcome.deliveryId
+            || task.source?.deliveryId !== delivery.deliveryId || delivery.status !== "dispatching"
+            || delivery.bindingId !== outcome.bindingId || delivery.routingVersion !== outcome.routingVersion
+            || !delivery.attemptCount || !delivery.lastAttemptAt
+            || delivery.pendingProviderTurnId && delivery.pendingProviderTurnId !== outcome.providerTurnId) return null;
+        if (outcome.providerTurnId) {
+          const existing = store.getSessionTurn(task.sessionId, delivery.bindingId, outcome.providerTurnId);
+          if (existing && existing.routing_version === delivery.routingVersion &&
+              ["running", "blocked", "completed", "failed", "cancelled"].includes(existing.execution_status)) {
+            if (store.getMessageDeliveryForProviderTurn(task.sessionId, delivery.bindingId, outcome.providerTurnId)
+                || store.getAgentTaskForTurn(task.sessionId, outcome.providerTurnId)) return null;
+            messageDomainHandlers.recordMessageDispatchReceipt(store, { sessionId: task.sessionId,
+              deliveryId: delivery.deliveryId, reference: delivery, operation: task,
+              result: { delivery: "accepted", turnId: outcome.providerTurnId }, timestamp: existing.updated_at });
+            const updated = store.getAgentTask(task.taskId);
+            emit(terminalStatuses.has(updated.status) ? "AgentWorkCompleted" : "AgentWorkStarted", updated);
+            return updated;
+          }
+          store.db.run("UPDATE message_deliveries SET pending_provider_turn_id=? WHERE delivery_id=?",
+            [outcome.providerTurnId, delivery.deliveryId]);
+        }
+      }
     }
-    return block(task, dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked', task.lastError));
+    const reason = redactInlineSecrets(String(message ?? '执行结果尚未确认，保留原任务并等待终态。'));
+    const evidence = { ...task.executionEvidence, restartRecovery: { state: 'awaiting_provider_receipt',
+      reason: timedOut ? outcome.code : 'DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE', occurredAt: new Date().toISOString() } };
+    store.db.run('UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?', [JSON.stringify(evidence), task.taskId]);
+    store.scheduleSave();
+    if (!timedOut && delivery?.sessionId === task.sessionId && ['queued', 'dispatching'].includes(delivery.status) && !delivery.providerTurnId && !delivery.providerAcknowledgedAt) {
+      store.updateMessageDelivery(delivery.deliveryId, { status: 'failed', lastError: 'PROVIDER_RECEIPT_MISSING: ' + reason });
+    }
+    return block(task, dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked', reason));
   }
   function hasPendingWork(session) {
     return sessionHasActiveRun(session)
@@ -198,9 +227,11 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       if (task.status === "failed" && task.source?.dispatchBlock?.code === "RECEIPT_WAIT_ENDED") return task;
       if (!["running", "queued"].includes(task.status) || !awaitingDispatchReceipt(task) || task.targetTurnId) return null;
       const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? taskId);
-      if (!delivery || delivery.sessionId !== sessionId || delivery.status !== "failed" || delivery.providerTurnId
+      const pending = delivery?.status === "dispatching" && task.executionEvidence.restartRecovery.reason === "PROVIDER_DISPATCH_TIMEOUT";
+      if (!delivery || delivery.sessionId !== sessionId || (!pending && delivery.status !== "failed") || delivery.providerTurnId
           || delivery.providerAcknowledgedAt || store.hasUnsettledSessionTurn(sessionId)) return null;
       const message = "已结束等待。原消息是否送达仍未知，如需重发请手动发送。";
+      if (pending) store.updateMessageDelivery(delivery.deliveryId, { status: "failed", lastError: message });
       const ended = store.updateAgentTask(taskId, { status: "failed", lastError: message, source: { ...task.source,
         dispatchBlock: { code: "RECEIPT_WAIT_ENDED", kind: "settled", message } } });
       emit("AgentWorkFailed", ended);
@@ -303,7 +334,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
             ? { cancellation: { actor: 'user', reason: 'CHILD_PAUSED_BY_USER' } } : {}) });
         emit('AgentWorkCompleted', task); noteContinuation('recordWorkspaceContinuationSettled', task); return task;
       }
-      if (awaitingDispatchReceipt(task)) {
+      if (receiptTurnId || awaitingDispatchReceipt(task)) {
         if (receiptTurnId) emit("AgentWorkStarted", task);
         return task;
       }
@@ -358,7 +389,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     settleRuntimeQueueDispatch(expected, outcome) {
       let task = match(expected, false);
       if (!task || task.status !== 'running') return null;
-      if (outcome.state === 'unknown') return holdForProviderReceipt(task, outcome.message);
+      if (outcome.state === 'unknown') return holdForProviderReceipt(task, outcome.message, outcome);
       if (outcome.state === 'started') {
         if (task.targetTurnId && task.targetTurnId !== outcome.turnId) return null;
         task = store.updateAgentTask(task.taskId, { targetTurnId: outcome.turnId ?? task.targetTurnId, lastError: null });

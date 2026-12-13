@@ -38,6 +38,10 @@ if (workerData.writerGate && workerData.kind === "write") {
         throw Object.assign(new Error("Injected admission rollback"), {code: "STORE_WRITE_NOT_COMMITTED"});
       }
     }
+    if (sql.startsWith("INSERT OR REPLACE INTO store_write_receipts") && args?.[1] === "ingestProviderEvent"
+        && Atomics.compareExchange(workerData.writerGate, 0, 5, 6) === 5) {
+      throw Object.assign(new Error("Injected Provider event rollback"), {code: "STORE_WRITE_NOT_COMMITTED"});
+    }
     const result = run.call(this, sql, args);
     if (workerData.writerGate.length > 1) {
       if (sql === "BEGIN IMMEDIATE") transactionStart = performance.now();

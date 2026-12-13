@@ -21,7 +21,10 @@ export const RETIRED_TOOL_DOMAIN_IDS = Object.freeze({
 const MIGRATION_ID = "tool-domain-rename-v1";
 
 export function repairRetiredToolDomainIds({ db, runDataMigrationOnce, now = () => new Date().toISOString() }) {
-  if (!db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_tool_catalog_materializations'")) {
+  // On an empty store there is no legacy intent to repair. Avoid opening a
+  // writer transaction merely to record a migration marker during startup.
+  if (!db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_tool_catalog_materializations'")
+      || !db.get("SELECT 1 FROM session_tool_catalog_materializations LIMIT 1")) {
     return { skipped: true, scanned: 0, rewritten: 0 };
   }
   let scanned = 0;

@@ -57,7 +57,14 @@ export function initializeQuickMessageIndex(store, { schedule = true } = {}) {
       DELETE FROM quick_message_revisions_v1 WHERE session_id=old.id;
     END;
   `);
-  if (!schedule || builds.has(db)) return builds.get(db);
+  if (schedule) return resumeQuickMessageIndex(store);
+}
+
+// The migration has already installed the schema. A replacement writer must
+// not take a write lock for INSERT OR IGNORE before it can process events.
+export function resumeQuickMessageIndex(store) {
+  const db = store.db;
+  if (builds.has(db)) return builds.get(db);
   const completion = new Promise(resolve => {
     const batch = () => {
       if (store.db !== db) { resolve(); return; }

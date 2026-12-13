@@ -1,5 +1,6 @@
 import { executionPlanItem, finishExecutionPlan, patchExecutionPlan, replaceExecutionPlan, sameExecutionPlanContent, uncertainExecutionPlan } from "./executionPlanProjection.mjs";
 import { isMailboxOperation } from "./mailboxTimelinePolicy.mjs";
+import { isProviderToolItem } from "./providerEventEnvelope.mjs";
 import { timelineNotice } from "../domain/timelineItemContract.mjs";
 import { normalizeProviderFailure, publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
 
@@ -54,8 +55,15 @@ export class ProviderEventProjector {
 
     // Once an unacknowledged command is released, an unbound event could belong
     // to it or to later work. Only use exact Turn associations in that case.
-    const exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
-    const exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
+    let exactDelivery = event.turnId && this.store.getMessageDeliveryForProviderTurn?.(sessionId, event.bindingId, event.turnId);
+    let exactTask = event.turnId && this.store.getAgentTaskForTurn?.(sessionId, event.turnId);
+    if (event.turnId && !exactDelivery && !exactTask && (TERMINAL_EVENT_STATUS.has(event.type) || projectedTurnStatus(event))) {
+      const pending = this.store.records?.providerEventProjector.claimPendingDispatch(sessionId, event);
+      if (pending) {
+        exactDelivery = pending.delivery;
+        exactTask = pending.task;
+      }
+    }
     const ambiguous = event.turnId && (!exactDelivery || !exactTask) && this.store.records?.providerEventProjector.ambiguousDelivery(sessionId);
     const correlatedDelivery = event.turnId
       ? exactDelivery ?? (!ambiguous && this.store.claimDispatchingMessageDeliveryForProviderTurn?.(
@@ -257,6 +265,10 @@ export class ProviderEventProjector {
       const settledItemStatus = TERMINAL_EVENT_STATUS.get(event.type);
       for (const item of projectedTurnItems) {
         if (item.type === "userMessage" || item.type === "userInput") continue;
+        // Finished tools own their own outcome. Timeline reads already resolve
+        // the enclosing Turn status from session_turns for this exact binding.
+        if (item.bindingId === event.bindingId && isProviderToolItem(item)
+            && ["completed", "failed", "cancelled"].includes(item.status)) continue;
         if (item.turnStatus === settledItemStatus) continue;
         if (!ACTIVE_TURN_STATUSES.has(String(item.turnStatus ?? "").toLowerCase())) continue;
         timelineChanged = persistOwnedItem(sessionId, { ...item, turnStatus: settledItemStatus },

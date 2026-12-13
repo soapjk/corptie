@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { providerSafeDiagnosticPayload } from "../utils/providerRawMetadata.mjs";
+import { isProviderToolItem } from "./providerEventEnvelope.mjs";
 
 export const PROVIDER_EVENT_TYPES = new Set([
   "context.compacted",
@@ -64,6 +65,14 @@ export class ProviderEventIngestionService {
       event.providerEventId
     );
     if (existing) return duplicateResult(this.store, event, existing);
+
+    // The result row itself is the replay boundary for unsequenced tools.
+    // After a restart there may be no inbox row or in-memory Turn left.
+    if (event.type.startsWith("tool.") && event.providerSequence == null && event.resumeToken == null
+      && event.turnId && event.itemId && event.itemId === event.payload.item?.id && isProviderToolItem(event.payload.item)
+      && this.store.records?.providerEventProjector?.hasFinishedTool?.(binding.sessionId, event)) {
+      return { status: "duplicate", event };
+    }
 
     const cursor = this.store.providerBindingCursor(event.bindingId);
     const sequenceDecision = providerSequenceDecision(cursor, event.providerSequence);
@@ -359,7 +368,7 @@ export function deterministicProviderEventId(event) {
   return `generated:${createHash("sha256").update(identity).digest("hex")}`;
 }
 
-function validateBinding(event, binding) {
+export function validateBinding(event, binding) {
   if (binding.isCurrentRoute === false) {
     return providerEventError(
       "PROVIDER_BINDING_GENERATION_STALE",

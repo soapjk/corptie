@@ -11,6 +11,7 @@ import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createProviderEventDomain } from "../src/store/providerEventDomain.mjs";
 import { createProviderTerminalDomain } from "../src/store/providerTerminalDomain.mjs";
 import { createSessionInteractionDomain } from "../src/store/sessionInteractionDomain.mjs";
+import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 
 function fixtureAction(paths, action) {
   return new Promise((resolve, reject) => {
@@ -39,6 +40,87 @@ async function fixture(t, options = {}) {
 const event = (type, providerEventId = type) => ({ schemaVersion: 1, providerId: "test-provider", providerSessionId: "native:one",
   bindingId: "binding:one", logicalSessionId: "logical:one", routingVersion: 1, providerEventId, providerSequence: null,
   turnId: "turn:one", type, occurredAt: "2026-11-21T00:00:00Z", receivedAt: "2026-11-21T00:00:00Z", payload: {} });
+
+test("active tools bypass the Store until their single timeline batch and recover through timeline sync", {timeout: 40000}, async t => {
+  const counts = new Int32Array(new SharedArrayBuffer(8));
+  const {store, paths, binding} = await fixture(t, {
+    createWorker: data => testWorkerAt(new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url))({
+      ...data, sqlCounts: counts
+    })
+  });
+  const service = new AsyncProviderEventIngestionService({store, activeReference: () => binding});
+  await service.ingest(event("turn.started"));
+  const before = await store.readSessionSync(binding.sessionId, null);
+  const outbox = await store.readPendingProviderOutboxPage();
+  const tool = (type, n, fields = {}) => {
+    const id = "probe-tool:" + n;
+    return {...event(type, type + n), itemId: id, payload: {item: {
+      id, type: "commandExecution", turnId: "turn:one", title: "Test", ...fields
+    }}};
+  };
+  counts.fill(0);
+  assert.equal((await service.ingest(tool("tool.started", 1, {command:"input"}))).status, "live");
+  for (let n=0; n<100; n++) await service.ingest(tool("tool.progress", 1, {text:"working"}));
+  assert.equal(service.tools.snapshot(binding.sessionId)[0].text, "working");
+  assert.deepEqual([...counts], [0, 0]);
+  assert.equal(await store.getSessionItem(binding.sessionId, "probe-tool:1"), null);
+  assert.deepEqual(await store.readSessionSync(binding.sessionId, before.revision), {revision:before.revision});
+  const changes = [];
+  store.setTimelineDirtyListener(change => changes.push(change.sessionId));
+  const end = { ...tool("tool.completed", 1, {text:"done"}), occurredAt: "2026-11-21T00:00:03Z" };
+  counts.fill(0);
+  const receipts = await Promise.all([service.ingest(end), service.ingest(tool("tool.failed", 2, {text:"error"}))]);
+  t.diagnostic("Two tools including the Store receipt [reads, writes] " + JSON.stringify([...counts]));
+  assert.equal(counts[1], 3);
+  assert.deepEqual(receipts[0], {status:"recorded", saved:2});
+  assert.deepEqual(changes, [binding.sessionId]);
+  assert.deepEqual(service.tools.snapshot(binding.sessionId), []);
+  assert.equal((await service.ingest(end)).status, "duplicate");
+  assert.equal((await service.ingest(tool("tool.started", 1))).status, "duplicate");
+  assert.deepEqual(await store.readPendingProviderOutboxPage(), outbox);
+  const delta = await store.readSessionSync(binding.sessionId, before.revision);
+  assert.deepEqual(delta.changes.flatMap(change => change.ops.map(op => op.itemId)), ["probe-tool:1","probe-tool:2"]);
+  const stats = await fixtureAction(paths, "toolStats");
+  assert.deepEqual({ ...stats, bytes:0 }, {inbox:0, events:0, changes:2, receipts:1, bytes:0});
+  assert.ok(stats.bytes > 0 && stats.bytes < 100);
+  await service.ingest(event("turn.completed"));
+  assert.deepEqual(await fixtureAction(paths, "toolStats"), stats, "settling a turn must not rewrite finished tools");
+  const reopened = await fixtureAction(paths, "snapshot");
+  assert.equal(reopened.turn.execution_status, "completed");
+  const item = await store.getSessionItem(binding.sessionId, "probe-tool:1");
+  assert.equal(item.turnStatus, "completed");
+  assert.equal(item.createdAt, "2026-11-21T00:00:00Z");
+  const execution = JSON.parse(item.rawMetadataJSON).toolExecution;
+  assert.equal(execution.input, "input");
+  assert.equal(execution.result, "done");
+  assert.equal(execution.endedAt, end.occurredAt);
+  assert.equal((await store.getSessionItem(binding.sessionId, "probe-tool:2")).status, "failed");
+  // A cold service no longer has the live Turn or an inbox entry for the tool.
+  const cold = new AsyncProviderEventIngestionService({store, activeReference: () => binding});
+  assert.equal((await cold.ingest(tool("tool.started", 1))).status, "duplicate");
+  assert.equal((await cold.ingest(tool("tool.progress", 1))).status, "duplicate");
+  assert.equal((await cold.ingest(end)).status, "duplicate");
+  assert.equal((await store.getSessionItem(binding.sessionId, "probe-tool:1")).status, "completed");
+  assert.deepEqual(await fixtureAction(paths, "toolStats"), stats);
+});
+
+test("a late tool batch cannot cross a route or overwrite another item", {timeout:40000}, async t => {
+  const {store, binding} = await fixture(t);
+  await store.ingestProviderEvent(event("turn.started"));
+  const entry = {...binding, turnId:"turn:one"};
+  const item = { id:"probe-tool:1", type:"mcpToolCall", turnId:entry.turnId, status:"completed", text:"first" };
+  for (const mismatch of [{routingVersion:2}, {sessionId:"session:chat"}, {bindingId:"wrong"},
+    {providerSessionId:"another"}, {logicalSessionId:"logical:chat"}]) {
+    assert.equal((await store.saveProviderToolResults({...entry,...mismatch}, [item])).status, "stale");
+  }
+  assert.equal(await store.getSessionItem(entry.sessionId, item.id), null);
+  await assert.rejects(store.saveProviderToolResults(entry, [{...item, type:"userMessage"}]), {code:"PROVIDER_TOOL_RESULT_INVALID"});
+  await store.upsertTimelineItemProjection(entry.sessionId, {id:"other", type:"agentMessage", turnId:entry.turnId, text:"original"});
+  assert.equal((await store.saveProviderToolResults(entry, [item, {...item, id:"other"}])).saved, 1);
+  assert.equal((await store.saveProviderToolResults(entry, [{ ...item, text:"again" }])).saved, 0);
+  assert.equal((await store.getSessionItem(entry.sessionId, item.id)).text, "first");
+  assert.equal((await store.getSessionItem(entry.sessionId, "other")).text, "original");
+});
 
 test("Provider domain factories cannot touch synchronous Store from the event loop", () => {
   const forbidden = new Proxy({}, { get() { assert.fail("main-thread Store access"); } });
@@ -124,39 +206,56 @@ test("durable user-input claims reject duplicates and preserve answers across a 
 test("Session Task reads and revisions reject stale execution identities in the database Worker", { timeout: 40000 }, async t => {
   const { store } = await fixture(t);
   const scope = { sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one", routingVersion: 1 };
-  assert.equal((await store.readBoundTaskForActor("agent:events", scope)).task.id, "task:one");
+  const {task} = await store.readBoundTaskForActor("agent:events", scope);
+  assert.equal(task.id, "task:one");
+  assert.equal(task.title, "Events", "the bound Session owns the title");
   await assert.rejects(store.readBoundTaskForActor("agent:other", scope), { code: "SESSION_ACTOR_MISMATCH" });
   await assert.rejects(store.readBoundTaskForActor("agent:events", { ...scope, bindingId: "replaced" }), { code: "SESSION_BINDING_CHANGED" });
   await assert.rejects(store.reviseBoundTaskForActor("agent:events", { sourceMessageId: "user:one", title: "Stale write" },
     { ...scope, routingVersion: 99 }), { code: "SESSION_BINDING_CHANGED" });
-  assert.equal((await store.getTask("task:one")).title, "Execution");
+  assert.equal((await store.getTask(task.id)).title, task.title);
 });
 
-test("read-only discussion claims and terminal wakes commit atomically and survive restart", { timeout: 40000 }, async t => {
-  const { store, open, chat } = await fixture(t);
-  assert.equal(await store.readWorkChatReadOnlyRequirement(chat), true);
-  const first = await store.beginWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one" });
-  await assert.rejects(store.beginWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:other" }), { code: "SESSION_BUSY" });
+test("project discussion keeps its dispatch claim across restart and wakes exactly once on late completion", {timeout: 40000}, async t => {
+  const {store, open, chat, paths} = await fixture(t);
+  const queued = await fixtureAction(paths, "queueChat");
+  const claim = await store.claimRuntimeQueueOperation(queued, true);
+  const state = await store.readRuntimeQueueSnapshot(queued.sessionId, []);
+  const options = {observedRun: state.runIdentity, supportsNoTools: true};
+  assert.equal(await store.prepareRuntimeQueueDispatch({...claim, startedAt: "stale"}, options), null);
+  const {task} = await store.prepareRuntimeQueueDispatch(claim, options);
+  const dispatch = {sessionId: chat.sessionId, deliveryId: "delivery:queue", reference: chat, startedAt: task.startedAt};
+  assert.ok((await store.beginMessageDispatch(dispatch)).allowed);
+  assert.equal((await store.beginMessageDispatch({...dispatch, deliveryId: null})).code, "SESSION_BUSY");
+  const turnId = "project-discussion";
+  await store.settleRuntimeQueueDispatch(task, {state: "unknown", code: "PROVIDER_DISPATCH_TIMEOUT",
+    bindingId: chat.bindingId, routingVersion: chat.routingVersion, deliveryId: dispatch.deliveryId, providerTurnId: turnId});
   await store.close();
   const reopened = await open();
-  await assert.rejects(reopened.finishWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one", claimId: "stale",
-    status: "completed", text: "not authorized" }), { code: "WORK_CHAT_CLAIM_CHANGED" });
-  const result = await reopened.finishWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one", claimId: first.claimId,
-    status: "completed", text: "Confirmed discussion" });
+  await assert.rejects(reopened.recordMessageDispatchReceipt({...dispatch, timestamp: new Date().toISOString(),
+    result: {delivery: "accepted", turnId: "unrelated"}}), {code: "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT"});
+  const {sessionId, ...binding} = chat;
+  const terminal = {...event("turn.completed"), ...binding, turnId};
+  const result = await reopened.ingestProviderEvent(terminal);
   assert.equal(result.session.status, "complete");
+  assert.equal((await reopened.getAgentTask(task.taskId)).status, "completed");
+  assert.equal((await reopened.ingestProviderEvent(terminal)).status, "duplicate");
   assert.equal((await reopened.readPendingProviderTerminalEffects()).length, 1);
-  assert.equal((await reopened.beginWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one" })).replay, true);
 });
 
 test("lost commit acknowledgement recovers exact receipt without replaying Provider actions", { timeout: 40000 }, async t => {
   const { store, paths, open } = await fixture(t, { createWorker: testWorkerAt(new URL("./fixtures/providerEventCrashWorker.mjs", import.meta.url)) });
-  await assert.rejects(store.ingestProviderEvent(event("turn.completed", "terminal:one")),
-    { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
+  // The writer exits after COMMIT. Its durable result must be the original
+  // applied result, not the duplicate a replay would return.
+  const receipt = await store.ingestProviderEvent(event("turn.completed", "terminal:one"));
+  assert.equal(receipt.status, "applied");
+  assert.equal(receipt.event.providerEventId, "terminal:one");
   await store.close();
   const recovered = await open();
   assert.equal((await recovered.readProviderEventReceipt("test-provider", "native:one", "terminal:one")).status, "applied");
   const effects = await recovered.readPendingProviderTerminalEffects();
   assert.equal(effects.length, 1);
+  assert.equal(effects[0].effectId, receipt.terminalEffectId);
   const claimed = await recovered.claimProviderTerminalEffect(effects[0].effectId);
   await recovered.recoverProviderTerminalEffects();
   assert.deepEqual(await recovered.readPendingProviderTerminalEffects(), []);
@@ -206,12 +305,16 @@ test('lost preparation acknowledgement leaves a durable execution intent without
   const task = await fixtureAction(paths, 'queue');
   const claim = await store.claimRuntimeQueueOperation(task);
   const state = await store.readRuntimeQueueSnapshot(task.sessionId, []);
-  await assert.rejects(store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity }),
-    { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
+  const prepared = await store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity });
+  assert.equal(prepared.prepared, true);
+  assert.equal(prepared.task.taskId, task.taskId);
+  assert.equal(prepared.task.source.runtimeDispatchAttempted, true);
   await store.close();
   const reopened = await open();
   const after = await reopened.readRuntimeQueueSnapshot(task.sessionId, []);
   assert.equal(after.running.source.runtimeDispatchAttempted, true);
+  assert.equal(after.running.startedAt, prepared.task.startedAt);
+  assert.equal(await reopened.prepareRuntimeQueueDispatch(after.running, {observedRun: after.runIdentity}), null);
   const recovered = await reopened.recoverRuntimeQueueOperation(after.running, after.runIdentity);
   assert.equal(recovered.status, 'running');
   assert.equal(recovered.executionEvidence.restartRecovery.state, 'awaiting_provider_receipt');
@@ -229,26 +332,22 @@ test('Git conflict permits direct user discussion while autonomous operations re
   assert.equal((await store.getAgentTask(autonomous.taskId)).status, 'queued');
 });
 
-test('read-only discussion revalidates the queue claim and hands its answer to the next native turn', { timeout: 40000 }, async t => {
-  const { store, paths, chat } = await fixture(t);
-  const queued = await fixtureAction(paths, 'queueChat');
-  const claim = await store.claimRuntimeQueueOperation(queued, true);
-  const state = await store.readRuntimeQueueSnapshot(queued.sessionId, []);
-  const prepared = await store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity, supportsNoTools: true });
-  const turnId = 'workchat-readonly:claim';
-  const input = { reference: chat, turnId, taskId: queued.taskId, operation: { kind: 'user', source: { type: 'desktop' } },
-    deliveryId: 'delivery:queue' };
-  await assert.rejects(store.beginWorkChatReadOnlyTurn({ ...input,
-    operationClaim: { sessionId: queued.sessionId, startedAt: 'stale' } }), { code: 'SESSION_BINDING_CHANGED' });
-  const started = await store.beginWorkChatReadOnlyTurn({ ...input,
-    operationClaim: { sessionId: prepared.task.sessionId, startedAt: prepared.task.startedAt } });
-  await store.finishWorkChatReadOnlyTurn({ reference: chat, turnId, claimId: started.claimId,
-    status: 'completed', text: 'The merge is waiting for a conflict resolution.' });
-  assert.equal(await store.getSessionItem(queued.sessionId, `${turnId}:system`), null);
-  const handoff = await store.readWorkChatDiscussionContext(queued.sessionId, null);
-  assert.equal(handoff.contextKey, 'workspace-discussion');
-  assert.match(handoff.prompt, /merge is waiting/);
-  assert.equal((await store.getAgentTask(queued.taskId)).status, 'completed');
+test("the first native dispatch inherits a settled legacy read-only discussion only on its original route", {timeout: 40000}, async t => {
+  const {store, chat} = await fixture(t);
+  const {sessionId, ...binding} = chat;
+  const turnId = "projectchat-readonly:claim";
+  const item = {id: "discussion", turnId, type: "agentMessage", text: "The merge is waiting for a conflict resolution.",
+    status: "completed", turnStatus: "completed", presentationRole: "final_answer", createdAt: new Date().toISOString()};
+  await store.ingestProviderEvent({...event("assistant.message.completed"), ...binding, turnId, itemId: item.id, payload: {item}});
+  await store.ingestProviderEvent({...event("turn.completed"), ...binding, turnId});
+  const context = reference => store.readMessageContextInputs({reference, mentions: [], legacyDiscussion: true});
+  await assert.rejects(context({...chat, bindingId: "stale"}), {code: "SESSION_BINDING_CHANGED"});
+  const {discussion} = await context(chat);
+  assert.equal(discussion.contextKey, "workspace-discussion");
+  assert.match(discussion.prompt, /merge is waiting/);
+  await store.ingestProviderEvent({...event("turn.completed", "next-native"), ...binding,
+    turnId: "native", occurredAt: new Date().toISOString(), receivedAt: new Date().toISOString()});
+  assert.equal((await context(chat)).discussion, null);
 });
 
 test("final answer recovery updates one placeholder and survives a store restart", async t => {

@@ -17,7 +17,7 @@ import { migrateAutomationSources, migrateOptionalAutomationExpiration } from ".
 import { repairDeliveredUserInputCards } from "./deliveredUserInputCards.mjs";
 import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
 import { migrateAgentClaimReceipts } from "../agentClaimOperation.mjs";
-import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
+import { migrateDispatchReadIndexes, migrateDispatchReceipts } from "./dispatchReadIndexes.mjs";
 import { migrateExecutionChecklist } from "./executionChecklistMigrations.mjs";
 import { migrateVerificationBudget, migrateSessionVerificationBudgets } from "./verificationBudgetMigrations.mjs";
 import { migrateSessionMailbox } from "./sessionMailboxMigrations.mjs";
@@ -456,6 +456,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       }
     });
     migrateDispatchReadIndexes(db);
+    migrateDispatchReceipts(db, ensureColumn);
     runDataMigrationOnce("session-owned-task-titles-v1", () => migrateSessionOwnedTaskTitles({ db, selectAll }));
     migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });

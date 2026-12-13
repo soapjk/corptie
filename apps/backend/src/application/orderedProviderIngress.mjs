@@ -1,3 +1,10 @@
+// A timeline-only batch can accept adjacent tools before its write completes.
+// Callers and close() still wait for the commit. The ingestion service drains
+// the batch before the next durable event for that physical Session.
+export class PendingToolWrite {
+  constructor(committed) { this.committed = committed; }
+}
+
 // Provider callbacks often originate from EventEmitter and cannot rely on the
 // emitter awaiting a returned Promise. Queue before the first asynchronous
 // binding read, keep each physical Session ordered, and bound retained inputs.
@@ -8,6 +15,7 @@ export class OrderedProviderIngress {
     this.pending = 0;
     this.bytes = 0;
     this.tails = new Map();
+    this.outstanding = new Set();
     this.closed = false;
   }
 
@@ -26,20 +34,24 @@ export class OrderedProviderIngress {
     const previous = this.tails.get(key) ?? Promise.resolve();
     const work = previous.catch(() => {}).then(() => operation(JSON.parse(serialized)));
     const tail = work.finally(() => {
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    });
+    const result = tail.then(value => value instanceof PendingToolWrite ? value.committed : value).finally(() => {
       this.pending--;
       this.bytes -= bytes;
-      if (this.tails.get(key) === tail) this.tails.delete(key);
+      this.outstanding.delete(result);
     });
     // The caller still observes rejection; this internal reference cannot
     // create an unhandled rejection in a fire-and-forget SDK callback.
-    tail.catch(() => {});
+    result.catch(() => {});
+    this.outstanding.add(result);
     this.tails.set(key, tail);
-    return tail;
+    return result;
   }
 
   async close() {
     this.closed = true;
-    await Promise.allSettled([...this.tails.values()]);
+    await Promise.allSettled(this.outstanding);
   }
 }
 
