@@ -41,18 +41,15 @@ extension EnvironmentValues {
 struct ConversationDetailCardDropTarget: ViewModifier {
     let enabled: Bool
     let move: (ConversationDetailCardDrag, Bool) -> Bool
+    @State private var midpoint: CGFloat = 0
+
     func body(content: Content) -> some View {
-        #if os(macOS)
+        // The card must own its intrinsic height in the vertical scroll view.
         content
-        #else
-        if enabled {
-            GeometryReader { geometry in
-                content.dropDestination(for: ConversationDetailCardDrag.self) { items, location in
-                    guard items.count == 1, let item = items.first else { return false }
-                    return move(item, location.y >= geometry.size.height / 2)
-                }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height / 2 } action: { midpoint = $0 }
+            .dropDestination(for: ConversationDetailCardDrag.self) { items, location in
+                guard enabled, midpoint > 0, items.count == 1, let item = items.first else { return false }
+                return move(item, location.y >= midpoint)
             }
-        } else { content }
-        #endif
     }
 }

@@ -240,11 +240,6 @@ struct ConsoleSessionListItem: View {
         return activity
     }
 
-    private var activityIndicator: some View {
-        TaskActivityIndicator(activity: sessionActivity, lifecycleState: task?.lifecycleState ?? "",
-            label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
-    }
-
     private var layout: ConsoleSessionItemLayout {
         .resolve(kind: session?.resolvedSessionKind ?? (task == nil ? .projectChat : .worker),
                  showsProject: projectName != nil, discussionBranch: session?.external?.workspace?.branchName)
@@ -287,12 +282,6 @@ struct ConsoleSessionListItem: View {
             TaskReclaimingLabel()
         } else if let outlineActivity {
             if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
-        } else if sessionActivity == .processing && !liveState.liveStateSyncPending {
-            Text(sessionActivity.label).foregroundStyle(Color.accentColor)
-            if let turn = session?.executionTurn, turn.processState == .running, turn.endedAt == nil,
-               let start = turn.startedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)), start <= Date.now {
-                Text(start, style: .timer).monospacedDigit().fixedSize().foregroundStyle(Color.accentColor)
-            }
         }
         if let count = session?.runningRequestShadowCount, count > 0 {
             activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
@@ -301,10 +290,6 @@ struct ConsoleSessionListItem: View {
         if runningChildren > 0 {
             activityCapsule(String(runningChildren), color: .purple,
                             description: L10nFormat("%lld subtasks running", runningChildren))
-        }
-        if isUnread {
-            UnreadSessionDot(label: L10n("Unread Session"))
-                .help(L10n("Unread Session"))
         }
     }
 
@@ -327,15 +312,16 @@ struct ConsoleSessionListItem: View {
     }
 
     var body: some View {
+        let activity = sessionActivity
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 2) {
                     if let projectName, layout == .listedTask || layout == .projectDiscussion {
                         Text(projectName).font(.caption).foregroundStyle(.secondary)
                     }
-                    ProjectOutlineSessionRow(title) {
-                        activityIndicator
-                    } trailing: {
+                    ProjectOutlineSessionRow(title, activity: activity, lifecycleState: task?.lifecycleState ?? "",
+                        isActive: isActive, activityLabel: L10nFormat("Session: %@", activity.label),
+                        isUnread: isUnread, unreadLabel: L10n("Unread Session")) {
                         if layout == .chat, let identity {
                             SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 14)
                         } else {
@@ -373,7 +359,7 @@ struct ConsoleSessionListItem: View {
         .consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)
         .padding(.leading, inProjectOutline ? ConsoleSessionItemLayout.compactLeadingInset : 0)
         .disabled(task?.deletionStatus == "deleting")
-        .help([title, outlineActivity.map { L10n($0.title) } ?? sessionActivity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
+        .help([title, outlineActivity.map { L10n($0.title) } ?? activity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
 
     }
 }
