@@ -279,3 +279,5 @@
 "通知" = "Notifications";
 "子任务" = "Subtasks";
 "加载更多" = "Load more";
+"后台协调异常" = "Coordination issues";
+"未提供详细原因" = "No details provided";

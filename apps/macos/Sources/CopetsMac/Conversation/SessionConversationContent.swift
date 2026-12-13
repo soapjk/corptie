@@ -990,7 +990,7 @@ struct SessionConversationSurface: View {
         if currentSessionDisplayEntries.contains(where: { $0.id == restorationTimelinePosition.rowID }) {
             return restorationTimelinePosition
         }
-        if let process = ConversationReplyProgressProjection.archivedProcess(
+        if let process = ConversationReplyProgressProjection.containingRow(
             forRowID: restorationTimelinePosition.rowID, in: currentSessionDisplayEntries) {
             return .init(rowID: process.id, offset: 0, absoluteScrollY: restorationTimelinePosition.absoluteScrollY,
                 followsLatest: false)
@@ -1034,7 +1034,7 @@ struct SessionConversationSurface: View {
             sourceSignature: cache?.sourceSignature ?? cachedDetailSourceSignature,
             entryIDs: entries.map(\.id), entryItems: entries.map { entry in
                 switch entry.kind {
-                case .message(let item): return [item]
+                case .message: return entry.messageItems
                 case .process(_, let items): return items
                 }
             }, expandedTurnIDs: expanded,
@@ -1347,10 +1347,12 @@ struct SessionConversationSurface: View {
             return
         }
         let projected = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: detail.items))
-        let archivedProcess = ConversationReplyProgressProjection.archivedProcess(forRowID: rowID, in: projected)
-        let destinationRowID = archivedProcess?.id ?? rowID
-        if let archivedProcess, case .process(let turnID, _) = archivedProcess.kind {
+        let group = ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)
+        let destinationRowID = group?.id ?? rowID
+        if let group, case .process(let turnID, _) = group.kind {
             expandedProcessTurnIds.insert(turnID)
+        } else if let first = group?.coordinationFailures.first {
+            expandedProcessTurnIds.insert(CoordinationSummaryContent.expansionID(for: first.id))
         }
         let position = AppKitChatTimelinePosition(rowID: destinationRowID, offset: 0, absoluteScrollY: 0, followsLatest: false)
         timelineRestorationIntent.reset(initialPosition: position)

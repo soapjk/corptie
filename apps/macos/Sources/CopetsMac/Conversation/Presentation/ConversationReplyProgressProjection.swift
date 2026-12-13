@@ -8,6 +8,12 @@ enum ConversationReplyProgressProjection {
     static func archivedProcess(forRowID rowID: String, in entries: [ChatDisplayEntry]) -> ChatDisplayEntry? {
         CorptieClientCore.ConversationReplyProgressProjection.archivedProcess(forRowID: rowID, in: entries)
     }
+
+    static func containingRow(forRowID rowID: String, in entries: [ChatDisplayEntry]) -> ChatDisplayEntry? {
+        archivedProcess(forRowID: rowID, in: entries) ?? entries.first {
+            $0.coordinationFailures.contains { "message:" + $0.id == rowID }
+        }
+    }
 }
 
 extension DetailDisplayCache {
@@ -17,7 +23,7 @@ extension DetailDisplayCache {
         let removedWeight = displayEntries.reduce(0) { $0 + $1.displayWeight }
             - projected.reduce(0) { $0 + $1.displayWeight }
         let anchor = restorationAnchorRowID.map { rowID in
-            ConversationReplyProgressProjection.archivedProcess(forRowID: rowID, in: projected)?.id ?? rowID
+            ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)?.id ?? rowID
         }
         return .init(sessionId: sessionId, displayItems: displayItems, displayEntries: projected,
             totalDisplayEntryCount: max(0, totalDisplayEntryCount - removedWeight),

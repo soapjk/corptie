@@ -39,7 +39,26 @@ struct CoordinationSummaryCardTests {
         #expect(calls.count == 2)
     }
 
-    private func exercise<Content: View>(_ content: Content) async throws {
+    @Test func clickingFailureHistoryRevealsAndCollapsesEarlierDiagnosticsInPlace() async throws {
+        let records = try (0..<8).map { index in
+            let value = ["id": "coordination:\(index):failure", "type": "system",
+                         "text": index == 0 ? report : "汇总要求已变化。", "createdAt": "2026-12-13T08:16:13Z"]
+            return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+        try await exercise(ControlledFailures(records: records).frame(width: 480), header: true)
+        let empty = NSHostingView(rootView: CoordinationFailureCard(records: [ClientMessage](), expanded: false, toggle: {}))
+        #expect(empty.fittingSize.height == 0)
+    }
+
+    private struct ControlledFailures: View {
+        let records: [ClientMessage]
+        @State private var expanded = false
+        var body: some View {
+            CoordinationFailureCard(records: records, expanded: expanded, toggle: { expanded.toggle() })
+        }
+    }
+
+    private func exercise<Content: View>(_ content: Content, header: Bool = false) async throws {
         let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 480, height: host.fittingSize.height),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -49,21 +68,21 @@ struct CoordinationSummaryCardTests {
         defer { window.orderOut(nil); window.contentView = nil }
         try await Task.sleep(for: .milliseconds(60))
         let collapsedHeight = host.fittingSize.height
-        try clickFooter(host, window: window)
+        try clickDisclosure(host, window: window, header: header)
         try await Task.sleep(for: .milliseconds(60))
         let expandedHeight = host.fittingSize.height
         #expect(expandedHeight > collapsedHeight + 100)
         // The native timeline also resizes the existing host after disclosure.
         window.setContentSize(.init(width: 480, height: expandedHeight))
         host.layoutSubtreeIfNeeded()
-        try clickFooter(host, window: window)
+        try clickDisclosure(host, window: window, header: header)
         try await Task.sleep(for: .milliseconds(60))
         #expect(abs(host.fittingSize.height - collapsedHeight) <= 1)
         #expect(window.childWindows?.isEmpty != false)
     }
 
-    private func clickFooter<Content: View>(_ host: NSHostingView<Content>, window: NSWindow) throws {
-        let point = NSPoint(x: 24, y: host.isFlipped ? host.bounds.height - 22 : 22)
+    private func clickDisclosure<Content: View>(_ host: NSHostingView<Content>, window: NSWindow, header: Bool) throws {
+        let point = NSPoint(x: 24, y: host.isFlipped == header ? 22 : host.bounds.height - 22)
         let location = host.convert(point, to: nil)
         for (number, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
             let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],

@@ -51,6 +51,16 @@ struct ConversationNativeRowBuilder {
         _ entry: ChatDisplayEntry,
         expandedTurnIds: Set<String>
     ) -> AppKitChatTimelineRow {
+        if let first = entry.coordinationFailures.first, let latest = entry.coordinationFailures.last {
+            let disclosureID = entry.coordinationFailures.count > 1 ? CoordinationSummaryContent.expansionID(for: first.id) : nil
+            var row = AppKitChatTimelineRow(id: entry.id,
+                contentRevision: appKitContentRevision(entry, expandedTurnIds: expandedTurnIds),
+                nativeText: latest.text, copyText: entry.coordinationFailures.map(\.text).joined(separator: "\n\n"),
+                nativeStyle: .agent, title: "", metadata: "", expandableTurnId: disclosureID,
+                isExpanded: disclosureID.map(expandedTurnIds.contains) ?? false, showsHeader: false)
+            row.coordinationFailures = entry.coordinationFailures
+            return row
+        }
         if entry.mediaItems.count > 1 {
             let rows = entry.mediaItems.map { nativeAppKitRow(.init(kind: .message($0)), expandedTurnIds: expandedTurnIds) }
             var row = rows[0]
@@ -371,6 +381,7 @@ struct ConversationNativeRowBuilder {
         }
         row.forkUnavailableReason = forkUnavailableReason(for: entry)
         if case .message(let item) = entry.kind {
+            row.isSystemNotice = item.type == "system"
             if item.coordinationEvent == nil, item.coordinationProgress == nil,
                !item.timelineIsWithdrawn, !item.id.isEmpty, !isCollaboration, scheduledTrigger == nil,
                item.type == "userMessage" || item.type == "agentMessage" {
@@ -559,6 +570,7 @@ struct ConversationNativeRowBuilder {
         switch entry.kind {
         case .message(let item):
             hasher.combine(itemSignature(item))
+            for record in entry.coordinationFailures.dropFirst() { hasher.combine(itemSignature(record)) }
             hasher.combine(expandedTurnIds.contains(CoordinationSummaryContent.expansionID(for: item.id)))
             hasher.combine(expandedTurnIds.contains(ScheduledTriggerPresentation.expansionID(for: item.id)))
             hasher.combine(expandedTurnIds.contains(CollaborationBodyPreview.expansionID(for: item.id)))

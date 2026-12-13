@@ -6,6 +6,7 @@ public enum MessageCardMetrics {
     public static let maximumUserCardHeight: CGFloat = 360
     public static let contentInset: CGFloat = 10
     public static let rowInset: CGFloat = 1
+    public static let eventRowInset: CGFloat = 5
     public static let contentSpacing: CGFloat = 8
 
     public static func cardHeight(contentHeight: CGFloat) -> CGFloat {

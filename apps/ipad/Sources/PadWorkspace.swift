@@ -1020,7 +1020,8 @@ final class PadWorkspace {
               lhs?.processReplyCompleted == rhs?.processReplyCompleted else { return false }
         return switch (lhs?.kind, rhs?.kind) {
         case (nil, nil): true
-        case (.message(let left)?, .message(let right)?): left == right && lhs?.mediaItems == rhs?.mediaItems
+        case (.message(let left)?, .message(let right)?):
+            left == right && lhs?.mediaItems == rhs?.mediaItems && lhs?.coordinationFailures == rhs?.coordinationFailures
         case (.process(let leftID, let left)?, .process(let rightID, let right)?):
             leftID == rightID && left == right
         default: false

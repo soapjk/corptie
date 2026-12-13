@@ -147,8 +147,7 @@ public struct CoordinationProgressCard: View {
             if !progress.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Label { Text("需要你决定：\(progress.decision)", bundle: .module) } icon: { Image(systemName: "questionmark.circle") }.font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
             if progress.hasMore || progress.total > 3 { Button { showingAll = true } label: { Text("查看全部 \(progress.total) 项", bundle: .module) }.font(.caption) }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ConversationSkinSurface(role: .structured, radius: 12, legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+        .coordinationCardSurface()
         .sheet(isPresented: $showingAll) {
             CoordinationProgressList(batches: [progress], api: api, openSession: openSession, openArtifact: openArtifact)
                 .frame(minWidth: 280, minHeight: 360)
@@ -459,7 +458,98 @@ private struct CoordinationResultChecklist: View {
     }
 }
 
-/// Shadow reports and delivery receipts are events, not another parent reply.
+private extension View {
+    func coordinationCardSurface() -> some View {
+        padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
+            .modifier(ConversationSkinSurface(role: .structured, radius: 12,
+                legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+    }
+}
+
+/// Background turns have no user request to resend. Show the newest cause
+/// in full and keep earlier attempts inspectable without adding retry actions.
+public struct CoordinationFailureCard<Item: ConversationTimelineItem>: View {
+    private let records: [Item]
+    private let expanded: Bool
+    private let toggle: () -> Void
+    @FocusState private var focused: Bool
+
+    public init(records: [Item], expanded: Bool, toggle: @escaping () -> Void) {
+        self.records = records
+        self.expanded = expanded
+        self.toggle = toggle
+    }
+
+    public var body: some View {
+        if let latest = records.last {
+            VStack(alignment: .leading, spacing: MessageCardMetrics.contentSpacing) {
+                if records.count > 1 {
+                    Button(action: toggle) { header(latest) }
+                        .buttonStyle(.plain).focused($focused).focusEffectDisabled()
+                        .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
+                        .accessibilityIdentifier("coordination-failures.disclosure")
+                } else {
+                    header(latest)
+                }
+                reason(latest)
+                if expanded {
+                    ForEach(records.dropLast().reversed(), id: \.id) { record in
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            timestamp(record)
+                            reason(record)
+                        }
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .coordinationCardSurface()
+            .accessibilityIdentifier("coordination-failures")
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+            Text("后台协调异常", bundle: .module).fontWeight(.semibold)
+            if records.count > 1 {
+                Text(verbatim: "\(records.count)").monospacedDigit()
+                    .padding(.horizontal, 6).background(.primary.opacity(0.08), in: Capsule())
+                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
+            }
+        }.font(.callout)
+    }
+
+    private func header(_ record: Item) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                title.fixedSize()
+                Spacer(minLength: 12)
+                timestamp(record).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                title
+                timestamp(record)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(focused ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func timestamp(_ record: Item) -> some View {
+        let label = ConversationTimestampText.messageLabel(createdAt: record.createdAt)
+        if !label.isEmpty { Text(verbatim: label).monospacedDigit().font(.caption).foregroundStyle(.secondary) }
+    }
+
+    private func reason(_ record: Item) -> some View {
+        let value = record.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value.isEmpty ? Text("未提供详细原因", bundle: .module) : Text(verbatim: value))
+            .font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Shadow reports and delivery receipts appear separately from parent replies.
 public struct CoordinationSummaryCard: View {
     public let event: ConversationCoordinationEvent
     public let text: String
@@ -602,10 +692,8 @@ public struct CoordinationSummaryCard: View {
                 }
                 if let retryMessage { Text(LocalizedStringKey(retryMessage), bundle: .module).font(.caption).foregroundStyle(.secondary) }
             }
-        }.padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
-            .fixedSize(horizontal: false, vertical: true)
-            .modifier(ConversationSkinSurface(role: .structured, radius: 12,
-                legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+        }.fixedSize(horizontal: false, vertical: true)
+            .coordinationCardSurface()
             .onDisappear { retryTask?.cancel(); retryTask = nil }
     }
     private func reportDetail(_ owner: String, _ api: @escaping () async throws -> ClientDetailAPI) -> some View {

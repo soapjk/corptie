@@ -76,6 +76,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var memoryMarkerButton: MessageSourceBrainButton?
     private var memoryMarkerConstraints: [NSLayoutConstraint] = []
     private var titleTopConstraint: NSLayoutConstraint!
+    private var headerSeparation: NSLayoutConstraint!
     private let messageActionBar = ReplyActionBar(frame: .zero)
     private let actionStack = NSStackView()
     private var footerConstraints: [NSLayoutConstraint] = []
@@ -156,6 +157,15 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         timeSeparatorLabel.identifier = NSUserInterfaceItemIdentifier("chat.timeline.time-separator")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         metadataLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = ChatBubbleWidthPolicy.titleFont
+        metadataLabel.font = ChatBubbleWidthPolicy.metadataFont
+        for field in [titleLabel, metadataLabel] {
+            field.lineBreakMode = .byTruncatingTail
+            field.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
+        metadataLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        headerSeparation = metadataLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor,
+            constant: ChatBubbleWidthPolicy.headerGap)
         label.translatesAutoresizingMaskIntoConstraints = false
         imageStack.translatesAutoresizingMaskIntoConstraints = false
         imageStack.orientation = .horizontal
@@ -308,7 +318,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         labelBottomToCardConstraint = label.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -10)
         rawStatusTopConstraint = rawStatusScrollView.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 8)
         rawStatusBottomConstraint = rawStatusScrollView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10)
-        titleTopConstraint = titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 9)
+        titleTopConstraint = titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: MessageCardMetrics.contentInset)
         NSLayoutConstraint.activate([
             cardWidthConstraint,
             cardLeadingConstraint,
@@ -499,9 +509,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         }
         apply(layout: layout)
         titleLabel.stringValue = row.title
-        titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
         metadataLabel.stringValue = row.metadata
-        metadataLabel.font = .systemFont(ofSize: 10, weight: .semibold)
         metadataLabel.textColor = NativeTimelineCardPalette.mutedText
         titleLabel.textColor = row.isCollaboration
             ? NativeTimelineCardPalette.collaborationText
@@ -552,7 +560,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         messageActionBar.alphaValue = 1
         timeSeparatorLabel.stringValue = row.timeSeparatorText ?? ""
         timeSeparatorLabel.isHidden = layout.timeSeparatorHeight == 0
-        cardTopConstraint.constant = layout.timeSeparatorHeight + row.replyIdentityHeight + MessageCardMetrics.rowInset
+        cardTopConstraint.constant = layout.timeSeparatorHeight + row.replyIdentityHeight + row.topRowInset
         cardLeadingConstraint.constant = ReplyLeadingLayout.cardLeading(for: row, skin: skin)
         messageActionBarLeadingConstraint.constant = MessageCardMetrics.contentInset - ReplyActionBar.leadingImageInset
         cardLeadingConstraint.isActive = row.nativeStyle != .user
@@ -560,6 +568,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let hasProcess = row.processCount != nil
         let isStandaloneProcess = row.nativeStyle == .process
         let showsHeader = row.showsHeader && !isStandaloneProcess
+        headerSeparation.isActive = showsHeader
         titleLabel.isHidden = !showsHeader
         metadataLabel.isHidden = !showsHeader
         NSLayoutConstraint.deactivate([
@@ -765,7 +774,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             cardLeadingConstraint.constant = ReplyLeadingLayout.cardLeading(for: row, skin: skin)
         }
         timeSeparatorLabel.isHidden = layout.timeSeparatorHeight == 0
-        cardTopConstraint.constant = layout.timeSeparatorHeight + (renderedRow?.replyIdentityHeight ?? 0) + MessageCardMetrics.rowInset
+        cardTopConstraint.constant = layout.timeSeparatorHeight + (renderedRow?.replyIdentityHeight ?? 0) + (renderedRow?.topRowInset ?? MessageCardMetrics.rowInset)
         cardBottomStandardConstraint.constant = -(renderedRow?.bottomRowInset ?? MessageCardMetrics.rowInset)
         cardBottomWithMessageActionsConstraint.constant = -26 - (renderedRow?.bottomRowInset ?? MessageCardMetrics.rowInset)
         let markerInset = renderedRow?.needsMemoryInset == true ? AppKitChatTimelineRow.memoryMarkerInset : 0
@@ -774,7 +783,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let proseInset = renderedRow?.contentTopInset ?? MessageCardMetrics.contentInset
         labelTopToCardConstraint.constant = proseInset + topInset
         imageTopToCardConstraint.constant = MessageCardMetrics.contentInset + topInset
-        titleTopConstraint.constant = 9 + topInset
+        titleTopConstraint.constant = MessageCardMetrics.contentInset + topInset
         labelBottomToCardConstraint.constant = -MessageCardMetrics.contentInset - bottomInset
         rawStatusBottomConstraint.constant = -MessageCardMetrics.contentInset - bottomInset
         processButtonBottomConstraint.constant = -3 - bottomInset

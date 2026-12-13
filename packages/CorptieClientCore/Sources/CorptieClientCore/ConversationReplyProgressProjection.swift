@@ -6,6 +6,25 @@ public enum ConversationReplyProgressProjection {
     public static func entries<Item: ConversationTimelineItem>(_ entries: [ConversationEntry<Item>]) -> [ConversationEntry<Item>] {
         var result: [ConversationEntry<Item>] = []
         result.reserveCapacity(entries.count)
+        func append(_ entry: ConversationEntry<Item>) {
+            // Only the host's :failure envelope is a background diagnostic.
+            // Preserve actionable requests, approvals and ordinary system events.
+            guard case .message(let item) = entry.kind, item.type == "system",
+                  item.timelineTurnID.hasPrefix("coordination:"), item.id == item.timelineTurnID + ":failure",
+                  item.timelineTurnStatus == "failed" || item.timelineLegacyMessageStatus == "failed",
+                  !item.timelineHasImages else {
+                result.append(entry)
+                return
+            }
+            let records = entry.coordinationFailures.isEmpty ? [item] : entry.coordinationFailures
+            if let last = result.indices.last, !result[last].coordinationFailures.isEmpty {
+                result[last].coordinationFailures.append(contentsOf: records)
+            } else {
+                var group = entry
+                group.coordinationFailures = records
+                result.append(group)
+            }
+        }
         func isUser(_ index: Int) -> Bool {
             if case .message(let item) = entries[index].kind {
                 return ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole) == .userMessage
@@ -64,7 +83,7 @@ public enum ConversationReplyProgressProjection {
             }
             let segment = start..<index
             let intermediate = segment.filter(isIntermediate)
-            guard let first = intermediate.first else { result.append(contentsOf: entries[segment]); continue }
+            guard let first = intermediate.first else { for entry in entries[segment] { append(entry) }; continue }
             let completed = ["complete", "completed"].contains(lastStatus ?? "")
                 || intermediate.contains { entries[$0].processReplyCompleted }
             let ended = completed || ["failed", "error", "cancelled", "canceled", "interrupted"].contains(lastStatus ?? "")
@@ -86,7 +105,7 @@ public enum ConversationReplyProgressProjection {
                 }
                 return false
             }
-            for preceding in start..<first where !isQuestion(preceding) { result.append(entries[preceding]) }
+            for preceding in start..<first where !isQuestion(preceding) { append(entries[preceding]) }
             if (!completed || !archived.isEmpty), let archiveID = processID ?? archived.first.map({ "commentary:" + $0.id }) {
                 result.append(.init(kind: .process(turnId: archiveID, items: archived),
                     processReplyCompleted: completed, processReplyState: {
@@ -109,7 +128,7 @@ public enum ConversationReplyProgressProjection {
             }
             if let latest { result.append(entries[latest]) }
             for remaining in segment where !isIntermediate(remaining) && (remaining >= first || isQuestion(remaining)) {
-                result.append(entries[remaining])
+                append(entries[remaining])
             }
         }
         return result
@@ -154,7 +173,7 @@ public enum ConversationReplyProgressProjection {
             aliases[entry.id] = entry.id
             let items: [Item]
             switch entry.kind {
-            case .message(let item): items = entry.mediaItems.isEmpty ? [item] : entry.mediaItems
+            case .message: items = entry.messageItems
             case .process(let turnID, let value):
                 aliases["process:" + turnID] = entry.id
                 items = value
