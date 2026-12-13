@@ -133,7 +133,7 @@ struct ContextReferenceAddSheet: View {
     private var candidates: [ContextReferenceCandidate] {
         switch mode {
         case .project:
-            entityClient.projects.map { .init(id: $0.id, title: $0.name, subtitle: $0.status, systemImage: "scope") }
+            entityClient.projects.map { .init(id: $0.id, title: $0.displayName, subtitle: $0.status, systemImage: "scope") }
         case .task:
             tasks.map { .init(id: $0.id, title: $0.title, subtitle: $0.lifecycleState, systemImage: "checklist") }
         case .agent:

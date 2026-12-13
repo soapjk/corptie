@@ -119,7 +119,8 @@ struct ConversationNativeBusinessDetail: View {
                     })
                     .disabled(!store.isCurrent)
         case .worktree(let value):
-            ConversationWorktreeCard(sessionID: handle.scope.sessionID, refreshID: "\(value.worktreeId ?? ""):\(state.card.revision)",
+            ConversationWorktreeCard(sessionID: handle.scope.sessionID,
+                refreshID: "\(value.worktreeId ?? ""):\(state.card.revision):\(adapters.resident.maintenanceBranch ?? "")",
                 api: { try await adapters.worktreeAPI(value.worktreeId) }, onJob: adapters.onWorktreeJob,
                 state: handle.worktree, expectedWorktreeID: value.worktreeId,
                 presentationState: renderState?.worktree, activity: activity, openParent: adapters.openSession)

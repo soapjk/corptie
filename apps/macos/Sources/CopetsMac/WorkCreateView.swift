@@ -3,7 +3,7 @@ import CorptieConversation
 import CorptieClientCore
 import UniformTypeIdentifiers
 
-// Project 创建弹窗：名称、唯一 Workspace 与 Contributor Agent。
+// Project 创建弹窗：可选名称、Workspace、维护分支与 Contributor Agent。
 
 struct ProjectCreateView: View {
     var isFirstRun = false
@@ -20,6 +20,8 @@ struct ProjectCreateView: View {
     @State private var remoteError: String?
     @State private var attempt = 0
     @State private var remoteRequest: ClientProjectCreation?
+    @State private var localRequest: DesktopProjectCreation?
+    @State private var gitState = ProjectGitCreationState()
     @State private var isCreating = false
     @State private var creationError: String?
 
@@ -40,8 +42,21 @@ struct ProjectCreateView: View {
         client.workspaces.first { $0.workspaceId == workspaceId }
     }
 
-    private var name: String {
-        if let editedName { return editedName }
+    private var gitSource: ProjectGitCreationState.Source? {
+        if let remoteHost {
+            guard let remotePath, route != nil else { return nil }
+            return .init(device: remoteHost.id, location: .directory(remotePath))
+        }
+        return workspaceId.map { .init(device: "local", location: .workspace($0)) }
+    }
+
+    private var name: String { editedName ?? suggestedName }
+    private var submittedName: String { name.isEmpty ? suggestedName : name }
+
+    private var suggestedName: String {
+        if let value = gitState.defaultName(for: gitSource), !value.isEmpty {
+            return EntityTitlePolicy.generatedDefault(value, fallback: "Project")
+        }
         if remoteHost != nil {
             guard let remotePath else { return "" }
             return EntityTitlePolicy.generatedDefault((remotePath as NSString).lastPathComponent, fallback: "Project")
@@ -92,6 +107,7 @@ struct ProjectCreateView: View {
         remoteError = nil
         creationError = nil
         remoteRequest = nil
+        gitState = .init()
         attempt += 1
     }
 
@@ -107,6 +123,7 @@ struct ProjectCreateView: View {
                     .sheet(isPresented: $pickingDirectory) {
                         RemoteDirectoryPicker(api: ClientSessionAPI(transport: route),
                             roots: options.directoryRoots ?? [], initial: remotePath) {
+                            if remotePath != $0 { gitState = .init() }
                             remotePath = $0
                             directoryError = nil
                             creationError = nil
@@ -142,11 +159,23 @@ struct ProjectCreateView: View {
                     }
                     if remoteHost == nil {
                         ProjectResourcesEditor(
-                            workspaceId: $workspaceId,
+                            workspaceId: Binding(get: { workspaceId }, set: { next in
+                                if next != workspaceId { gitState = .init() }
+                                workspaceId = next
+                            }),
                             contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 })
                         )
                     } else {
                         remoteResources
+                    }
+                    if let gitSource {
+                        ProjectGitCreationFields(source: gitSource, state: $gitState) {
+                            if remoteHost != nil {
+                                guard let route else { throw ClientConnectionError.invalidCredential }
+                                return ClientProjectGitAPI(transport: route)
+                            }
+                            return ClientProjectGitAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop)
+                        }
                     }
                     if contributorRoleIds.isEmpty && (remoteHost == nil || options?.roles.isEmpty == false) {
                         Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
@@ -177,9 +206,10 @@ struct ProjectCreateView: View {
                         )
 
                     }
-                    field(L10n("名称 *")) {
+                    field(L10n("名称（可选）")) {
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField(L10n("项目名称"), text: Binding(get: { name }, set: { editedName = $0 }))
+                            TextField(suggestedName.isEmpty ? L10n("项目名称") : suggestedName,
+                                      text: Binding(get: { name }, set: { editedName = $0 }))
                             EntityNameValidationMessage(value: name)
                         }
                     }
@@ -220,11 +250,7 @@ struct ProjectCreateView: View {
                     else if create() { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(
-                    isCreating || !EntityNamePolicy.isValid(name)
-                        || contributorRoleIds.isEmpty
-                        || !workspaceSupportsExecution
-                )
+                .disabled(!canCreate)
             }
             .padding(16)
         }
@@ -234,9 +260,9 @@ struct ProjectCreateView: View {
     }
 
     private func createRemote(_ host: ProjectDevice) {
-        guard !isCreating, let route, let remotePath else { return }
-        let input = ClientProjectCreation.retrying(remoteRequest, name: name, detail: detail,
-            roles: remoteRoles, path: remotePath)
+        guard canCreate, let route, let remotePath else { return }
+        let input = ClientProjectCreation.retrying(remoteRequest, name: submittedName, detail: detail,
+            roles: remoteRoles, path: remotePath, maintenance: gitState.maintenance(for: gitSource))
         remoteRequest = input
         isCreating = true
         directoryError = nil
@@ -253,16 +279,30 @@ struct ProjectCreateView: View {
         }
     }
 
+    private var canCreate: Bool {
+        !isCreating && (name.isEmpty || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty
+            && workspaceSupportsExecution && gitState.isReady(for: gitSource)
+    }
+
+    private func localInput() -> DesktopProjectCreation {
+        let tags = tagsText.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let input = DesktopProjectCreation(id: creationId, name: submittedName, description: detail.isEmpty ? nil : detail,
+            avatarPath: avatarSourcePath, tags: tags.isEmpty ? nil : tags, workspaceId: workspaceId,
+            contributorAgentIds: contributorRoleIds.sorted(), maintenance: gitState.maintenance(for: gitSource))
+            .retrying(localRequest)
+        localRequest = input
+        return input
+    }
+
     private func createFirstProject() {
-        guard !isCreating else { return }
+        guard canCreate else { return }
+        let input = localInput()
         isCreating = true
         creationError = nil
         Task { @MainActor in
             defer { isCreating = false }
-            if let project = await client.createProject(
-                id: creationId, name: name, description: detail.isEmpty ? nil : detail,
-                workspaceId: workspaceId, contributorRoleIds: Array(contributorRoleIds)
-            ) {
+            if let project = await client.createProject(input) {
                 onCreated(project)
                 if dismissOnCreated { dismiss() }
             } else {
@@ -272,35 +312,14 @@ struct ProjectCreateView: View {
     }
 
     private func create() -> Bool {
-        guard EntityNamePolicy.isValid(name), !contributorRoleIds.isEmpty, workspaceSupportsExecution else { return false }
-        let validatedName = name
-
-        let tags = tagsText
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let requestId = creationId
-        let requestDetail = detail
-        let requestAvatarSourcePath = avatarSourcePath
-        let requestWorkspaceId = workspaceId
-        let requestContributorAgentIds = Array(contributorRoleIds)
+        guard canCreate else { return false }
+        let input = localInput()
         return BackgroundTaskCenter.shared.start(
-            id: requestId,
-            title: L10nFormat("创建项目：%@", validatedName)
+            id: input.id,
+            title: L10nFormat("创建项目：%@", input.name)
         ) {
-            let project = await client.createProject(
-                id: requestId,
-                name: validatedName,
-                description: requestDetail.isEmpty ? nil : requestDetail,
-                avatarPath: requestAvatarSourcePath,
-                profile: "general",
-                tags: tags,
-                workspaceId: requestWorkspaceId,
-                contributorRoleIds: requestContributorAgentIds
-            )
-            if project != nil {
-                return .success(L10nFormat("项目“%@”已创建。", validatedName))
+            if let project = await client.createProject(input) {
+                return .success(L10nFormat("项目“%@”已创建。", project.displayName))
             }
             return .failure(client.errorMessage ?? L10n("项目创建失败，可重试。"))
         }

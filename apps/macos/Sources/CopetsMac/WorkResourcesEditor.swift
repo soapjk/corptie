@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import CorptieConversation
 
-// Project 资源编辑器（唯一 Workspace / Contributor Agent）。
+// Project 资源编辑器（Workspace / Contributor Agent）。
 // 创建页（ProjectCreateView）与详情编辑页（ProjectDetailView）复用。
 //
 // - Workspace：已选列表 + 加号（普通目录可直接使用，Git 是可选能力）
@@ -132,14 +132,15 @@ struct ProjectResourcesEditor: View {
             Task {
                 switch await client.registerWorkspace(path: url.path) {
                 case .success(let registration) where registration.gitCapability == "ready":
-                    await acceptWorkspace(registration.workspace)
+                    // A Git directory can host one project per maintenance branch.
+                    workspaceId = registration.workspace.workspaceId
                 case .success(let registration):
                     await client.refreshProjects()
                     if let owner = client.projects.first(where: {
                         $0.workspaceId == registration.workspace.workspaceId && $0.id != editingProjectId
                     }) {
                         workspaceError = L10nFormat(
-                            "该文件夹已属于项目“%@”。每个 Workspace 只能绑定一个项目，请选择其他文件夹。",
+                            "该普通文件夹已属于项目“%@”，请选择其他文件夹。",
                             owner.name
                         )
                         return
@@ -156,22 +157,10 @@ struct ProjectResourcesEditor: View {
     private func initializeAndAddWorkspace(at path: String) async {
         switch await client.registerWorkspace(path: path, initializeGit: true) {
         case .success(let registration):
-            await acceptWorkspace(registration.workspace)
+            workspaceId = registration.workspace.workspaceId
         case .failure(let message):
             workspaceError = message
         }
-    }
-
-    private func acceptWorkspace(_ workspace: WorkspaceResource) async {
-        await client.refreshProjects()
-        if let owner = client.projects.first(where: { $0.workspaceId == workspace.workspaceId && $0.id != editingProjectId }) {
-            workspaceError = L10nFormat(
-                "该文件夹已属于项目“%@”。每个 Workspace 只能绑定一个项目，请选择其他文件夹。",
-                owner.name
-            )
-            return
-        }
-        workspaceId = workspace.workspaceId
     }
 
     // MARK: - Contributor Agent

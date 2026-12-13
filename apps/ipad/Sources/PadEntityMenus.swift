@@ -138,6 +138,7 @@ struct PadCreateProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var target: PadConnection?
     @State private var name = PadProjectNameDraft()
+    @State private var gitState = ProjectGitCreationState()
     @State private var description = ""
     @State private var selectedRoles: Set<String> = []
     @State private var directory: String?
@@ -146,11 +147,21 @@ struct PadCreateProjectSheet: View {
     @State private var error: String?
     @State private var loading = false
     @State private var retry = 0
+    @State private var loadedHost: [String]?
     @State private var submitted = false
 
     private var host: PadConnection { target ?? connection }
     private var journal: PadEntityCommandState { target?.projectCommands() ?? commands }
     private var hostName: String { host.connectedCloudMacName ?? host.address }
+    private var hostKey: [String] { [host.serverID, host.address, host.deviceID ?? "", String(retry)] }
+    private var gitSource: ProjectGitCreationState.Source? {
+        directory.map { .init(device: "\(host.serverID)|\(host.address)|\(host.deviceID ?? "")", location: .directory($0)) }
+    }
+    private var canCreate: Bool {
+        options != nil && loadedHost == hostKey && name.canSubmit && host.connected && journal.matches(host)
+            && !selectedRoles.isEmpty && !journal.isBusy && !submitted
+            && (options?.directoryBrowsing != true || directory != nil) && gitState.isReady(for: gitSource)
+    }
 
     var body: some View {
         NavigationStack {
@@ -177,11 +188,22 @@ struct PadCreateProjectSheet: View {
                         }
                     }
                 }
+                .disabled(journal.isBusy || submitted)
+                if let gitSource {
+                    ProjectGitCreationFields(source: gitSource, state: $gitState) {
+                        guard host.connected, journal.matches(host), self.gitSource == gitSource else {
+                            throw ClientConnectionError.invalidCredential
+                        }
+                        return ClientProjectGitAPI(transport: try await host.transport())
+                    }
+                    .disabled(journal.isBusy || submitted)
+                }
                 Section("项目") {
-                    TextField("名称", text: $name.value)
+                    TextField("名称（可选）", text: $name.value)
                     Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
                     TextField("描述（可选）", text: $description, axis: .vertical)
                 }
+                .disabled(journal.isBusy || submitted)
                 if let options {
                     Section("参与角色（至少选择一个）") {
                         if options.roles.isEmpty { Text("请先在目标设备配置角色。").foregroundStyle(.secondary) }
@@ -191,28 +213,38 @@ struct PadCreateProjectSheet: View {
                             }))
                         }
                     }
+                    .disabled(journal.isBusy || submitted)
                 }
                 if !journal.notice.isEmpty { Text(journal.notice).font(.footnote) }
+                if journal.pending?.kind == "project_create" {
+                    Button("核对创建结果") { Task { await journal.reconcile(host) } }
+                        .disabled(journal.checking || journal.submitting || !host.connected)
+                }
             }
-            .disabled(journal.isBusy || submitted)
+            .disabled(journal.submitting)
             .navigationTitle("新建项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(journal.submitting) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("创建") { create() }
-                        .disabled(options == nil || !EntityTitlePolicy.isValid(name.value) || !host.connected
-                            || selectedRoles.isEmpty || journal.isBusy || submitted
-                            || (options?.directoryBrowsing == true && directory == nil))
+                        .disabled(!canCreate)
                 }
             }
             .sheet(isPresented: $browsing) {
                 PadProjectDirectoryPicker(connection: host, roots: options?.directoryRoots ?? [], initial: directory) { path in
+                    if directory != path { gitState = .init() }
                     directory = path
-                    name.selectDirectory(path)
+                    name.selectDirectory(path, defaultName: gitState.defaultName(for: gitSource))
                 }
             }
-            .task(id: [host.serverID, host.address, host.deviceID ?? "", String(retry)]) { await loadOptions(host) }
+            .onChange(of: gitState.defaultName(for: gitSource)) { _, suggestion in
+                if let suggestion { name.selectDirectory(directory, defaultName: suggestion) }
+            }
+            .task(id: hostKey) {
+                guard loadedHost != hostKey else { return }
+                await loadOptions(host)
+            }
             .task(id: journal.pending?.requestID) {
                 guard target != nil, journal.pending != nil else { return }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -223,7 +255,8 @@ struct PadCreateProjectSheet: View {
                 submitted = false
                 guard outcome?.status == "completed", let id = outcome?.result?.projectId else { return }
                 if target != nil { PadPairedHosts.shared.refreshProjects(on: host.serverID) }
-                onCreated?(host, id, outcome?.result?.name ?? name.value)
+                let title = outcome?.result?.name ?? name.submittedName
+                onCreated?(host, id, ClientProjectTitle.display(title, maintenanceBranch: gitState.maintenance(for: gitSource)?.branch))
                 dismiss()
             }
         }
@@ -238,7 +271,9 @@ struct PadCreateProjectSheet: View {
 
     private func resetOptions() {
         options = nil
+        loadedHost = nil
         directory = nil
+        gitState = .init()
         name.selectDirectory(nil)
         selectedRoles.removeAll()
         error = nil
@@ -253,21 +288,24 @@ struct PadCreateProjectSheet: View {
         guard device.connected else { error = "无法连接设备。" + device.lanConnectionNotice; return }
         do {
             let value = try await ClientSessionAPI(transport: device.transport()).projectCreationOptions()
-            guard !Task.isCancelled, device === host else { return }
+            guard !Task.isCancelled, device === host, journal.matches(device) else { return }
             options = value
+            loadedHost = hostKey
         } catch { if !Task.isCancelled { self.error = PadConnection.explain(error) } }
     }
 
     private func create() {
-        guard !submitted else { return }
+        guard canCreate else { return }
         let device = host, state = journal
-        let title = name.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = name.submittedName
+        let maintenance = gitState.maintenance(for: gitSource)
+        let path = directory, detail = description, roles = selectedRoles.sorted()
         let previous = state.outcome
         submitted = true
         Task {
             await state.run(device, target: .project("new"), kind: "project_create", label: "新增项目") { api, requestID in
                 try await api.createProject(ClientProjectCreation(requestId: requestID, name: title,
-                    description: description, contributorRoleIds: selectedRoles.sorted(), directoryPath: directory))
+                    description: detail, contributorRoleIds: roles, directoryPath: path, maintenance: maintenance))
             }
             if state.pending == nil && state.outcome == previous { submitted = false }
         }
@@ -347,6 +385,7 @@ struct PadEditProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
     let project: ClientProject
+    let onBranchChanged: (String) -> Void
     let onFinished: () -> Void
     @State private var name: String
     @State private var submitting = false
@@ -355,10 +394,12 @@ struct PadEditProjectSheet: View {
     @State private var supportsLocalState = false
     @Environment(\.dismiss) private var dismiss
 
-    init(connection: PadConnection, commands: PadEntityCommandState, project: ClientProject, onFinished: @escaping () -> Void) {
+    init(connection: PadConnection, commands: PadEntityCommandState, project: ClientProject,
+         onBranchChanged: @escaping (String) -> Void = { _ in }, onFinished: @escaping () -> Void) {
         self.connection = connection
         self.commands = commands
         self.project = project
+        self.onBranchChanged = onBranchChanged
         self.onFinished = onFinished
         _name = State(initialValue: project.name)
     }
@@ -368,6 +409,25 @@ struct PadEditProjectSheet: View {
             Form {
                 Section("项目名称") {
                     TextField("名称", text: $name)
+                }
+                Section {
+                    let scope = "\(connection.serverID)|\(connection.address)"
+                    ProjectGitSettingsButton(projectID: project.id, name: project.name, branch: project.maintenanceBranch) {
+                        guard commands.matches(connection) else { throw ClientConnectionError.invalidCredential }
+                        guard connection.connected else { throw URLError(.notConnectedToInternet) }
+                        let transport = try await connection.transport()
+                        guard commands.matches(connection) else { throw ClientConnectionError.invalidCredential }
+                        return ClientProjectGitAPI(transport: transport)
+                    } completion: { event, branch in
+                        guard commands.matches(connection) else { return }
+                        PadOperationNotifications.shared.complete(event, expectedScope: scope)
+                        if let branch {
+                            onBranchChanged(branch)
+                            if connection.additionalHost { PadPairedHosts.shared.refreshProjects(on: connection.serverID) }
+                        }
+                    }
+                    .id([connection.serverID, connection.address, connection.deviceID ?? "", project.id])
+                    .disabled(submitting || commands.isBusy || !commands.matches(connection))
                 }
                 if supportsLocalState {
                     Section("本地目录") {
@@ -899,7 +959,7 @@ struct PadDeleteProjectSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("确定要删除项目「\(project.name)」吗？")
+                    Text("确定要删除项目「\(project.displayName)」吗？")
                         .font(.headline)
                     Text("删除后会永久清除该项目、头像，以及其中的所有 Task 和关联数据，无法撤销。如果已有 Task 正在删除，请稍后重试。")
                         .font(.footnote).foregroundStyle(.secondary)

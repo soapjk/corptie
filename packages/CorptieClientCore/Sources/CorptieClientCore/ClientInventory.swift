@@ -7,6 +7,8 @@ public struct ClientInventoryPage<Item: Decodable & Sendable>: Decodable, Sendab
     public let nextCursor: String?
 }
 public struct ClientProject: Decodable, Sendable, Identifiable, Equatable {
+    public var maintenanceBranch: String?
+    public var displayName: String { ClientProjectTitle.display(name, maintenanceBranch: maintenanceBranch) }
     public let description: String?
     public let id: String
     public let name: String
@@ -15,11 +17,12 @@ public struct ClientProject: Decodable, Sendable, Identifiable, Equatable {
     public let hasAvatar: Bool
     public let updatedAt: String
 
-    enum CodingKeys: String, CodingKey { case id, name, status, hasAvatar, updatedAt, description }
+    enum CodingKeys: String, CodingKey { case id, name, status, hasAvatar, updatedAt, description, maintenanceBranch }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
+        maintenanceBranch = try container.decodeIfPresent(String.self, forKey: .maintenanceBranch)
         description = try container.decodeIfPresent(String.self, forKey: .description)
         status = try container.decode(String.self, forKey: .status)
         hasAvatar = try container.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false

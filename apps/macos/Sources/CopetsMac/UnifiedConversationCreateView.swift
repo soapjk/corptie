@@ -407,7 +407,7 @@ struct UnifiedConversationCreateView: View {
     private var creationDestination: some View {
         HStack(spacing: 18) {
             Button { choosingProject.toggle() } label: {
-                Label(draftState.remote.map { $0.target.host.label + " / " + $0.target.name } ?? project?.name ?? L10n("选择项目"), systemImage: "folder")
+                Label(draftState.remote.map { $0.target.host.label + " / " + $0.target.name } ?? project?.displayName ?? L10n("选择项目"), systemImage: "folder")
                     .lineLimit(1)
             }
             .buttonStyle(.plain)

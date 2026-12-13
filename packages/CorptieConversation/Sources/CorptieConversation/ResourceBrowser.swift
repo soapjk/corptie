@@ -113,7 +113,7 @@ public struct ResourceBrowser: View {
     @State private var projectsError: String?
     private var availableProjects: [(id: String, name: String)] {
         var ids = Set<String>()
-        return (catalogProjects.map { ($0.id, $0.name) } + projects).filter { ids.insert($0.id).inserted }
+        return (projects + catalogProjects.map { ($0.id, $0.displayName) }).filter { ids.insert($0.id).inserted }
     }
     public init(focus: Binding<ClientResourceFocus?>, active: Bool, connected: Bool = true,
                 projects: [(id: String, name: String)], currentProjectId: String? = nil,

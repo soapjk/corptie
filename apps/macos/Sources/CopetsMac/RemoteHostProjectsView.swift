@@ -70,7 +70,9 @@ struct RemoteProjectTarget {
             throw BackendError.coded(code: code, message: code == "PROJECT_REPOSITORY_ROOT_REQUIRED"
                 ? L10n(ClientProjectDirectory.rootRequiredMessage) : code)
         }
-        return .init(host: host, transport: route, id: id, name: receipt.entityResult?.name ?? input.name)
+        let title = ClientProjectTitle.display(receipt.entityResult?.name ?? input.name,
+                                               maintenanceBranch: input.maintenance?.branch)
+        return .init(host: host, transport: route, id: id, name: title)
     }
 }
 
@@ -202,7 +204,7 @@ struct DesktopProjectChoices: View {
             Button(L10n("新建项目")) { close(); draft.editingProject = true }
             Section(L10n("本机")) {
                 ForEach(client.projects.prefix(limit)) { value in
-                    Button(value.name) { close(); draft.selectProject(value.id) }
+                    Button(value.displayName) { close(); draft.selectProject(value.id) }
                         .lineLimit(1).truncationMode(.middle)
                 }
                 if client.projects.count > limit {
@@ -215,14 +217,16 @@ struct DesktopProjectChoices: View {
                 }
             }
             ForEach(hosts) { host in
-                DeviceProjectGroup<BackendTransport>(name: host.label, localize: L10n) { previous, cursor in
+                DeviceProjectGroup<BackendTransport>(name: host.label, localize: L10n,
+                    gitAPI: { ClientProjectGitAPI(transport: $0) },
+                    onGitResult: { OperationNotificationManager.shared.complete($0) }) { previous, cursor in
                     let route: BackendTransport
                     if let previous { route = previous } else { route = try await host.connect() }
                     try Task.checkCancellation()
                     return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
                 } choose: { route, item in
                     close()
-                    draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.name))
+                    draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.displayName))
                 }
             }
             if let failure {
@@ -245,12 +249,13 @@ struct DesktopProjectChoices: View {
 }
 
 extension ClientProjectCreation {
-    static func retrying(_ previous: Self?, name: String, detail: String, roles: Set<String>, path: String) -> Self {
+    static func retrying(_ previous: Self?, name: String, detail: String, roles: Set<String>, path: String,
+                         maintenance: ClientProjectMaintenance? = nil) -> Self {
         let ids = roles.sorted()
         if let previous, previous.name == name, previous.description == detail,
-           previous.contributorRoleIds == ids, previous.directoryPath == path { return previous }
+           previous.contributorRoleIds == ids, previous.directoryPath == path, previous.maintenance == maintenance { return previous }
         return .init(requestId: UUID().uuidString, name: name, description: detail,
-                     contributorRoleIds: ids, directoryPath: path)
+                     contributorRoleIds: ids, directoryPath: path, maintenance: maintenance)
     }
 }
 

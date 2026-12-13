@@ -342,7 +342,7 @@ struct ConsoleProjectOutlineHeader: View {
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.recordProjectHeader(projectID: project.id, inputs: .init(
-            title: project.name, avatarPath: project.avatarPath, expanded: isExpanded,
+            title: project.displayName, avatarPath: project.avatarPath, expanded: isExpanded,
             selected: isSelected, working: isWorking, unread: hasUnread,
             chatSelected: false, chatRunning: false,
             unreadChat: false, active: isActive))
@@ -351,16 +351,16 @@ struct ConsoleProjectOutlineHeader: View {
                 HStack(spacing: 7) {
                     ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
                         isExpanded: isExpanded)
-                    ConsoleProjectTitle(title: project.name, isWorking: isWorking, isActive: isActive)
+                    ConsoleProjectTitle(title: project.displayName, isWorking: isWorking, isActive: isActive)
                         .font(WorkbenchTypography.font(for: .navigation))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(1).truncationMode(.middle)
                 }
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(project.name)
+            .accessibilityLabel(project.displayName)
             .accessibilityValue(accessibilityValue)
             .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
         } discussion: {
@@ -379,8 +379,8 @@ struct ConsoleProjectOutlineHeader: View {
             .consoleHoverFeedback()
             .focused($isCreateTaskFocused)
             .opacity(isHovering || isCreateTaskFocused ? 1 : 0)
-            .accessibilityLabel(L10nFormat("Create Task in %@", project.name))
-            .help(L10nFormat("Create Task in %@", project.name))
+            .accessibilityLabel(L10nFormat("Create Task in %@", project.displayName))
+            .help(L10nFormat("Create Task in %@", project.displayName))
         }
         .onHover { isHovering = $0 }
     }

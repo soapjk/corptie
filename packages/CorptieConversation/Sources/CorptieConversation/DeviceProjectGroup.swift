@@ -25,6 +25,11 @@ final class DeviceProjectPages<Route> {
         loading = false
     }
 
+    func updateBranch(projectID: String, branch: String) {
+        guard let index = items.firstIndex(where: { $0.id == projectID }) else { return }
+        items[index].maintenanceBranch = branch
+    }
+
     func load(_ fetch: @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>)) async {
         guard !loading, route == nil || cursor != nil else { return }
         let token = generation
@@ -53,18 +58,24 @@ public struct DeviceProjectGroup<Route>: View {
     let localize: (String) -> String
     let fetch: @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>)
     let choose: (Route, ClientProject) -> Void
+    let gitAPI: ((Route) -> ClientProjectGitAPI)?
+    let onGitResult: (OperationNotificationEvent) -> Void
     @State private var pages: DeviceProjectPages<Route>
     @State private var expanded: Bool
     @State private var request = 0
 
     public init(name: String, route: Route? = nil, items: [ClientProject] = [], cursor: String? = nil,
                 localize: @escaping (String) -> String = { $0 },
+                gitAPI: ((Route) -> ClientProjectGitAPI)? = nil,
+                onGitResult: @escaping (OperationNotificationEvent) -> Void = { _ in },
                 fetch: @escaping @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>),
                 choose: @escaping (Route, ClientProject) -> Void) {
         self.name = name
         self.localize = localize
         self.fetch = fetch
         self.choose = choose
+        self.gitAPI = gitAPI
+        self.onGitResult = onGitResult
         _expanded = State(initialValue: route != nil)
         _pages = State(initialValue: DeviceProjectPages(route: route, items: items, cursor: cursor))
     }
@@ -73,8 +84,18 @@ public struct DeviceProjectGroup<Route>: View {
         DisclosureGroup(isExpanded: $expanded) {
             if let route = pages.route {
                 ForEach(pages.items) { project in
-                    Button(project.name) { choose(route, project) }
-                        .lineLimit(1).truncationMode(.middle)
+                    HStack {
+                        Button(project.displayName) { choose(route, project) }
+                            .lineLimit(1).truncationMode(.middle)
+                        if let gitAPI {
+                            Spacer()
+                            ProjectGitSettingsButton(projectID: project.id, name: name + " / " + project.name,
+                                branch: project.maintenanceBranch, compact: true, api: { gitAPI(route) }) { event, next in
+                                if let next { pages.updateBranch(projectID: project.id, branch: next) }
+                                onGitResult(event)
+                            }
+                        }
+                    }
                 }
             }
             if pages.loading {

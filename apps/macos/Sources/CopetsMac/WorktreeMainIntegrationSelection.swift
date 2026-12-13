@@ -174,7 +174,6 @@ struct WorktreeTargetPicker: View {
     let choices: [IntegrationBranchChoice]
     @Binding var selection: String
     var beforeOpeningSession: () -> Void = {}
-    @State private var expanded = false
 
     init(title: String, choices: [IntegrationBranchChoice], selection: Binding<String>, beforeOpeningSession: @escaping () -> Void = {}) {
         self.title = title
@@ -190,34 +189,17 @@ struct WorktreeTargetPicker: View {
     }
 
     var body: some View {
-        HStack(alignment: .top) {
-            Text(title)
-            VStack(alignment: .leading, spacing: 2) {
-                let target = choices.first { $0.id == selection }
-                Button { expanded.toggle() } label: {
-                    Label(target?.name ?? title, systemImage: "chevron.up.chevron.down")
+        let target = choices.first { $0.id == selection }
+        VStack(alignment: .leading, spacing: 2) {
+            CorptieConversation.WorktreeTargetPicker(title: title, choices: choices, id: \.id, name: \.name,
+                selectedName: target?.name ?? title, selection: $selection) { choice, close in
+                WorktreeSessionLinks(associations: choice.worktree?.associations ?? []) {
+                    close()
+                    beforeOpeningSession()
                 }
-                .conversationCard(isPresented: $expanded) {
-                    List(choices) { choice in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Button {
-                                selection = choice.id
-                                expanded = false
-                            } label: {
-                                HStack {
-                                    Text(choice.name)
-                                    Spacer()
-                                    if selection == choice.id { Image(systemName: "checkmark") }
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            WorktreeSessionLinks(associations: choice.worktree?.associations ?? []) {
-                                expanded = false
-                                beforeOpeningSession()
-                            }
-                        }
-                    }.frame(width: 340, height: 240)
-                }
-                if let tree = target?.worktree { WorktreeSessionLinks(associations: tree.associations, beforeOpeningSession: beforeOpeningSession) }
+            }
+            if let tree = target?.worktree {
+                WorktreeSessionLinks(associations: tree.associations, beforeOpeningSession: beforeOpeningSession)
             }
         }
     }
