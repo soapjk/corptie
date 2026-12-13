@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ARTIFACT_READ_DEFAULT_LIMITS, artifactPageKey, receiptMatchesInput } from "../application/artifactReadCoordinator.mjs";
+import { ARTIFACT_READ_DEFAULT_LIMITS, artifactPageKey, artifactReceiptForGrant } from "../application/artifactReadCoordinator.mjs";
 import { runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
 
 export function createArtifactReadDomain(store, service, authority) {
@@ -13,11 +13,9 @@ export function createArtifactReadDomain(store, service, authority) {
       schema();
       const plan = service.prepareReadDatabase(authority(context), id, options);
       const input = plan.input, readReceiptId = `artifact_read_receipt:${hash(artifactPageKey(input))}`;
-      const receipt = store.getArtifactReadReceipt(readReceiptId);
-      if (receipt && !receiptMatchesInput(receipt, input)) fail("ARTIFACT_READ_RECEIPT_INVALID");
-      const existing = store.selectOne("SELECT * FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);
-      if (existing && existing.status === "reserved" && existing.authorization_revision !== input.authorizationRevision) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
-      if (!receipt && existing?.status !== "reserved") {
+      const { receipt, charged } = artifactReceiptForGrant(store, readReceiptId, input);
+      const existing = !charged && store.selectOne("SELECT status FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);
+      if (!charged && existing?.status !== "reserved") {
         const limits = readLimits(plan.userRead);
         const usage = store.reserveArtifactTurnRead({ ...input, byteLength: input.anticipatedBytes,
           uniqueBytesLimit: limits.bytes, uniquePagesLimit: limits.pages, updatedAt: new Date().toISOString() });
@@ -27,37 +25,37 @@ export function createArtifactReadDomain(store, service, authority) {
             authorization_revision=excluded.authorization_revision,bytes=excluded.bytes`,
         [readReceiptId, JSON.stringify({ context, id, options, input, userRead: plan.userRead }), "reserved", input.authorizationRevision, input.anticipatedBytes, new Date().toISOString()]);
       }
-      if (receipt && (receipt.authorizationRevision !== input.authorizationRevision || receipt.referenceId !== input.referenceId)) fail("ARTIFACT_READ_RECEIPT_INVALID");
       return { ...plan, readReceiptId, deduplicated: Boolean(receipt) };
     },
-    commitArtifactPage: ({ readReceiptId, byteLength, context, id, options }) => {
+    commitArtifactPage: ({ readReceiptId, authorizationRevision, byteLength, context, id, options }) => {
       const current = service.prepareReadDatabase(authority(context), id, options);
       const input = current.input, expectedId = `artifact_read_receipt:${hash(artifactPageKey(input))}`;
       if (expectedId !== readReceiptId || !Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > input.anticipatedBytes) fail("ARTIFACT_READ_RECEIPT_INVALID");
-      const existing = store.getArtifactReadReceipt(readReceiptId);
-      const deduplicated = Boolean(existing);
-      if (existing) {
-        if (!receiptMatchesInput(existing, input)) fail("ARTIFACT_READ_RECEIPT_INVALID");
-        if (existing.authorizationRevision !== input.authorizationRevision || existing.referenceId !== input.referenceId) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
-      } else {
+      // Recheck this reader's grant across file I/O, independently of which
+      // grant made the shared reservation or finished reading first.
+      if (authorizationRevision !== input.authorizationRevision) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
+      const grant = artifactReceiptForGrant(store, readReceiptId, input);
+      if (!grant.charged) {
         const row = store.selectOne("SELECT * FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);
-        if (!row || row.status !== "reserved" || row.authorization_revision !== input.authorizationRevision) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
+        if (!row || row.status !== "reserved") fail("ARTIFACT_READ_CONCURRENT_UPDATE");
         store.adjustArtifactTurnReadReservation({ ...input, byteDelta: byteLength - row.bytes, pageDelta: 0, updatedAt: new Date().toISOString() });
-        store.createArtifactReadReceipt({ ...input, readReceiptId, byteOffset: input.offset,
-          requestedLimit: input.limit, byteLength, createdAt: new Date().toISOString() });
-        service.recordReadDatabase(current, byteLength);
         store.db.run("UPDATE artifact_page_reservations SET status='committed',bytes=? WHERE receipt_id=?", [byteLength, readReceiptId]);
       }
+      if (!grant.receipt) {
+        store.createArtifactReadReceipt({ ...input, readReceiptId: grant.readReceiptId, byteOffset: input.offset,
+          requestedLimit: input.limit, byteLength, createdAt: new Date().toISOString() });
+        service.recordReadDatabase(current, byteLength);
+      }
       const usage = store.getArtifactTurnReadUsage(input.logicalSessionId, input.providerBindingId, input.turnExecutionId), limits = readLimits(current.userRead);
-      return { deduplicated, pendingUpdate: current.authorized.reference.pendingVersion == null ? null
+      return { readReceiptId: grant.readReceiptId, deduplicated: grant.charged, pendingUpdate: current.authorized.reference.pendingVersion == null ? null
         : { version: current.authorized.reference.pendingVersion },
       turnBudget: { uniqueBytesUsed: usage?.uniqueBytes ?? 0, uniquePagesUsed: usage?.uniquePages ?? 0,
         uniqueBytesLimit: limits.bytes, uniquePagesLimit: limits.pages } };
     },
-    cancelArtifactPage: readReceiptId => {
+    cancelArtifactPage: (readReceiptId, authorizationRevision) => {
       if (store.getArtifactReadReceipt(readReceiptId)) return false;
       const row = store.selectOne("SELECT * FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);
-      if (!row || row.status !== "reserved") return false;
+      if (!row || row.status !== "reserved" || row.authorization_revision !== authorizationRevision) return false;
       const { input } = JSON.parse(row.request_json);
       store.adjustArtifactTurnReadReservation({ ...input, byteDelta: -row.bytes, pageDelta: -1, updatedAt: new Date().toISOString() });
       store.db.run("UPDATE artifact_page_reservations SET status='canceled' WHERE receipt_id=?", [readReceiptId]); return true;

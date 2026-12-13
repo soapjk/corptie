@@ -19,7 +19,8 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let rows = (0..<500).map { row(id: "history-\($0)", text: "历史消息 \($0)", nativeStyle: .user) }
         let host = NSHostingView(rootView: VStack(spacing: 0) {
             AppKitChatTimelineView(sessionID: state.sessionID, rows: rows,
-                scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in })
+                scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in },
+                navigationRowID: rows.first?.id, navigationRevision: 1)
             ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
                 noticeCount: 0, showsQuickMessages: false, messageQueue: ConversationMessageQueue(state: state) {
                     XCTFail("A collapsed queue fetched previews")
@@ -38,12 +39,9 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             return view.subviews.lazy.compactMap { table(in: $0) }.first
         }
         let list = try XCTUnwrap(table(in: host))
-        // The initial paint contains only the tail. Compare the same
-        // complete, warmed list in both passes, including its top spacer.
+        // Navigate to the oldest row so an occluded test window does not
+        // depend on display-link frames to load the rest of the history.
         let count = rows.count + 1
-        for _ in 0..<180 where list.numberOfRows < count {
-            try await Task.sleep(for: .milliseconds(16))
-        }
         XCTAssertEqual(list.numberOfRows, count)
         for target in stride(from: 1, through: rows.count, by: 17) {
             list.scrollRowToVisible(target)
@@ -776,7 +774,8 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             return message
         }
         let host = NSHostingView(rootView: AppKitChatTimelineView(sessionID: "handlers", rows: rows,
-            scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in })
+            scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in },
+            navigationRowID: rows.first?.id, navigationRevision: 1)
             .frame(width: 320, height: 420))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 420),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -790,6 +789,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             return view.subviews.lazy.compactMap { table(in: $0) }.first
         }
         let list = try XCTUnwrap(table(in: host))
+        XCTAssertEqual(list.numberOfRows, rows.count + 1)
         let initialDiffs = ChatPerformanceRecorder.shared.snapshot()[.timelineStructureDiffs]
         var peakMounted = 0
         var visited = Set<Int>()

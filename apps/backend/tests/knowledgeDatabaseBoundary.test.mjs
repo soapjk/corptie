@@ -22,6 +22,8 @@ import { AsyncSessionContextReferenceService } from "../src/application/asyncSes
 import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicService.mjs";
 import { KnowledgeEffectDispatcher } from "../src/application/knowledgeEffectDispatcher.mjs";
 import { knowledgeCommand } from "../src/application/knowledgeCommandPort.mjs";
+import { installSessionOwnershipSchema } from "../src/store/migrations/sessionOwnershipSchema.mjs";
+import { sealLegacyTaskWrites } from "../src/store/sessionOwnershipCutover.mjs";
 
 async function fixture({ memories = [], bindWorker = false, extraMessages = [], attachmentOwners = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-knowledge-boundary-"));
@@ -32,24 +34,29 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [], 
     await seed.initialize({ initializeRuntimeIndexes: false });
     const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
     for (const id of ["work:one", "work:two"]) seed.createProject({ id, name: id.replace(":", "_"), contributorAgentIds: [agent.agentId] });
-    seed.createTask({ id: "task:one", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
-    seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
-      status: "idle", agentId: agent.agentId, projectId: "work:one", taskId: "task:one" });
-    seed.bindSessionToTask("session:knowledge", "task:one", "work:one");
-    if (bindWorker) new CollaborationCore(seed).bindSession({ agentId: agent.agentId, sessionId: "session:knowledge" });
-    for (const memory of memories) seed.createMemory(memory);
-    seed.upsertSession({ id: "session:chat", title: "Chat", provider: "test-provider", sessionKind: "assistantChat", status: "idle", agentId: agent.agentId });
-    seed.upsertTimelineItemProjection("session:knowledge", { id: "message:memory", type: "userMessage", text: "I prefer concise answers across all projects." });
-    seed.appendSessionEvent({ eventId: "event:memory", sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
-      source: { type: "desktop" }, payload: { message: { id: "message:memory", text: "I prefer concise answers across all projects." } } });
-    for (const { id, text } of extraMessages) {
-      seed.upsertTimelineItemProjection("session:knowledge", { id, type: "userMessage", text });
-      seed.appendSessionEvent({ eventId: id, sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
-        source: { type: "desktop" }, payload: { message: { id, text } } });
-    }
-    for (const logicalSessionId of attachmentOwners) {
-      seed.createOwnedSession({ logicalSessionId, projectId: "work:one", title: "Private attachment",
-        sessionKind: "worker", agentId: agent.agentId, providerId: "test-provider" });
+    if (attachmentOwners.length) {
+      installSessionOwnershipSchema(seed.db.database);
+      sealLegacyTaskWrites(seed.db.database);
+      for (const logicalSessionId of attachmentOwners) {
+        seed.createOwnedSession({ logicalSessionId, projectId: "work:one", title: "Private attachment",
+          sessionKind: "worker", agentId: agent.agentId, providerId: "test-provider" });
+      }
+    } else {
+      seed.createTask({ id: "task:one", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
+      seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
+        status: "idle", agentId: agent.agentId, projectId: "work:one", taskId: "task:one" });
+      seed.bindSessionToTask("session:knowledge", "task:one", "work:one");
+      if (bindWorker) new CollaborationCore(seed).bindSession({ agentId: agent.agentId, sessionId: "session:knowledge" });
+      for (const memory of memories) seed.createMemory(memory);
+      seed.upsertSession({ id: "session:chat", title: "Chat", provider: "test-provider", sessionKind: "assistantChat", status: "idle", agentId: agent.agentId });
+      seed.upsertTimelineItemProjection("session:knowledge", { id: "message:memory", type: "userMessage", text: "I prefer concise answers across all projects." });
+      seed.appendSessionEvent({ eventId: "event:memory", sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
+        source: { type: "desktop" }, payload: { message: { id: "message:memory", text: "I prefer concise answers across all projects." } } });
+      for (const { id, text } of extraMessages) {
+        seed.upsertTimelineItemProjection("session:knowledge", { id, type: "userMessage", text });
+        seed.appendSessionEvent({ eventId: id, sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
+          source: { type: "desktop" }, payload: { message: { id, text } } });
+      }
     }
     const contentRoot = seed.layout.artifactsDirectory;
     await seed.close();

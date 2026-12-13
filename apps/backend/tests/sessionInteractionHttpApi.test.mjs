@@ -102,7 +102,7 @@ test("image operations preserve reference resolution, binary headers and managed
     headers: { "content-type": "image/png", "content-length": 3, "cache-control": "private, max-age=31536000, immutable" },
     data: f.image.data
   });
-  assert.deepEqual(f.calls[3], ["image", f.reference, "images/a.png"]);
+  assert.deepEqual(f.calls[3], ["image", f.reference, "images/a.png", { expectedPin: null }]);
   assert.equal((await f.dispatch("/sessions/public/images", "DELETE", { managedPath: "images/a.png" }).result).status, 200);
   assert.deepEqual(f.calls[5], ["remove", f.reference, "images/a.png"]);
   f.dependencies.requireSessionReference = () => { throw Object.assign(new Error("missing"), { statusCode: 404, code: "SESSION_NOT_FOUND" }); };

@@ -11,7 +11,7 @@ async function fixture({ isolated = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-message-delivery-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json"),
     ...(isolated ? { dataRoot: directory, manageProcessEnvironment: false } : {}) });
-  await store.initialize(isolated ? { resolveDataPath: false } : undefined);
+  await store.initialize(isolated ? { resolveDataPath: false, initializeRuntimeIndexes: false } : undefined);
   store.createAgent({ id: "agent:one", name: "Agent", role: "independentContributor" });
   store.upsertSession({
     id: "session:one",
@@ -164,7 +164,7 @@ test("public message projection retains the exact fixed image without private im
   assert.deepEqual(projected.images, [image]);
 });
 
-test("persisting a fixed PNG reference reuses the original message writes and lost-reply identity", async t => {
+test("persisting a fixed PNG reference adds only its retention index and reuses lost-reply identity", async t => {
   async function capture(pin) {
     const { directory, store } = await fixture({ isolated: true });
     try {
@@ -181,16 +181,24 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
       const image = { managedPath: pin.referenceId ? pinnedImagePath(root, pin) : root + "/image.png", ...pin };
       const content = { text: "screenshot", images: [image] };
       const input = { deliveryId: "delivery:png", messageId: "message:png", sessionId: "session:one",
-        binding, agentId: "agent:one", text: content.text, content, source: { messageContent: content } };
+        binding, agentId: "agent:one", text: content.text, content, source: { type: "desktop", messageContent: content } };
       const calls = { reads: 0, writes: 0 };
+      const retention = { reads: 0, writes: 0 };
       const measure = store.db.measure;
       store.db.measure = function (sql, source, operation, action) {
         if (operation === "selectOne" || operation === "selectAll") calls.reads++;
         if (operation === "run" && /^\s*(INSERT|UPDATE|REPLACE|DELETE)\b/i.test(sql)) calls.writes++;
+        if (operation === "selectOne" && /SELECT i\.text,i\.presentation_text,i\.raw_metadata_json,s\.project_id FROM session_items/.test(sql)) retention.reads++;
+        if (operation === "run" && /INSERT OR IGNORE INTO artifact_consumer_pins/.test(sql)) retention.writes++;
         return measure.call(this, sql, source, operation, action);
       };
       try { assert.equal(store.createUserMessageDelivery(input).inserted, true); }
       finally { store.db.measure = measure; }
+      const expectedPins = pin.referenceId ? 1 : 0;
+      assert.deepEqual(retention, { reads: expectedPins, writes: expectedPins });
+      assert.equal(store.selectOne(`SELECT count(*) AS n FROM artifact_consumer_pins
+        WHERE kind='message' AND source_id=? AND source_part=? AND artifact_id=? AND version=?`,
+        [input.sessionId, input.messageId, seed.artifactId, 3]).n, expectedPins);
       const item = () => store.getSessionItem(input.sessionId, input.messageId);
       assert.deepEqual(item().images, [image]);
       const changes = () => store.selectOne("SELECT total_changes() AS n").n;
@@ -200,7 +208,7 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
       if (pin.referenceId) {
         for (const change of [{ referenceId: "artifact_reference:different" }, { artifactId: "artifact:other" }, { contentHash: "0".repeat(64) }, { version: 4 }]) {
           const other = { ...content, images: [{ ...image, ...change }] };
-          assert.throws(() => store.createUserMessageDelivery({ ...input, content: other, source: { messageContent: other } }),
+          assert.throws(() => store.createUserMessageDelivery({ ...input, content: other, source: { ...input.source, messageContent: other } }),
             { code: "MESSAGE_DELIVERY_CONFLICT" });
         }
         assert.equal(changes(), before);
@@ -210,7 +218,7 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
         assert.deepEqual(item().images, [image]);
         const retry = { ...input, messageId: "message:second", deliveryId: "delivery:second" };
         const stripped = { ...content, images: [{ managedPath: image.managedPath }] };
-        assert.throws(() => store.createUserMessageDelivery({ ...retry, content: stripped, source: { messageContent: stripped } }),
+        assert.throws(() => store.createUserMessageDelivery({ ...retry, content: stripped, source: { ...input.source, messageContent: stripped } }),
           { code: "MESSAGE_IMAGE_UNAVAILABLE" });
         assert.throws(() => store.createUserMessageDelivery({ ...retry, binding: { ...binding, bindingId: "old" } }),
           { code: "MESSAGE_IMAGE_UNAVAILABLE" });
@@ -230,7 +238,9 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
   t.diagnostic(JSON.stringify({ baseline, pinned, readDelta: pinned.reads - baseline.reads,
     writeDelta: pinned.writes - baseline.writes }));
   assert.ok(baseline.reads > 0 && baseline.writes > 0);
-  assert.deepEqual(pinned, baseline);
+  // Timeline retention reads the committed projection and indexes its
+  // immutable version. Admission and grant checks must add no other calls.
+  assert.deepEqual(pinned, { reads: baseline.reads + 1, writes: baseline.writes + 1 });
 });
 
 test("message image references persist in Timeline metadata without storing image bytes", async () => {

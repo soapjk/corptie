@@ -164,16 +164,17 @@ export class AsyncArtifactService {
       signal?.throwIfAborted();
       await artifactAuthorityDTO(contextInput);
     } catch (error) {
-      try { await knowledgeCommand(this.store, "cancelArtifactPage", [plan.readReceiptId]); } catch { /* Keep uncertain reservation charged. */ }
+      try { await knowledgeCommand(this.store, "cancelArtifactPage", [plan.readReceiptId, plan.input.authorizationRevision]); } catch { /* Keep uncertain reservation charged. */ }
       throw error;
     }
     const committed = await knowledgeCommand(this.store, "commitArtifactPage", [{ readReceiptId: plan.readReceiptId,
+      authorizationRevision: plan.input.authorizationRevision,
       byteLength: page.byteLength, context, id: artifactId, options: { ...settings, referenceId: plan.input.referenceId } }]);
     return { artifactId, version: plan.input.version, referenceId: plan.input.referenceId, contentHash: page.contentHash,
       mimeType: plan.authorized.version.mimeType, totalBytes: page.totalBytes ?? 0,
       encoding: page.encoding, content: page.content,
       range: { offset: plan.input.offset, byteLength: page.byteLength, nextOffset: page.nextOffset },
-      complete: page.nextOffset == null, readReceiptId: plan.readReceiptId, ...committed };
+      complete: page.nextOffset == null, ...committed };
   }
   async readPinnedEvidence(contextInput, artifactId, options = {}) {
     const context = await artifactAuthorityDTO(contextInput);

@@ -146,6 +146,7 @@ test("joined and durable readers keep their own authorization without spending t
   const alternate = { ...input, referenceId: "artifact_reference:2", authorizationRevision: "auth:2" };
   const [first, other] = await Promise.all([coordinator.read(input), coordinator.read(alternate)]);
   assert.notEqual(other.readReceiptId, first.readReceiptId);
+  assert.equal([first, other].filter(page => page.deduplicated).length, 1);
   assert.equal(store.getArtifactReadReceipt(first.readReceiptId).referenceId, input.referenceId);
   assert.equal(store.getArtifactReadReceipt(other.readReceiptId).referenceId, alternate.referenceId);
   const restarted = new ArtifactReadCoordinator({ store });

@@ -714,12 +714,14 @@ export class ArtifactRepository {
        SET unique_bytes=COALESCE((
              SELECT SUM(byte_length) FROM artifact_read_receipts receipt
              WHERE receipt.logical_session_id=artifact_turn_read_usage.logical_session_id
+               AND receipt.read_receipt_id NOT GLOB 'artifact_read_receipt:*:grant:*'
                AND receipt.provider_binding_id=artifact_turn_read_usage.provider_binding_id
                AND receipt.turn_execution_id=artifact_turn_read_usage.turn_execution_id
            ), 0),
            unique_pages=COALESCE((
              SELECT COUNT(*) FROM artifact_read_receipts receipt
              WHERE receipt.logical_session_id=artifact_turn_read_usage.logical_session_id
+               AND receipt.read_receipt_id NOT GLOB 'artifact_read_receipt:*:grant:*'
                AND receipt.provider_binding_id=artifact_turn_read_usage.provider_binding_id
                AND receipt.turn_execution_id=artifact_turn_read_usage.turn_execution_id
            ), 0),

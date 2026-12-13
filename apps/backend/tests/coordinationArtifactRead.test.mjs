@@ -25,6 +25,9 @@ import { readSessionSync } from "../src/store/sessionSyncRead.mjs";
 import { ClientResourceDatabase } from "../src/store/clientResourceDatabase.mjs";
 import { expectedImagePin } from "../src/application/attachmentPin.mjs";
 import { messageDomainHandlers } from "../src/store/messageDomainCommands.mjs";
+import { startQueueMessage } from "../src/store/messageQueue.mjs";
+import { migrateSessionOwnership } from "../src/store/sessionOwnershipMigration.mjs";
+import { sealLegacyTaskWrites } from "../src/store/sessionOwnershipCutover.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 
 async function fixture(t, provider = "codex-app-server", Service = AsyncArtifactService) {
@@ -66,6 +69,16 @@ async function fixture(t, provider = "codex-app-server", Service = AsyncArtifact
 
 // Image tests instrument the synchronous storage and authorization boundaries directly.
 const imageFixture = t => fixture(t, "codex-app-server", ArtifactService);
+
+// Only these two tests use the post-cutover worker contract. Apply the
+// existing cutover to their isolated fixture, never to the runtime store.
+async function ownedImageFixture(t) {
+  const f = await imageFixture(t);
+  const db = f.store.db.database;
+  assert.equal(migrateSessionOwnership(db).ambiguous, 0);
+  sealLegacyTaskWrites(db);
+  return f;
+}
 
 const screenshot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const screenshotHash = createHash("sha256").update(screenshot).digest("hex");
@@ -239,7 +252,7 @@ test("local private PNG import and paired reads retain the same grant across a l
 });
 
 test("inspector worker without a Task keeps imports private and pages by authorized Session without per-row reads", async t => {
-  const f = await imageFixture(t);
+  const f = await ownedImageFixture(t);
   const { store, artifacts, project } = f;
   const owner = store.createOwnedSession({ logicalSessionId: "logical:mobile", projectId: project.id, title: "Mobile",
     sessionKind: "worker", agentId: store.getSession(f.main.sessionId).agentId, providerId: "codex-app-server" });
@@ -404,8 +417,11 @@ test("Mac sync PNG survives a lost admission receipt, projects to mobile and can
   const dto = publicClientMessage(store.getSessionItem(session.id, receipt.messageId));
   const [image] = dto.images;
   assert.equal(image.managedPath, imported.managedPath);
+  const queued = readSessionSync(store, session.id, beforeSend);
+  assert.ok(queued.changes.some(row => row.ops.some(op => op.op === "queue.update" && op.hiddenItemId === receipt.messageId)));
+  assert.equal(startQueueMessage(store, store.getAgentTask(receipt.messageId)), true);
   const snapshot = await countArtifactSQL(store, () => readSessionSync(store, session.id, null));
-  const delta = await countArtifactSQL(store, () => readSessionSync(store, session.id, beforeSend));
+  const delta = await countArtifactSQL(store, () => readSessionSync(store, session.id, queued.revision));
   const projected = snapshot.result.page.items.find(row => row.id === receipt.messageId);
   const change = delta.result.changes.flatMap(row => row.ops).find(op => op.messageId === receipt.messageId);
   assert.deepEqual(projected.images, dto.images);
@@ -497,12 +513,12 @@ test("a historical Task link and the canonical Session page retain the same pre-
   const f = await imageFixture(t);
   const { store, project, task, main, artifacts } = f;
   const { artifactId, referenceId, version, contentHash } = await screenshotTool(f, "historical-png");
+  // New grants are Session-owned. Seed the historical grant explicitly.
+  store.db.run("UPDATE artifacts SET scope='task', visibility='task_private', bound_task_id=?, bound_session_id=NULL WHERE artifact_id=?",
+    [task.id, artifactId]);
+  store.db.run("UPDATE artifact_references SET task_id=?, session_id=NULL WHERE reference_id=?", [task.id, referenceId]);
   assert.equal(store.getArtifactReference(referenceId).taskId, task.id);
-  // Only the temporary fixture has both the legacy grant and a migrated owner.
-  store.db.run("UPDATE logical_sessions SET project_id=?, historical_task_id=?, session_kind='worker' WHERE logical_session_id=?",
-    [project.id, task.id, main.logicalSessionId]);
-  store.db.run("INSERT INTO legacy_session_resolution(source_kind, source_id, logical_session_id, rule) VALUES ('task',?,?,?)",
-    [task.id, main.logicalSessionId, "test"]);
+  assert.equal(migrateSessionOwnership(store.db.database).ambiguous, 0);
   const page = async (prefix, path) => {
     let result;
     const handled = await handleSessionArtifactHttp({ request: { method: "GET" }, response: {}, service: artifacts,
@@ -528,7 +544,7 @@ test("a historical Task link and the canonical Session page retain the same pre-
 });
 
 test("native logical worker pins a private PNG and replays without any Task identity or lookup", async t => {
-  const f = await imageFixture(t);
+  const f = await ownedImageFixture(t);
   const { store, project, artifacts } = f;
   const logicalSessionId = "logical:png-native";
   const agentId = store.getSession(f.main.sessionId).agentId;

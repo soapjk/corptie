@@ -36,7 +36,7 @@ export class ArtifactReadCoordinator {
       return { ...value, authorization, deduplicated: true };
     }
     this.#prune();
-    const durableReceipt = this.store.getArtifactReadReceipt?.(readReceiptId) ?? null;
+    const { receipt: durableReceipt, charged } = artifactReceiptForGrant(this.store, readReceiptId, input);
     if (durableReceipt) {
       const entry = { lastAccessedAt: this.now(), byteLength: 0, settled: false, promise: null };
       entry.promise = this.#replayDurable(input, durableReceipt, entry).catch((error) => {
@@ -48,7 +48,7 @@ export class ArtifactReadCoordinator {
       return entry.promise;
     }
     const anticipatedBytes = Math.max(0, input.anticipatedBytes);
-    const reservation = this.store.reserveArtifactTurnRead({
+    const reservation = charged ? null : this.store.reserveArtifactTurnRead({
       logicalSessionId: input.logicalSessionId,
       providerBindingId: input.providerBindingId,
       turnExecutionId: input.turnExecutionId,
@@ -57,7 +57,7 @@ export class ArtifactReadCoordinator {
       uniquePagesLimit: this.limits.maxUniquePagesPerTurn,
       updatedAt: this.clock()
     });
-    if (!reservation) {
+    if (!charged && !reservation) {
       throw artifactError(
         "ARTIFACT_TURN_READ_BUDGET_EXCEEDED",
         "Artifact read exceeds this Turn's unique page or raw-byte budget.",
@@ -98,7 +98,7 @@ export class ArtifactReadCoordinator {
       throwIfAborted(input.signal);
       const unusedBytes = anticipatedBytes - page.byteLength;
       let usage = reservation;
-      if (unusedBytes !== 0) {
+      if (reservation && unusedBytes !== 0) {
         usage = this.store.adjustArtifactTurnReadReservation({
           logicalSessionId: input.logicalSessionId,
           providerBindingId: input.providerBindingId,
@@ -110,15 +110,8 @@ export class ArtifactReadCoordinator {
         reservedBytes = page.byteLength;
       }
       const commit = () => {
-        const existingReceipt = this.store.getArtifactReadReceipt?.(readReceiptId) ?? null;
-        if (existingReceipt) {
-          if (!receiptMatchesInput(existingReceipt, input)) {
-            throw artifactError(
-              "ARTIFACT_READ_RECEIPT_INVALID",
-              "Durable Artifact receipt does not match the verified fixed page.",
-              409
-            );
-          }
+        const grant = artifactReceiptForGrant(this.store, readReceiptId, input);
+        if (grant.charged && reservation) {
           usage = this.store.adjustArtifactTurnReadReservation({
             logicalSessionId: input.logicalSessionId,
             providerBindingId: input.providerBindingId,
@@ -127,10 +120,12 @@ export class ArtifactReadCoordinator {
             pageDelta: -1,
             updatedAt: this.clock()
           });
-          return { receipt: existingReceipt, inserted: false };
+        } else if (!reservation) {
+          usage = this.store.getArtifactTurnReadUsage(input.logicalSessionId, input.providerBindingId, input.turnExecutionId);
         }
+        if (grant.receipt) return { receipt: grant.receipt, deduplicated: true };
         const receipt = this.store.createArtifactReadReceipt({
-          readReceiptId,
+          readReceiptId: grant.readReceiptId,
           logicalSessionId: input.logicalSessionId,
           providerBindingId: input.providerBindingId,
           turnExecutionId: input.turnExecutionId,
@@ -146,7 +141,7 @@ export class ArtifactReadCoordinator {
           createdAt: this.clock()
         });
         input.recordUsage?.(receipt, page);
-        return { receipt, inserted: true };
+        return { receipt, deduplicated: grant.charged };
       };
       const committed = typeof this.store.runInTransaction === "function"
         ? this.store.runInTransaction(commit)
@@ -159,7 +154,7 @@ export class ArtifactReadCoordinator {
         ...page,
         authorization,
         readReceiptId: committed.receipt.readReceiptId,
-        deduplicated: !committed.inserted,
+        deduplicated: committed.deduplicated,
         turnBudget: Object.freeze({
           uniqueBytesUsed: usage?.uniqueBytes ?? 0,
           uniqueBytesLimit: this.limits.maxUniqueBytesPerTurn,
@@ -171,7 +166,7 @@ export class ArtifactReadCoordinator {
       // Once the durable receipt exists the reservation is authoritative. A
       // secondary audit sink failure must not make the same bytes spendable a
       // second time in this Turn.
-      if (!reservationCommitted) {
+      if (reservation && !reservationCommitted) {
         this.store.adjustArtifactTurnReadReservation({
           logicalSessionId: input.logicalSessionId,
           providerBindingId: input.providerBindingId,
@@ -186,9 +181,6 @@ export class ArtifactReadCoordinator {
   }
 
   async #replayDurable(input, receipt, entry) {
-    if (!receiptMatchesInput(receipt, input)) {
-      throw artifactError("ARTIFACT_READ_RECEIPT_INVALID", "Durable Artifact receipt does not match its fixed page key.", 409);
-    }
     await input.reauthorize();
     const page = await withAbort(Promise.resolve().then(input.load), input.signal);
     const authorization = await input.reauthorize();
@@ -231,8 +223,7 @@ export class ArtifactReadCoordinator {
 
 }
 
-// Do not coalesce a differently authorized request. Durable page receipt
-// identity stays unchanged so a retry cannot reset or double-charge a budget.
+// A shared page budget never allows one grant to reuse another grant's bytes.
 function inFlightPageKey(input) {
   return artifactPageKey(input) + "\0" + JSON.stringify([input.referenceId, input.contentHash, input.authorizationRevision]);
 }
@@ -243,6 +234,19 @@ export function artifactPageKey(input = {}) {
     input.artifactId, input.version,
     input.offset, input.limit, input.format
   ].join("\0");
+}
+
+// The first receipt accounts for the page. Each additional grant keeps its
+// own continuation proof, validated against its current authorization revision.
+export function artifactReceiptForGrant(store, pageId, input) {
+  const first = store.getArtifactReadReceipt?.(pageId);
+  const separate = first && first.referenceId !== input.referenceId;
+  const readReceiptId = separate ? pageId + ":grant:" + input.referenceId : pageId;
+  const receipt = separate ? store.getArtifactReadReceipt(readReceiptId) : first;
+  if (receipt && !receiptMatchesInput(receipt, input)) {
+    throw artifactError("ARTIFACT_READ_RECEIPT_INVALID", "Artifact receipt does not match the authorized page.", 409);
+  }
+  return { readReceiptId, receipt, charged: Boolean(first) };
 }
 
 function artifactReadReceiptId(pageKey) {
@@ -273,7 +277,7 @@ function withAbort(promise, signal) {
   });
 }
 
-export function receiptMatchesInput(receipt, input) {
+function receiptMatchesInput(receipt, input) {
   return receipt.logicalSessionId === input.logicalSessionId
     && receipt.providerBindingId === input.providerBindingId
     && receipt.turnExecutionId === input.turnExecutionId
