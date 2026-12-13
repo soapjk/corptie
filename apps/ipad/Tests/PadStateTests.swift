@@ -3,6 +3,27 @@ import Testing
 import CorptieClientCore
 @testable import CorptieMobileState
 
+// Keep the inventory row and logical route distinct. Commands address the
+// latter while the paired host can acknowledge the resolved row.
+func padBoundSession(_ id: String, logicalID: String, taskID: String? = nil,
+                     projectID: String? = nil, routingVersion: Int = 1) throws -> ClientSession {
+    var fields: [String: Any] = ["id": id, "logicalSessionId": logicalID, "title": id,
+        "sessionKind": projectID == nil ? "assistantChat" : "worker", "routingVersion": routingVersion,
+        "executionStatus": "idle", "updatedAt": "now"]
+    fields["taskId"] = taskID
+    fields["projectId"] = projectID
+    return try JSONDecoder().decode(ClientSession.self, from: JSONSerialization.data(withJSONObject: fields))
+}
+
+@MainActor
+extension PadWorkspace {
+    func installCommandSession(_ id: String = "session:a", logicalID: String = "logical:a") throws {
+        sessions = [try padBoundSession(id, logicalID: logicalID)]
+        rebuildGroups()
+        selection = id
+    }
+}
+
 @MainActor
 struct PadStateTests {
     @Test func conversationTitlesStayOnOneLineAndShrinkBeforeTruncatingOnAllClients() throws {
@@ -243,25 +264,31 @@ struct PadStateTests {
         func task(_ id: String, _ sessionID: String) throws -> ClientTask {
             let data = try JSONSerialization.data(withJSONObject: ["id": id, "title": id,
                 "projectId": "project", "lifecycleState": "active", "executionStatus": "idle",
-                "currentSessionId": sessionID, "updatedAt": "now"])
+                "currentSessionId": sessionID, "logicalSessionId": "logical:\(id)", "updatedAt": "now"])
             return try JSONDecoder().decode(ClientTask.self, from: data)
         }
         workspace.tasks = [try task("first", "session:first"), try task("second", "session:second")]
-        for id in ["session:first", "session:second", "session:rebound"] {
-            let data = try JSONSerialization.data(withJSONObject: ["id": id, "title": id,
-                "executionStatus": "idle", "updatedAt": "now"])
-            workspace.sessionsByID[id] = try JSONDecoder().decode(ClientSession.self, from: data)
+        workspace.sessions = try ["first", "second"].map { (id: String) in
+            try padBoundSession("session:\(id)", logicalID: "logical:\(id)", taskID: id, projectID: "project")
         }
+        workspace.rebuildGroups()
+        #expect(workspace.sessionIDByTaskID["first"] == "session:first")
+        #expect(workspace.logicalSessionAliases["logical:second"] == "session:second")
         #expect(workspace.previousMobileTaskSession(connection) == nil)
         workspace.rememberOpenedMobileTask(connection, sessionID: "session:first")
+        #expect(workspace.lastOpenedMobileTaskID == "first")
         #expect(workspace.previousMobileTaskSession(connection) == "session:first")
         workspace.rememberOpenedMobileTask(connection, sessionID: "discussion")
         #expect(workspace.previousMobileTaskSession(connection) == "session:first")
         workspace.rememberOpenedMobileTask(connection, sessionID: "session:second")
         #expect(workspace.previousMobileTaskSession(connection) == "session:second")
         workspace.tasks[1] = try task("second", "session:rebound")
+        workspace.sessions[1] = try padBoundSession("session:rebound", logicalID: "logical:second",
+                                                   taskID: "second", projectID: "project", routingVersion: 2)
+        workspace.rebuildGroups()
         #expect(workspace.previousMobileTaskSession(connection) == "session:rebound")
-        workspace.sessionsByID.removeValue(forKey: "session:rebound")
+        workspace.sessions.removeLast()
+        workspace.rebuildGroups()
         #expect(workspace.previousMobileTaskSession(connection) == nil)
         connection.serverID = "other"
         #expect(workspace.previousMobileTaskSession(connection) == nil)
@@ -362,11 +389,13 @@ struct PadStateTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         let workspace = PadWorkspace(defaults: defaults)
-        workspace.selection = "session:a"
+        try workspace.installCommandSession()
         workspace.drafts["session:a"] = "/goal test"
         let worker = Task { await workspace.command(connection) }
         for _ in 0..<100 where workspace.pending == nil { try await Task.sleep(for: .milliseconds(1)) }
         let pending = try #require(workspace.pending)
+        #expect(pending.sessionID == "logical:a")
+        #expect(pending.receiptSessionID == "session:a")
         let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "sessionId": "session:a",
             "requestId": pending.requestID, "kind": "conversation_command", "status": "completed", "updatedAt": "now"])
         workspace.settle(try JSONDecoder().decode(ClientCommandReceipt.self, from: data))
@@ -387,7 +416,7 @@ struct PadStateTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         let workspace = PadWorkspace(defaults: defaults)
-        workspace.selection = "session:a"
+        try workspace.installCommandSession()
         workspace.messages = [ClientMessage(id: "history", text: "保留历史")]
         workspace.drafts["session:a"] = "/goal test"
         await workspace.command(connection)
@@ -424,12 +453,12 @@ struct PadStateTests {
         #expect(workspace.outgoingMessages["logical:a"]?.first?.text == "目标已设置")
     }
 
-    @Test func slashAttachmentsAreNotSilentlyDiscarded() async {
+    @Test func slashAttachmentsAreNotSilentlyDiscarded() async throws {
         let name = "corptie-ipad-command-tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let workspace = PadWorkspace(defaults: defaults)
-        workspace.selection = "session:a"
+        try workspace.installCommandSession()
         workspace.drafts["session:a"] = "/goal test"
         workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "test.png", data: Data([1]))]
         await workspace.command(PadConnection())
@@ -686,7 +715,7 @@ struct PadStateTests {
             bearerToken: "fixture", configuration: config)
         let connection = PadConnection(transportOverride: transport)
         let workspace = PadWorkspace(defaults: defaults)
-        workspace.selection = "session:a"
+        try workspace.installCommandSession()
         workspace.drafts["session:a"] = "/goal test"
         await workspace.command(connection)
         #expect(workspace.pending == nil)
@@ -773,7 +802,7 @@ private final class CompletedCommandProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        #expect(request.url?.path == "/client/v1/sessions/session:a/conversation-commands")
+        #expect(request.url?.path == "/client/v1/sessions/logical:a/conversation-commands")
         #expect(request.httpMethod == "POST")
         var data = request.httpBody ?? Data()
         if let stream = request.httpBodyStream {

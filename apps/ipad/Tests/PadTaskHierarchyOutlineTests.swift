@@ -37,6 +37,10 @@ import CorptieClientCore
         let replacement = try task("task:integration_conflicts:old:replacement-1", archived: true, temporary: true)
         let normal = try task("task:integration_conflicts:ordinary")
         workspace.tasks = [helper, replacement, normal]
+        workspace.sessions = try [helper, replacement, normal].map { row in
+            try padBoundSession("session:\(row.id)", logicalID: #require(row.logicalSessionId),
+                                taskID: row.id, projectID: row.projectId)
+        }
         workspace.rebuildGroups()
         #expect(PadOutlineSort.standard.tasks(workspace.tasks).map(\.id) == [normal.id])
         #expect(PadOutlineSort.standard.tasks(workspace.tasks, showingArchived: true).isEmpty)
@@ -108,6 +112,23 @@ import CorptieClientCore
         await workspace.loadTaskChildren(parent, connection: connection, force: true)
         #expect(workspace.taskChildrenErrors[parent.id] == nil)
         #expect(workspace.tasks.map(\.id) == [parent.id, "child1"])
+    }
+
+    @Test func rebindingTheParentDiscardsItsInFlightChildPage() async throws {
+        let probe = HierarchyOutlineProbe()
+        await probe.hold()
+        let (workspace, connection, parent) = try fixture(probe)
+        let pending = Task { await workspace.loadTaskChildren(parent, connection: connection) }
+        await probe.waitForRead()
+        workspace.tasks = [try JSONDecoder().decode(ClientTask.self, from: Data("""
+        {"id":"parent","title":"Parent","projectId":"project","lifecycleState":"in_progress",
+         "executionStatus":"idle","updatedAt":"now","resourceVersion":1,"logicalSessionId":"logical:new"}
+        """.utf8))]
+        await probe.release()
+        await pending.value
+        #expect(workspace.tasks.map(\.id) == [parent.id])
+        #expect(workspace.taskChildrenLoading.isEmpty)
+        #expect(workspace.taskChildrenCursors.isEmpty)
     }
 
     @Test func inventoryReplacementInvalidatesTheLoadedChildrenCache() async throws {

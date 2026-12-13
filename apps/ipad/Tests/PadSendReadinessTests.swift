@@ -67,7 +67,7 @@ struct PadSendReadinessTests {
         defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
         let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
         let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
-        workspace.selection = "session"
+        try workspace.installCommandSession("session", logicalID: "logical:session")
         // Capabilities and messages are available while both optional endpoints hang.
         await workspace.load(connection)
         #expect(workspace.capabilities?.send.available == true)
@@ -190,6 +190,7 @@ private final class SendReadinessSocket: SessionSyncSocket {
             reply = ["type": .string("ready"), "connectionId": .string("readiness-test"),
                      "heartbeatMs": .number(15000), "maxFrameBytes": .number(262144)]
         case "command":
+            #expect(frame["sessionId"].text == "logical:session")
             await probe.recordSend(try #require(frame["params"]["text"].text))
             reply = ["type": .string("receipt"), "status": .string("accepted"),
                      "commandId": frame["commandId"], "sessionId": frame["sessionId"],
