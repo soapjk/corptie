@@ -8,11 +8,10 @@ import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 // 1 owner read + 1 Project read + 4 batch reads = 6, no writes. includeTotal adds
 // exactly 1 COUNT in either implementation. Only a historical Task URL adds
 // one mapping query. Empty batches skip 3 detail reads.
-// Publish replaces the initial Task read with one owner read; receipt-table
-// selection adds no lookup. Content preparation/commit keeps existing reads
-// and writes. An optional expectedPinnedHash adds one fixed-version read in
-// each prepare/commit generator pass and one host file hash check. These are
-// static call counts, not measured latency/load claims.
+// Publish replaces the initial Task read with one owner read. An explicit
+// grant and fixed version share one query per generator pass, including when
+// checking expectedPinnedHash. Reusing the resolved Artifact saves a metadata
+// read per pass. These are static call counts only.
 export async function handleSessionArtifactHttp({ request, response, url, prefix = '', service,
   actorId, revalidate, writesAllowed, readJson, sendJson }) {
   // Only a historical read may resolve an old Task link. New commands never
@@ -65,13 +64,26 @@ export async function handleSessionArtifactHttp({ request, response, url, prefix
     if (!input || Object.keys(input).some(key => !allowed.includes(key)) || typeof input.referenceId !== 'string' || !input.referenceId.trim())
       fail('ARTIFACT_INVALID_INPUT', 400);
     await revalidate();
-    const result = await service.publishAndRepin(context, decodeURIComponent(match[2]), {
+    const artifactId = decodeURIComponent(match[2]);
+    const result = await service.publishAndRepin(context, artifactId, {
       ...input, logicalSessionId: owner.logicalSessionId, sessionId: owner.historicalSessionId
     });
     await revalidate();
+    const { artifact, reference, version } = result;
+    const inScope = ref => ref && !ref.revokedAt && !ref.taskId && ref.sessionId === owner.historicalSessionId
+      && ref.artifactId === artifactId && ref.projectId === owner.projectId;
+    if (result.artifactId !== artifactId || artifact?.artifactId !== artifactId
+        || version?.artifactId !== artifactId || artifact.projectId !== owner.projectId
+        || artifact.boundSessionId !== owner.historicalSessionId || result.referenceId !== input.referenceId
+        || !inScope(reference) || reference.referenceId !== input.referenceId || reference.versionPolicy !== "fixed"
+        || reference.pinnedVersion !== version.version || !/^[a-f0-9]{64}$/.test(result.contentHash)
+        || version.contentHash !== result.contentHash || reference.pinnedHash !== result.contentHash)
+      fail("ARTIFACT_REFERENCE_PIN_CONFLICT", 409);
+    const projectReference = ref => ({ ...ref, sessionId: owner.logicalSessionId, logicalSessionId: owner.logicalSessionId });
     sendJson(response, 201, publicArtifactResult({ ...result, logicalSessionId: owner.logicalSessionId,
-      ...(result.artifact ? { artifact:{ ...result.artifact, boundSessionId:owner.logicalSessionId } } : {}),
-      ...(result.reference ? { reference:{ ...result.reference, sessionId:owner.logicalSessionId } } : {}) }));
+      artifact: { ...artifact, boundSessionId: owner.logicalSessionId,
+        references: (artifact.references ?? []).filter(inScope).map(projectReference) },
+      reference: projectReference(reference) }));
   }
   return true;
 }

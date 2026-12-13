@@ -251,6 +251,10 @@ test("inspector worker without a Task keeps imports private and pages by authori
   assert.equal(one.result.items[0].references[0].referenceId, first.referenceId);
   assert.ok(!JSON.stringify(one.result).includes("storageKey"));
   const local = { kind: "local_user", projectId: project.id };
+  const measureProject = () => countArtifactSQL(store, () => artifacts.list(local, { currentProjectOnly: true, limit: 21 }));
+  const projectOne = await measureProject();
+  assert.equal(projectOne.result.length, 1);
+  assert.equal(projectOne.result[0].references[0].referenceId, first.referenceId);
   const shared = await artifacts.create(local, { title: "Shared", content: "same project", visibility: "project_private" });
   const source = await artifacts.create(local, { title: "Private", content: "another session", visibility: "session_private",
     logicalSessionId: f.main.logicalSessionId, idempotencyKey: "foreign" });
@@ -282,7 +286,12 @@ test("inspector worker without a Task keeps imports private and pages by authori
   await assert.rejects(inspector.read({ deviceId: "paired" }, owner.logicalSessionId, "artifact", {
     id: first.artifactId, referenceId: first.referenceId, version: 1, contentHash: screenshotHash, readId: "withdrawn"
   }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
-  t.diagnostic(JSON.stringify({ inspectorOne: one.counts, inspectorFullPage: many.counts }));
+  const projectPage = await measureProject();
+  assert.equal(projectPage.result.length, 21);
+  assert.equal(projectPage.counts.reads, projectOne.counts.reads);
+  assert.equal(projectPage.counts.writes, 0);
+  t.diagnostic(JSON.stringify({ inspectorOne: one.counts, inspectorFullPage: many.counts,
+    projectOne: projectOne.counts, projectFullPage: projectPage.counts }));
 });
 
 test("local Session creation rolls back on lost grant or owner change before commit", async t => {
@@ -437,6 +446,9 @@ test("Mac sync PNG survives a lost admission receipt, projects to mobile and can
     { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
   artifacts.revokeReference(user, referenceId, "removed");
   await assert.rejects(catalog.read(identity, artifactId, query), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  await assert.rejects(catalog.command(identity, artifactId, { action: "publish", content: "replacement",
+    version: 1, referenceId, hash: screenshotHash, expectedRevision: store.getArtifact(artifactId).resourceVersion }),
+  { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   await assert.rejects(resources.readImage(reference, image.managedPath), { code: "CHAT_IMAGE_FORBIDDEN" });
   await assert.rejects(resources.bindMessageImages(reference, dto), { code: "CHAT_IMAGE_FORBIDDEN" });
   await assert.rejects(resources.importImage(reference, request), { code: "CHAT_IMAGE_FORBIDDEN" });

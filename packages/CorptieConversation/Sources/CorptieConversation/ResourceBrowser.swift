@@ -315,6 +315,8 @@ private struct ResourceDetail: View {
     @State private var readTask: Task<Void, Never>?
     @State private var offset: Int? = 0
     @State private var readID = UUID().uuidString
+    @State private var readSelection: ClientResourceFocus?
+    @State private var editingSelection: ClientResourceFocus?
     @State private var error: String?
     @State private var loading = false
     @State private var previewImage: CGImage?
@@ -351,8 +353,10 @@ private struct ResourceDetail: View {
             if detail.resource.capabilities.contains("publish") {
                 Button("编辑…", systemImage: "square.and.pencil") {
                     editingResource = detail.resource; approvePublication = false
+                    editingSelection = readSelection
                     editedContent = chunks.map(\.text).joined(); editor = .publish
-                }.disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion)
+                }.disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion
+                           || readSelection?.version != version)
             }
             Menu {
                 Button(offset == nil ? "复制正文" : "复制已载入正文", systemImage: "doc.on.doc") {
@@ -529,7 +533,7 @@ private struct ResourceDetail: View {
             guard active, version > 0 else { return }
             if loadedVersion == version && (!chunks.isEmpty || previewImage != nil) { return }
             chunks = []; previewImage = nil; loadedPages = 0; offset = 0; error = nil; binary = false; readID = UUID().uuidString
-            loading = false; loadedVersion = version
+            loading = false; loadedVersion = version; readSelection = nil
             await loadNext()
         }
         .onDisappear { readTask?.cancel(); readTask = nil }
@@ -546,7 +550,7 @@ private struct ResourceDetail: View {
             exportBytes = Data()
             if case .failure = result { error = "文件导出未完成，请重试" }
         }
-        .sheet(item: $editor, onDismiss: { editingResource = nil }) { mode in
+        .sheet(item: $editor, onDismiss: { editingResource = nil; editingSelection = nil }) { mode in
             VStack(alignment: .leading, spacing: 14) {
                 Text(mode == .metadata ? "编辑资源信息" : "发布新版本").font(.headline)
                 if mode == .metadata {
@@ -560,7 +564,22 @@ private struct ResourceDetail: View {
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 HStack { Button("取消") { editor = nil }; Spacer(); Button("保存") {
                     Task {
-                        await command(mode == .metadata ? "metadata" : "publish", fields: mode == .metadata ? ["title": .string(editedTitle), "summary": .string(editedSummary)] : ["content": .string(editedContent), "approved": .bool(approvePublication)])
+                        if mode == .metadata {
+                            await command("metadata", fields: ["title": .string(editedTitle), "summary": .string(editedSummary)])
+                        } else {
+                            guard let pin = editingSelection, let version = pin.version,
+                                  pin.id == editingResource?.id, pin.projectId == editingResource?.projectId else {
+                                error = "资源归属已变化，编辑内容已保留。"
+                                return
+                            }
+                            var fields: [String: ClientInspectorValue] = [
+                                "content": .string(editedContent), "approved": .bool(approvePublication),
+                                "version": .number(Double(version))
+                            ]
+                            if let id = pin.referenceId { fields["referenceId"] = .string(id) }
+                            if let hash = pin.hash { fields["hash"] = .string(hash) }
+                            await command("publish", fields: fields)
+                        }
                         if error == nil { editor = nil }
                     }
                 }.disabled(busy || (mode == .metadata && editedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (mode == .publish && editedContent.utf8.count > 128 * 1024)) }
@@ -630,8 +649,10 @@ private struct ResourceDetail: View {
                 error = nil
                 return
             }
-            let page = try await api().read(focus.id, version: expectedVersion, hash: selectedVersion.contentHash,
-                                          referenceId: detail?.fileFocus(for: selectedVersion, original: focus).referenceId, offset: requested, readId: expectedRead)
+            guard let pin = readSelection ?? detail?.fileFocus(for: selectedVersion, original: focus),
+                  pin.id == focus.id, pin.version == expectedVersion else { throw ClientConnectionError.invalidResponse }
+            let page = try await api().read(focus.id, version: expectedVersion, hash: pin.hash,
+                                            referenceId: pin.referenceId, offset: requested, readId: expectedRead)
             try Task.checkCancellation()
             guard active, version == expectedVersion, readID == expectedRead else { return }
             guard page.artifactId == focus.id, page.version == expectedVersion,
@@ -646,13 +667,16 @@ private struct ResourceDetail: View {
                 guard active, version == expectedVersion, readID == expectedRead else { return }
                 chunks = [prepared]
             }
+            readSelection = .init(id: page.artifactId, version: page.version, hash: pin.hash ?? page.contentHash,
+                                  projectId: pin.projectId, referenceId: pin.referenceId ?? page.referenceId)
             binary = isBinary; loadedPages += 1
             offset = page.range.nextOffset; error = nil
         } catch is CancellationError { }
         catch { if active, version == expectedVersion, readID == expectedRead { fail(error) } }
     }
     private func command(_ action: String, fields: [String: ClientInspectorValue], onSuccess: (() -> Void)? = nil) async {
-        guard !busy, let detail else { return }
+        guard !busy else { return }
+        guard let detail else { error = "资源已失效，编辑内容已保留。"; return }
         busy = true; error = nil; defer { busy = false }
         do {
             let resource = ["metadata", "publish"].contains(action) ? editingResource ?? detail.resource : detail.resource
@@ -701,7 +725,8 @@ private struct ResourceDetail: View {
         if [401, 403, 404, 410].contains(status ?? 0) || connection == .invalidResponse || connection == .invalidCredential ||
             (error as? URLError)?.code == .cannotDecodeContentData {
             readTask?.cancel(); readTask = nil; loading = false; exportPresented = false
-            detail = nil; previewImage = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0; readID = UUID().uuidString; exportBytes = Data()
+            detail = nil; previewImage = nil; chunks = []; offset = nil; version = 0; loadedVersion = 0
+            readID = UUID().uuidString; readSelection = nil; exportBytes = Data()
         }
         self.error = ResourceBrowserStore.message(error)
     }

@@ -57,7 +57,7 @@ final class ArtifactAPIClient: ObservableObject {
 
     private var requestTokens: [String: UUID] = [:]
     private var pendingCreations: [SHA256.Digest: String] = [:]
-    private var publishIdempotencyKeys: [String: String] = [:]
+    private var publishIdempotencyKeys: [SHA256.Digest: String] = [:]
     private var projectNextOffsets: [String: Int] = [:]
     private var taskNextOffsets: [String: Int] = [:]
     private var taskCollectionOwners: [String: String] = [:]
@@ -276,9 +276,15 @@ final class ArtifactAPIClient: ObservableObject {
             errorMessage = "The selected immutable Artifact version is unavailable."
             return nil
         }
+        let preferredID = artifact.version == version ? artifact.referenceId : nil
         let reference = artifact.references.first(where: {
-            $0.revokedAt == nil && $0.pinnedVersion == version
+            $0.revokedAt == nil && $0.pinnedVersion == version && $0.artifactId == artifact.artifactId
+                && $0.projectId == artifact.projectId && (preferredID == nil || $0.referenceId == preferredID)
         })
+        guard preferredID == nil || reference != nil else {
+            errorMessage = "原引用已失效，无法打开此版本。"
+            return nil
+        }
         var components = URLComponents(url: Self.endpointURL(baseURL: baseURL, path: "artifacts/\(artifact.artifactId)"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "version", value: String(pinnedVersion.version)),
@@ -376,36 +382,57 @@ final class ArtifactAPIClient: ObservableObject {
         return response
     }
 
-    func publish(artifact: ProjectArtifact, taskId: String?, content: String, summary: String) async -> Bool {
+    func publish(artifact: ProjectArtifact, taskId: String?, content: String, summary: String,
+                 selection: ArtifactDetailEnvelope? = nil) async -> Bool {
+        if let selection, selection.artifactId != artifact.artifactId {
+            errorMessage = "所选版本与附件不匹配，内容已保留。"
+            return false
+        }
         guard let taskId,
               artifact.availableActions?.contains("publish_and_repin") == true else {
             guard taskId == nil || artifact.availableActions?.contains("publish") == true else {
                 errorMessage = L10n("This Artifact is read-only in this task.")
                 return false
             }
+            var body: [String: Any] = ["content": content, "summary": summary, "approvalStatus": "approved",
+                                       "expectedResourceVersion": artifact.resourceVersion]
+            if let selection, let referenceID = selection.referenceId {
+                body["referenceId"] = referenceID
+                body["expectedPinnedVersion"] = selection.version
+                body["expectedPinnedHash"] = selection.contentHash
+            }
             let result: ArtifactPublicationEnvelope? = await mutate(
-                "artifacts/\(artifact.artifactId)/versions", method: "POST",
-                body: ["content": content, "summary": summary, "approvalStatus": "approved"])
-            return result != nil
+                "artifacts/\(artifact.artifactId)/versions", method: "POST", body: body)
+            guard let result else { return false }
+            return result.artifact.artifactId == artifact.artifactId && result.artifact.projectId == artifact.projectId
+                && result.version.artifactId == artifact.artifactId && result.version.version == artifact.currentVersion + 1
         }
         guard let logicalSessionId = try? logicalOwner(taskId) else {
             errorMessage = "会话归属数据需要更新，内容已保留。"
             return false
         }
-        guard let reference = artifact.references.first(where: {
-                  ($0.logicalSessionId ?? $0.sessionId) == logicalSessionId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
-              }) else {
+        let selectedID = selection?.referenceId ?? artifact.referenceId
+        let candidates = artifact.references.filter {
+            ($0.logicalSessionId ?? $0.sessionId) == logicalSessionId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
+                && $0.artifactId == artifact.artifactId && $0.projectId == artifact.projectId && $0.taskId == nil
+                && (selectedID == nil || $0.referenceId == selectedID)
+                && (selection == nil || $0.pinnedVersion == selection?.version)
+        }
+        guard artifact.boundSessionId == logicalSessionId, candidates.count == 1, let reference = candidates.first else {
             errorMessage = L10n("This Artifact is read-only in this task.")
             return false
         }
         let versionHash = artifact.versions.first { $0.version == reference.pinnedVersion }?.contentHash
-        guard reference.pinnedHash == nil || versionHash == nil || reference.pinnedHash == versionHash else {
+        let knownHashes = [reference.pinnedHash, versionHash, selection?.contentHash].compactMap { $0 }
+        guard Set(knownHashes).count <= 1 else {
             errorMessage = "引用与固定版本不匹配，内容已保留。"
             return false
         }
-        let requestIdentity = [artifact.artifactId, String(artifact.resourceVersion),
-                               reference.referenceId, String(reference.pinnedVersion),
-                               summary, content].joined(separator: "\u{0}")
+        let digest = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+        let parts = [logicalSessionId, artifact.projectId, artifact.artifactId, String(artifact.resourceVersion),
+                     reference.referenceId, String(reference.pinnedVersion), knownHashes.first ?? "", summary, digest]
+        guard let identityBytes = try? JSONEncoder().encode(parts) else { return false }
+        let requestIdentity = SHA256.hash(data: identityBytes)
         let idempotencyKey = publishIdempotencyKeys[requestIdentity] ?? UUID().uuidString
         publishIdempotencyKeys[requestIdentity] = idempotencyKey
         var fields: [String: Any] = [
@@ -413,7 +440,7 @@ final class ArtifactAPIClient: ObservableObject {
             "referenceId": reference.referenceId, "expectedResourceVersion": artifact.resourceVersion,
             "expectedPinnedVersion": reference.pinnedVersion, "idempotencyKey": idempotencyKey
         ]
-        fields["expectedPinnedHash"] = reference.pinnedHash ?? versionHash
+        fields["expectedPinnedHash"] = knownHashes.first
         let result: ArtifactPublicationEnvelope? = await mutate(
             "sessions/\(logicalSessionId)/artifacts/\(artifact.artifactId)/publish", method: "POST", body: fields)
         guard let result else { return false }
@@ -422,7 +449,12 @@ final class ArtifactAPIClient: ObservableObject {
               result.referenceId == reference.referenceId, let repinned = result.reference,
               repinned.referenceId == reference.referenceId, repinned.artifactId == artifact.artifactId,
               (repinned.logicalSessionId ?? repinned.sessionId) == logicalSessionId,
-              result.version.contentHash == nil || result.contentHash == nil || result.version.contentHash == result.contentHash
+              result.artifact.projectId == artifact.projectId, result.artifact.boundSessionId == logicalSessionId,
+              result.artifact.status == "active", result.artifact.visibility == .sessionPrivate,
+              repinned.projectId == artifact.projectId, repinned.revokedAt == nil, repinned.versionPolicy == "fixed",
+              repinned.taskId == nil, repinned.pinnedVersion == result.version.version,
+              result.version.version == artifact.currentVersion + 1, result.version.byteLength == content.utf8.count,
+              repinned.pinnedHash == digest, result.contentHash == digest, result.version.contentHash == digest
         else {
             errorMessage = "发布回执与原会话或引用不匹配，已保留原请求。"
             return false

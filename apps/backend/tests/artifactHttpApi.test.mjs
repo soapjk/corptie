@@ -136,7 +136,12 @@ test("Session private publish HTTP maps optimistic pin and idempotency fields", 
     store: { getSessionOwnership: historicalStore().getSessionOwnership },
     async publishAndRepin(context, artifactId, input) {
       received = { context, artifactId, input };
-      return { artifactId, version: { version: 2 }, reference: { pinnedVersion: 2 }, operationStatus: "completed" };
+      const contentHash = "b".repeat(64), projectId = context.projectId, referenceId = input.referenceId;
+      const reference = { artifactId, referenceId, projectId, sessionId: input.sessionId, versionPolicy: "fixed",
+        pinnedVersion: 2, pinnedHash: contentHash };
+      return { artifactId, referenceId, contentHash, version: { artifactId, version: 2, contentHash },
+        artifact: { projectId, artifactId, boundSessionId: input.sessionId, references: [reference] },
+        reference, operationStatus: "completed" };
     }
   };
   const input = {

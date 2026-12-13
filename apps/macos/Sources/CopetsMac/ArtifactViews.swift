@@ -332,6 +332,7 @@ private struct ArtifactDetailView: View {
                     Divider()
                     if can("publish_and_repin") || can("publish") {
                         Button(L10n("Publish New Version")) { showPublish = true }
+                            .disabled(detail?.version != selectedVersion || (taskId != nil && can("publish_and_repin") && detail?.referenceId == nil))
                     }
                     Button(L10n("Secure Export")) { chooseExport() }
                     if can("supersede") {
@@ -368,7 +369,13 @@ private struct ArtifactDetailView: View {
             guard !Task.isCancelled, selectedVersion == version, offset == pageOffset else { return }
             detail = page
         }
-        .sheet(isPresented: $showPublish) { ArtifactPublishView(artifact: artifact, taskId: taskId) { showPublish = false; onChanged(); dismiss() } }
+        .sheet(isPresented: $showPublish) {
+            ArtifactPublishView(artifact: artifact, taskId: taskId, selection: detail) {
+                showPublish = false
+                onChanged()
+                dismiss()
+            }
+        }
         .confirmationDialog(L10n("Mark this Artifact superseded?"), isPresented: $showSupersede) {
             Button(L10n("Mark Superseded"), role: .destructive) { Task { if await client.markSuperseded(artifactId: artifact.artifactId) { onChanged(); dismiss() } } }
         }
@@ -572,13 +579,15 @@ private struct ArtifactPublishView: View {
     @Environment(\.dismiss) private var dismiss
     let artifact: ProjectArtifact
     let taskId: String?
+    let selection: ArtifactDetailEnvelope?
     let onPublished: () -> Void
     @State private var summary: String
     @State private var content = ""
 
-    init(artifact: ProjectArtifact, taskId: String?, onPublished: @escaping () -> Void) {
+    init(artifact: ProjectArtifact, taskId: String?, selection: ArtifactDetailEnvelope?, onPublished: @escaping () -> Void) {
         self.artifact = artifact
         self.taskId = taskId
+        self.selection = selection
         self.onPublished = onPublished
         _summary = State(initialValue: artifact.summary)
     }
@@ -590,7 +599,19 @@ private struct ArtifactPublishView: View {
             TextEditor(text: $content).font(.system(.body, design: .monospaced)).frame(minHeight: 260)
             Text(L10n("Started CorptieTasks remain pinned. latest-approved references receive an audited impact notice requiring acknowledgement."))
                 .font(.caption).foregroundStyle(.orange)
-            HStack { Spacer(); Button(L10n("Cancel")) { dismiss() }; Button(L10n("Publish")) { Task { if await client.publish(artifact: artifact, taskId: taskId, content: content, summary: summary) { onPublished(); dismiss() } } }.disabled(content.isEmpty) }
+            HStack {
+                Spacer()
+                Button(L10n("Cancel")) { dismiss() }
+                Button(L10n("Publish")) {
+                    Task {
+                        if await client.publish(artifact: artifact, taskId: taskId, content: content,
+                                                summary: summary, selection: selection) {
+                            onPublished()
+                            dismiss()
+                        }
+                    }
+                }.disabled(content.isEmpty)
+            }
         }.padding(20).frame(width: 580, height: 440)
     }
 }
