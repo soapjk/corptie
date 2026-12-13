@@ -112,10 +112,11 @@ test("bounded Detail enrichment reads local Git markers and retains changed/conf
   const directory = await mkdtemp(join(tmpdir(), "corptie-detail-git-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, "rebase-merge"));
+  await mkdir(join(directory, "main-git"));
   const manager = new GitWorkspaceManager({ store: {} });
   manager.repositoryStatus = async () => ({ worktrees: [
     { path: "/tree", gitDirCanonicalPath: directory, availability: "available", statusSummary: "UU conflict.swift\n?? new.swift" },
-    { path: "/main", availability: "available", statusSummary: "" }
+    { path: "/main", gitDirCanonicalPath: join(directory,"main-git"), availability: "available", statusSummary: "" }
   ] });
   const calls = [];
   manager.gitOutput = async (path, args) => { calls.push([path, args]); return "conflict.swift\n"; };

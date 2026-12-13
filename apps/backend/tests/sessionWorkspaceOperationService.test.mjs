@@ -213,7 +213,7 @@ test("Workspace creation rejects missing, mismatched, and unauthorized Project c
       { code: "WORKSPACE_SESSION_ROUTE_STALE", stage: "route_validation" }
     );
     f.store.db.run("DELETE FROM agent_sessions WHERE session_id=?", [scoped.providerSessionId]);
-    f.store.db.run("DELETE FROM work_contributors WHERE project_id=?", [scoped.projectId]);
+    f.store.db.run("DELETE FROM project_contributors WHERE project_id=?", [scoped.projectId]);
     assert.equal((await f.service.listWorkspaces(scoped.metadata, null)).sourceContext.projectId, scoped.projectId);
     f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [scoped.taskId]);
     await assert.rejects(

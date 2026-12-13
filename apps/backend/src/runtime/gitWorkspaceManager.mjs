@@ -586,7 +586,8 @@ export class GitWorkspaceManager {
   async integrationInspectionForRepository(workingDirectory, expectedRepositoryId = null, options = {}) {
     const startedAt = performance.now();
     const status = await this.repositoryStatusForPath(workingDirectory, expectedRepositoryId, {
-      projectId: options.projectId, projectGitBinding: options.projectGitBinding,
+      ...(options.projectId !== undefined && {projectId:options.projectId}),
+      ...(options.projectGitBinding !== undefined && {projectGitBinding:options.projectGitBinding}),
       includeDiffStat: false,
       inspectionLevel: "integration",
       reason: options.reason ?? "integration_preflight",
@@ -2589,7 +2590,6 @@ export class GitWorkspaceManager {
 
   async synchronizeWorktreeWithMainForRepository(input) {
     const sourceWorktreeId = input.sourceWorktreeId;
-    await this.store.assertStandaloneWorktreeMutation?.({ worktreeIds: [sourceWorktreeId] });
     const registered = sourceWorktreeId && await this.store.getGitWorktree(sourceWorktreeId, input.repositoryId);
     if (!registered?.path || !input.repositoryId || !input.workingDirectory) {
       throw integrationGitError("WORKTREE_UNAVAILABLE", "Choose an available branch Worktree.");
@@ -2613,6 +2613,8 @@ export class GitWorkspaceManager {
     if (operation) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `Finish the current ${operation} in ${source.branchName} before synchronizing.`);
     const alreadySynchronized = await this.revisionContains(source.path, main.headOid, source.headOid);
     if (!alreadySynchronized) {
+      // Reading an already-aligned parent is permitted. Mutations still require the hierarchy workflow.
+      await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:[sourceWorktreeId]});
       try {
         await this.runGit(source.path, ["merge", "--ff", "--no-squash", "--no-edit", "--commit", "--no-autostash", "--no-overwrite-ignore", main.headOid]);
       } catch (error) {

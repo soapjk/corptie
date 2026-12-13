@@ -139,7 +139,7 @@ export class ProjectMaintenanceBranches {
     if (mode!=="local" && mode!=="remote" && reserved(base)) throw fail("INVALID_BRANCH","不能从任务或集成专用分支创建维护方向。");
     if (entry?.worktreePath) {
       const checked = await realpath(entry.worktreePath);
-      if (context.authorizePath && checked!==context.path && !this.isManaged(checked,anchor.repositoryId)) {
+      if (context.authorizePath && checked!==context.path && !await this.isManaged(checked,anchor.repositoryId)) {
         await resolveProjectDirectory(checked,this.store,context.identity);
       }
       const {tree} = await checkedProjectTree(checked,anchor.repositoryId,branch);
@@ -154,8 +154,8 @@ export class ProjectMaintenanceBranches {
     return this.worktreesRoot?.({repositoryId:id}) ?? resolve(this.store.dataRoot,"worktrees",id.split(":").at(-1));
   }
 
-  isManaged(path,id) {
-    return dirname(path)===this.root(id) && /^pm-[0-9a-f]{12}(-\d+)?$/.test(basename(path));
+  async isManaged(path,id) {
+    return /^pm-[0-9a-f]{12}(-\d+)?$/.test(basename(path)) && dirname(path)===await realpath(this.root(id)).catch(()=>null);
   }
 
   async prepare(context, selection, authorize = () => {}) {
@@ -176,12 +176,14 @@ export class ProjectMaintenanceBranches {
       }
       if (mode==="publish" && await git(path,["ls-remote","--refs","--",remote,local(branch)]))
         throw fail("BRANCH_COLLISION","远端已存在此分支，请刷新后选择已有分支。");
-      const targetPath = chosen.path ? await realpath(chosen.path) : await availableShortWorktreePath(this.root(anchor.repositoryId),"pm",branch);
+      let targetPath = chosen.path ? await realpath(chosen.path) : await availableShortWorktreePath(this.root(anchor.repositoryId),"pm",branch);
       const prepared = {path:targetPath,origin:path,branch,head,created:false,createdBranch:!chosen.existing};
       try {
         if (!chosen.path) {
           await createGitWorktree(git,path,{targetPath,...(chosen.existing ? {branch} : {newBranch:branch,baseRef:head})});
           prepared.created = true;
+          targetPath = await realpath(targetPath);
+          prepared.path = targetPath;
         }
         const {tree,snapshot} = await checkedProjectTree(targetPath,anchor.repositoryId,branch);
         if (tree.headOid!==head) throw fail("BRANCH_CHANGED","所选分支的提交已变化。");

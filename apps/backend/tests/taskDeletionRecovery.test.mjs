@@ -23,7 +23,8 @@ async function fixture(t, checkpoint = true) {
   let binding = { worktree_id: 'tree', binding_revision: 1 };
   const updates = [];
   const manager = { store: {
-    getTask: () => ({ id: target.taskId }), getTaskDeliveryBinding: () => binding,
+    getTask: () => ({ id: target.taskId, project_id:'project:test' }), getTaskDeliveryBinding: () => binding,
+    selectOne: sql => { assert.match(sql,/FROM project_git_bindings/); return null; },
     getGitWorktree: () => ({ repositoryId: 'repo', path, isMain: false }),
     getMainGitWorktree: repositoryId => repositoryId === 'repo' ? { isMain: true, path: main } : null,
     listLogicalSessionsByWorkspaceId: () => [],
