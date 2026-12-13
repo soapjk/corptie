@@ -80,14 +80,12 @@ public actor ReliableMessageOutbox {
         let nextAttemptAt: Date
         let errorCode: String?
         let authoritativeMessageID: String?
-        let submissionStartedAt: Date?
         let retryRejectedAt: String?
         init(_ message: ReliableOutgoingMessage) {
             state = message.state
             submissionStartedAt = message.submissionStartedAt
             nextAttemptAt = message.nextAttemptAt; errorCode = message.errorCode
             authoritativeMessageID = message.authoritativeMessageID
-            submissionStartedAt = message.submissionStartedAt
             retryRejectedAt = message.retryRejectedAt
         }
     }
@@ -343,7 +341,6 @@ public actor ReliableMessageOutbox {
                 record.submissionStartedAt = status.submissionStartedAt ?? record.submissionStartedAt
                 record.nextAttemptAt = status.nextAttemptAt; record.errorCode = status.errorCode
                 record.authoritativeMessageID = status.authoritativeMessageID
-                record.submissionStartedAt = status.submissionStartedAt ?? record.submissionStartedAt
                 record.retryRejectedAt = status.retryRejectedAt ?? record.retryRejectedAt
             }
             // Only an explicit user retry may reclaim an interrupted submission.

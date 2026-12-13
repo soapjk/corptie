@@ -42,7 +42,7 @@ async function createFixture(t) {
   const store=await open();
   try {
     store.createAgent({id:'agent:test',name:'Test'});
-    for (const id of ['work:test','work:other']) store.createProject({id,name:id,contributorAgentIds:['agent:test']});
+    for (const id of ['work:test','work:other']) store.createProject({id,name:id.replace(':','-'),contributorAgentIds:['agent:test']});
     const legacy=sample(t,store,'before-create',()=>store.createTask({id:'task:old',title:'Existing',projectId:'work:test',mainAgentId:'agent:test'}));
     store.createSession({id:'session:old',taskId:legacy.result.id,projectId:'work:test',agentId:'agent:test',title:'Existing',status:'idle'});
     store.createLogicalSessionRoute({logicalSessionId:'logical:old',legacySessionId:'session:old',projectId:'work:test',

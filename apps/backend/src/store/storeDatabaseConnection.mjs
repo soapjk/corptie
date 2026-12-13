@@ -9,9 +9,6 @@ export async function prepareStoreDatabaseDirectory(path, options = {}) {
 }
 
 export function configureStoreDatabase(database, options = {}) {
-  // Opening/configuring a connection can encounter a lock too. Install the
-  // bounded busy handler before the first pragma that reads database pages.
-  database.run("PRAGMA busy_timeout = 5000");
   if (options.readOnly === true) {
     database.run("PRAGMA query_only = ON");
     database.run(`PRAGMA cache_size = -${Math.max(1_024, Number(options.readCacheSizeKiB) || 65_536)}`);

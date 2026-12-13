@@ -12,8 +12,12 @@ export class NativeDatabase {
     this.readOnly = options.readOnly === true;
     try { this.database = new DatabaseSync(path, { readOnly: options.readOnly === true }); }
     catch (error) { throw withDatabasePath(error, path); }
-    try { this.sessionWorkTable = openSessionWork(this.database); }
-    catch (error) { this.database.close(); throw withDatabasePath(error, path); }
+    try {
+      // Concurrent Workers may encounter WAL recovery on the first schema
+      // read, before configureStoreDatabase can run.
+      this.database.exec("PRAGMA busy_timeout = 5000");
+      this.sessionWorkTable = openSessionWork(this.database);
+    } catch (error) { this.database.close(); throw withDatabasePath(error, path); }
     this.pendingTables = new Set();
     // SQLite reports table access when compiling each statement, including trigger bodies and nested views.
     // Observe dependencies only. Authorization stays in the Session contract.

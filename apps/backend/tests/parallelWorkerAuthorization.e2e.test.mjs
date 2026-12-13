@@ -47,8 +47,23 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact T
     store.updateAgent(agent.agentId, { currentSessionId: "session:a" });
     assert.equal((await service.get(context("a"), artifactA.artifactId, pinned(artifactA))).content, "a");
     assert.equal((await service.get(context("b"), artifactB.artifactId, pinned(artifactB))).content, "b");
-    assert.equal((await service.get(context("a"), artifactB.artifactId, pinned(artifactB))).content, "b");
-    assert.equal((await service.get(context("b"), artifactA.artifactId, pinned(artifactA))).content, "a");
+    // A shared Agent does not make task-private grants interchangeable.
+    for (const [reader, artifact] of [["a", artifactB], ["b", artifactA]]) {
+      const { referenceId, ...page } = pinned(artifact);
+      await assert.rejects(service.get(context(reader), artifact.artifactId, { ...page, referenceId }),
+        { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+      await assert.rejects(service.get(context(reader), artifact.artifactId, page),
+        { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    }
+    const shared = await service.create(context("a"), {
+      title: "Shared", content: "shared", scope: "project", idempotencyKey: "shared"
+    });
+    const { referenceId, ...page } = pinned(shared);
+    await assert.rejects(service.get(context("b"), shared.artifactId, { ...page, referenceId }),
+      { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+    const scoped = await service.get(context("b"), shared.artifactId, page);
+    assert.equal(scoped.content, "shared");
+    assert.notEqual(scoped.referenceId, referenceId);
     await assert.rejects(() => service.updateMetadata(context("a"), artifactB.artifactId, { title: "forbidden" }), { code: "ARTIFACT_READ_ONLY" });
     await assert.rejects(() => service.updateMetadata(context("b"), artifactA.artifactId, { title: "forbidden" }), { code: "ARTIFACT_READ_ONLY" });
     store.updateAgent(agent.agentId, { currentSessionId: "session:b" });

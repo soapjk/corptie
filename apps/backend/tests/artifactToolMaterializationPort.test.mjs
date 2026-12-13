@@ -48,7 +48,12 @@ test("Artifact public materialization boundary contains no binding, catalog, or 
   assert.match(sessionService, /ensureDomainsApplied\(\s*logicalSessionId,\s*requestedDomains,\s*boundary\s*\)/);
   assert.doesNotMatch(dynamicTools, /assertCanonicalToolApplied\([^\n]*providerBindingId/);
   assert.doesNotMatch(sessionService, /ensureDomainsApplied\([^\n]*providerBindingId/);
-  assert.doesNotMatch(`${dynamicTools}\n${sessionService}`, /\b(?:codex|claude|openclacky)\b/i);
+  // Check every method participating in tool materialization. Model
+  // selection on this same service has its own Provider-specific policy.
+  const materialization = sessionService.split(/\n(?=  (?:async )?#?\w+\()/)
+    .filter(method => /materializ|ensure(?:Required)?Domains/i.test(method)).join("\n");
+  assert.match(materialization, /ensureDomainsApplied\(/);
+  assert.doesNotMatch(`${dynamicTools}\n${materialization}`, /\b(?:codex|claude|openclacky)\b/i);
 });
 
 test("Artifact role requirements keep Worker eager and Project Chat on-demand", () => {

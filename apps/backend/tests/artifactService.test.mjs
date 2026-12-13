@@ -417,7 +417,7 @@ test("Session ownership migration preserves populated legacy versions, reference
       const schema = f.store.selectOne("SELECT sql FROM sqlite_master WHERE name=?", [table]).sql;
       const objects = f.store.selectAll("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL", [table]);
       const legacy = `${table}_legacy_test`;
-      f.store.db.run(schema.replace(new RegExp(`CREATE TABLE [\"\\x60]?${table}[\"\\x60]?`, "i"), `CREATE TABLE ${legacy}`).replace(/\bwork_id\s+TEXT\b/i, "project_id TEXT NOT NULL"));
+      f.store.db.run(schema.replace(new RegExp(`CREATE TABLE [\"\\x60]?${table}[\"\\x60]?`, "i"), `CREATE TABLE ${legacy}`).replace(/\bproject_id\s+TEXT\b/i, "project_id TEXT NOT NULL"));
       f.store.db.run(`INSERT INTO ${legacy} SELECT * FROM ${table}`);
       f.store.db.run(`DROP TABLE ${table}`);
       f.store.db.run(`ALTER TABLE ${legacy} RENAME TO ${table}`);

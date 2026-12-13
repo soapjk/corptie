@@ -165,7 +165,7 @@ test("public message projection retains the exact fixed image without private im
 });
 
 test("persisting a fixed PNG reference reuses the original message writes and lost-reply identity", async t => {
-  async function capture(pin) {
+  async function capture(pin, text = "screenshot") {
     const { directory, store } = await fixture({ isolated: true });
     try {
       const route = store.createLogicalSessionRoute({ logicalSessionId: "logical:one", legacySessionId: "session:one",
@@ -179,7 +179,7 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
         relation: "handoff", required: false, versionPolicy: "fixed", pinnedVersion: 3, authorizedAt: "now" });
       const root = "chat-resources/sessions/logical_one/images";
       const image = { managedPath: pin.referenceId ? pinnedImagePath(root, pin) : root + "/image.png", ...pin };
-      const content = { text: "screenshot", images: [image] };
+      const content = { text, images: [image] };
       const input = { deliveryId: "delivery:png", messageId: "message:png", sessionId: "session:one",
         binding, agentId: "agent:one", text: content.text, content, source: { messageContent: content } };
       const calls = { reads: 0, writes: 0 };
@@ -193,6 +193,9 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
       finally { store.db.measure = measure; }
       const item = () => store.getSessionItem(input.sessionId, input.messageId);
       assert.deepEqual(item().images, [image]);
+      const retained = store.selectAll("SELECT artifact_id,version FROM artifact_consumer_pins WHERE kind='message' AND source_id=? AND source_part=?",
+        [input.sessionId, input.messageId]);
+      assert.deepEqual(retained, pin.referenceId || text.includes("artifact:") ? [{ artifact_id: "artifact:png", version: 3 }] : []);
       const changes = () => store.selectOne("SELECT total_changes() AS n").n;
       const before = changes();
       assert.equal(store.createUserMessageDelivery(input).inserted, false);
@@ -224,10 +227,14 @@ test("persisting a fixed PNG reference reuses the original message writes and lo
       return calls;
     } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
   }
-  const baseline = await capture({});
+  const plain = await capture({});
+  // Compare like-for-like retention. The timeline must index one version
+  // for both a fixed Markdown link and a fixed image in message metadata.
+  const baseline = await capture({}, "[screenshot](artifact:png?version=3&hash=" + "b".repeat(64) + ")");
+  assert.deepEqual(baseline, { reads: plain.reads + 1, writes: plain.writes + 1 });
   const pinned = await capture({ artifactId: "artifact:png", referenceId: "artifact_reference:png",
     version: 3, contentHash: "b".repeat(64) });
-  t.diagnostic(JSON.stringify({ baseline, pinned, readDelta: pinned.reads - baseline.reads,
+  t.diagnostic(JSON.stringify({ plain, baseline, pinned, readDelta: pinned.reads - baseline.reads,
     writeDelta: pinned.writes - baseline.writes }));
   assert.ok(baseline.reads > 0 && baseline.writes > 0);
   assert.deepEqual(pinned, baseline);

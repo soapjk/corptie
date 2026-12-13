@@ -50,7 +50,7 @@ async function fixture({ memories = [], bindWorker = false, extraMessages = [], 
     for (const logicalSessionId of attachmentOwners) {
       // This fixture exercises the pre-cutover database Worker. Each
       // logical route must point at a distinct product Session.
-      const task = seed.createTask({ projectId: "work:one", title: "Private attachment", mainAgentId: agent.agentId });
+      const task = seed.createTask({ projectId: "work:one", title: "Private-attachment", mainAgentId: agent.agentId });
       const session = seed.createSession({ id: "session:" + logicalSessionId, projectId: "work:one",
         title: "Private attachment", taskId: task.id, agentId: agent.agentId, provider: "test-provider" });
       seed.createLogicalSessionRoute({ logicalSessionId, legacySessionId: session.id, projectId: "work:one",

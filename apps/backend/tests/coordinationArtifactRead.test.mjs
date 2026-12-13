@@ -48,7 +48,7 @@ async function fixture(t, provider = "codex-app-server", { owned = false } = {})
   const core = new CollaborationCore(store);
   function open(name) {
     const sessionId = `session:${name}`;
-    store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, sessionKind: "worker", projectId: project.id, taskId: task.id });
+    store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, status: "idle", sessionKind: "worker", projectId: project.id, taskId: task.id });
     const logicalSessionId = owned ? store.getLogicalSessionByLegacySessionId(sessionId).logicalSessionId : `logical:${name}`;
     store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: sessionId,
       providerId: provider, providerThreadId: name, providerSessionId: name, boundCwd: dir, sessionName: name });
@@ -414,7 +414,7 @@ test("Mac sync PNG survives a lost admission receipt, projects to mobile and can
     sessionId: session.id, deliveryId: "delivery:png", reference: binding,
     startedAt: new Date().toISOString(), auditRecords: []
   }));
-  assert.equal(dispatch.allowed, true);
+  assert.equal(dispatch.allowed, true, dispatch.code);
   const dto = publicClientMessage(store.getSessionItem(session.id, receipt.messageId));
   const [image] = dto.images;
   assert.equal(image.managedPath, imported.managedPath);
@@ -789,10 +789,18 @@ test("canonical ID, missing artifact prefix, Reference and immutable link resolv
   const f = await fixture(t), artifact = await f.create("exact body");
   const digest = createHash("sha256").update("exact body").digest("hex");
   const ref = f.store.listArtifactReferences({ artifactId: artifact.artifactId })[0];
-  for (const target of [artifact.artifactId, artifact.artifactId.slice(9), ref.referenceId,
+  for (const target of [artifact.artifactId, artifact.artifactId.slice(9),
     `${artifact.artifactId}?version=1&hash=${digest}`]) {
     assert.equal((await f.body(target)).content, "exact body");
   }
+  // A page already charged to the scope grant cannot be replayed under
+  // the explicit grant. Its own Turn can read and replay that grant.
+  await assert.rejects(f.body(ref.referenceId), { code: "ARTIFACT_READ_RECEIPT_INVALID" });
+  const explicit = () => f.body(ref.referenceId, f.main, { turnExecutionId: "turn:explicit" });
+  const page = await explicit();
+  assert.equal(page.content, "exact body");
+  assert.equal(f.store.getArtifactReadReceipt(page.readReceiptIds[0]).referenceId, ref.referenceId);
+  assert.deepEqual((await explicit()).readReceiptIds, page.readReceiptIds);
   await assert.rejects(f.body(`${artifact.artifactId}?version=1&hash=${"0".repeat(64)}`), { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
   await assert.rejects(f.body("artifact_reference:missing"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
   await assert.rejects(f.body("worker-work:missing"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });

@@ -83,11 +83,13 @@ test("body authorization joins exact reference and version in one read without w
     } });
     const authorizer = new ArtifactReferenceAuthorizer({ store: repository });
     const request = { artifactId: "a", referenceId: "r", version: 1 };
-    const context = { kind: "local_user" };
+    const context = { kind: "local_user", projectId: "p" };
     const changes = db.prepare("SELECT total_changes() AS count").get().count;
     assert.equal(authorizer.authorize(context, request).version.byteLength, 4);
     assert.equal(reads, 1);
     assert.equal(db.prepare("SELECT total_changes() AS count").get().count, changes);
+    assert.throws(() => authorizer.authorize({ ...context, projectId: "other" }, request),
+      { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     assert.throws(() => authorizer.authorize(context, { ...request, version: 2 }), { code: "ARTIFACT_VERSION_NOT_PINNED" });
     assert.throws(() => authorizer.authorize(context, { ...request, referenceId: "foreign" }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
     db.exec("UPDATE artifact_references SET revoked_at='later' WHERE reference_id='r'");

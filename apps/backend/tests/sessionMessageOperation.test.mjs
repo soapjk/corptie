@@ -14,8 +14,8 @@ function fixture(overrides = {}) {
     providerId: "provider", metadata: { session } };
   const options = {
     store: {
-      getLogicalSession: () => ({ activeBinding: { bindingId: "binding" } }),
-      getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: "binding", state: "active" } }),
+      getLogicalSession: () => ({ legacySessionId: session.id, activeBinding: { bindingId: "binding", state: "active" } }),
+      getLogicalSessionByLegacySessionId: () => ({ legacySessionId: session.id, activeBinding: { bindingId: "binding", state: "active" } }),
       getRunningAgentTaskForSession: () => null,
       createUserMessageDelivery: (input) => {
         calls.push(["persist", input]);
@@ -48,7 +48,7 @@ function fixture(overrides = {}) {
   } : null;
   options.store = messageDomainTestAdapter({
     getSession: () => getReference().metadata.session,
-    getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: getReference().bindingId ?? "binding", routingVersion: getReference().routingVersion, state: "active" } }),
+    getLogicalSessionByLegacySessionId: () => ({ legacySessionId: session.id, activeBinding: { bindingId: getReference().bindingId ?? "binding", routingVersion: getReference().routingVersion, state: "active" } }),
     hasUnsettledSessionTurn: () => false, getSessionTurn: () => null,
     getAgentSessionBinding: () => null, selectOne: () => null,
     ...fake,
@@ -161,8 +161,8 @@ test("authenticated parent stop bypasses the planner and ordinary work queue on 
       requireSessionReference: () => reference,
       store: {
         getTask: () => ({ current_session_id: session.id }),
-        getLogicalSession: () => ({ activeBinding: { bindingId: "binding", state: "active" } }),
-        getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: "binding", state: "active" } }),
+        getLogicalSession: () => ({ legacySessionId: session.id, activeBinding: { bindingId: "binding", state: "active" } }),
+        getLogicalSessionByLegacySessionId: () => ({ legacySessionId: session.id, activeBinding: { bindingId: "binding", state: "active" } }),
         getRunningAgentTaskForSession: () => ({ taskId: "other-running-op" }),
         createUserMessageDelivery: () => ({ task: persisted, outbox: { id: "outbox" } }),
         getAgentTask: () => persisted,
@@ -437,8 +437,8 @@ test("coordinated input hands off without registering or draining the main queue
   const {operation,calls}=fixture({
     store:{
       getRunningAgentTaskForSession:()=>null,
-      getLogicalSession:()=>({activeBinding:{bindingId:"binding"}}),
-      getLogicalSessionByLegacySessionId:()=>({activeBinding:{bindingId:"binding",state:"active"}}),
+      getLogicalSession:()=>({legacySessionId:"session",activeBinding:{bindingId:"binding",state:"active"}}),
+      getLogicalSessionByLegacySessionId:()=>({legacySessionId:"session",activeBinding:{bindingId:"binding",state:"active"}}),
       createUserMessageDelivery:()=>({task:{taskId:"operation"},outbox:{id:"outbox"}}),
       getMessageDelivery:()=>({deliveryId:"delivery"}),getAgentTask:()=>({taskId:"operation",status:"completed"})
     },
@@ -549,7 +549,7 @@ test("a published context admits a fresh send without rebuilding after an unrela
 });
 
 test("active client admission reuses its verified route and skips the running-task presentation read", async () => {
-  const route = { activeBinding: { bindingId: "binding", state: "active" } };
+  const route = { legacySessionId: "session", activeBinding: { bindingId: "binding", state: "active" } };
   const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding", providerId: "provider",
     metadata: { session: { id: "session" }, logicalRoute: route } };
   let referenceReads = 0;
@@ -574,8 +574,8 @@ test("active client admission reuses its verified route and skips the running-ta
 test("reliable admission persists during recovery without probing or dispatching", async () => {
   const calls = [];
   const { operation } = fixture({ store: {
-    getLogicalSession: () => ({ transitionState: "sessionRecovery", activeBinding: { bindingId: "b", state: "active" } }),
-    getLogicalSessionByLegacySessionId: () => ({ transitionState: "sessionRecovery", activeBinding: { bindingId: "b", state: "active" } }),
+    getLogicalSession: () => ({ legacySessionId: "session", transitionState: "sessionRecovery", activeBinding: { bindingId: "b", state: "active" } }),
+    getLogicalSessionByLegacySessionId: () => ({ legacySessionId: "session", transitionState: "sessionRecovery", activeBinding: { bindingId: "b", state: "active" } }),
     selectOne: () => null,
     getRunningAgentTaskForSession: () => null,
     createUserMessageDelivery: input => { calls.push(input); return { task: { taskId: "task" }, outbox: {} }; }
@@ -607,7 +607,7 @@ test("a missing thread and an uncertain outcome each result in one send attempt"
 test('desktop and paired user admission remains available during recovery and workspace transitions', async () => {
   for (const transitionState of ['sessionRecovery', 'forking', 'committingRoute']) {
     for (const type of ['desktop', 'remote-client']) {
-      const logical = { transitionState, activeBinding: { bindingId: 'binding', state: 'active' } };
+      const logical = { legacySessionId: 'session', transitionState, activeBinding: { bindingId: 'binding', state: 'active' } };
       const { operation, calls } = fixture({ store: {
         getLogicalSession: () => logical, getLogicalSessionByLegacySessionId: () => logical,
         getRunningAgentTaskForSession: () => null,
