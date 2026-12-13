@@ -1,5 +1,5 @@
 import { acceptsBudgetEvent, acceptsChecklistEvent, acceptsChildDeliveryEvent, acceptsCoordinationEvent } from "./domain/coordinationEventInterests.mjs";
-import { providerEnvelope } from "./application/providerEventEnvelope.mjs";
+import { isProviderToolItem, providerEnvelope } from "./application/providerEventEnvelope.mjs";
 import { readCurrentDirectUserEvidence } from "./application/directUserMessageEvidence.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "./agent-provider/contracts.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService, AsyncSessionChannelMailboxService,
@@ -527,6 +527,11 @@ providerEventPublisher.addSessionEventListener(event => {
 let observeSessionContextEvent = () => {};
 const providerEventIngestion = new AsyncProviderEventIngestionService({
   store: domainStore,
+  activeReference: id => sessionBindingReadinessProbe?.activeReference(id),
+  observeActivity: context => {
+    providerTurnResponseWatchdog?.observe(context);
+    turnExecutionProbe?.observe(context);
+  },
   onCommitted: publishProviderEventOutbox,
   observe: async (context) => {
     await observeSessionContextEvent(context);
@@ -1086,6 +1091,18 @@ function publishSessionItem(sessionId, item) {
 }
 function publishLiveProviderEvent(providerId, physicalId, envelopeFor) {
   try {
+    const reference = providerEventIngestion.tools?.reference(providerId, physicalId);
+    const event = reference && envelopeFor(reference);
+    if (event?.type?.startsWith("tool.") && isProviderToolItem(event.payload?.item)) {
+      // Tools cannot settle a send or request a Feishu decision. In particular
+      // do not read gateway assignments for every progress notification.
+      if (!providerEventIngestion.tools?.alreadyFinished(event)) {
+        clientDeviceGateway?.sessionSync.publishLive(providerId, physicalId, route =>
+          route.bindingId === event.bindingId && route.routingVersion === event.routingVersion ? event : null,
+          id => sessionBindingReadinessProbe.activeReference(id));
+      }
+      return;
+    }
     routeLiveProviderTerminal(providerId, physicalId, envelopeFor, receiveLiveProviderEvent,
       sessionBindingReadinessProbe, stateSyncPublisher.publishLiveTerminal);
     const activeReference = sessionId => sessionBindingReadinessProbe?.activeReference(sessionId);
@@ -3234,6 +3251,7 @@ function startBackendRuntime() {
     projectInitializationService,
     detailActionService, detailWritesAllowed: detailMigration.detailWritesAllowed,
     sessionPreparations: sessionBindingReadinessProbe.preparations,
+    liveToolItems: id => providerEventIngestion.tools?.snapshot(id) ?? [],
     warmMessageSession: developmentPreview ? null : id => sessionBindingReadinessProbe.warmForOpen(id),
     store: domainStore, storeSettings, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService,
     emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference,

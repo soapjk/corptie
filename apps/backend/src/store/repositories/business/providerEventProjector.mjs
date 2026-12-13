@@ -1,5 +1,11 @@
 export function createProviderEventProjectorRecords(store) {
   return {
+    hasFinishedTool(sessionId, event) {
+      return Boolean(store.selectOne(`SELECT 1 FROM session_items
+        WHERE session_id=? AND id=? AND binding_id=? AND turn_id=?
+          AND type=? AND status IN ('completed','failed','cancelled')`,
+        [sessionId, event.itemId, event.bindingId, event.turnId, event.payload.item.type]));
+    },
     claimPendingDispatch(sessionId, event) {
       if (event.routingVersion == null || !event.bindingId) return null;
       const pending = store.selectOne(`SELECT delivery_id,message_id FROM message_deliveries

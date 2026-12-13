@@ -214,6 +214,39 @@ test("a committed wake racing the first read follows the snapshot and caughtUp e
   } finally { ws.emit("close"); }
 });
 
+test("a live resume at the durable head replays only the active tools of its canonical Session", async () => {
+  const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN, bufferedAmount: 0 });
+  const frames = [];
+  ws.send = value => frames.push(JSON.parse(value));
+  const hub = new SessionSyncSocketServer({sessionAPI:{
+    store:{readSessionSync: async () => ({canonicalId:sessionId, revision:"7"})},
+    liveToolItems: id => {
+      assert.equal(id, sessionId);
+      return [{id:"tool", turnId:"turn", type:"mcpToolCall", text:"live", status:"running", rawMetadataJSON:"private"}];
+    }
+  }});
+  hub.attach(ws, {deviceId:"paired"}, () => ({deviceId:"paired"}));
+  try {
+    ws.emit("message", '{"type":"hello"}', false);
+    for (const live of [false,true]) {
+      ws.emit("message", JSON.stringify({type:"subscribe", sessionId:"alias", subscriptionId:String(live),
+        scope:"session", live, afterRevision:"7"}), false);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(frames.slice(-3).map(frame => frame.type), ["caughtUp","caughtUp","live"]);
+    assert.equal(frames.filter(frame => frame.type === "live").length, 1);
+    assert.equal(frames.at(-1).sessionId, "alias");
+    assert.equal(frames.at(-1).operation.itemId, "tool");
+    assert.equal(frames.at(-1).operation.item.rawMetadataJSON, undefined);
+    for (const type of ["tool.progress","tool.failed"]) {
+      hub.publishLive("claude-sdk","native", () => ({turnId:"turn", type,
+        payload:{item:{id:"tool", type:"mcpToolCall", text:type}}}),
+        () => ({providerId:"claude-sdk", providerSessionId:"native"}));
+      assert.equal(frames.at(-1).operation.item.text, type);
+    }
+  } finally { ws.emit("close"); }
+});
+
 test("live observations use an authenticated active route while the store read is blocked", async () => {
   const ws = Object.assign(new EventEmitter(), {readyState: WebSocket.OPEN, bufferedAmount: 0});
   const frames = [];

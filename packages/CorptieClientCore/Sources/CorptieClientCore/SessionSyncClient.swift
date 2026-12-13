@@ -87,7 +87,16 @@ public actor SessionSyncClient {
             liveOperations.removeAll { op in
                 if let id = op["itemId"].text {
                     if projection.deleted.contains(id) { return true }
-                    if let row = projection.view.messages.first(where: { $0.id == id }),
+                    let row = projection.view.messages.first(where: { $0.id == id })
+                    // Tool progress has no journal entry. A missed live result
+                    // must never hide the committed result or reopen a Turn.
+                    if ClientMessage.isToolType(op["item"]["type"].text), let turnID = op["item"]["turnId"].text {
+                        if let turn = projection.view.turns[turnID],
+                           ["succeeded", "stopped", "failed"].contains(turn.status) { return true }
+                        if let row, row.turnId != turnID || !ClientMessage.isToolType(row.type)
+                            || ["completed", "failed", "cancelled"].contains(row.status ?? "") { return true }
+                    }
+                    if let row,
                        (op["item"]["type"].text == "userMessage" ||
                         (row.text == op["item"]["text"].text && row.status == op["item"]["status"].text)) { return true }
                 } else if let id = op["turnId"].text, let turn = projection.view.turns[id],

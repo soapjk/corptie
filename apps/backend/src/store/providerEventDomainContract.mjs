@@ -1,5 +1,5 @@
 const reads = ["readUnfinishedProviderTurnPage", "readProviderEventBinding", "readProviderIngressContext", "readProviderTurnContext", "readProviderWorkspaceContext", "readPendingProviderOutboxPage", "readProviderEventReceipt"];
-const writes = ["ingestProviderEvent", "ingestProviderObservation", "acknowledgeProviderOutbox", "markProviderIngressDegraded"];
+const writes = ["ingestProviderEvent", "ingestProviderObservation", "saveProviderToolResults", "acknowledgeProviderOutbox", "markProviderIngressDegraded"];
 export const providerEventDomainOperations = Object.freeze(Object.fromEntries([
   ...reads.map(method => [method, Object.freeze({ method, kind: "read" })]),
   ...writes.map(method => [method, Object.freeze({ method, kind: "write" })])

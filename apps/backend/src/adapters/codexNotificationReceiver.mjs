@@ -2,7 +2,7 @@ import { mapCodexProviderNotification, persistsCodexNotification, recoveredFinal
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { OrderedProviderIngress } from "../application/orderedProviderIngress.mjs";
 
-// Codex transport notifications enter the shared durable Provider event pipeline.
+// Codex transport notifications enter the shared Provider event pipeline.
 // Product terminal lifecycle handling remains an injected provider-neutral port.
 export function createCodexNotificationReceiver({
   publishLiveProviderEvent, store, codexRuntime, sessionStateDiagnostics, requireSessionReference,
@@ -33,17 +33,23 @@ export function createCodexNotificationReceiver({
       }
     }
     catch (error) { return reportFailure(message, error); }
+    const receivedAt = now();
     publishLiveProviderEvent?.("codex-app-server", key, binding => mapCodexProviderNotification({
-      message, binding, liveItems, receivedAt: now()
+      message, binding, liveItems, receivedAt
     }));
-    return ingress.run(key, { message, liveItems }, handleNotification,
+    return ingress.run(key, { message, liveItems, receivedAt }, handleNotification,
       method === "turn/completed" || (method === "item/completed" && params.item?.type === "agentMessage")).catch(error => reportFailure(message, error));
   }
 
-  async function handleNotification({ message, liveItems }) {
+  async function handleNotification({ message, liveItems, receivedAt }) {
     const method = message?.method ?? "unknown";
     const threadId = message?.params?.threadId ?? null;
     if (!threadId) return;
+    if (method === "item/started" || method === "item/completed") {
+      const tool = providerEventIngestion.tools?.accept("codex-app-server", threadId,
+        binding => mapCodexProviderNotification({ message, binding, liveItems, receivedAt }));
+      if (tool) return tool;
+    }
     const context = await store.readProviderIngressContext("codex-app-server", threadId,
       method === "turn/completed" && message.params.turn?.status === "completed" ? message.params.turn.id : null);
     const logical = context.logicalRoute;

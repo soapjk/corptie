@@ -1,5 +1,6 @@
 import { executionPlanItem, finishExecutionPlan, patchExecutionPlan, replaceExecutionPlan, sameExecutionPlanContent, uncertainExecutionPlan } from "./executionPlanProjection.mjs";
 import { isMailboxOperation } from "./mailboxTimelinePolicy.mjs";
+import { isProviderToolItem } from "./providerEventEnvelope.mjs";
 import { timelineNotice } from "../domain/timelineItemContract.mjs";
 import { normalizeProviderFailure, publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
 
@@ -264,6 +265,10 @@ export class ProviderEventProjector {
       const settledItemStatus = TERMINAL_EVENT_STATUS.get(event.type);
       for (const item of projectedTurnItems) {
         if (item.type === "userMessage" || item.type === "userInput") continue;
+        // Finished tools own their own outcome. Timeline reads already resolve
+        // the enclosing Turn status from session_turns for this exact binding.
+        if (item.bindingId === event.bindingId && isProviderToolItem(item)
+            && ["completed", "failed", "cancelled"].includes(item.status)) continue;
         if (item.turnStatus === settledItemStatus) continue;
         if (!ACTIVE_TURN_STATUSES.has(String(item.turnStatus ?? "").toLowerCase())) continue;
         timelineChanged = persistOwnedItem(sessionId, { ...item, turnStatus: settledItemStatus },

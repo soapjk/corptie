@@ -11,6 +11,7 @@ import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createProviderEventDomain } from "../src/store/providerEventDomain.mjs";
 import { createProviderTerminalDomain } from "../src/store/providerTerminalDomain.mjs";
 import { createSessionInteractionDomain } from "../src/store/sessionInteractionDomain.mjs";
+import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 
 function fixtureAction(paths, action) {
   return new Promise((resolve, reject) => {
@@ -39,6 +40,87 @@ async function fixture(t, options = {}) {
 const event = (type, providerEventId = type) => ({ schemaVersion: 1, providerId: "test-provider", providerSessionId: "native:one",
   bindingId: "binding:one", logicalSessionId: "logical:one", routingVersion: 1, providerEventId, providerSequence: null,
   turnId: "turn:one", type, occurredAt: "2026-11-21T00:00:00Z", receivedAt: "2026-11-21T00:00:00Z", payload: {} });
+
+test("active tools bypass the Store until their single timeline batch and recover through timeline sync", {timeout: 40000}, async t => {
+  const counts = new Int32Array(new SharedArrayBuffer(8));
+  const {store, paths, binding} = await fixture(t, {
+    createWorker: data => testWorkerAt(new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url))({
+      ...data, sqlCounts: counts
+    })
+  });
+  const service = new AsyncProviderEventIngestionService({store, activeReference: () => binding});
+  await service.ingest(event("turn.started"));
+  const before = await store.readSessionSync(binding.sessionId, null);
+  const outbox = await store.readPendingProviderOutboxPage();
+  const tool = (type, n, fields = {}) => {
+    const id = "probe-tool:" + n;
+    return {...event(type, type + n), itemId: id, payload: {item: {
+      id, type: "commandExecution", turnId: "turn:one", title: "Test", ...fields
+    }}};
+  };
+  counts.fill(0);
+  assert.equal((await service.ingest(tool("tool.started", 1, {command:"input"}))).status, "live");
+  for (let n=0; n<100; n++) await service.ingest(tool("tool.progress", 1, {text:"working"}));
+  assert.equal(service.tools.snapshot(binding.sessionId)[0].text, "working");
+  assert.deepEqual([...counts], [0, 0]);
+  assert.equal(await store.getSessionItem(binding.sessionId, "probe-tool:1"), null);
+  assert.deepEqual(await store.readSessionSync(binding.sessionId, before.revision), {revision:before.revision});
+  const changes = [];
+  store.setTimelineDirtyListener(change => changes.push(change.sessionId));
+  const end = { ...tool("tool.completed", 1, {text:"done"}), occurredAt: "2026-11-21T00:00:03Z" };
+  counts.fill(0);
+  const receipts = await Promise.all([service.ingest(end), service.ingest(tool("tool.failed", 2, {text:"error"}))]);
+  t.diagnostic("Two tools including the Store receipt [reads, writes] " + JSON.stringify([...counts]));
+  assert.equal(counts[1], 3);
+  assert.deepEqual(receipts[0], {status:"recorded", saved:2});
+  assert.deepEqual(changes, [binding.sessionId]);
+  assert.deepEqual(service.tools.snapshot(binding.sessionId), []);
+  assert.equal((await service.ingest(end)).status, "duplicate");
+  assert.equal((await service.ingest(tool("tool.started", 1))).status, "duplicate");
+  assert.deepEqual(await store.readPendingProviderOutboxPage(), outbox);
+  const delta = await store.readSessionSync(binding.sessionId, before.revision);
+  assert.deepEqual(delta.changes.flatMap(change => change.ops.map(op => op.itemId)), ["probe-tool:1","probe-tool:2"]);
+  const stats = await fixtureAction(paths, "toolStats");
+  assert.deepEqual({ ...stats, bytes:0 }, {inbox:0, events:0, changes:2, receipts:1, bytes:0});
+  assert.ok(stats.bytes > 0 && stats.bytes < 100);
+  await service.ingest(event("turn.completed"));
+  assert.deepEqual(await fixtureAction(paths, "toolStats"), stats, "settling a turn must not rewrite finished tools");
+  const reopened = await fixtureAction(paths, "snapshot");
+  assert.equal(reopened.turn.execution_status, "completed");
+  const item = await store.getSessionItem(binding.sessionId, "probe-tool:1");
+  assert.equal(item.turnStatus, "completed");
+  assert.equal(item.createdAt, "2026-11-21T00:00:00Z");
+  const execution = JSON.parse(item.rawMetadataJSON).toolExecution;
+  assert.equal(execution.input, "input");
+  assert.equal(execution.result, "done");
+  assert.equal(execution.endedAt, end.occurredAt);
+  assert.equal((await store.getSessionItem(binding.sessionId, "probe-tool:2")).status, "failed");
+  // A cold service no longer has the live Turn or an inbox entry for the tool.
+  const cold = new AsyncProviderEventIngestionService({store, activeReference: () => binding});
+  assert.equal((await cold.ingest(tool("tool.started", 1))).status, "duplicate");
+  assert.equal((await cold.ingest(tool("tool.progress", 1))).status, "duplicate");
+  assert.equal((await cold.ingest(end)).status, "duplicate");
+  assert.equal((await store.getSessionItem(binding.sessionId, "probe-tool:1")).status, "completed");
+  assert.deepEqual(await fixtureAction(paths, "toolStats"), stats);
+});
+
+test("a late tool batch cannot cross a route or overwrite another item", {timeout:40000}, async t => {
+  const {store, binding} = await fixture(t);
+  await store.ingestProviderEvent(event("turn.started"));
+  const entry = {...binding, turnId:"turn:one"};
+  const item = { id:"probe-tool:1", type:"mcpToolCall", turnId:entry.turnId, status:"completed", text:"first" };
+  for (const mismatch of [{routingVersion:2}, {sessionId:"session:chat"}, {bindingId:"wrong"},
+    {providerSessionId:"another"}, {logicalSessionId:"logical:chat"}]) {
+    assert.equal((await store.saveProviderToolResults({...entry,...mismatch}, [item])).status, "stale");
+  }
+  assert.equal(await store.getSessionItem(entry.sessionId, item.id), null);
+  await assert.rejects(store.saveProviderToolResults(entry, [{...item, type:"userMessage"}]), {code:"PROVIDER_TOOL_RESULT_INVALID"});
+  await store.upsertTimelineItemProjection(entry.sessionId, {id:"other", type:"agentMessage", turnId:entry.turnId, text:"original"});
+  assert.equal((await store.saveProviderToolResults(entry, [item, {...item, id:"other"}])).saved, 1);
+  assert.equal((await store.saveProviderToolResults(entry, [{ ...item, text:"again" }])).saved, 0);
+  assert.equal((await store.getSessionItem(entry.sessionId, item.id)).text, "first");
+  assert.equal((await store.getSessionItem(entry.sessionId, "other")).text, "original");
+});
 
 test("Provider domain factories cannot touch synchronous Store from the event loop", () => {
   const forbidden = new Proxy({}, { get() { assert.fail("main-thread Store access"); } });

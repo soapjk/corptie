@@ -89,6 +89,13 @@ try {
   } else if (workerData.action === "rejectTerminal") {
     store.db.run(`CREATE TRIGGER reject_terminal BEFORE INSERT ON provider_terminal_outbox WHEN NEW.topic='provider-terminal-effects:v1'
       BEGIN SELECT RAISE(ABORT, 'terminal outbox fault'); END;`);
+  } else if (workerData.action === "toolStats") {
+    value = store.selectOne(`SELECT
+      (SELECT COUNT(*) FROM provider_event_inbox WHERE event_type LIKE 'tool.%') AS inbox,
+      (SELECT COUNT(*) FROM session_events WHERE type LIKE 'tool.%') AS events,
+      (SELECT COUNT(*) FROM session_timeline_change_log WHERE item_id LIKE 'probe-tool:%') AS changes,
+      (SELECT COUNT(*) FROM store_write_receipts WHERE method='saveProviderToolResults') AS receipts,
+      (SELECT MAX(length(result_json)) FROM store_write_receipts WHERE method='saveProviderToolResults') AS bytes`);
   } else if (workerData.action === "snapshot") {
     value = { task: store.getTask("task:one"), work: store.getAgentTask("message:one"),
       turn: store.getSessionTurn("session:one", "binding:one", "turn:one"),
