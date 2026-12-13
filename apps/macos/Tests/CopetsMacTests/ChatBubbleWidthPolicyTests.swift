@@ -47,6 +47,22 @@ final class ChatBubbleWidthPolicyTests: XCTestCase {
         }
     }
 
+    func testUserCardKeepsRoomForProseBeforeSplitViewHasWidth() {
+        let text = String(repeating: "消息内容", count: 30)
+        let row = AppKitChatTimelineRow(id: "initial-width", contentRevision: 1,
+            nativeText: text, copyText: text, nativeStyle: .user, title: "", metadata: "",
+            expandableTurnId: nil, isExpanded: false, showsHeader: false)
+        for skin in ConversationSkin.allCases {
+            let cache = NativeTimelineLayoutCache.shared
+            let initial = cache.intrinsicContent(for: row, columnWidth: 0, skin: skin)
+            XCTAssertEqual(initial.cardWidth, ChatBubbleWidthPolicy.minimumWidth)
+            XCTAssertGreaterThan(initial.cardWidth - ChatBubbleWidthPolicy.horizontalPadding, 0)
+            let visible = cache.intrinsicContent(for: row, columnWidth: 450, skin: skin, reusing: initial)
+            XCTAssertGreaterThan(visible.cardWidth, initial.cardWidth)
+            XCTAssertLessThanOrEqual(visible.cardWidth, 300)
+        }
+    }
+
     func testHostedShortUserBubbleKeepsTightBodyAcrossResizeWithoutReplacingText() throws {
         _ = NSApplication.shared
         func textView(in view: NSView) -> NativeTimelineTextView? {

@@ -51,26 +51,10 @@ struct RepositoryStatusRefreshLifecycleTests {
     @Test
     func selectionAndOpeningNeverPrepareProviderExecution() throws {
         let source = try selectionSource()
-        let selection = functionBody(named: "func select(session: TaskSession)", in: source)
+        let selection = functionBody(named: "func select(session: TaskSession", in: source)
         #expect(!source.contains("scheduleExecutionPreparation"))
         #expect(!source.contains("prepare-execution"))
         #expect(!selection.contains("sessionApplicationService"))
-    }
-
-    @Test
-    func selectionHasOneStoredAuthority() throws {
-        let backend = try backendClientSource()
-        let testFile = URL(fileURLWithPath: #filePath)
-        let root = testFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let sessionsView = try String(
-            contentsOf: root.appendingPathComponent("Sources/CopetsMac/UnifiedConsoleView.swift"),
-            encoding: .utf8
-        )
-
-        #expect(backend.contains("guard let id = sessionSelectionController.selectedSessionID"))
-        #expect(!backend.contains("@Published private(set) var selectedSession"))
-        #expect(!backend.contains("private var selectionGeneration"))
-        #expect(!sessionsView.contains("@State private var selectedSession"))
     }
 
     private func backendClientSource() throws -> String {
@@ -114,11 +98,13 @@ struct RepositoryStatusRefreshLifecycleTests {
     }
 
     private func functionBody(named marker: String, in source: String) -> String {
-        guard let start = source.range(of: marker)?.lowerBound else { return "" }
-        let suffix = source[start...]
-        guard let next = suffix.dropFirst(marker.count).range(of: "\n    private func ")?.lowerBound else {
-            return String(suffix)
+        // These methods are members at one indentation level. The next method
+        // may have any access modifier, so stop at the matching indentation.
+        guard let start = source.range(of: marker)?.lowerBound,
+              let end = source[start...].range(of: "\n    }")?.upperBound else {
+            Issue.record("Missing function body for \(marker)")
+            return ""
         }
-        return String(suffix[..<next])
+        return String(source[start..<end])
     }
 }

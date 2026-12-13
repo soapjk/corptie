@@ -1235,11 +1235,13 @@ import class TGUIKit.TableView
         XCTAssertGreaterThan(scroll.bounds.height, 200)
         probe.assertBottom()
         let splitRoots = split.detailRootCommitCount
+        let expandedTranscriptWidth = scroll.bounds.width
         let latest = try probe.mountedRow(1)
         let renderer = try XCTUnwrap(latest.dockViews(AppKitSharedMessageTextCell.self).first)
         let configurations = renderer.contentConfigurationCount, reflows = renderer.widthLayoutUpdateCount
         var samples = 0
         for collapsed in [true, false, true, false] {
+            let start = ProcessInfo.processInfo.systemUptime
             split.setProjectColumnCollapsed(collapsed)
             for _ in 0..<25 {
                 try await Task.sleep(for: .milliseconds(12))
@@ -1257,9 +1259,17 @@ import class TGUIKit.TableView
                 probe.assertBottom()
             }
             XCTAssertEqual(split.splitViewItems[0].isCollapsed, collapsed)
-            XCTAssertNil(split.projectColumnAnimationTarget)
+            if collapsed {
+                XCTAssertGreaterThan(scroll.bounds.width, expandedTranscriptWidth)
+            } else {
+                XCTAssertEqual(scroll.bounds.width, expandedTranscriptWidth, accuracy: 1)
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            XCTAssertNil(split.projectColumnAnimationTarget,
+                         "After \(elapsed)s: split \(split.splitView.frame), transcript \(scroll.frame), document \(table.frame)")
         }
         let stable = renderer.widthLayoutUpdateCount, stableHeight = table.frame.height
+        XCTAssertEqual(stable, reflows, "Moving a centered reading lane must not rewrap the message")
         for _ in 0..<16 { split.view.layoutSubtreeIfNeeded() }
         XCTAssertEqual(renderer.widthLayoutUpdateCount, stable)
         XCTAssertEqual(table.frame.height, stableHeight)

@@ -255,19 +255,36 @@ extension ProjectPickerIntegrationTests {
             }
             let scroll = try XCTUnwrap(scrolls(content).first { ($0.documentView?.frame.height ?? 0) > 1000 })
             let start = scroll.contentView.bounds.minY
-            var samples = [Double]()
-            for _ in 0..<20 {
+            // Deliver a complete precise gesture inside the list, independent of the
+            // real cursor. Direct dispatch keeps these events local to the test.
+            let center = scroll.convert(CGPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+            let point = panel.convertPoint(toScreen: center)
+            let screenTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
+            func wheel(_ phase: CGScrollPhase, delta: Int32) throws -> NSEvent {
                 let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                               wheel1: -45, wheel2: 0, wheel3: 0))
-                let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+                                               wheel1: delta, wheel2: 0, wheel3: 0))
+                cg.location = CGPoint(x: point.x, y: screenTop - point.y)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+                return try XCTUnwrap(NSEvent(cgEvent: cg))
+            }
+            var samples = [Double]()
+            for step in 0..<20 {
+                let event = try wheel(step == 0 ? .began : .changed, delta: -45)
+                if step == 0 {
+                    XCTAssertEqual(event.phase, .began)
+                    XCTAssertLessThan(event.scrollingDeltaY, 0)
+                }
                 let t = CACurrentMediaTime()
                 scroll.scrollWheel(with: event)
                 content.layoutSubtreeIfNeeded()
                 samples.append((CACurrentMediaTime() - t) * 1000)
                 try await Task.sleep(for: .milliseconds(16))
             }
+            scroll.scrollWheel(with: try wheel(.ended, delta: 0))
+            content.layoutSubtreeIfNeeded()
             let delta = scroll.contentView.bounds.minY - start
-            XCTAssertGreaterThan(delta, 100)
+            XCTAssertGreaterThan(delta, 100,
+                "List \(type(of: scroll)), start \(start), bounds \(scroll.contentView.bounds), document \(scroll.documentVisibleRect), size \(scroll.documentView?.frame.size ?? .zero)")
             print("Picker width=\(width) wheel delta=\(delta) dispatch+layout p95=\(samples.sorted()[18])ms")
             let visible = buttons(panel).first { item in
                 guard name(item).hasPrefix("Model "), item.responds(to: NSSelectorFromString("accessibilityFrame")),

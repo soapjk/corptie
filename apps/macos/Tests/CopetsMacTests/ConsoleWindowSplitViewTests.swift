@@ -208,19 +208,31 @@ struct ConsoleWindowSplitViewTests {
         let updates = controller.contentUpdateCount
         let expandedX = detailRegion.frame.minX
         let collapsedX = controller.splitView.dividerThickness
+        let screen = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        let activeDisplay = CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0
+        print("WORK_COLUMN_DISPLAY active=\(activeDisplay)")
         #expect(expandedX > 399)
         func presentedX() -> CGFloat {
             detailRegion.layer?.presentation()?.frame.minX ?? detailRegion.frame.minX
         }
         for collapsed in [true, false] {
             controller.setProjectColumnCollapsed(collapsed)
+            if !activeDisplay {
+                #expect(controller.projectColumnAnimationTarget == nil)
+                controller.view.layoutSubtreeIfNeeded()
+            }
             var positions: [CGFloat] = []
             for _ in 0..<30 {
                 try await Task.sleep(for: .milliseconds(10))
-                positions.append(presentedX())
+                positions.append(activeDisplay ? presentedX() : detailRegion.frame.minX)
             }
-            #expect(positions.contains { $0 > 2 && $0 < expandedX - 2 },
-                "Both directions must present an intermediate position, not just change the boolean")
+            if activeDisplay {
+                #expect(positions.contains { $0 > 2 && $0 < expandedX - 2 },
+                    "Both directions must present an intermediate position, not just change the boolean")
+            } else {
+                #expect(positions.allSatisfy { abs($0 - (collapsed ? collapsedX : expandedX)) < 1 },
+                    "A sleeping display must settle immediately without waiting for a frame")
+            }
             #expect(controller.splitViewItems[0].isCollapsed == collapsed)
             #expect(controller.projectColumnAnimationTarget == nil)
             #expect(abs(detailRegion.frame.minX - (collapsed ? collapsedX : expandedX)) < 1)

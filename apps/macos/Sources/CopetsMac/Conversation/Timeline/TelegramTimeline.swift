@@ -601,6 +601,13 @@ private final class TelegramTimelineTableView: TableView {
     var didLayoutViewport: ((TableView) -> Void)?
     var wheelDidSettle: (() -> Void)?
     var onOlderWheelAtEdge: (() -> Void)?
+
+    override func shouldRemeasureAfterResize(_ cell: NSView) -> Bool {
+        guard let message = cell as? TelegramMessageCell else { return false }
+        defer { message.needsHeightCheck = false }
+        return message.needsHeightCheck
+    }
+
     override func scrollWheel(with event: NSEvent) {
         // An underfilled document has no bounds change. Animated line-wheel
         // scrolling also bypasses TableView's bounds-based pagination handler.
@@ -740,8 +747,10 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
     private var leading: NSLayoutConstraint?
     private var trailing: NSLayoutConstraint?
     private var laneWidth: CGFloat = 0
+    fileprivate var needsHeightCheck = false
 
     func bind(_ model: TelegramTimelineItem, width: CGFloat) {
+        needsHeightCheck = false
         if self.model?.mountedCell === self { self.model?.mountedCell = nil }
         self.model = model
         model.mountedCell = self
@@ -778,7 +787,10 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         if trailing?.constant != end { trailing?.constant = end }
         if laneWidth != lane.width {
             laneWidth = lane.width
-            _ = content?.reflow(model.row, availableWidth: lane.width)
+            if content?.reflow(model.row, availableWidth: lane.width) == .resized {
+                // Several width proposals can arrive before AppKit lays out the row.
+                needsHeightCheck = true
+            }
         }
     }
 }

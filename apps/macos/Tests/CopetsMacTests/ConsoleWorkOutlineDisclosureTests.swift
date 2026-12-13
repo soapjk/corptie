@@ -225,6 +225,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         settle(0.35)
         let outline = try XCTUnwrap(table as? NSOutlineView)
         let item = try XCTUnwrap(outline.item(atRow: 0))
+        XCTAssertNotNil(outline.rowView(atRow: 0, makeIfNecessary: false),
+                        "Reopening the list must keep the first project in view")
         outline.collapseItem(item)
         XCTAssertTrue(outline.isItemExpanded(item), "Search-forced expansion must also apply to native disclosure controls")
     }
