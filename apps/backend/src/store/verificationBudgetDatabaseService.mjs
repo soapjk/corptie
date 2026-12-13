@@ -139,7 +139,7 @@ export class VerificationBudgetDatabaseService {
     return this.inspectScope(sessionRoot(logical.logicalSessionId, task.id), input);
   }
   contextForSession(sessionId) {
-    const logical=this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical=this.store.getLogicalSession(sessionId);
     const session=logical && this.store.getSession(logical.legacySessionId);
     if(!session?.taskId)return null;
     const root = sessionRoot(logical.logicalSessionId, session.taskId);
@@ -162,7 +162,7 @@ export class VerificationBudgetDatabaseService {
     return row?{instructionId:row.instruction_id,reason:'budget'}:null;
   }
   snapshot(sessionId) {
-    const logical=this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical=this.store.getLogicalSession(sessionId);
     const session=logical && this.store.getSession(logical.legacySessionId),task=session?.taskId && this.store.getTask(session.taskId);
     if(!session || session.archived || session.deletedAt)fail('SESSION_NOT_FOUND',404);
     const keys=['instructionId','taskId','sessionId','instruction','enabled','limit','used','remaining','status','paused','pauseReason','running','executionRunning','revision','resumeRequested','resumeOperationIds','runsHasMore','nextRunCursor','admission'];

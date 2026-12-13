@@ -183,7 +183,7 @@ export class CoordinationTurnDatabaseService {
     // Recover a still-current review through its original mailbox receipt.
     const rows = this.store.selectAll(`SELECT op.task_id, t.failure_json
       FROM coordination_shadow_sessions sh CROSS JOIN logical_sessions l ON l.logical_session_id=sh.shadow_session_id
-      CROSS JOIN agent_operations op ON op.session_id=l.legacy_session_id AND op.status='failed'
+      CROSS JOIN agent_operations op ON op.session_id=l.logical_session_id AND op.status='failed'
       CROSS JOIN session_turns t ON t.session_id=op.session_id AND t.turn_id=op.target_turn_id
         AND t.binding_id=json_extract(op.source_json,'$.coordinationContinuation.rootBindingId')
       WHERE sh.state='ready' ${mainId ? "AND sh.main_session_id=?" : ""}
@@ -213,7 +213,7 @@ export class CoordinationTurnDatabaseService {
     // already be completed because it successfully handed off to this segment.
     const interrupted = this.store.selectAll(`SELECT op.task_id
       FROM coordination_shadow_sessions sh CROSS JOIN logical_sessions l ON l.logical_session_id=sh.shadow_session_id
-      CROSS JOIN agent_operations op ON op.session_id=l.legacy_session_id AND op.status='failed'
+      CROSS JOIN agent_operations op ON op.session_id=l.logical_session_id AND op.status='failed'
       WHERE sh.state='ready' ${mainId ? "AND sh.main_session_id=?" : ""}
         AND op.started_at IS NULL AND op.target_turn_id IS NULL
         AND json_extract(op.source_json,'$.coordinationContinuation.originalSource.coordinationPurpose') IN ('shadow_report','shadow_delivery_blocked')

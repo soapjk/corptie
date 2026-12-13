@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
+import { inspectSessionReferenceColumns } from "../src/store/sessionOwnershipCutover.mjs";
 
 // Stream the historical associations from one SQLite snapshot. Keep deleted
 // Sessions as evidence, including current pointers that disagree with task_id.
 const [databasePath, ...extra] = process.argv.slice(2);
-if (!databasePath || extra.length) throw new Error("Usage: scan-task-session-mapping.mjs <database-copy>");
+if (!databasePath || extra.length > 1 || (extra.length && extra[0] !== "--columns")) {
+  throw new Error("Usage: scan-task-session-mapping.mjs <database-copy> [--columns]");
+}
 
 const db = new DatabaseSync(databasePath, { readOnly: true });
 try {
-  const rows = db.prepare(`
+  const rows = extra.length ? inspectSessionReferenceColumns(db) : db.prepare(`
     WITH edges(task_id, session_id) AS (
       SELECT id, current_session_id FROM tasks WHERE current_session_id IS NOT NULL
       UNION
@@ -24,8 +27,8 @@ try {
     LEFT JOIN sessions s ON s.id=e.session_id
     LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
     ORDER BY taskId, sessionId
-  `);
-  for (const row of rows.iterate()) {
+  `).iterate();
+  for (const row of rows) {
     if (!process.stdout.write(JSON.stringify(row) + "\n")) await once(process.stdout, "drain");
   }
 } finally {

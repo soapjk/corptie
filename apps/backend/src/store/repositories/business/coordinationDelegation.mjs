@@ -16,7 +16,7 @@ export function createCoordinationDelegationRecords(store) {
   ), related(worktree_id) AS (
     SELECT d.worktree_id FROM family f JOIN task_delivery_worktrees d ON d.task_id=f.id
     UNION SELECT l.active_workspace_id FROM family f JOIN tasks t ON t.id=f.id
-      JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
+      JOIN logical_sessions l ON l.logical_session_id=t.current_session_id
   ) SELECT DISTINCT w.worktree_id AS id, w.path FROM related JOIN git_worktrees w USING(worktree_id) WHERE w.availability='available' ORDER BY w.worktree_id`, [id, project_id, projectId]);
     },
 

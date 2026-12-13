@@ -353,13 +353,6 @@ export class ClientDeviceGateway {
         const input = await body(request,64*1024);
         return reply(response,202,await clientSessionOwnershipCommand(this.sessionAPI,identity,id,ownerCommand[2],input,() => this.authenticateRequest(request)));
       }
-      const historicalOwner = /^\/client\/v1\/history\/tasks\/([^/]+)\/session$/.exec(path);
-      if (historicalOwner && this.readAPI) {
-        if (request.method !== 'GET') throw deviceError('HISTORY_READ_ONLY', 405);
-        const taskId = decode(historicalOwner[1], 'INVALID_TASK_ID');
-        const result = historicalTaskSessionResponse(taskId, await this.readAPI.store.resolveHistoricalSessionOwner('task', taskId));
-        return reply(response, result.status, result.body);
-      }
       const verification = /^\/client\/v1\/tasks\/([^/]+)\/verification-budgets(?:\/([^/]+)\/(extend|stop))?$/.exec(path);
       const verificationDefaults = path === "/client/v1/settings/verification-budget";
       if ((verification || verificationDefaults) && this.verificationBudgetService) {
@@ -1075,5 +1068,4 @@ export async function startConfiguredDeviceGateway({ directory, preview, getSshW
   catch (error) { await gateway.close(); throw error; }
   return gateway;
 }
-import { historicalTaskSessionResponse } from './sessionOwnershipHttpApi.mjs';
 import { requireSessionOwner, presentSessionManagement, clientSessionOwnershipCommand } from './clientSessionOwnershipCommands.mjs';

@@ -275,10 +275,15 @@ export function handleEntityHttpRequest({
         desktopUserIdentity(request);
         routeOwner = await requireSessionOwner(projectService.store,decodeURIComponent(ownerRoute[1]));
         if (!routeOwner.taskId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
-        // This is a command on an existing resource, not an old-ID ownership
-        // resolver. Preserve every option and receipt in the existing service.
-        path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2]}`;
-        url = new URL(url); url.pathname = path;
+        if (ownerRoute[2] === 'deletion' || ownerRoute[2] === 'actions/delete') {
+          // The task lifecycle service owns this explicit task-and-sessions action.
+          // Preserve the selected session through inspection and admission.
+          if (request.method !== (ownerRoute[2] === 'deletion' ? 'GET' : 'POST'))
+            throw apiError('METHOD_NOT_ALLOWED','Invalid deletion method.',405);
+        } else {
+          path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2]}`;
+          url = new URL(url); url.pathname = path;
+        }
       }
       if (historyRoute) {
         desktopUserIdentity(request);
@@ -1051,15 +1056,15 @@ export function handleEntityHttpRequest({
       }
 
       const taskDeletionMatch = path.match(/^\/tasks\/([^/]+)\/deletion$/);
-      if (request.method === "GET" && taskDeletionMatch) {
+      if (request.method === "GET" && (taskDeletionMatch || ownerRoute?.[2] === "deletion")) {
         if (typeof inspectTaskDeletion !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task deletion inspection is unavailable.", 503);
         return sendJson(response, 200, await inspectTaskDeletion(
-          decodeURIComponent(taskDeletionMatch[1]), localMacUserActor()
+          routeOwner?.taskId ?? decodeURIComponent(taskDeletionMatch[1]), routeOwner ? { ...localMacUserActor(), selectedSessionId: routeOwner.logicalSessionId } : localMacUserActor()
         ));
       }
 
       const deleteTaskMatch = path.match(/^\/tasks\/([^/]+)\/actions\/delete$/);
-      if (request.method === "POST" && deleteTaskMatch) {
+      if (request.method === "POST" && (deleteTaskMatch || ownerRoute?.[2] === "actions/delete")) {
         if (typeof deleteTaskSafely !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Safe Task deletion is unavailable.", 503);
         const input = await readJson(request);
         rejectUnknownFields(input, new Set([
@@ -1067,7 +1072,7 @@ export function handleEntityHttpRequest({
           "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey"
         ]));
         return sendJson(response, 202, await deleteTaskSafely(
-          decodeURIComponent(deleteTaskMatch[1]), input, localMacUserActor()
+          routeOwner?.taskId ?? decodeURIComponent(deleteTaskMatch[1]), input, routeOwner ? { ...localMacUserActor(), selectedSessionId: routeOwner.logicalSessionId } : localMacUserActor()
         ));
       }
 

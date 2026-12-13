@@ -32,20 +32,20 @@ test('titleSessionId preserves same-resource title targeting and rolls back cros
   const db=new DatabaseSync(':memory:'); let changed=0;
   try {
     db.exec(`CREATE TABLE sessions(id TEXT,task_id TEXT,project_id TEXT);
-      CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY,legacy_session_id TEXT,project_id TEXT,
+      CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY,project_id TEXT,
         title TEXT,updated_at TEXT,ownership_revision INTEGER DEFAULT 1,routing_version INTEGER DEFAULT 1,
         lifecycle_state TEXT DEFAULT 'todo',deleted_at TEXT);
-      INSERT INTO sessions VALUES('s1','t','p'),('s2','t','p'),('foreign','t','other');
-      INSERT INTO logical_sessions(logical_session_id,legacy_session_id,project_id,title) VALUES
-        ('logical:one','s1','p','one'),('logical:two','s2','p','two'),('logical:foreign','foreign','other','foreign');`);
+      INSERT INTO sessions VALUES('logical:one','t','p'),('logical:two','t','p'),('logical:foreign','t','other');
+      INSERT INTO logical_sessions(logical_session_id,project_id,title) VALUES
+        ('logical:one','p','one'),('logical:two','p','two'),('logical:foreign','other','foreign');`);
     const repo=new SessionOwnershipRepository({getDatabase:()=>({run:(sql,args)=>{changed=Number(db.prepare(sql).run(...args).changes);},getRowsModified:()=>changed}),
       runInTransaction:fn=>{db.exec('BEGIN');try {fn();db.exec('COMMIT');}catch(error){db.exec('ROLLBACK');throw error;}},scheduleSave:()=>{}});
     repo.getSessionOwnership=id=>db.prepare('SELECT * FROM logical_sessions WHERE logical_session_id=?').get(id);
-    repo.patchOwnedSessionMetadata('logical:one',{title:'changed',titleSessionId:'s2'},1);
+    repo.patchOwnedSessionMetadata('logical:one',{title:'changed',titleSessionId:'logical:two'},1);
     assert.equal(repo.getSessionOwnership('logical:two').title,'changed');
     assert.equal(repo.getSessionOwnership('logical:one').title,'one');
     const revision=repo.getSessionOwnership('logical:one').ownership_revision;
-    assert.throws(()=>repo.patchOwnedSessionMetadata('logical:one',{title:'wrong',titleSessionId:'foreign'},1),{code:'TASK_SESSION_REQUIRED'});
+    assert.throws(()=>repo.patchOwnedSessionMetadata('logical:one',{title:'wrong',titleSessionId:'logical:foreign'},1),{code:'TASK_SESSION_REQUIRED'});
     assert.equal(repo.getSessionOwnership('logical:one').ownership_revision,revision);
     assert.equal(repo.getSessionOwnership('logical:foreign').title,'foreign');
   } finally {db.close();}

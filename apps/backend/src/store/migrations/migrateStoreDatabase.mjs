@@ -56,6 +56,9 @@ export const MIGRATION_PHASES = Object.freeze([
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
 // Steps are explicit migration capabilities, not the Store object.
 export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, runInTransaction, steps, onProgress }) {
+  if (selectAll("PRAGMA table_info(logical_sessions)").some(c => c.name === "legacy_session_id")) {
+    throw Object.assign(new Error("请先在维护窗口完成会话归属迁移。"), {code:"SESSION_OWNERSHIP_MIGRATION_REQUIRED"});
+  }
     // One monotonic counter for the whole pass. Phase alone cannot prove a slow
     // upgrade is still working: a single phase can legitimately run for minutes,
     // and the installer used to kill the process because it had no way to tell
@@ -548,9 +551,6 @@ export function prepareSessionOwnershipColumns(ensureColumn) {
   ensureColumn('logical_sessions', 'priority', "TEXT NOT NULL DEFAULT 'medium'");
   ensureColumn('logical_sessions', 'role_id', 'TEXT');
   ensureColumn('logical_sessions', 'ownership_revision', 'INTEGER NOT NULL DEFAULT 1');
-  ensureColumn('logical_sessions', 'resource_id', 'TEXT');
-  ensureColumn('logical_sessions', 'historical_task_id', 'TEXT');
-  ensureColumn('logical_sessions', 'historical_parent_task_id', 'TEXT');
   ensureColumn('logical_sessions', 'auto_title_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('logical_sessions', 'coordination_enabled', 'INTEGER NOT NULL DEFAULT 0');
 }

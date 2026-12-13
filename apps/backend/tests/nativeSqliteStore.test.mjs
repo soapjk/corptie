@@ -154,12 +154,12 @@ test("deleting a Logical Session tombstones its route when startup audit retains
   try {
     await store.initialize();
     store.upsertSession({
-      id: "session:delete-audit", title: "Delete audit", agent: "Codex",
+      id: "logical:delete-audit", title: "Delete audit", agent: "Codex",
       provider: "codex-app-server", status: "complete"
     });
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:delete-audit",
-      legacySessionId: "session:delete-audit",
+      legacySessionId: "logical:delete-audit",
       providerThreadId: "thread:delete-audit",
       providerId: "codex-app-server",
       providerSessionId: "provider-session:delete-audit",
@@ -189,19 +189,19 @@ test("deleting a Logical Session tombstones its route when startup audit retains
       `INSERT INTO project_session_startup_operations (
         startup_operation_id, project_id, task_id, assignee_agent_id,
         provider_id, repository_id, source_session_id, idempotency_key,
-        request_fingerprint, state, logical_session_id, legacy_session_id,
+        request_fingerprint, state, logical_session_id,
         correlation_id, allocated_at, ready_at, updated_at
       ) VALUES (
         'startup:delete-audit','project:delete-audit','task:delete-audit','agent:delete-audit',
         'codex-app-server','repository:missing','logical:source','start:delete-audit','fingerprint',
-        'ready','logical:delete-audit','session:delete-audit','correlation:delete-audit',
+        'ready','logical:delete-audit','correlation:delete-audit',
         '2026-09-02T00:00:00.000Z','2026-09-02T00:00:01.000Z','2026-09-02T00:00:01.000Z'
       )`
     );
 
-    assert.equal(store.deleteLogicalSessionByLegacySessionId("session:delete-audit"), true);
+    assert.equal(store.deleteLogicalSessionByLegacySessionId("logical:delete-audit"), true);
     assert.equal(store.getLogicalSession("logical:delete-audit"), null);
-    assert.equal(store.getLogicalSessionByLegacySessionId("session:delete-audit"), null);
+    assert.equal(store.getLogicalSessionByLegacySessionId("logical:delete-audit"), null);
     assert.ok(store.selectOne(
       "SELECT deleted_at FROM logical_sessions WHERE logical_session_id='logical:delete-audit'"
     ).deleted_at);

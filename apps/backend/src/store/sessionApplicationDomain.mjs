@@ -55,7 +55,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
   function readBoundTaskForActor(agentId, metadata = {}) {
     const requested = String(metadata.sessionId ?? "").trim();
     if (!requested) fail("SESSION_SCOPE_REQUIRED");
-    const logical = store.getLogicalSession(requested) ?? store.getLogicalSessionByLegacySessionId(requested);
+    const logical = store.getLogicalSession(requested);
     const session = store.getSession(logical?.legacySessionId ?? requested);
     const binding = logical?.activeBinding;
     if (!session || core.getAgentForSession(session.id)?.agentId !== agentId) fail("SESSION_ACTOR_MISMATCH");
@@ -203,14 +203,14 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     readSessionExecutionPolicy: executionPolicy,
     readContextMentionTargets() {
       return store.selectAll(`SELECT 'session' AS targetType, COALESCE(l.logical_session_id,s.id) AS targetId,
-        s.id AS legacyId, s.title AS displayName FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id
+        s.id AS legacyId, s.title AS displayName FROM sessions s LEFT JOIN logical_sessions l ON l.logical_session_id=s.id
         WHERE s.deleted_at IS NULL
         UNION ALL SELECT 'project',id,NULL,name FROM projects
         UNION ALL SELECT 'mcp',server_id,NULL,name FROM mcp_server_registry
         UNION ALL SELECT 'skill',skill_id,NULL,COALESCE(NULLIF(manifest_name,''),name) FROM skill_registry`);
     },
     readContextSessionIds() {
-      return store.selectAll(`SELECT s.id FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+      return store.selectAll(`SELECT s.id FROM logical_sessions l JOIN sessions s ON s.id=l.logical_session_id
         JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.state='active'
         WHERE l.archived=0 AND l.deleted_at IS NULL AND s.archived=0 AND s.deleted_at IS NULL
         ORDER BY s.updated_at DESC`).map(row => row.id);
@@ -245,14 +245,14 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return true;
     },
     commitProviderSessionRoute({ routeInput, snapshot = null }) {
-      const existing = store.getLogicalSessionByLegacySessionId(routeInput.legacySessionId);
+      const existing = store.getLogicalSession(routeInput.logicalSessionId);
       if (existing?.activeBinding) {
         if (existing.activeBinding?.providerId !== routeInput.providerId
           || existing.activeBinding?.providerSessionId !== routeInput.providerSessionId) fail("SESSION_BINDING_CHANGED");
         return existing;
       }
       if (existing && existing.logicalSessionId !== routeInput.logicalSessionId) fail("SESSION_BINDING_CHANGED");
-      if (!store.getSession(routeInput.legacySessionId)) fail("SESSION_NOT_FOUND");
+      if (!store.getSession(routeInput.logicalSessionId)) fail("SESSION_NOT_FOUND");
       if (snapshot) store.upsertGitWorkspaceSnapshot(snapshot);
       return store.createLogicalSessionRoute(routeInput);
     },
@@ -433,7 +433,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         const logical = currentRoute(reference, {allowMissing:true});
         if (logical) {
           store.deleteLogicalSessionByLegacySessionId(sessionId);
-          store.db.run("UPDATE logical_sessions SET legacy_session_id=NULL WHERE logical_session_id=? AND deleted_at IS NOT NULL", [logical.logicalSessionId]);
+          // A failed startup may bind this same reserved identity again.
+          store.db.run("UPDATE logical_sessions SET deleted_at=NULL, archived=0 WHERE logical_session_id=? AND active_thread_id IS NULL", [logical.logicalSessionId]);
         }
         core.detachSession(sessionId);
         store.db.run("UPDATE sessions SET status='failed',summary=?,cwd=NULL,raw_json=? WHERE id=? AND deleted_at IS NULL",

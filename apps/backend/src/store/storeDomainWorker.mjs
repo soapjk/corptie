@@ -226,7 +226,7 @@ handlers = {
   listWorktreeManagementSessions: worktreeIds => store.selectAll(
     `SELECT l.active_workspace_id AS worktreeId, l.logical_session_id AS logicalSessionId,
        s.id AS sessionId, COALESCE(NULLIF(l.title,''), NULLIF(s.title,''), l.logical_session_id) AS title
-     FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+     FROM logical_sessions l JOIN sessions s ON s.id=l.logical_session_id
      WHERE l.active_workspace_id IN (SELECT value FROM json_each(?))
        AND l.deleted_at IS NULL AND s.deleted_at IS NULL ORDER BY l.rowid`,
     [JSON.stringify(worktreeIds)]
@@ -502,13 +502,13 @@ function activeProviderThreads(providerId, existsOnly) {
     ELSE COALESCE(b.provider_thread_id,json_extract(${raw},'$.threadId'),
       CASE WHEN ?='codex-app-server' AND substr(sessions.id,1,6)='codex:' THEN substr(sessions.id,7) ELSE sessions.id END) END`;
   const sql = `SELECT ${existsOnly ? "1" : thread + " AS threadId"} FROM sessions
-    LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id AND l.deleted_at IS NULL
+    LEFT JOIN logical_sessions l ON l.logical_session_id=sessions.id AND l.deleted_at IS NULL
     LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
       AND b.logical_session_id=l.logical_session_id AND b.state='active'
     WHERE sessions.deleted_at IS NULL AND COALESCE(b.provider_id,sessions.provider)=?
       AND ${effectiveSessionArchivedSQL()}=0 AND COALESCE(json_extract(${raw},'$.activeTurnId'),'')<>''
-      AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.logical_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.logical_session_id=sessions.id)
     ${existsOnly ? "LIMIT 1" : "ORDER BY sessions.pinned DESC,sessions.sort_order ASC,sessions.updated_at DESC"}`;
   return existsOnly ? Boolean(store.selectOne(sql,[providerId])) : store.selectAll(sql,[providerId,providerId]).map(row => row.threadId);
 }

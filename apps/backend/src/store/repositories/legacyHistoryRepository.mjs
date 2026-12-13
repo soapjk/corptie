@@ -168,7 +168,7 @@ export class LegacyHistoryRepository {
       const route = this.selectOne(
         `SELECT 1 FROM logical_sessions l JOIN provider_thread_bindings b
            ON b.logical_session_id=l.logical_session_id AND b.provider_thread_id=l.active_thread_id
-         JOIN sessions s ON s.id=l.legacy_session_id
+         JOIN sessions s ON s.id=l.logical_session_id
          WHERE s.id=? AND s.deleted_at IS NULL AND s.archived=0 AND l.archived=0 AND l.deleted_at IS NULL
            AND l.transition_state IS NULL AND l.routing_version=? AND b.state='active'
            AND b.binding_id=? AND b.provider_id=? AND b.provider_session_id=?`,

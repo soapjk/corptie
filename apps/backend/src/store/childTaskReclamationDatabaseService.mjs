@@ -16,15 +16,11 @@ export class ChildTaskReclamationDatabaseService {
     if(!this.prepare(taskId))return null;
     const sessions=this.store.selectAll('SELECT id FROM sessions WHERE task_id=? ORDER BY id',[taskId]);
     const payloadTables=['session_items','session_events','session_logs','provider_event_inbox','outbox_routes','message_deliveries','session_turns','session_execution_plan_state','session_memory_topics','memory_extraction_progress','memory_backfill_progress','memory_extraction_jobs'];
-    const ids=this.store.selectAll("SELECT s.id,l.logical_session_id FROM sessions s LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id WHERE s.task_id=? ORDER BY s.id",[taskId]).flatMap(row=>[row.id,row.logical_session_id].filter(Boolean));
-    for(const id of ids)for(const table of payloadTables){
+    for(const {id} of sessions)for(const table of payloadTables){
       const count=this.store.selectOne(`SELECT COUNT(*) AS count FROM (SELECT rowid FROM ${table} WHERE session_id=? LIMIT 1001)`,[id]).count;
       if(count>1000){this.store.db.run(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id=? LIMIT 1000)`,[id]);this.store.scheduleSave();this.effect('child.purge_page',{taskId});return {pending:true};}
     }
-      for (const { id } of sessions) {
-        const logical = this.store.selectOne("SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?", [id]);
-        const ids = [...new Set([id, logical?.logical_session_id].filter(Boolean))];
-        for (const sessionId of ids) {
+      for (const { id: sessionId } of sessions) {
           this.store.db.run("DELETE FROM session_mailbox_messages WHERE recipient_session_id=? OR adopted_provider_session_id=? OR operation_id IN (SELECT task_id FROM agent_operations WHERE session_id=?)", [sessionId, sessionId, sessionId]);
           this.store.db.run("UPDATE session_collaboration_messages SET body='',resource_context_json='{}' WHERE sender_session_id=? OR recipient_session_id=?", [sessionId, sessionId]);
           this.store.db.run("UPDATE session_collaboration_channels SET status='revoked' WHERE session_a_id=? OR session_b_id=?", [sessionId, sessionId]);
@@ -39,8 +35,7 @@ export class ChildTaskReclamationDatabaseService {
           this.store.db.run("UPDATE session_recovery_attempts SET snapshot_json='{}',manifest_json=NULL,replacement_json=NULL,metrics_json='{}',error_message=NULL WHERE logical_session_id=?", [sessionId]);
           this.store.db.run("DELETE FROM session_context_references WHERE owner_session_id=?", [sessionId]);
           this.store.db.run("DELETE FROM coordination_result_receipts WHERE execution_session_id=? OR recipient_session_id=?", [sessionId, sessionId]);
-        }
-        this.store.db.run("UPDATE sessions SET title='',summary='',raw_json='{}',active_choice_json=NULL WHERE id=?", [id]);
+        this.store.db.run("UPDATE sessions SET title='',summary='',raw_json='{}',active_choice_json=NULL WHERE id=?", [sessionId]);
       }
       this.store.db.run("DELETE FROM coordination_decisions WHERE plan_id IN (SELECT plan_id FROM execution_checklist_plans WHERE task_id=?)",[taskId]);
       this.store.db.run("DELETE FROM execution_checklist_plans WHERE task_id=?",[taskId]);

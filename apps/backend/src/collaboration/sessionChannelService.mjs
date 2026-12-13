@@ -599,8 +599,7 @@ export class SessionChannelService {
 
   #requireLogicalSession(sessionId, field) {
     const normalized = requiredText(sessionId, field);
-    const logical = this.store.getLogicalSession(normalized)
-      ?? this.store.getLogicalSessionByLegacySessionId(normalized);
+    const logical = this.store.getLogicalSession(normalized);
     if (!logical) throw channelError("SESSION_NOT_FOUND", `Session ${normalized} was not found.`, 404);
     return logical;
   }

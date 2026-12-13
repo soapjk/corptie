@@ -205,7 +205,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
 
   function collaborationSessionPresentation(sessionId) {
     if (!sessionId) return null;
-    const logical = store.getLogicalSession(sessionId) ?? store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = store.getLogicalSession(sessionId);
     const providerSessionId = logical?.legacySessionId ?? sessionId;
     const session = store.getSession(providerSessionId);
     if (!logical && !session) return null;

@@ -147,7 +147,7 @@ struct WarRoomView: View {
             Text(projectDeletionError ?? "")
         }
         .sheet(item: $deletionPresentation) { task in
-            TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { plan in
+            TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { task, plan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: plan,
@@ -454,7 +454,7 @@ struct WarRoomView: View {
         ) {
             deletingCorptieTaskIds.insert(task.id)
             let deleted = await client.deleteCorptieTask(
-                taskId: task.id,
+                task: task,
                 force: force,
                 deleteWorktree: deleteWorktree,
                 artifactDisposition: artifactDisposition, options: options

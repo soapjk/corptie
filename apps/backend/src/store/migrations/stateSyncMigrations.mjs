@@ -75,9 +75,9 @@ export function ensureStateSyncTables({ db }) {
     BEGIN
       UPDATE sessions SET archive_dependency_version=archive_dependency_version+1
         WHERE deleted_at IS NULL AND (
-          id=NEW.session_id OR id IN (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=NEW.session_id)
+          id=NEW.session_id OR id IN (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=NEW.session_id)
           OR id IN (SELECT json_extract(value,'$.sessionId') FROM json_each(NEW.pause_targets_json))
-          OR id IN (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id IN
+          OR id IN (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id IN
             (SELECT executor_session_id FROM verification_budget_charges WHERE instruction_id=NEW.instruction_id)));
     END;`);
   const noOpUpdateGuards = {
@@ -166,7 +166,7 @@ export function ensureStateSyncTables({ db }) {
         WHERE singleton = 1 AND EXISTS (
           SELECT 1
           FROM logical_sessions logical
-          JOIN sessions session ON session.id = logical.legacy_session_id
+          JOIN sessions session ON session.id = logical.logical_session_id
           WHERE logical.logical_session_id = ${row}.logical_session_id
         );
         INSERT INTO state_change_log (revision, entity_type, entity_id, operation, changed_at)
@@ -174,12 +174,12 @@ export function ensureStateSyncTables({ db }) {
                strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         FROM state_sync_clock clock
         JOIN logical_sessions logical ON logical.logical_session_id = ${row}.logical_session_id
-        JOIN sessions session ON session.id = logical.legacy_session_id
+        JOIN sessions session ON session.id = logical.logical_session_id
         WHERE clock.singleton = 1;
         UPDATE state_sync_clock SET revision = revision + 1
         WHERE singleton = 1 AND EXISTS (
           SELECT 1 FROM logical_sessions logical
-          JOIN sessions session ON session.id = logical.legacy_session_id
+          JOIN sessions session ON session.id = logical.logical_session_id
           WHERE logical.logical_session_id = ${row}.logical_session_id
             AND session.task_id IS NOT NULL
         );
@@ -188,7 +188,7 @@ export function ensureStateSyncTables({ db }) {
                strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         FROM state_sync_clock clock
         JOIN logical_sessions logical ON logical.logical_session_id = ${row}.logical_session_id
-        JOIN sessions session ON session.id = logical.legacy_session_id
+        JOIN sessions session ON session.id = logical.logical_session_id
         WHERE clock.singleton = 1 AND session.task_id IS NOT NULL;
         DELETE FROM state_change_log
         WHERE revision < MAX(0, (SELECT revision FROM state_sync_clock WHERE singleton = 1) - 10000);

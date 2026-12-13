@@ -114,7 +114,7 @@ export class TimelineMutationRepository {
         item.presentationText || null,
         item.status || null,
         createdAt,
-        item.logicalSessionId ?? null
+        sessionId
       ]
     );
     const changed = this.db.getRowsModified() > 0;

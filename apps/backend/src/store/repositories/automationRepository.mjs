@@ -116,7 +116,7 @@ export class AutomationRepository {
        FROM scheduled_session_tasks scheduled
        JOIN logical_sessions logical
          ON logical.logical_session_id = scheduled.logical_session_id
-       JOIN sessions session ON session.id = logical.legacy_session_id
+       JOIN sessions session ON session.id = logical.logical_session_id
        JOIN tasks task ON task.id = session.task_id
        WHERE scheduled.environment = ?
          AND scheduled.status = 'active'
@@ -143,7 +143,7 @@ export class AutomationRepository {
       `SELECT DISTINCT session.id
        FROM scheduled_session_tasks scheduled
        JOIN logical_sessions logical ON logical.logical_session_id = scheduled.logical_session_id
-       JOIN sessions session ON session.id = logical.legacy_session_id
+       JOIN sessions session ON session.id = logical.logical_session_id
        WHERE scheduled.environment = ? AND scheduled.status = 'active'
          AND scheduled.next_run_at IS NOT NULL AND scheduled.expires_at > ?
          AND logical.deleted_at IS NULL AND logical.archived = 0

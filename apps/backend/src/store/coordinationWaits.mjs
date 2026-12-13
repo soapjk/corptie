@@ -73,11 +73,11 @@ export function initializeCoordinationWaits(db) {
   for (const [table,key,columns] of [
     ["sessions","id","status,raw_json,deleted_at"], ["session_turns","session_id","execution_status"],
     ["message_deliveries","session_id","status,session_id"], ["agent_operations","session_id","status,session_id"],
-    ["logical_sessions","logical_session_id","legacy_session_id,active_workspace_id"]
+    ["logical_sessions","logical_session_id","active_workspace_id"]
   ]) {
     for (const [event,records] of [["INSERT",["NEW"]],["DELETE",["OLD"]],[`UPDATE OF ${columns}`,["OLD","NEW"]]]) {
       const keys = records.flatMap(row => table === "logical_sessions"
-        ? [row+".logical_session_id",row+".legacy_session_id"] : [row+"."+key]);
+        ? [row+".logical_session_id"] : [row+"."+key]);
       db.run(`CREATE TRIGGER IF NOT EXISTS resource_idle_${table}_${event.split(" ")[0]}
         AFTER ${event} ON ${table} BEGIN DELETE FROM coordination_waits
         WHERE condition='session_idle' AND subject IN (${keys.join(",")}); END`);

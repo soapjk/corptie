@@ -14,18 +14,6 @@ public enum ClientSessionOwnershipContract {
     public static func path(_ logicalSessionID: String?, operation: String, paired: Bool) throws -> [String] {
         (paired ? ["client", "v1"] : []) + ["sessions", try requireLogicalID(logicalSessionID), operation]
     }
-    /// GET only. The server checks access before returning logicalSessionId and
-    /// historicalSessionId. Resolving a historical link never authorizes mutation.
-    public static func historicalTaskPath(_ taskID: String, paired: Bool) -> [String] {
-        (paired ? ["client", "v1"] : []) + ["history", "tasks", taskID, "session"]
-    }
-}
-
-public struct ClientHistoricalTaskSession: Decodable, Sendable {
-    public let schemaVersion: Int
-    public let taskId: String
-    public let logicalSessionId: String
-    public let historicalSessionId: String?
 }
 
 extension ClientSessionOwnershipContract {
@@ -85,9 +73,7 @@ extension ClientSessionOwnershipContract {
               requestFields: ["version", "referenceId", "idempotencyKey", "content", "mimeType"],
               responseFields: ["artifact", "version", "reference", "referenceId", "idempotentReplay"],
               consumers: ["ArtifactAPIClient.publish"]),
-        .init(method: "GET", route: "history/tasks/:taskId/session", requestFields: [],
-              responseFields: ["schemaVersion", "taskId", "logicalSessionId", "historicalSessionId"],
-              consumers: ["ClientSessionAPI.historicalTaskSession", "PadConversationInspector resource.open(task)"])
+
     ]
 }
 

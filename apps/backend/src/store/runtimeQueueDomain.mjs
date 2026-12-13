@@ -312,7 +312,11 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         if (delivery?.deliveryId !== outcome.unsentDeliveryId || delivery.sessionId !== task.sessionId ||
             delivery.status !== 'dispatching' || delivery.providerTurnId || delivery.providerAcknowledgedAt)
           return holdForProviderReceipt(task, '正在确认消息投递结果。');
-        store.updateMessageDelivery(delivery.deliveryId, {status: retry ? 'queued' : 'failed', lastError: outcome.message});
+        // Release the exact unsent claim. beginMessageDispatch refuses queued
+        // deliveries that still carry evidence of an earlier attempt.
+        store.updateMessageDelivery(delivery.deliveryId, retry
+          ? { status: 'queued', attemptCount: 0, lastAttemptAt: null, lastError: null }
+          : { status: 'failed', lastError: outcome.message });
       }
       task = store.updateAgentTask(task.taskId, { status: retry ? 'queued' : 'running',
         startedAt: retry ? null : task.startedAt, source });

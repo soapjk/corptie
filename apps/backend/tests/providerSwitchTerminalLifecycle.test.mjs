@@ -16,6 +16,7 @@ function fixture({ status = "completed", mayContinue = true, suppressed = false,
   };
   const handle = createProviderTerminalLifecycle({ store,
     onTurnSettled: async () => calls.push(["cleanup"]),
+    settleNativeTurn: async (id, turn) => calls.push(["request", id, turn]),
     flushMemoryTopics: async () => calls.push(["memory"]),
     checklistSettled: async () => calls.push(["checklist"]),
     continuePendingProviderSwitch: async logical => { assert.equal(logical.logicalSessionId, "logical"); calls.push(["switch"]); return await switchResult; },
@@ -24,6 +25,20 @@ function fixture({ status = "completed", mayContinue = true, suppressed = false,
   });
   return { calls, handle, effect, store };
 }
+
+test("only request sessions settle a native coordination request before draining messages", async () => {
+  for (const role of ["ordinary", "summary", "request"]) {
+    const f = fixture();
+    f.effect.session.superAgentRole = role;
+    f.effect.event.bindingId = "binding";
+    await f.handle.drain();
+    assert.deepEqual(f.calls.filter(([name]) => name === "request"), role === "request" ?
+      [["request", "logical", { sessionId: "session", bindingId: "binding", turnId: "turn" }]] : []);
+    assert.equal(f.calls[0][0], "cleanup");
+    assert.equal(f.calls.at(-2)[0], "drain");
+    await f.handle.close();
+  }
+});
 
 for (const status of ["completed", "failed", "cancelled"]) {
   test(`${status}: a queued Provider switch finishes before work drains`, async () => {

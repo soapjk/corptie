@@ -24,36 +24,36 @@ async function fixture(t) {
   const database = new NativeDatabase(dbPath);
   database.run(`PRAGMA journal_mode=WAL;
     CREATE TABLE sessions(id TEXT PRIMARY KEY,deleted_at TEXT,archived INTEGER DEFAULT 0);
-    CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY,legacy_session_id TEXT,deleted_at TEXT);
+    CREATE TABLE logical_sessions(logical_session_id TEXT PRIMARY KEY,deleted_at TEXT);
     CREATE TABLE message_deliveries(delivery_id TEXT PRIMARY KEY,message_id TEXT UNIQUE,session_id TEXT,status TEXT,binding_id TEXT);
-    INSERT INTO sessions(id) VALUES('stored:one'),('stored:two');
-    INSERT INTO logical_sessions VALUES('logical:one','stored:one',NULL),('logical:two','stored:two',NULL);
-    INSERT INTO message_deliveries VALUES('delivery:one','message:one','stored:one','queued','historical-binding');`);
+    INSERT INTO sessions(id) VALUES('logical:one'),('logical:two');
+    INSERT INTO logical_sessions VALUES('logical:one',NULL),('logical:two',NULL);
+    INSERT INTO message_deliveries VALUES('delivery:one','message:one','logical:one','queued','historical-binding');`);
   t.after(async () => { database.close(); await rm(root, { recursive:true,force:true }); });
   return { database, dbPath };
 }
 
-test("real receipt Worker resolves logical and stored IDs, scopes ownership and preserves historical admission", async t => {
+test("real receipt Worker uses canonical IDs, scopes ownership and preserves historical admission", async t => {
   const { database, dbPath } = await fixture(t);
   const reader = createSessionMessageReceiptReader({getDatabasePath:() => dbPath});
   try {
-    for (const sessionId of ["logical:one", "stored:one"]) {
+    for (const sessionId of ["logical:one"]) {
       assert.deepEqual(await reader.readSessionMessageReceipt(sessionId, "message:one"), {
         accepted:true, queued:true, sessionId, messageId:"message:one", deliveryId:"delivery:one", status:"queued"
       });
     }
-    for (const sessionId of ["logical:two", "stored:two"]) {
+    for (const sessionId of ["logical:two"]) {
       await assert.rejects(reader.readSessionMessageReceipt(sessionId, "message:one"), {code:"MESSAGE_NOT_RECEIVED",statusCode:404});
     }
     await assert.rejects(reader.readSessionMessageReceipt("missing", "message:one"), {code:"SESSION_NOT_FOUND",statusCode:404});
     await assert.rejects(reader.readSessionMessageReceipt("logical:one", "missing"), {code:"MESSAGE_NOT_RECEIVED",statusCode:404});
-    database.run("UPDATE sessions SET archived=1 WHERE id='stored:one'");
+    database.run("UPDATE sessions SET archived=1 WHERE id='logical:one'");
     database.run("UPDATE message_deliveries SET status='failed' WHERE message_id='message:one'");
     const settled = await reader.readSessionMessageReceipt("logical:one", "message:one");
     assert.equal(settled.accepted, true, "accepted means durably received, independent of delivery outcome");
     assert.equal(settled.queued, false);
     assert.equal(settled.status, "failed");
-    database.run("UPDATE sessions SET deleted_at='2026-11-21' WHERE id='stored:one'");
+    database.run("UPDATE sessions SET deleted_at='2026-11-21' WHERE id='logical:one'");
     await assert.rejects(reader.readSessionMessageReceipt("logical:one", "message:one"), {code:"SESSION_NOT_FOUND"});
   } finally { await reader.closeMessageReceiptReadPool(); }
 });
@@ -70,7 +70,7 @@ test("route ownership and receipt are read from one WAL snapshot", async t => {
   try {
     const first = pool.readSessionMessageReceipt({sessionId:"logical:one",messageId:"message:one",pauseSnapshot:true});
     await paused;
-    database.run("UPDATE logical_sessions SET legacy_session_id='stored:two' WHERE logical_session_id='logical:one'");
+    database.run("UPDATE message_deliveries SET session_id='logical:two' WHERE session_id='logical:one'");
     worker.postMessage({type:"resumeSnapshot"});
     assert.equal((await first).deliveryId, "delivery:one");
     await assert.rejects(pool.readSessionMessageReceipt({sessionId:"logical:one",messageId:"message:one"}), {code:"MESSAGE_NOT_RECEIVED"});

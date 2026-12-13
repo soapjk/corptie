@@ -252,7 +252,7 @@ export class ArtifactService {
     const context = this.context(contextInput);
     if (owner.projectId !== context.projectId || owner.deletedAt)
       throw artifactError('ARTIFACT_SESSION_FORBIDDEN', 'Session is outside this Project.', 403);
-    const sessionId = owner.historicalSessionId;
+    const sessionId = owner.logicalSessionId;
     const artifacts = this.store.listArtifactsReferencedBySession(sessionId, { limit, offset });
     const ids = artifacts.map(row => row.artifactId);
     const versions = groupByArtifactId(this.store.listArtifactVersionsByArtifactIds(ids));

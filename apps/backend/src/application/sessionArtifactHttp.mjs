@@ -35,7 +35,7 @@ export async function handleSessionArtifactHttp({ request, response, url, prefix
     const rows = await service.listForOwnedSession(context, owner, { limit: limit + 1, offset });
     const result = { schemaVersion: 1, logicalSessionId: owner.logicalSessionId,
       artifacts: rows.slice(0, limit), nextOffset: rows.length > limit ? offset + limit : null };
-    if (withTotal) result.totalCount = await service.store.countArtifactsReferencedBySession(owner.historicalSessionId);
+    if (withTotal) result.totalCount = await service.store.countArtifactsReferencedBySession(owner.logicalSessionId);
     await revalidate();
     sendJson(response, 200, result);
   } else {
@@ -46,7 +46,7 @@ export async function handleSessionArtifactHttp({ request, response, url, prefix
       fail('ARTIFACT_INVALID_INPUT', 400);
     await revalidate();
     const result = await service.publishAndRepin(context, decodeURIComponent(match[2]), {
-      ...input, logicalSessionId: owner.logicalSessionId, sessionId: owner.historicalSessionId
+      ...input, logicalSessionId: owner.logicalSessionId, sessionId: owner.logicalSessionId
     });
     sendJson(response, 201, { ...result, logicalSessionId: owner.logicalSessionId,
       ...(result.artifact ? { artifact:{ ...result.artifact, boundSessionId:owner.logicalSessionId } } : {}),

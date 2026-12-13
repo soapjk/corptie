@@ -392,6 +392,7 @@ test("Claude rejects unsupported reasoning levels and applies busy selections at
     prompt: async () => { calls.push(["prompt"]); return { stopReason: "end_turn" }; }
   };
   session.turnState = "running";
+  await assert.rejects(manager.send(session.id, "next"), { code: "SESSION_BUSY", dispatchState: "not_sent" });
   await manager.switchModel(session.id, "selected");
   await manager.switchReasoning(session.id, "medium");
   await manager.switchReasoning(session.id, "high");

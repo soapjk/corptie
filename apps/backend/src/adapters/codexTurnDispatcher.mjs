@@ -3,6 +3,7 @@ import { codexRuntimeWorkspaceRoots, codexTurnPermissionOptions } from "../utils
 import { codexTurnRuntimeConfig } from "../utils/codexRuntimeConfig.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
+import { sessionBusyBeforeDispatch } from "../utils/dispatchDecision.mjs";
 
 // Concrete dispatch protocol only. Session queueing, readiness and durable
 // lifecycle projection remain in the provider-neutral application services.
@@ -23,9 +24,7 @@ export function createCodexTurnDispatcher({
       throw Object.assign(new Error("Session is unavailable."), { code: "SESSION_UNAVAILABLE", dispatchState: "not_sent" });
     }
     if (workspaceTransitionBlocksWork(logicalRoute)) {
-      const error = new Error("The Session is switching workspaces; queued work will resume after the route commits.");
-      error.code = "SESSION_BUSY";
-      throw error;
+      throw sessionBusyBeforeDispatch("The Session is switching workspaces; queued work will resume after the route commits.");
     }
     if (reference.bindingId && (logicalRoute?.activeBinding?.bindingId !== reference.bindingId
         || logicalRoute.activeBinding.providerSessionId !== reference.providerSessionId

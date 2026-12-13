@@ -30,8 +30,8 @@ export function createClientProjectionDomain(store) {
   for(const ids of chunks(legacyIds)){
    const routes=store.selectAll(`SELECT l.*,b.binding_id,b.provider_thread_id,b.state AS binding_state
      FROM logical_sessions l LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
-     WHERE l.deleted_at IS NULL AND l.legacy_session_id IN (${placeholders(ids)})`,ids);
-   for(const row of routes){const logical={logicalSessionId:row.logical_session_id,legacySessionId:row.legacy_session_id,
+     WHERE l.deleted_at IS NULL AND l.logical_session_id IN (${placeholders(ids)})`,ids);
+   for(const row of routes){const logical={logicalSessionId:row.logical_session_id,legacySessionId:row.logical_session_id,
     activeThreadId:row.active_thread_id,activeWorkspaceId:row.active_workspace_id,repositoryId:row.repository_id,
     routingVersion:Number(row.routing_version),transitionState:row.transition_state,archived:Boolean(row.archived),
     activeBinding:row.provider_thread_id?{bindingId:row.binding_id,providerThreadId:row.provider_thread_id,state:row.binding_state}:null};
@@ -138,7 +138,7 @@ export function createClientProjectionDomain(store) {
   },
   readSessionSync: (sessionId, after, resolveAlias) => {
     if (!resolveAlias) return readSessionSync(store, sessionId, after);
-    const canonicalId = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=? AND deleted_at IS NULL", [sessionId])?.legacy_session_id ?? sessionId;
+    const canonicalId = sessionId;
     return { ...readSessionSync(store, canonicalId, after), canonicalId };
   },
   readClientResourceProjects(params) { return new ClientResourceDatabase(store, false).projects(new URLSearchParams(params)); },
@@ -155,7 +155,7 @@ export function createClientProjectionDomain(store) {
     return rows.map(row => store.getGitWorktree(row.worktree_id));
   },
   readTimelineChangeScope(id, includeRevision) {
-    const logical = store.getLogicalSession(id) ?? store.getLogicalSessionByLegacySessionId(id);
+    const logical = store.getLogicalSession(id);
     const session = store.getSession(logical?.legacySessionId ?? id);
     return {requestedSessionId: id, sessionId: session?.id ?? null, logicalSessionId: logical?.logicalSessionId ?? null,
       taskId: session?.taskId ?? null, commonRevision: includeRevision

@@ -309,6 +309,8 @@ export class TaskDeletionService {
       this.store.getActiveWorktreeIntegrationJobForConflictTask?.(taskId)
     ]);
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
+    if (actor?.selectedSessionId && !sessions.some(s => s.id === actor.selectedSessionId))
+      throw coded("TASK_DELETE_SCOPE_INVALID", "所选会话已不属于该任务。", 409);
     const associatedSessionCount = sessions.length;
     const blockers = [];
     if (actor?.type !== "child_delivery" && (await asyncSome(sessions, session => readSessionCleanupReason(this.store, session)))) {
@@ -339,11 +341,12 @@ export class TaskDeletionService {
     }
     const cleanupOperation = currentOperation ?? previous;
     const startupCleanup = actor?.type === "startup_cleanup";
+    const conflictJob = actor?.type === "conflict_cleanup" ? await this.store.getWorktreeIntegrationJob(actor.id) : null;
     const preserve = (startupCleanup && (cleanupOperation?.input.deleteWorktree ?? deleteWorktree) === false) || actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readTaskActiveStartup(taskId),
       this.store.readTaskActiveExecutionSpace(taskId),
-      preserve ? {status:"none",worktree:null} : this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions, failedStartupOnly: startupCleanup })
+      preserve ? {status:"none",worktree:null} : this.inspectWorktree(taskId, cleanupOperation, { task: item, sessions, failedStartupOnly: startupCleanup, conflictJob })
     ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });
@@ -370,17 +373,16 @@ export class TaskDeletionService {
     });
     const plan = deletionPlan(item, inspection, risks, blockers, associatedSessionCount, artifacts);
     if (actor?.type === "conflict_cleanup") {
-      const job = await this.store.getWorktreeIntegrationJob(actor.id);
-      const owner = job.details.conflictAutomation;
+      const owner = conflictJob?.details.conflictAutomation;
       const tree = inspection.worktree;
-      const items = [...job.details.plan.items,...(job.details.graphExecution?.steps ?? []).flatMap(step => step.items ?? [])];
-      const branch = owner.workspaceBranch ?? job.details.audit?.findLast(event =>
-        event.event === "conflict_workspace_created" && event.worktreeId === owner.workspaceId)?.branchName;
-      const merged = tree && items.some(item => item.resolutionHead === tree.headOid && item.mergeMainHead &&
-        ["completed","already_integrated","recovered"].includes(item.mergeStatus));
-      if (!tree || !branch || tree.branchName !== branch || tree.worktreeId !== owner.workspaceId || tree.isMain || tree.dirty || !merged ||
-          ["GIT_OPERATION_IN_PROGRESS","UNRESOLVED_CONFLICTS","WORKTREE_LOCKED"].includes(inspection.blocker)) {
-        blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"专用工作树与已合入的提交不一致，已保留现场。"});
+      const branch = owner?.workspaceBranch ?? conflictJob?.details.audit?.findLast(event =>
+        event.event === "conflict_workspace_created" && event.worktreeId === owner?.workspaceId)?.branchName;
+      if (!tree?.headOid || !branch || tree.branchName !== branch || tree.worktreeId !== owner?.workspaceId || tree.isMain) {
+        blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"无法确认原冲突处理工作树和分支，已保留现场。"});
+      } else if (tree.dirty || tree.isLocked || ["GIT_OPERATION_IN_PROGRESS","UNRESOLVED_CONFLICTS","WORKTREE_LOCKED"].includes(inspection.blocker)) {
+        blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"冲突处理工作树有未提交修改、锁或未完成的 Git 操作，已保留现场。"});
+      } else if (tree.mergedIntoMain !== true) {
+        blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"无法确认合并目标已包含临时分支的最新提交，已保留现场。"});
       }
     }
     plan.childTaskIds = (await this.#children(taskId));

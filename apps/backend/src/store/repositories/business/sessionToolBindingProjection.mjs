@@ -5,7 +5,7 @@ export function createSessionToolBindingProjectionRecords(store) {
          FROM project_session_startup_operations startup
          JOIN project_session_startup_bindings binding
            ON binding.startup_operation_id=startup.startup_operation_id
-         WHERE startup.task_id=? AND startup.legacy_session_id=? AND startup.logical_session_id=?
+         WHERE startup.task_id=? AND startup.logical_session_id=? AND startup.logical_session_id=?
            AND startup.provider_id=? AND startup.state IN ('session_bound','provider_bound')
            AND binding.provider_resource_id=? AND binding.status='binding'
         ORDER BY startup.allocated_at DESC LIMIT 1`, [taskId, id, logicalSessionId, providerId, providerSessionId]);

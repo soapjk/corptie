@@ -34,9 +34,9 @@ export function createProviderEventDomain(store, { terminal }) {
     // A live completion can win the race with the history read. Only repair
     // the original placeholder, under the same writer transaction as projection.
     if (input.rawPayload?.source === "provider_history" && input.type === "assistant.message.completed") {
-      const session = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=?",
+      const session = store.selectOne("SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=?",
         [input.logicalSessionId]);
-      const row = session && store.getSessionItem(session.legacy_session_id, input.itemId);
+      const row = session && store.getSessionItem(session.logical_session_id, input.itemId);
       if (!row || row.bindingId !== input.bindingId || row.turnId !== input.turnId
         || row.presentationRole !== "final_answer" || row.type !== "agentMessage") return { status: "stale", event: input };
       if (row.text?.trim()) return { status: "duplicate", event: input };
@@ -101,15 +101,15 @@ export function createProviderEventDomain(store, { terminal }) {
 
   function readProviderIngressContext(providerId, providerSessionId, completedTurnId) {
     const row = store.selectOne(`SELECT b.binding_id, b.logical_session_id, b.routing_version,
-      l.logical_session_id AS route_id, l.routing_version AS route_version, l.legacy_session_id, s.id AS session_id
+      l.logical_session_id AS route_id, l.routing_version AS route_version, l.logical_session_id, s.id AS session_id
       FROM provider_thread_bindings b LEFT JOIN logical_sessions l
       ON l.logical_session_id=b.logical_session_id AND l.deleted_at IS NULL
-      LEFT JOIN sessions s ON s.id=l.legacy_session_id AND s.deleted_at IS NULL
+      LEFT JOIN sessions s ON s.id=l.logical_session_id AND s.deleted_at IS NULL
       WHERE b.provider_id=? AND b.provider_session_id=?
       ORDER BY CASE b.state WHEN 'active' THEN 0 ELSE 1 END, b.routing_version DESC LIMIT 1`, [providerId, providerSessionId]);
     const binding = row ? { providerId, providerSessionId, bindingId: row.binding_id,
       logicalSessionId: row.logical_session_id, routingVersion: row.routing_version } : null;
-    const logicalRoute = row?.route_id ? { logicalSessionId: row.route_id, legacySessionId: row.legacy_session_id,
+    const logicalRoute = row?.route_id ? { logicalSessionId: row.route_id, legacySessionId: row.logical_session_id,
       routingVersion: row.route_version } : null;
     const session = row?.session_id ? { id: row.session_id } : null;
     return { binding, logicalRoute, session, missingFinalItems: session && completedTurnId
@@ -162,9 +162,9 @@ export function createProviderEventDomain(store, { terminal }) {
   function ingestProviderObservation({ entry, event }) {
     const current = store.selectOne(`SELECT 1 FROM provider_thread_bindings b
       JOIN logical_sessions l ON l.logical_session_id=b.logical_session_id AND l.active_thread_id=b.provider_thread_id
-      JOIN session_turns t ON t.session_id=l.legacy_session_id AND t.binding_id=b.binding_id
+      JOIN session_turns t ON t.session_id=l.logical_session_id AND t.binding_id=b.binding_id
       WHERE b.binding_id=? AND b.routing_version=? AND b.provider_id=? AND b.provider_session_id=?
-        AND l.deleted_at IS NULL AND l.legacy_session_id=? AND t.turn_id=? AND t.execution_status IN ('running','blocked')
+        AND l.deleted_at IS NULL AND l.logical_session_id=? AND t.turn_id=? AND t.execution_status IN ('running','blocked')
       LIMIT 1`, [entry.bindingId,entry.routingVersion,entry.providerId,entry.providerSessionId,entry.sessionId,entry.turnId]);
     if (!current) return { status: "stale", event };
     if (event.bindingId !== entry.bindingId || event.turnId !== entry.turnId

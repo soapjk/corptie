@@ -31,7 +31,7 @@ export function associateChecklistFailure(item, sessionId, selectOne) {
          AND s.binding_id=json_extract(p.body_json,'$.anchorBindingId') ORDER BY s.created_at LIMIT 1)
     ) AS messageId FROM execution_checklist_plans p LEFT JOIN execution_checklist_runtime runtime USING(plan_id)
     LEFT JOIN coordination_requests r ON r.request_id=json_extract(p.body_json,'$.originRequestId') AND r.main_session_id=p.owner_session_id
-    WHERE p.plan_id=? AND p.owner_session_id=(SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)`,
+    WHERE p.plan_id=? AND p.owner_session_id=(SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=?)`,
     [sessionId, sessionId, event.batchId, sessionId]);
   if (owner?.requestStatus === "completed") return null;
   if (metadata.replyToMessageId) return item;

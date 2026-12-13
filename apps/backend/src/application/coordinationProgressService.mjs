@@ -302,7 +302,7 @@ export class CoordinationProgressService {
   report(sessionId,batchId,assignmentId,offset=0){
     this.page(sessionId,batchId,0); // Reuse the exact parent Session scope check.
     if(this.checklists&&this.store.records.coordinationProgress.knownPlan(batchId)){
-      const route=this.store.getLogicalSession(sessionId)??this.store.getLogicalSessionByLegacySessionId(sessionId);
+      const route=this.store.getLogicalSession(sessionId);
       const row=this.store.records.coordinationProgress.summaryBody(route.logicalSessionId, `summary-plan:${batchId}`);
       return {text:offset===0?row?.body??'暂无汇总报告':'',nextOffset:null};
     }
@@ -316,7 +316,7 @@ export class CoordinationProgressService {
     return {text:chunk.text,nextOffset:next<chunk.totalCharacters?next:null};
   }
   page(sessionId,batchId,offset=0){
-    const route=this.store.getLogicalSession(sessionId)??this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const route=this.store.getLogicalSession(sessionId);
     const plan=this.checklists&&this.store.records.coordinationProgress.planOwner(batchId);
     if(plan){if(plan.owner_session_id!==route?.logicalSessionId||route.archived)fail();
       if(!Number.isInteger(offset)||offset<0)fail();

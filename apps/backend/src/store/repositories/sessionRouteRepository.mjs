@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { normalizeSessionTitle } from "../../utils/sessionTitles.mjs";
 import { SESSION_KIND } from "../../utils/sessionKinds.mjs";
 import { requiredText } from "../validation.mjs";
-import { sessionOwnerLifecycleSQL } from "../storedSessionProjection.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 export class SessionRouteRepository {
@@ -49,19 +48,17 @@ export class SessionRouteRepository {
     this.runInTransaction(() => {
       this.db.run(
         `INSERT INTO logical_sessions (
-          logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
+          logical_session_id, active_thread_id, active_workspace_id,
           repository_id, routing_version, transition_state, pinned,
           archived, created_at, updated_at, project_id,title,lifecycle_state,parent_logical_session_id,session_kind
-        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)
+        ) VALUES (?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, 'in_progress', ?, ?)
         ON CONFLICT(logical_session_id) DO UPDATE SET
           active_workspace_id=excluded.active_workspace_id,
           repository_id=excluded.repository_id,updated_at=excluded.updated_at
         WHERE logical_sessions.active_thread_id IS NULL
-          AND logical_sessions.deleted_at IS NULL
-          AND logical_sessions.legacy_session_id IS excluded.legacy_session_id`,
+          AND logical_sessions.deleted_at IS NULL`,
         [
           logicalSessionId,
-          input.legacySessionId || null,
           input.worktreeId || null,
           input.repositoryId || null,
           input.pinned ? 1 : 0,
@@ -112,10 +109,10 @@ export class SessionRouteRepository {
 
   getLogicalSession(logicalSessionId) {
     const row = this.selectOne(
-      `SELECT b.*,l.*, ${sessionOwnerLifecycleSQL("l", "s")} AS owner_lifecycle,s.title AS legacy_title,s.agent_id AS owner_agent_id,
+      `SELECT b.*,l.*, l.lifecycle_state AS owner_lifecycle,s.title AS legacy_title,s.agent_id AS owner_agent_id,
         b.created_at AS binding_created_at,b.updated_at AS binding_updated_at,
         b.routing_version AS binding_routing_version
-       FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
+       FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.logical_session_id
        LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
          AND b.logical_session_id=l.logical_session_id AND b.state='active'
        WHERE l.logical_session_id = ? AND l.deleted_at IS NULL`,
@@ -130,7 +127,7 @@ export class SessionRouteRepository {
       lifecycleState: row.owner_lifecycle ?? null,
       sessionKind: row.session_kind ?? null,
       agentId: row.role_id ?? row.owner_agent_id ?? null,
-      legacySessionId: row.legacy_session_id,
+      legacySessionId: row.logical_session_id,
       activeThreadId: row.active_thread_id,
       activeWorkspaceId: row.active_workspace_id,
       repositoryId: row.repository_id,
@@ -151,11 +148,7 @@ export class SessionRouteRepository {
   }
 
   getLogicalSessionByLegacySessionId(legacySessionId) {
-    const row = this.selectOne(
-      "SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id = ?",
-      [legacySessionId]
-    );
-    return row ? this.getLogicalSession(row.logical_session_id) : null;
+    return this.getLogicalSession(legacySessionId);
   }
 
   getLogicalSessionByName(sessionName) {
@@ -196,7 +189,7 @@ export class SessionRouteRepository {
 
   deleteLogicalSessionByLegacySessionId(legacySessionId) {
     const row = this.selectOne(
-      "SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id = ? AND deleted_at IS NULL",
+      "SELECT logical_session_id FROM logical_sessions WHERE logical_session_id = ? AND deleted_at IS NULL",
       [legacySessionId]
     );
     if (!row) return false;
@@ -278,7 +271,7 @@ export class SessionRouteRepository {
       );
       this.db.run(
         `UPDATE sessions SET cwd = ?, updated_at = ?
-         WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
+         WHERE id = (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
         [boundCwd, timestamp, logicalSessionId]
       );
       this.assertLogicalSessionRoute(logicalSessionId);
@@ -332,7 +325,7 @@ export class SessionRouteRepository {
        LEFT JOIN logical_sessions logical
          ON logical.logical_session_id = bindings.logical_session_id
        LEFT JOIN sessions
-         ON sessions.id = logical.legacy_session_id
+         ON sessions.id = logical.logical_session_id
        WHERE bindings.provider_id = ?
          AND bindings.state = 'active'
          AND bindings.provider_session_id IS NOT NULL

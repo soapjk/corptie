@@ -2,7 +2,7 @@ export function migrateCanonicalSessionNames({ selectAll, db }) {
   const columns = new Set(selectAll("PRAGMA table_info(logical_sessions)").map(row => row.name));
   // Preserve the title previously shown to the user, including Task and Project chats.
   const chatTitle = columns.has("session_name")
-    ? "COALESCE((SELECT NULLIF(session_name,'') FROM logical_sessions WHERE legacy_session_id=sessions.id),title)"
+    ? "COALESCE((SELECT NULLIF(session_name,'') FROM logical_sessions WHERE logical_session_id=sessions.id),title)"
     : "title";
   db.run(`UPDATE sessions SET title=CASE
     WHEN session_kind='worker' OR (session_kind='legacy' AND task_id IS NOT NULL)
@@ -27,7 +27,7 @@ export function migrateSessionProviderBindings({ db }) {
            (
              SELECT sessions.provider
              FROM logical_sessions
-             JOIN sessions ON sessions.id = logical_sessions.legacy_session_id
+             JOIN sessions ON sessions.id = logical_sessions.logical_session_id
              WHERE logical_sessions.logical_session_id = provider_thread_bindings.logical_session_id
            ),
            'codex-app-server'

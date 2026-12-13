@@ -7,7 +7,7 @@ export function unboundStartupId(store, task) {
   const start = rows[0];
   if (rows.length !== 1 || start.state !== "failed_compensated" || start.compensation_state !== "completed"
     || start.initial_turn_state !== "pending"
-    || start.logical_session_id || start.legacy_session_id || start.provider_binding_id
+    || start.logical_session_id || start.logical_session_id || start.provider_binding_id
     || store.selectOne("SELECT 1 FROM execution_spaces WHERE task_id=? LIMIT 1",[task.id])
     || store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' LIMIT 1",[task.id])) return null;
   if (start.error_stage === "session_creation" && start.worktree_id) {

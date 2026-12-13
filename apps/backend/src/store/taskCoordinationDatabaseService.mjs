@@ -913,7 +913,7 @@ export class TaskCoordinationDatabaseService {
     }
     if(stage==='progress'){
       const rows=this.store.selectAll(`SELECT b.batch_id FROM coordination_progress_batches b
-        JOIN logical_sessions l ON l.logical_session_id=b.source_session_id JOIN sessions s ON s.id=l.legacy_session_id
+        JOIN logical_sessions l ON l.logical_session_id=b.source_session_id JOIN sessions s ON s.id=l.logical_session_id
         WHERE b.batch_id>? AND s.archived=0 AND s.deleted_at IS NULL ORDER BY b.batch_id LIMIT 100`,[after]);
       for(const row of rows)this.progress.schedule(row.batch_id);
       return finish(rows,'batch_id','reclamations');

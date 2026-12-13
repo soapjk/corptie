@@ -81,7 +81,7 @@ export function backfillSessionItemBindings({ runDataMigrationOnce, db }) {
         FROM logical_sessions logical
         JOIN provider_thread_bindings bindings
           ON bindings.provider_thread_id = logical.active_thread_id
-        WHERE logical.legacy_session_id = session_items.session_id
+        WHERE logical.logical_session_id = session_items.session_id
         LIMIT 1
       )
       WHERE binding_id IS NULL

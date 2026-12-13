@@ -35,7 +35,7 @@ test('writer claims atomically across independent writers, isolates Sessions and
   store.updateAgentTask(stale.taskId, { text: 'changed' });
   for (const item of claims.filter(Boolean)) store.updateAgentTask(item.taskId, { status: 'completed' });
   assert.equal(await writers[0].claim(stale), null);
-  store.db.run("INSERT INTO logical_sessions(logical_session_id,legacy_session_id,transition_state,created_at,updated_at) VALUES('logical','codex:a','committingRoute','2026-01-01','2026-01-01')");
+  store.db.run("INSERT INTO logical_sessions(logical_session_id,transition_state,created_at,updated_at) VALUES('codex:a','committingRoute','2026-01-01','2026-01-01')");
   assert.equal(await writers[1].claim(store.getAgentTask('stale')), null);
 });
 

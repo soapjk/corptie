@@ -2,7 +2,7 @@ import { coordinationProgressFor } from "./coordinationProgressService.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
 export function readDetailDocumentScope(store, id, coordinationState, bindingOnly = false) {
-  const logical = store.getLogicalSession(id) ?? store.getLogicalSessionByLegacySessionId?.(id);
+  const logical = store.getLogicalSession(id);
   const session = store.getSession(logical?.legacySessionId ?? id);
   if (!session || session.archived || logical?.archived) throw deviceError("SESSION_NOT_FOUND", 404);
   const logicalSessionId = logical?.logicalSessionId ?? store.getLogicalSessionByLegacySessionId?.(session.id)?.logicalSessionId ?? session.id;

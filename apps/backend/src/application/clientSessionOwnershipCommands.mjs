@@ -47,6 +47,6 @@ export async function clientSessionOwnershipCommand(api, identity, id, command, 
   return executeClientCommand(api,identity,revalidate,{ kind:`task_${command}`,entityId:owner.id,requestId,fields,uncertainCode:'SESSION_COMMAND_OUTCOME_UNCERTAIN',
     run:async () => {
       const result = await api.store.patchOwnedSessionMetadata(id,fields,owner.routingVersion);
-      return { ...sessionOwnershipDTO(result),sessionId:owner.historicalSessionId };
+      return { ...sessionOwnershipDTO(result),sessionId:owner.logicalSessionId };
     } });
 }

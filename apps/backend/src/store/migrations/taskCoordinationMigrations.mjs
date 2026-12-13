@@ -120,9 +120,9 @@ export function migrateChildOutlineActivity(db) {
     BEGIN
       UPDATE state_sync_clock SET revision=revision+1 WHERE singleton=1;
       INSERT INTO state_change_log(revision,entity_type,entity_id,operation,changed_at)
-      SELECT c.revision,'session',l.legacy_session_id,'upsert',strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      SELECT c.revision,'session',l.logical_session_id,'upsert',strftime('%Y-%m-%dT%H:%M:%fZ','now')
         FROM state_sync_clock c JOIN logical_sessions l ON l.logical_session_id=NEW.main_session_id
-        WHERE c.singleton=1 AND l.legacy_session_id IS NOT NULL;
+        WHERE c.singleton=1 AND l.logical_session_id IS NOT NULL;
     END`);
   db.run("CREATE INDEX IF NOT EXISTS child_delivery_latest ON child_task_delivery_operations(child_task_id,created_at DESC)");
   for (const [table, key, fields] of [

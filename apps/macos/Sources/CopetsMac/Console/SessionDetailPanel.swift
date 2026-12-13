@@ -420,20 +420,6 @@ struct SessionDetailPanel: View {
                 if let id = residentDetailSessionID(target.id, expectedTaskID: fields["sourceResourceType"]?.text == "task" ? fields["sourceResourceId"]?.text : nil) {
                     AppTabRouter.shared.openSession(id, source: .userSelection)
                 }
-            case "task":
-                let token = detailOpeningGeneration
-                Task {
-                    do {
-                        let transport = CorptieAppEnvironment.backendTransport
-                        let request = try transport.endpoint.request(path: ClientSessionOwnershipContract.historicalTaskPath(target.id, paired: false))
-                        let (data, _) = try await transport.data(for: request)
-                        let resolved = try JSONDecoder().decode(ClientHistoricalTaskSession.self, from: data)
-                        guard resolved.schemaVersion == 1, resolved.taskId == target.id else { throw ClientConnectionError.invalidResponse }
-                        let owner = try ClientSessionOwnershipContract.requireLogicalID(resolved.logicalSessionId)
-                        guard isPresentationActive, token == detailOpeningGeneration else { return }
-                        AppTabRouter.shared.openSession(resolved.historicalSessionId ?? owner, source: .userSelection)
-                    } catch { ClientFailureDiagnostics.log(error, operation: "historicalTaskSession") }
-                }
             case "schedule": AppTabRouter.shared.openAutomation(target.id)
             case "artifact":
                 let token = detailOpeningGeneration

@@ -8,7 +8,7 @@ export function notifyArtifactRetention(db) { listeners.get(db)?.(); }
 
 export function retireArtifactReferenceTarget(db, kind, id) {
   const root = kind === "session" ? `SELECT artifact_id FROM artifact_references WHERE session_id=?
-    OR session_id IN (SELECT logical_session_id FROM logical_sessions WHERE legacy_session_id=?)
+    OR session_id IN (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=?)
     UNION SELECT artifact_id FROM artifact_consumer_pins WHERE kind='message' AND source_id=?`
     : `SELECT artifact_id FROM artifact_references WHERE task_id=?
        UNION SELECT artifact_id FROM artifact_consumer_pins WHERE kind='delivery' AND source_id=?`;
@@ -84,7 +84,7 @@ export function hasSurvivingConsumer(store, artifactId, childId) {
           AND COALESCE(s.task_id,'')!=(SELECT id FROM retiring) AND COALESCE(t.deletion_status,'')!='deleted')
           OR (p.kind='delivery' AND t.id IS NOT NULL AND t.id!=(SELECT id FROM retiring) AND COALESCE(t.deletion_status,'')!='deleted')))
       OR EXISTS (SELECT 1 FROM artifact_references r LEFT JOIN logical_sessions ls ON ls.logical_session_id=r.session_id
-        LEFT JOIN sessions s ON s.id=COALESCE(ls.legacy_session_id,r.session_id) LEFT JOIN tasks t ON t.id=COALESCE(r.task_id,s.task_id)
+        LEFT JOIN sessions s ON s.id=COALESCE(ls.logical_session_id,r.session_id) LEFT JOIN tasks t ON t.id=COALESCE(r.task_id,s.task_id)
         WHERE r.artifact_id=u.id AND r.revoked_at IS NULL AND (r.task_id IS NOT NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))
           AND COALESCE(r.task_id,s.task_id,'')!=(SELECT id FROM retiring) AND COALESCE(t.deletion_status,'')!='deleted')
       OR EXISTS(SELECT 1 FROM artifact_repository_promotions WHERE artifact_id=u.id)

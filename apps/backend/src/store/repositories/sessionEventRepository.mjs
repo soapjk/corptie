@@ -75,7 +75,7 @@ export class SessionEventRepository {
           Math.max(1, Number(event.storageVersion) || 1),
           eventHasAgentMessage(event) ? 1 : 0,
           event.createdAt || new Date().toISOString(),
-          event.logicalSessionId ?? null
+          sessionId
         ]
       );
       this.scheduleSave();

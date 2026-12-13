@@ -1847,7 +1847,7 @@ test("a parent can grant a child its paused merge target and the grant expires w
     f.store.db.run("INSERT INTO git_worktrees(worktree_id,repository_id,path,availability,inventory_version,observed_at) VALUES(?,?,?,'available','1',?)",
       [id,f.git.repositoryId,path,new Date().toISOString()]);
   }
-  f.store.db.run("UPDATE logical_sessions SET active_workspace_id=? WHERE legacy_session_id=?",["tree:nested-target",task.current_session_id]);
+  f.store.db.run("UPDATE logical_sessions SET active_workspace_id=? WHERE logical_session_id=?",["tree:nested-target",task.current_session_id]);
   const nestedJob = {...f.job,id:"nested-job",details:{...f.job.details,plan:{...f.job.details.plan,targetWorktreeId:"tree:nested-target"}}};
   assert.equal(ownedPausedConflictTarget(f.store,f.parent.id,nestedJob),"tree:nested-target");
   assert.deepEqual(assignedConflictTargets(f.store,task),[{jobId:f.job.id,path:"/parent"}]);

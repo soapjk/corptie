@@ -153,7 +153,7 @@ test("production collaboration composition fails closed on invalid proofs and re
         f.store.db.run("UPDATE project_session_startup_bindings SET status='binding' WHERE startup_operation_id=?",[id]);
         restore=()=>f.store.db.run("UPDATE project_session_startup_bindings SET status='ready' WHERE startup_operation_id=?",[id]);
       }else{
-        const field=invalid==='wrong-task'?'task_id':'legacy_session_id',old=invalid==='wrong-task'?proof.task.id:proof.session.id;
+        const field=invalid==='wrong-task'?'task_id':'logical_session_id',old=invalid==='wrong-task'?proof.task.id:proof.session.id;
         f.store.db.run(`UPDATE project_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[invalid==='wrong-task'?f.root.id:f.source.sessionId,id]);
         restore=()=>f.store.db.run(`UPDATE project_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[old,id]);
       }

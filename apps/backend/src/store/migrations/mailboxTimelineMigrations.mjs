@@ -46,9 +46,9 @@ export function migrateDispatchResponses({ db, selectAll, selectOne, runDataMigr
     };
     let cursor = 0;
     for (;;) {
-      const rows = selectAll(`SELECT r.rowid AS cursor,r.*,l.legacy_session_id FROM coordination_requests r
+      const rows = selectAll(`SELECT r.rowid AS cursor,r.*,l.logical_session_id FROM coordination_requests r
         JOIN logical_sessions l ON l.logical_session_id=r.main_session_id
-        JOIN sessions s ON s.id=l.legacy_session_id AND s.task_id=r.parent_task_id AND s.deleted_at IS NULL
+        JOIN sessions s ON s.id=l.logical_session_id AND s.task_id=r.parent_task_id AND s.deleted_at IS NULL
         JOIN session_items input ON input.session_id=s.id AND input.id=r.message_id AND input.type='userMessage'
         WHERE r.rowid>? AND r.status='completed' AND json_valid(r.dispatch_json) AND json_array_length(r.dispatch_json)>0
           AND (r.response_item_id GLOB 'coordination-progress:*' OR
@@ -63,7 +63,7 @@ export function migrateDispatchResponses({ db, selectAll, selectOne, runDataMigr
           JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(item.value,'$.dispatchId')
           WHERE d.parent_task_id=? AND d.source_session_id=? HAVING COUNT(DISTINCT d.progress_batch_id)=1`,
         [row.dispatch_json,row.parent_task_id,row.main_session_id]);
-        repairDispatchResponse(projection,row.legacy_session_id,row,batch?.id ?? null,dispatches);
+        repairDispatchResponse(projection,row.logical_session_id,row,batch?.id ?? null,dispatches);
       }
     }
   });

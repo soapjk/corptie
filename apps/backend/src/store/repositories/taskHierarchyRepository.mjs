@@ -16,7 +16,7 @@ export function startupHasNoDeliveryResources(operation, isChild) {
   // extend this inference to roots (which have no parent-base boundary).
   if(!isChild || operation.state!=="failed_compensated" || operation.error_stage!=="worktree_preparation"
     || operation.compensation_state!=="completed" || operation.worktree_base_context_json!=null
-    || ["worktree_id","allocation_json","logical_session_id","legacy_session_id","provider_binding_id",
+    || ["worktree_id","allocation_json","logical_session_id","provider_binding_id",
       "binding_generation","worktree_prepared_at","session_bound_at","provider_bound_at","ready_at"]
       .some(key=>operation[key]!=null) || operation.initial_turn_state==="accepted") return false;
   try {
@@ -83,7 +83,7 @@ export class TaskHierarchyRepository {
             UNION SELECT o.task_id,'has_receipt' FROM project_session_startup_receipts r JOIN project_session_startup_operations o
               ON o.startup_operation_id=r.startup_operation_id WHERE o.task_id IN (${placeholders})
             UNION SELECT task_id,'has_allocation' FROM project_session_startup_operations WHERE task_id IN (${placeholders})
-              AND (worktree_id IS NOT NULL OR logical_session_id IS NOT NULL OR legacy_session_id IS NOT NULL OR allocation_json IS NOT NULL)
+              AND (worktree_id IS NOT NULL OR logical_session_id IS NOT NULL OR allocation_json IS NOT NULL)
             UNION SELECT o.task_id,'has_allocation' FROM git_worktrees w JOIN project_session_startup_operations o
               ON o.startup_operation_id=w.created_by_startup_operation_id WHERE o.task_id IN (${placeholders})
             UNION SELECT task_id,'has_allocation' FROM execution_spaces WHERE task_id IN (${placeholders})

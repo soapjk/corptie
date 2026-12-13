@@ -20,9 +20,9 @@ export function createSessionInteractionDomain(store) {
                COALESCE((SELECT t.turn_id FROM session_turns t
                          WHERE t.session_id=s.id AND t.binding_id=b.binding_id AND t.execution_status IN ('running','blocked')
                          ORDER BY t.updated_at DESC,t.turn_id DESC LIMIT 1), json_extract(s.raw_json,'$.activeTurnId')) AS turnId
-        FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+        FROM logical_sessions l JOIN sessions s ON s.id=l.logical_session_id
         JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id AND b.state='active'
-        WHERE (l.logical_session_id=? OR l.legacy_session_id=?) AND l.deleted_at IS NULL AND s.deleted_at IS NULL`, [sessionId, sessionId]);
+        WHERE (l.logical_session_id=? OR l.logical_session_id=?) AND l.deleted_at IS NULL AND s.deleted_at IS NULL`, [sessionId, sessionId]);
       if (target && !target.turnId && includeRunningWork) target.turnId = store.getRunningAgentTaskForSession(target.sessionId)?.targetTurnId ?? null;
       return target;
     },

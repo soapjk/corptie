@@ -21,22 +21,22 @@ export class SessionOwnershipRepository {
       db.run(`INSERT INTO sessions(id,title,agent,provider,status,created_at,updated_at,
         project_id,task_id,session_kind,agent_id) VALUES(?,?,?,?,'idle',?,?,?,NULL,?,?)`,
       [logicalSessionId, title.trim(), agentId ?? 'Agent', providerId, now, now, projectId, sessionKind, agentId]);
-      db.run(`INSERT INTO logical_sessions(logical_session_id,legacy_session_id,resource_id,project_id,title,
+      db.run(`INSERT INTO logical_sessions(logical_session_id,project_id,title,
         parent_logical_session_id,session_kind,lifecycle_state,role_id,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,'in_progress',?,?,?)`,
-      [logicalSessionId, logicalSessionId, logicalSessionId, projectId, title.trim(), parentLogicalSessionId, sessionKind, agentId, now, now]);
+        VALUES(?,?,?,?,?,'in_progress',?,?,?)`,
+      [logicalSessionId, projectId, title.trim(), parentLogicalSessionId, sessionKind, agentId, now, now]);
     });
     this.scheduleSave();
     return this.getSessionOwnership(logicalSessionId);
   }
 
   getSessionOwnership(logicalSessionId, { management = false } = {}) {
-    return this.selectOne(`SELECT l.logical_session_id AS logicalSessionId,l.legacy_session_id AS historicalSessionId,
-      COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
-      CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
+    return this.selectOne(`SELECT l.logical_session_id AS logicalSessionId,
+      l.logical_session_id AS id,s.task_id AS taskId,
+      CASE WHEN s.task_id IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
       l.project_id AS projectId,l.title,l.lifecycle_state AS lifecycleState,
       l.parent_logical_session_id AS parentLogicalSessionId,
-      l.historical_parent_task_id AS parentTaskId,l.session_kind AS sessionKind,
+      (SELECT parent_task_id FROM tasks WHERE id=s.task_id) AS parentTaskId,l.session_kind AS sessionKind,
       l.priority,l.role_id AS mainAgentId,l.auto_title_enabled AS autoTitleEnabled,
       l.ownership_revision AS resourceVersion,
       l.coordination_enabled AS coordinationEnabled,l.updated_at AS updatedAt,
@@ -48,7 +48,7 @@ export class SessionOwnershipRepository {
       ${management ? `,(SELECT json_group_array(json_object('id',a.agent_id,'name',a.name))
         FROM project_contributors pc JOIN agents a ON a.agent_id=pc.agent_id
         WHERE pc.project_id=l.project_id AND a.status<>'inactive') AS managementRolesJson` : ''}
-      FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
+      FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.logical_session_id
       LEFT JOIN provider_thread_bindings b
         ON b.provider_thread_id=l.active_thread_id AND b.logical_session_id=l.logical_session_id
         AND b.state='active' WHERE l.logical_session_id=?`, [logicalSessionId]);
@@ -63,7 +63,7 @@ export class SessionOwnershipRepository {
         lifecycle_state=?,routing_version=routing_version+1,ownership_revision=ownership_revision+1,updated_at=?
         WHERE logical_session_id=? AND routing_version=? AND deleted_at IS NULL
         AND (? <> 'done' OR lifecycle_state='done')
-        AND NOT EXISTS(SELECT 1 FROM agent_operations op WHERE op.session_id=logical_sessions.legacy_session_id AND op.status IN ('queued','running'))`,
+        AND NOT EXISTS(SELECT 1 FROM agent_operations op WHERE op.session_id=logical_sessions.logical_session_id AND op.status IN ('queued','running'))`,
       [title.trim(), projectId ?? null, parentLogicalSessionId ?? null, lifecycleState,
         new Date().toISOString(), logicalSessionId, expectedRoutingVersion, lifecycleState]);
       if (db.getRowsModified() !== 1) throw new Error('SESSION_REVISION_CONFLICT');
@@ -110,9 +110,9 @@ export class SessionOwnershipRepository {
         // Preserve the old same-resource/same-project condition inside the write
         // transaction; do not touch a different project's Session.
         db.run(`UPDATE logical_sessions SET title=?,updated_at=?,ownership_revision=ownership_revision+1
-          WHERE legacy_session_id=? AND deleted_at IS NULL AND EXISTS(
-            SELECT 1 FROM logical_sessions owner JOIN sessions source ON source.id=owner.legacy_session_id
-            JOIN sessions target ON target.id=logical_sessions.legacy_session_id
+          WHERE logical_session_id=? AND deleted_at IS NULL AND EXISTS(
+            SELECT 1 FROM logical_sessions owner JOIN sessions source ON source.id=owner.logical_session_id
+            JOIN sessions target ON target.id=logical_sessions.logical_session_id
             WHERE owner.logical_session_id=? AND owner.project_id IS logical_sessions.project_id
             AND target.project_id IS owner.project_id
             AND (target.id=source.id OR (source.task_id IS NOT NULL AND target.task_id=source.task_id)))`,
@@ -131,19 +131,6 @@ export class SessionOwnershipRepository {
       ORDER BY sequence LIMIT ?`, [logicalSessionId, sequence, limit]);
   }
 
-  resolveHistoricalSessionOwner(sourceKind, sourceId) {
-    if (!['task', 'session'].includes(sourceKind) || typeof sourceId !== 'string' || !sourceId)
-      throw Object.assign(new Error('INVALID_HISTORICAL_REFERENCE'), { statusCode: 400 });
-    const rows = this.selectAll(`SELECT r.logical_session_id AS logicalSessionId,l.project_id AS projectId,
-      l.title,l.legacy_session_id AS historicalSessionId,
-      COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
-      CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,l.deleted_at AS deletedAt FROM legacy_session_resolution r
-      JOIN logical_sessions l ON l.logical_session_id=r.logical_session_id
-      WHERE r.source_kind=? AND r.source_id=? ORDER BY r.logical_session_id`, [sourceKind, sourceId]);
-    return { status: rows.length === 1 ? 'resolved' : rows.length ? 'ambiguous' : 'missing',
-      logicalSessionId: rows.length === 1 ? rows[0].logicalSessionId : null, candidates: rows };
-  }
-
   tombstoneOwnedSession(logicalSessionId, expectedRoutingVersion) {
     if (!Number.isSafeInteger(expectedRoutingVersion) || expectedRoutingVersion < 1)
       throw Object.assign(new Error('EXPECTED_ROUTING_VERSION_REQUIRED'), { statusCode: 400 });
@@ -153,10 +140,10 @@ export class SessionOwnershipRepository {
       db.run(`UPDATE logical_sessions SET deleted_at=?,updated_at=?,routing_version=routing_version+1
         WHERE logical_session_id=? AND routing_version=? AND deleted_at IS NULL
         AND NOT EXISTS(SELECT 1 FROM logical_sessions child WHERE child.parent_logical_session_id=logical_sessions.logical_session_id AND child.deleted_at IS NULL)
-        AND NOT EXISTS(SELECT 1 FROM agent_operations op WHERE op.session_id=logical_sessions.legacy_session_id AND op.status IN ('queued','running'))`,
+        AND NOT EXISTS(SELECT 1 FROM agent_operations op WHERE op.session_id=logical_sessions.logical_session_id AND op.status IN ('queued','running'))`,
       [timestamp, timestamp, logicalSessionId, expectedRoutingVersion]);
       if (db.getRowsModified() !== 1) throw Object.assign(new Error('SESSION_REVISION_CONFLICT_OR_BUSY'), { statusCode: 409 });
-      db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE id=(SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=?)`,
+      db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE id=(SELECT logical_session_id FROM logical_sessions WHERE logical_session_id=?)`,
         [timestamp, timestamp, logicalSessionId]);
       db.run(`UPDATE provider_thread_bindings SET state='invalid',updated_at=? WHERE logical_session_id=? AND state='active'`,
         [timestamp, logicalSessionId]);
@@ -191,14 +178,14 @@ export class SessionOwnershipRepository {
         after = cursor.after;
       } catch { throw Object.assign(new Error('INVALID_SESSION_CURSOR'), { statusCode: 400 }); }
     }
-    const fields = `COALESCE(l.resource_id,s.task_id,s.id) AS id,COALESCE(l.historical_task_id,s.task_id) AS taskId,
-      CASE WHEN COALESCE(l.historical_task_id,s.task_id) IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
-      l.logical_session_id AS logicalSessionId,l.legacy_session_id AS currentSessionId,
+    const fields = `l.logical_session_id AS id,s.task_id AS taskId,
+      CASE WHEN s.task_id IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
+      l.logical_session_id AS logicalSessionId,l.logical_session_id AS currentSessionId,
       l.project_id AS projectId,l.title,l.lifecycle_state AS lifecycleState,l.parent_logical_session_id AS parentLogicalSessionId,
-      l.historical_parent_task_id AS parentTaskId,l.auto_title_enabled AS autoTitleEnabled,
+      (SELECT parent_task_id FROM tasks WHERE id=s.task_id) AS parentTaskId,l.auto_title_enabled AS autoTitleEnabled,
       l.coordination_enabled AS coordinationEnabled,
       l.updated_at AS updatedAt,l.ownership_revision AS resourceVersion,l.archived,COALESCE(s.status,'idle') AS executionStatus`;
-    const rows = this.selectAll(`SELECT ${fields} FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.legacy_session_id
+    const rows = this.selectAll(`SELECT ${fields} FROM logical_sessions l LEFT JOIN sessions s ON s.id=l.logical_session_id
       WHERE l.project_id=? AND l.deleted_at IS NULL AND l.lifecycle_state IS NOT NULL
       AND (? OR l.archived=0) AND (? OR l.lifecycle_state<>'done')
       AND ((?<>'' AND instr(lower(l.title),lower(?))>0) OR (?='' AND l.parent_logical_session_id IS ?))
@@ -211,7 +198,7 @@ export class SessionOwnershipRepository {
       UNION SELECT l.parent_logical_session_id FROM logical_sessions l JOIN ancestors a ON l.logical_session_id=a.id
       WHERE l.parent_logical_session_id IS NOT NULL)
       SELECT ${fields} FROM ancestors a JOIN logical_sessions l ON l.logical_session_id=a.id
-      LEFT JOIN sessions s ON s.id=l.legacy_session_id WHERE l.project_id=?`, [parent,projectId,projectId]).map(present) : [];
+      LEFT JOIN sessions s ON s.id=l.logical_session_id WHERE l.project_id=?`, [parent,projectId,projectId]).map(present) : [];
     const hasMore = rows.length > limit, page = rows.slice(0,limit);
     return { schemaVersion: 1, scope: { projectId, parentLogicalSessionId: parent,
       mode: search ? 'search' : parent ? 'children' : 'roots', queryHash },

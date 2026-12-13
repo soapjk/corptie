@@ -37,7 +37,7 @@ function snapshot(store, envelope) {
   if (!session || session.deletedAt || session.archived || session.sessionKind === 'projectChat' || !pendingTitle(session.title)) return null;
   const row = store.selectOne('SELECT title,session_kind,task_id,project_id,updated_at FROM sessions WHERE id=? AND deleted_at IS NULL', [sessionId]);
   const logical = store.selectOne(`SELECT logical_session_id,updated_at,routing_version,active_thread_id
-    FROM logical_sessions WHERE legacy_session_id=? AND deleted_at IS NULL AND archived=0`, [sessionId]);
+    FROM logical_sessions WHERE logical_session_id=? AND deleted_at IS NULL AND archived=0`, [sessionId]);
   const task = session.taskId ? store.getTask(session.taskId) : null;
   if (!row || session.taskId && (!task || task.deletion_status || task.archived || !pendingTitle(task.title)
       || task.auto_title_enabled === 0 || task.current_session_id && task.current_session_id !== sessionId)) return null;

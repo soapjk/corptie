@@ -1,14 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleSessionOwnershipHttpRequest, historicalTaskSessionResponse } from '../src/application/sessionOwnershipHttpApi.mjs';
-
-test('historical ambiguity never selects the last candidate', () => {
-  const result = historicalTaskSessionResponse('old-task', { status: 'ambiguous', logicalSessionId: null,
-    candidates: [{ logicalSessionId: 'logical:a' }, { logicalSessionId: 'logical:b' }] });
-  assert.equal(result.status, 409);
-  assert.equal(result.body.code, 'HISTORICAL_SESSION_AMBIGUOUS');
-  assert.equal(result.body.logicalSessionId, undefined);
-});
+import { handleSessionOwnershipHttpRequest } from '../src/application/sessionOwnershipHttpApi.mjs';
 
 test('desktop ownership endpoint rejects browser identity before database access', async () => {
   const result = await new Promise(resolve => {
@@ -23,11 +15,6 @@ test('desktop ownership endpoint rejects browser identity before database access
   assert.equal(result.body.code, 'LOCAL_USER_REQUIRED');
 });
 
-test('historical route does not accept mutations', async () => {
-  const result = await new Promise(resolve => handleSessionOwnershipHttpRequest({
-    request: { method: 'POST', headers: {}, socket: { remoteAddress: '127.0.0.1' } }, response: {},
-    url: new URL('http://localhost/history/tasks/task%3Aold/session'), store: {},
-    sendJson: (_, status, body) => resolve({ status, body })
-  }));
-  assert.equal(result.status, 405);
+test('old task lookup is no longer a route', () => {
+  assert.equal(handleSessionOwnershipHttpRequest({url:new URL('http://localhost/history/tasks/task%3Aold/session')}),false);
 });

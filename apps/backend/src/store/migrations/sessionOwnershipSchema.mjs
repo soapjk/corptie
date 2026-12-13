@@ -3,7 +3,6 @@
 export function installSessionOwnershipSchema(db) {
   const columns = new Set(db.prepare('PRAGMA table_info(logical_sessions)').all().map(row => row.name));
   for (const [name, definition] of Object.entries({
-    resource_id: 'TEXT', historical_task_id: 'TEXT', historical_parent_task_id: 'TEXT',
     project_id: 'TEXT', title: "TEXT NOT NULL DEFAULT ''",
     lifecycle_state: "TEXT NOT NULL DEFAULT 'in_progress'",
     parent_logical_session_id: 'TEXT', session_kind: "TEXT NOT NULL DEFAULT 'assistantChat'",
@@ -14,19 +13,6 @@ export function installSessionOwnershipSchema(db) {
     if (!columns.has(name)) db.exec(`ALTER TABLE logical_sessions ADD COLUMN ${name} ${definition}`);
   }
   db.exec(`
-    CREATE TABLE IF NOT EXISTS session_ownership_migration (
-      source_table TEXT NOT NULL, source_id TEXT NOT NULL,
-      target_logical_session_id TEXT, rule TEXT NOT NULL,
-      evidence_json TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','applied','ambiguous')),
-      updated_at TEXT NOT NULL, PRIMARY KEY(source_table,source_id)
-    );
-    CREATE TABLE IF NOT EXISTS legacy_session_resolution (
-      source_kind TEXT NOT NULL CHECK(source_kind IN ('task','session')),
-      source_id TEXT NOT NULL, logical_session_id TEXT NOT NULL,
-      rule TEXT NOT NULL, PRIMARY KEY(source_kind,source_id,logical_session_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_session_ownership_pending
-      ON session_ownership_migration(state,source_table,source_id);
     CREATE INDEX IF NOT EXISTS idx_logical_session_project
       ON logical_sessions(project_id,archived,updated_at,logical_session_id);
     CREATE INDEX IF NOT EXISTS idx_logical_session_parent
@@ -39,7 +25,7 @@ export function installSessionOwnershipSchema(db) {
       BEFORE ${event} ON logical_sessions BEGIN
       SELECT CASE WHEN NEW.parent_logical_session_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM logical_sessions p WHERE p.logical_session_id=NEW.parent_logical_session_id
-        AND p.project_id IS NEW.project_id AND p.deleted_at IS NULL
+        AND p.project_id IS NEW.project_id AND (NEW.deleted_at IS NOT NULL OR p.deleted_at IS NULL)
       ) THEN RAISE(ABORT,'SESSION_PARENT_PROJECT_MISMATCH') END;
       SELECT CASE WHEN EXISTS (
         WITH RECURSIVE ancestors(id) AS (
@@ -58,6 +44,6 @@ export function installSessionOwnershipSchema(db) {
     AFTER UPDATE OF title,archived,pinned ON logical_sessions
     WHEN NEW.lifecycle_state IS NOT NULL
     BEGIN UPDATE sessions SET title=NEW.title,archived=NEW.archived,pinned=NEW.pinned,updated_at=NEW.updated_at
-      WHERE id=NEW.legacy_session_id AND (title IS NOT NEW.title OR archived IS NOT NEW.archived OR pinned IS NOT NEW.pinned);
+      WHERE id=NEW.logical_session_id AND (title IS NOT NEW.title OR archived IS NOT NEW.archived OR pinned IS NOT NEW.pinned);
     END`);
 }

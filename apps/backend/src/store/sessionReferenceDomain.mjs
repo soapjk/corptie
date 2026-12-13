@@ -7,7 +7,7 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
   if (isMainThread) throw new Error("Session route reads require a database Worker.");
   const requested = typeof requestedSessionId === "string" ? requestedSessionId.trim() : "";
   if (!requested) return null;
-  const logical = store.getLogicalSession(requested) ?? store.getLogicalSessionByLegacySessionId(requested);
+  const logical = store.getLogicalSession(requested);
   const sessionId = logical?.legacySessionId ?? requested;
   let session = store.getSession(sessionId);
   if (!session) return null;

@@ -1,12 +1,5 @@
 import { parseJson } from "./storedJson.mjs";
 
-// Partially upgraded routes can have default ownership fields while the
-// attached Task still owns the worker. Migration assigns resource_id on cutover.
-export function sessionOwnerLifecycleSQL(logical, session) {
-  return `CASE WHEN ${logical}.resource_id IS NOT NULL OR ${session}.task_id IS NULL
-    THEN ${logical}.lifecycle_state END`;
-}
-
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
     projection_task.processing_source AS processing_source,
@@ -20,10 +13,8 @@ export function sessionProjectionSelectSQL() {
       WHERE rq.main_session_id=projection_logical.logical_session_id AND rq.status='running') AS running_request_shadow_count,
     projection_logical.logical_session_id AS projection_logical_session_id,
     projection_logical.project_id AS projection_owner_project_id,
-    projection_logical.historical_task_id AS projection_historical_task_id,
-    projection_logical.historical_parent_task_id AS projection_historical_parent_task_id,
     projection_logical.title AS projection_owner_title,
-    ${sessionOwnerLifecycleSQL("projection_logical", "sessions")} AS projection_owner_lifecycle,
+    projection_logical.lifecycle_state AS projection_owner_lifecycle,
     projection_logical.parent_logical_session_id AS projection_owner_parent_id,
     projection_logical.session_kind AS projection_owner_kind,
     projection_logical.coordination_enabled AS projection_owner_coordination,
@@ -58,7 +49,7 @@ export function sessionProjectionSelectSQL() {
        ON bindings.provider_thread_id = logical.active_thread_id
      LEFT JOIN provider_binding_cursors cursors
        ON cursors.binding_id = bindings.binding_id
-     WHERE logical.legacy_session_id = sessions.id
+     WHERE logical.logical_session_id = sessions.id
      LIMIT 1) AS projection_provider_connection_status,
     projection_task.lifecycle_state AS projection_task_status,
     (SELECT cursors.sync_health
@@ -67,7 +58,7 @@ export function sessionProjectionSelectSQL() {
        ON bindings.provider_thread_id = logical.active_thread_id
      LEFT JOIN provider_binding_cursors cursors
        ON cursors.binding_id = bindings.binding_id
-     WHERE logical.legacy_session_id = sessions.id
+     WHERE logical.logical_session_id = sessions.id
      LIMIT 1) AS projection_sync_health
     FROM sessions
     LEFT JOIN tasks projection_task ON projection_task.id=sessions.task_id
@@ -77,7 +68,7 @@ export function sessionProjectionSelectSQL() {
       (SELECT rowid FROM session_turns WHERE session_id = sessions.id
        ORDER BY COALESCE(ended_at, started_at, updated_at) DESC, rowid DESC LIMIT 1))
     LEFT JOIN logical_sessions projection_logical
-      ON projection_logical.legacy_session_id = sessions.id AND projection_logical.deleted_at IS NULL
+      ON projection_logical.logical_session_id = sessions.id AND projection_logical.deleted_at IS NULL
     LEFT JOIN provider_thread_bindings projection_binding
       ON projection_binding.provider_thread_id = projection_logical.active_thread_id
      AND projection_binding.logical_session_id = projection_logical.logical_session_id

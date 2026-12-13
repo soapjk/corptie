@@ -278,8 +278,9 @@ export class OrdinarySendPolicy {
       };
       const error = new Error("Session policy changed during preparation.");
       error.stack += "\nPreparation conflict: " + JSON.stringify(changes);
+      // A concurrent write invalidated the preparation, not necessarily the binding.
       throw Object.assign(error,
-        { code:"SESSION_BINDING_CHANGED", statusCode:409, dispatchState:"not_sent" });
+        { code:"SESSION_BUSY", statusCode:409, dispatchState:"not_sent" });
     } else if (ref.ordinaryScopeEpoch != null) {
       ref.ordinaryScopeEpoch = epoch;
       if (ref.ordinaryDispatch) ref.ordinaryDispatch.epoch = epoch;

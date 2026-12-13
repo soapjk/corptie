@@ -35,8 +35,7 @@ export class CollaborationRoleDirectory {
   }
 
   getRoleForSession(sessionId) {
-    const logical = this.store.getLogicalSession(sessionId)
-      ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = this.store.getLogicalSession(sessionId);
     const row = this.store.records.collaborationRole.roleForSessions(sessionId, logical?.legacySessionId ?? sessionId);
     return row ? roleFromRow(row, this.store, logical) : null;
   }

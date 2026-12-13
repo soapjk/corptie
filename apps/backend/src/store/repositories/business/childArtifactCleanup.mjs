@@ -60,7 +60,7 @@ export function createChildArtifactCleanupRecords(store) {
 
     activeSession(child, boundSessionId, logicalSessionId) {
       return store.selectOne(`SELECT 1 FROM sessions s
-        LEFT JOIN logical_sessions l ON l.legacy_session_id=s.id WHERE s.task_id=? AND (s.id=? OR l.logical_session_id=?)`, [child, boundSessionId, logicalSessionId]);
+        LEFT JOIN logical_sessions l ON l.logical_session_id=s.id WHERE s.task_id=? AND (s.id=? OR l.logical_session_id=?)`, [child, boundSessionId, logicalSessionId]);
     },
 
     releaseRetired(id) {

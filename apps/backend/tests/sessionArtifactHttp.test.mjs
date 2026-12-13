@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleSessionArtifactHttp } from '../src/application/sessionArtifactHttp.mjs';
 
-const owner = { logicalSessionId: 'logical:one', historicalSessionId: 'legacy-one', projectId: 'p' };
+const owner = { logicalSessionId: 'logical:one', projectId: 'p' };
 function harness(prefix = '') {
   const calls = [];
   const args = { request: { method: 'GET' }, response: {}, prefix,
@@ -32,9 +32,9 @@ test('session publish retains resource/reference/idempotency identity and derive
   args.readJson = () => input;
   args.service.publishAndRepin = (context,id,value) => {
     assert.equal(id,'resource:a'); assert.equal(context.actorId,'user:one');
-    assert.deepEqual(value,{ ...input,logicalSessionId:'logical:one',sessionId:'legacy-one' });
+    assert.deepEqual(value,{ ...input,logicalSessionId:'logical:one',sessionId:'logical:one' });
     return { artifactId:id,referenceId:value.referenceId,idempotentReplay:true,
-      artifact:{artifactId:id,boundSessionId:'legacy-one'},reference:{referenceId:value.referenceId,sessionId:'legacy-one'} };
+      artifact:{artifactId:id,boundSessionId:'logical:one'},reference:{referenceId:value.referenceId,sessionId:'logical:one'} };
   };
   await handleSessionArtifactHttp(args);
   assert.equal(args.result.status,201); assert.equal(args.result.body.idempotentReplay,true);

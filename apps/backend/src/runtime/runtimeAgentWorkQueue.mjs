@@ -1,4 +1,4 @@
-import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
+import { isInteractiveClientMessage, userMessageWaitDecision } from "../application/conversationMessage.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
@@ -208,7 +208,16 @@ export function createRuntimeAgentWorkQueue({
       entry.earlyEnds.clear();
       if (terminal) finishLiveTurn(lane, entry, terminal);
     }
-    submitted.promise.then(result => bindTurn(result.turnId ?? result.turn?.id), error => {
+    submitted.promise.then(result => {
+      if (!result.queued) return bindTurn(result.turnId ?? result.turn?.id);
+      if (lane.current !== entry) return;
+      // The durable queue now owns the head. Keep later live reservations
+      // behind it until the same message has run or been cancelled.
+      lane.current = null;
+      lane.tail = entry.finished;
+      lane.waitingForPrior = true;
+      watchedSessions.add(lane.sessionId);
+    }, error => {
       if (lane.current !== entry) return;
       if (error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.providerTurnId) {
         entry.receiptTimedOut = true;
@@ -308,7 +317,10 @@ export function createRuntimeAgentWorkQueue({
       } else startLive(lane, entry);
       onScheduled?.();
       if (!queued) {
-        try { await entry.accepted; } catch (error) { error.memoryDispatch = true; throw error; }
+        try {
+          const result = await entry.accepted;
+          if (result.queued) return {inserted:true, memoryAccepted:true, task:result.task, projection:entry.projection};
+        } catch (error) { error.memoryDispatch = true; throw error; }
       }
       return {inserted:true, memoryAccepted:true, task, projection:entry.projection};
     }
@@ -356,7 +368,7 @@ export function createRuntimeAgentWorkQueue({
     pendingSettlements.delete(sessionId);
     if (result?.status === 'queued') {
       retries.set(claimed.taskId, retryCount);
-      registerRuntimeQueuedWork(sessionId, claimed.taskId);
+      registerRuntimeQueuedWork(sessionId, claimed.taskId, pending.selectedMode);
     } else retries.delete(claimed.taskId);
     return result;
   }
@@ -476,12 +488,16 @@ export function createRuntimeAgentWorkQueue({
     const latencyTrace = normalizeSessionMessageLatencyTrace(claimed.source?.latencyTrace ?? {}, { sessionId, traceId: claimed.source?.syncClientMessageId });
     if (!activeAdmission) watchedSessions.add(sessionId);
     const selectedMode = activeAdmission?.superAgentEnabled ?? selectedModes.get(claimed.taskId);
+    waitingForContext.delete(sessionId);
     forgetRuntimeQueuedWork(sessionId, claimed.taskId);
     logSessionMessageLatency(latencyTrace, 'task_claimed');
+    let submitted = false;
     try {
       if (activeAdmission) {
         const host = await hostDecision(claimed, {session:activeAdmission.reference.metadata.session});
-        if (!host.allowed) throw Object.assign(new Error(host.message ?? host.code), { code:host.code, dispatchState:"not_sent" });
+        if (!host.allowed) throw Object.assign(new Error(host.message ?? host.code), {
+          code:host.code, dispatchState:"not_sent", decision:host
+        });
       }
       let turnId = null;
       if (claimed.kind === 'collaboration') {
@@ -500,14 +516,27 @@ export function createRuntimeAgentWorkQueue({
           claimed.source, { fromAgentWorkQueue: true, agentTask: claimed, selectedMode, latencyTrace, ...(activeAdmission && { activeAdmission }) });
         turnId = response.result?.turnId ?? response.result?.turn?.id ?? null;
       }
+      submitted = true;
       if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
       await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });
       retries.delete(claimed.taskId);
     } catch (error) {
-      activeAdmission?.submitted?.reject(error);
+      const waiting = !submitted && userMessageWaitDecision(claimed, error);
+      if (!waiting) activeAdmission?.submitted?.reject(error);
       if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
+      if (waiting) {
+        const outcome = { state: 'not_dispatched', kind: waiting.kind, code: waiting.code, message: waiting.message,
+          unsentDeliveryId: error.unsentDeliveryId ?? activeAdmission?.delivery.deliveryId };
+        const pending = { claimed, outcome, selectedMode, retryCount: retries.get(claimed.taskId) ?? 0 };
+        pendingSettlements.set(sessionId, pending);
+        const task = await settleFailure(sessionId, pending);
+        if (task?.status !== 'queued') throw error;
+        activeAdmission?.submitted?.resolve({queued:true, task});
+        if (hasDispatchContext && waiting.code === "SESSION_BUSY") waitingForContext.add(sessionId);
+        return;
+      }
       logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: error.stage ?? 'dispatch', messageId: claimed.source?.messageId ?? claimed.taskId });
-      if (error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown')) {
+      if (submitted || error.dispatchState !== 'not_sent' && (error.committed === true || error.outcome === 'unknown')) {
         // The intent is already durable. Never issue a compensating failure or
         // replay after a lost write acknowledgment.
         retries.delete(claimed.taskId); throw error;
@@ -515,7 +544,7 @@ export function createRuntimeAgentWorkQueue({
       const retry = agentWorkPreDeliveryRetryDecision({ errorCode: error.code, targetTurnId: claimed.targetTurnId,
         previousRetryCount: retries.get(claimed.taskId) ?? 0, maxRetries: 3 });
       const knownUnsent = ['not_dispatched', 'not_sent'].includes(error.dispatchState)
-        || ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
+        || !error.dispatchState && !error.dispatchAttempted && ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);
       const pause = error.code === 'PROVIDER_DISABLED' && knownUnsent;
       const shouldRetry = !isInteractiveClientMessage(claimed) && !error.dispatchAttempted && knownUnsent && (pause || retry.shouldRetry);
       const message = error.stage === 'context_assembly' ? '准备消息上下文失败：' + error.message : error.message;

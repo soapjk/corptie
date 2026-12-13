@@ -9,7 +9,7 @@ const identity=reference=>({sessionId:reference?.sessionId,logicalSessionId:refe
 function authority(store,reference,itemId,code){
   if(typeof itemId!=='string'||!itemId||itemId.length>512)fail(code);
   const id=reference?.sessionId??reference?.logicalSessionId;
-  const logical=store.getLogicalSession(id)??store.getLogicalSessionByLegacySessionId(id);
+  const logical=store.getLogicalSession(id);
   const session=store.getSession(logical?.legacySessionId??id),binding=logical?.activeBinding;
   if(!session||session.deletedAt||reference?.logicalSessionId&&logical?.logicalSessionId!==reference.logicalSessionId
     ||(reference?.bindingId??reference?.providerBindingId)&&binding?.bindingId!==(reference.bindingId??reference.providerBindingId)

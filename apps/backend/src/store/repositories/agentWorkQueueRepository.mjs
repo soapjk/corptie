@@ -204,7 +204,7 @@ export class AgentWorkQueueRepository {
          )
          AND NOT EXISTS (
            SELECT 1 FROM logical_sessions logical
-           WHERE logical.legacy_session_id = ? AND logical.transition_state IS NOT NULL
+           WHERE logical.logical_session_id = ? AND logical.transition_state IS NOT NULL
          )`,
       [timestamp, timestamp, taskId, item.sessionId, item.sessionId]
     );

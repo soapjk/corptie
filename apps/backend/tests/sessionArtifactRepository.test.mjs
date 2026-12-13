@@ -7,9 +7,9 @@ test('publication identity join rejects another owner, project drift and deletio
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(`CREATE TABLE artifacts(artifact_id TEXT,project_id TEXT,bound_session_id TEXT);
-      CREATE TABLE logical_sessions(logical_session_id TEXT,legacy_session_id TEXT,project_id TEXT,deleted_at TEXT);
-      INSERT INTO artifacts VALUES('a','p','old-session');
-      INSERT INTO logical_sessions VALUES('logical:one','old-session','p',NULL),('logical:other','other-session','p',NULL);`);
+      CREATE TABLE logical_sessions(logical_session_id TEXT,project_id TEXT,deleted_at TEXT);
+      INSERT INTO artifacts VALUES('a','p','logical:one');
+      INSERT INTO logical_sessions VALUES('logical:one','p',NULL),('logical:other','p',NULL);`);
     const reads=[];
     const repo=new ArtifactRepository({selectOne:(sql,args)=>{reads.push(sql);return db.prepare(sql).get(...args);}});
     assert.equal(repo.getArtifact('a','logical:one').artifactId,'a');

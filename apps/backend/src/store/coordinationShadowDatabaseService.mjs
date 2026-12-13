@@ -91,7 +91,7 @@ export class CoordinationShadowDatabaseService {
     const target = this.resolveRecipient(mainId);
     const rows = this.store.selectAll(`SELECT mm.* FROM session_mailbox_messages mm
       JOIN logical_sessions l ON l.logical_session_id=mm.recipient_session_id
-      JOIN sessions s ON s.id=l.legacy_session_id
+      JOIN sessions s ON s.id=l.logical_session_id
       JOIN agent_operations op ON op.task_id=mm.operation_id
       WHERE s.task_id=? AND mm.disposition='pending' AND mm.channel_delivery_id IS NULL
       AND mm.adopted_turn_id IS NULL AND op.target_turn_id IS NULL AND op.started_at IS NULL

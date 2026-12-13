@@ -64,7 +64,7 @@ export function eraseSessionRowsPage(store, job) {
   const owned = "IN (?,?)";
   const operations = "SELECT task_id FROM agent_operations WHERE session_id IN (?,?)";
   const batches = `SELECT batch_id FROM session_collaboration_batches WHERE operation_id IN (${operations})`;
-  const startups = "SELECT startup_operation_id FROM project_session_startup_operations WHERE legacy_session_id IN (?,?) OR logical_session_id IN (?,?)";
+  const startups = "SELECT startup_operation_id FROM project_session_startup_operations WHERE logical_session_id IN (?,?) OR logical_session_id IN (?,?)";
   const pages = [];
   function add(table, predicate, args = ids, update = null, optional = false) {
     pages.push({ table, predicate, args, update, optional });

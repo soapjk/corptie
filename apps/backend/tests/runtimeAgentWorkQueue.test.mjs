@@ -274,6 +274,74 @@ test("same Session cannot drain concurrently while another Session may progress"
   assert.equal(f.tasks.get("second").targetTurnId, "other");
 });
 
+test("a user message waits through repeated busy probes and resumes in order with its original mode", async () => {
+  const sent = [], waits = [
+    {code:"SESSION_NOT_READY", reason:"SESSION_BUSY"}, {code:"SESSION_BUSY"},
+    {code:"SESSION_NOT_READY", reason:"BINDING_RECOVERING"}, {code:"WORKSPACE_TRANSITION_IN_PROGRESS"},
+    {code:"STORE_QUEUE_FULL", outcome:"not_submitted"}
+  ];
+  const f = fixture({sendUnifiedSessionMessage: async (_id, text, source, options) => {
+    assert.equal(text, "Review你的方案");
+    assert.equal(source.deliveryId, "delivery:first");
+    assert.equal(options.selectedMode, false);
+    if (waits.length) throw Object.assign(new Error("waiting"), {dispatchState:"not_sent"}, waits.shift());
+    sent.push(options.agentTask.taskId);
+    return {result:{turnId:"turn:first"}};
+  }});
+  f.add("first", {text:"Review你的方案", source:{type:"remote-client", deliveryId:"delivery:first"}, createdAt:"2026-12-12T12:00:00Z"});
+  f.queue.registerRuntimeQueuedWork("session", "first", false);
+  f.add("later", {source:{type:"desktop"}, createdAt:"2026-12-12T12:00:01Z"});
+  const count = waits.length;
+  for (let i = 0; i < count; i++) {
+    await f.queue.drainAgentWork("session");
+    const task = f.tasks.get("first");
+    assert.equal(task.status, "queued");
+    assert.equal(task.source.dispatchBlock.kind, "waiting");
+    assert.equal(task.source.runtimeDispatchAttempted, undefined);
+    assert.equal(f.tasks.get("later").status, "queued");
+  }
+  await Promise.all([f.queue.drainAgentWork("session"), f.queue.drainAgentWork("session")]);
+  assert.deepEqual(sent, ["first"]);
+  assert.equal(f.tasks.get("first").targetTurnId, "turn:first");
+  assert.equal(f.tasks.get("first").source.dispatchBlock, undefined);
+  assert.equal(f.events.some(([name]) => name === "AgentWorkFailed"), false);
+});
+
+test("publication wakes an unsent message once after a pending write, without a claim while busy", async () => {
+  let ready = false;
+  const f = fixture({hasDispatchContext: () => ready});
+  const snapshot = f.deps.store.readRuntimeQueueSnapshot;
+  f.deps.store.readRuntimeQueueSnapshot = async (...args) => ({
+    ...await snapshot(...args), logical:{activeBinding:{bindingId:"binding",state:"active"},routingVersion:1}
+  });
+  f.add("waiting", {source:{type:"desktop"}});
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.events.length, 0);
+  assert.equal(f.sends.length, 0);
+  ready = true;
+  f.queue.contextPublished("different");
+  f.queue.contextPublished("session");
+  f.queue.contextPublished("session");
+  assert.deepEqual(f.scheduled, [["session"]]);
+  await f.queue.drainAgentWork(f.scheduled[0][0]);
+  assert.equal(f.sends.length, 1);
+});
+
+test("a busy code cannot replay an uncertain or acknowledged provider submission", async () => {
+  for (const evidence of [{dispatchState:"unknown"}, {dispatchAttempted:true}, {outcome:"unknown"}, {committed:true}]) {
+    let calls = 0;
+    const f = fixture({sendUnifiedSessionMessage:async () => {
+      calls++;
+      throw Object.assign(new Error("busy"), {code:"SESSION_BUSY"}, evidence);
+    }});
+    f.add("work", {source:{type:"desktop"}});
+    await assert.rejects(f.queue.drainAgentWork("session"), {code:"SESSION_BUSY"});
+    await f.queue.tickAgentWorkQueue({forceDiscovery:false});
+    assert.equal(calls, 1);
+    assert.equal(f.tasks.get("work").status, "running");
+  }
+});
+
 test("pre-delivery failures retry three times, then fail and release the drain lock", async () => {
   const error = Object.assign(new Error("busy"), { code: "SESSION_BUSY" });
   const f = fixture({ sendUnifiedSessionMessage: async () => { throw error; } });
@@ -508,7 +576,9 @@ async function workerQueueFixture(t, options = {}) {
   let store;
   t.after(async () => { await store?.close(); await rm(directory, { recursive: true, force: true }); });
   const action = action => new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./fixtures/providerEventFixtureWorker.mjs', import.meta.url), { workerData: { paths, action } });
+    const worker = new Worker(new URL('./fixtures/providerEventFixtureWorker.mjs', import.meta.url), {
+      workerData: { paths, action, logicalSessionId: "session:one" }
+    });
     let result;
     worker.once('message', message => { result = message; });
     worker.once('error', reject);
@@ -619,6 +689,34 @@ test('a timed-out settlement preserves the original failure and retries bookkeep
   assert.match(f.tasks.get('message').lastError,/准备消息上下文失败/);
 });
 
+test("a busy provider releases its unsent claim and the worker can claim the same delivery once", async t => {
+  const {store,task} = await workerQueueFixture(t);
+  let busy = true;
+  const sent = [];
+  const deliveryId = "delivery:queue";
+  const f = fixture({store, sendUnifiedSessionMessage:async sessionId => {
+    const claim = await store.beginMessageDispatch({sessionId, deliveryId, reference:{bindingId:"binding:one"},
+      startedAt:new Date().toISOString()});
+    assert.equal(claim.allowed, true);
+    if (busy) throw Object.assign(new Error("previous turn"), {code:"SESSION_BUSY", dispatchAttempted:true,
+      dispatchState:"not_sent", unsentDeliveryId:deliveryId});
+    sent.push(claim.delivery.deliveryId);
+    return { result:{ turnId:"turn:next" } };
+  }});
+  f.queue.registerRuntimeQueuedWork(task.sessionId, task.taskId);
+  await f.queue.drainAgentWork(task.sessionId);
+  const waiting = await store.getMessageDelivery(deliveryId);
+  assert.equal(waiting.status, "queued");
+  assert.equal(waiting.attemptCount, 0);
+  assert.equal(waiting.lastAttemptAt, null);
+  assert.equal((await store.getAgentTask(task.taskId)).source.dispatchBlock.kind, "waiting");
+  busy = false;
+  await f.queue.drainAgentWork(task.sessionId);
+  assert.deepEqual(sent, [deliveryId]);
+  assert.equal((await store.getAgentTask(task.taskId)).targetTurnId, "turn:next");
+  assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
+});
+
 test('a claimed user message fails once even when its error is known to precede native submission', async t => {
   const {store,task} = await workerQueueFixture(t);
   let attempts = 0;
@@ -638,6 +736,39 @@ test('a claimed user message fails once even when its error is known to precede 
   await f.queue.drainAgentWork(task.sessionId);
   assert.equal(attempts, 1);
   assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
+});
+
+test("busy live dispatch returns queued and holds the successor until the original message settles", async () => {
+  const f = fixture(), blocked = Promise.withResolvers(), sent = [];
+  const reference = {sessionId:"session", bindingId:"binding", routingVersion:1, metadata:{session:{id:"session"}}};
+  f.deps.store.command = async (_method, [input, options]) => ({
+    task:f.add(input.messageId, {source:input.source, status:options.dispatchStartedAt ? "running" : "queued"}, false)
+  });
+  f.deps.store.projectLiveMessageStart = (_id, id) => ({task:f.writeTask(id, {status:"running"})});
+  const queue = createRuntimeAgentWorkQueue({...f.deps, sendUnifiedSessionMessage:async (_id, text, source, options) => {
+    if (text === "one" && options.activeAdmission) {
+      await blocked.promise;
+      throw Object.assign(new Error("prior turn"), {code:"SESSION_BUSY", dispatchState:"not_sent"});
+    }
+    sent.push(text);
+    const result = {turnId:"turn:"+text, delivery:"accepted"};
+    options.activeAdmission?.submitted.resolve(result);
+    return {result};
+  }});
+  const send = text => queue.admitActiveUserMessage({messageId:text, sessionId:"session",
+    deliveryId:"delivery:"+text, text, source:{type:"remote-client"}}, reference, () => {}, false, undefined, {});
+  const first = send("one");
+  const second = await send("two");
+  await second.projection;
+  blocked.resolve();
+  assert.equal((await first).task.status, "queued");
+  assert.deepEqual(sent, []);
+  await queue.drainAgentWork("session");
+  assert.deepEqual(sent, ["one"]);
+  f.state.terminal = task => task.taskId === "one" ? {status:"completed"} : null;
+  await queue.tickAgentWorkQueue({forceDiscovery:false});
+  await queue.flushLiveWrites();
+  assert.deepEqual(sent, ["one", "two"]);
 });
 
 test("busy ordinary Session acknowledges the queued message before its background write", async () => {

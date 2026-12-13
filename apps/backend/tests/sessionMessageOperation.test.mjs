@@ -3,6 +3,7 @@ import test from "node:test";
 import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import assert from "node:assert/strict";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
+import { OrdinarySendPolicy } from "../src/store/ordinarySendPolicy.mjs";
 import { CODEX_ACP_PROVIDER_ID } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import { CLAUDE_ACP_PROVIDER_ID } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { OPENCLACKY_PROVIDER_ID } from "../src/agent-provider/providers/openClackyProvider.mjs";
@@ -204,6 +205,67 @@ test("reliable admission without a pending card remains Provider-neutral and nev
   }
 });
 
+test("desktop and reliable sends queue behind an outstanding policy write without bypassing archive", async () => {
+  const policy = new OrdinarySendPolicy();
+  const reference = { sessionId: "session", logicalSessionId: "logical", providerId: "provider",
+    bindingId: "binding", ordinaryDispatch: {epoch: 1}, metadata: {
+      session: { id: "session", agentId: "role" },
+      logicalRoute: { activeBinding: { bindingId: "binding", state: "active" } }
+    } };
+  const admissions = [], registered = [], drains = [];
+  const operation = createSessionMessageOperation({
+    store: {
+      assertOrdinarySendAllowed: ref => policy.assertAllowed(ref),
+      admitUserMessage: async input => {
+        admissions.push(input);
+        return {inserted:true, task:{taskId:input.messageId, status:"queued"}};
+      }
+    },
+    sessionBindingReadinessProbe: { activeReference: () => reference },
+    sessionApplicationService: { publishedContexts: { current: () => reference } },
+    admitActiveUserMessage: () => assert.fail("cannot dispatch during the write"),
+    agentProviderRegistry: {supports: () => true}, now: () => "2026-12-12T12:00:00Z",
+    registerRuntimeQueuedWork: (_, id) => registered.push(id),
+    scheduleAgentWorkDrain: (_, trace, id) => drains.push(id),
+    runtimeQueuePosition: () => 1, emitEvent: () => {}
+  });
+  const finish = policy.begin("coordinationRequestSettleNativeTurn", ["logical"]);
+  const desktop = await operation.sendUnifiedSessionMessage("session", "Review你的方案");
+  assert.equal(desktop.queued, true);
+  const reliable = await operation.admitReliableMessage("session", "second", {
+    type: "remote-client", messageId: "client:second", clientReceipt: {requestId: "second"}
+  }, null, undefined, true);
+  assert.equal(reliable.accepted, true);
+  assert.equal(reliable.task.status, "queued");
+  assert.deepEqual(registered, [desktop.task.taskId, "client:second"]);
+  assert.deepEqual(drains, registered);
+  assert.equal(admissions[1].deliveryId, "delivery:client:second");
+  finish();
+  const unarchive = policy.begin("archiveSession", ["session"]);
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", "closed"), {code: "SESSION_NOT_AVAILABLE"});
+  assert.equal(admissions.length, 2);
+  unarchive();
+});
+
+test("a busy readiness result never writes a failed user delivery before the queue can wait", async () => {
+  const updates = [];
+  const {operation} = fixture({
+    store: {
+      getLogicalSession: () => ({}),
+      getMessageDelivery: () => ({status: "queued", attemptCount: 0}),
+      updateMessageDelivery: (id, patch) => updates.push(patch)
+    },
+    sessionBindingReadinessProbe: { verify: async () => ({
+      ready:false, readiness:{reasonCode:"SESSION_BUSY", message:"Session policy is changing."}
+    }) }
+  });
+  const source = {type:"remote-client", deliveryId:"delivery:m"};
+  const agentTask = {kind:"user", taskId:"m", sessionId:"session", source};
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", "Review你的方案", source,
+    {fromAgentWorkQueue:true, agentTask}), {code:"SESSION_NOT_READY", reason:"SESSION_BUSY", dispatchState:"not_sent"});
+  assert.deepEqual(updates, []);
+});
+
 test("recovery holds autonomous messages before readiness probes and queue writes", async () => {
   const { operation, calls } = fixture({
     store: { getLogicalSession: () => ({ transitionState: "sessionRecovery" }) }
@@ -306,6 +368,27 @@ test("an unknown send receipt keeps delivery uncertain without inventing a runni
   assert.equal(delivery.providerTurnId, "turn:uncertain");
   assert.equal(delivery.providerAcknowledgedAt, null);
   assert.equal(calls.some(([name, type]) => name === "event" && type === "SessionRunStarted"), false);
+});
+
+test("a busy error recording a Provider receipt cannot turn an accepted message back into queued work", async () => {
+  const source = {type:"desktop", deliveryId:"delivery:accepted"};
+  const agentTask = {kind:"user", taskId:"accepted", sessionId:"session", source};
+  let submitted = false;
+  const {operation} = fixture({
+    store: {
+      getLogicalSession: () => ({}),
+      getMessageDelivery: () => {
+        if (submitted) throw Object.assign(new Error("busy"), {code:"SESSION_BUSY"});
+        return {deliveryId:source.deliveryId, status:"queued", attemptCount:0};
+      }
+    },
+    sessionApplicationService: {sendMessage: async () => {
+      submitted = true;
+      return {turnId:"accepted-turn", delivery:"accepted"};
+    }}
+  });
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello", source,
+    {fromAgentWorkQueue:true, agentTask}), {stage:"message_dispatch_receipt", providerTurnId:"accepted-turn", dispatchState:"unknown"});
 });
 
 test("invalid or conflicting receipts preserve an execution already proven by Provider events", async () => {

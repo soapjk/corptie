@@ -111,7 +111,7 @@ export class WorkspaceTransitionRepository {
       );
       this.db.run(
         `UPDATE sessions SET archive_dependency_version = archive_dependency_version + 1
-         WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
+         WHERE id = (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
         [logicalSessionId]
       );
     });
@@ -174,7 +174,7 @@ export class WorkspaceTransitionRepository {
       );
       this.db.run(
         `UPDATE sessions SET archive_dependency_version = archive_dependency_version + 1
-         WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
+         WHERE id = (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
         [transition.logicalSessionId]
       );
     });
@@ -273,10 +273,10 @@ export class WorkspaceTransitionRepository {
           `SELECT sequence FROM session_events WHERE session_id=? AND type IN
              ('user/message','user.message.accepted','SessionUserMessageCreated','assistant/message','assistant.message.completed',
               'AgentTurnCompleted','CodexThreadCompleted','turn.completed')
-           ORDER BY sequence DESC LIMIT 1`, [logical.legacy_session_id]
+           ORDER BY sequence DESC LIMIT 1`, [logical.logical_session_id]
         )?.sequence ?? 0);
         const sourceSeen = sourceBinding.providerMetadata?.historyHandoff?.after ?? boundary;
-        const raw = parseJson(this.selectOne("SELECT raw_json FROM sessions WHERE id=?", [logical.legacy_session_id])?.raw_json, {});
+        const raw = parseJson(this.selectOne("SELECT raw_json FROM sessions WHERE id=?", [logical.logical_session_id])?.raw_json, {});
         const settings = Object.fromEntries(["agentSessionId","currentModel","currentReasoningLevel","sandbox","approvalPolicy","permissionMode"]
           .filter(key => raw[key] != null).map(key => [key, raw[key]]));
         this.db.run(`UPDATE provider_thread_bindings SET provider_metadata_json =
@@ -382,7 +382,7 @@ export class WorkspaceTransitionRepository {
       if (!isProviderSwitch) {
         this.db.run(
           `UPDATE sessions SET cwd = ?, updated_at = ?
-           WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
+           WHERE id = (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
           [boundCwd, timestamp, transition.logicalSessionId]
         );
       } else {
@@ -410,7 +410,7 @@ export class WorkspaceTransitionRepository {
            SET provider = ?, command = ?, args_json = ?, cwd = COALESCE(?, cwd),
                status = COALESCE(?, status), progress = COALESCE(?, progress),
                summary = COALESCE(?, summary), raw_json = ?, updated_at = ?
-           WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
+           WHERE id = (SELECT logical_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
           [
             providerId,
             routedTargetSession.command,

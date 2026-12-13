@@ -3,6 +3,7 @@ import { CorptieStore } from "../../src/store/corptieStore.mjs";
 import { CollaborationCore } from "../../src/collaboration/collaborationCore.mjs";
 import { join } from "node:path";
 const store = new CorptieStore({ ...workerData.paths, manageProcessEnvironment: false });
+const logicalSessionId = workerData.logicalSessionId ?? "logical:one";
 try {
   await store.initialize({ resolveDataPath: false, performMigrations: workerData.action === "seed", initializeRuntimeIndexes: false });
   let value;
@@ -13,7 +14,8 @@ try {
     store.createTask({ id: "task:one", projectId: "work:one", title: "Execution", mainAgentId: agent.agentId });
     store.createSession({ id: "session:one", title: "Events", provider: "test-provider", status: "running", agentId: agent.agentId });
     store.bindSessionToTask("session:one", "task:one", "work:one");
-    const route = store.createLogicalSessionRoute({ logicalSessionId: "logical:one", legacySessionId: "session:one",
+    const route = store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: "session:one",
+      sessionKind: "worker", projectId: "work:one",
       providerId: "test-provider", providerThreadId: "thread:one", providerSessionId: "native:one", bindingId: "binding:one",
       boundCwd: workerData.paths.dataRoot, sessionName: "Events" });
     core.bindSession({ agentId: agent.agentId, sessionId: "session:one" });
@@ -54,11 +56,11 @@ try {
     const link = { planId: "plan:replaced", generation: 1, stepIds: ["step:old"] };
     const time = new Date().toISOString();
     store.createUserMessageDelivery({ deliveryId: messageId, messageId: taskId, sessionId: "session:one",
-      binding: store.getLogicalSession("logical:one").activeBinding, agentId: "agent:events", text: "retired",
+      binding: store.getLogicalSession(logicalSessionId).activeBinding, agentId: "agent:events", text: "retired",
       source: { type: "mailbox_event", mailboxMessageId: messageId, checklistContinuation: link } });
     store.db.run(`INSERT INTO session_mailbox_messages(message_id,recipient_session_id,operation_id,source_type,source_id,
-      authorization_json,created_at,updated_at) VALUES(?,'logical:one',?,'system',?,?,?,?)`,
-      [messageId,taskId,taskId,JSON.stringify({purpose:"checklist_continuation",...link}),time,time]);
+      authorization_json,created_at,updated_at) VALUES(?,?,?,'system',?,?,?,?)`,
+      [messageId,logicalSessionId,taskId,taskId,JSON.stringify({purpose:"checklist_continuation",...link}),time,time]);
     store.db.run("UPDATE agent_operations SET priority=1000 WHERE task_id=?", [taskId]);
     if (workerData.action !== "retiredContinuation") {
       store.claimAgentTask(taskId);

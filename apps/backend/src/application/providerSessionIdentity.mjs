@@ -36,8 +36,7 @@ export function resolveDurableEventSessionIdentity(store, requestedSessionId) {
   const session = store.getSession(requested);
   if (session) return { sessionId: requested, logicalSessionId: session.logicalSessionId ?? session.external?.logicalSessionId ?? null };
 
-  const logical = store.getLogicalSession(requested)
-    ?? store.getLogicalSessionByLegacySessionId(requested);
+  const logical = store.getLogicalSession(requested);
   const durableSessionId = String(logical?.legacySessionId ?? "").trim();
   return durableSessionId && store.getSession(durableSessionId)
     ? { sessionId: durableSessionId, logicalSessionId: logical.logicalSessionId }

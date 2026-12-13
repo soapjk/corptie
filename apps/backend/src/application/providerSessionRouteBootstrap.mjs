@@ -1,5 +1,4 @@
 import { createScopedGitWorkspaceSnapshot } from "../utils/gitWorktreeInventory.mjs";
-import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 
 export function createProviderSessionRouteBootstrap({
@@ -39,8 +38,7 @@ export function createProviderSessionRouteBootstrap({
         };
     try {
       return await store.commitProviderSessionRoute({ snapshot, routeInput: {
-        logicalSessionId: existing?.logicalSessionId ?? `logical:${randomUUID()}`,
-        legacySessionId: session.id,
+        logicalSessionId: session.id,
         providerThreadId,
         providerId,
         providerSessionId: providerThreadId,

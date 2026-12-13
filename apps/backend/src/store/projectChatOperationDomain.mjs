@@ -11,7 +11,7 @@ export function createProjectChatOperationDomain(store){
  if(isMainThread)throw new Error('Project Chat operations require the database Worker.');
  const {projectService}=createProjectTaskDatabaseDomain(store),events=createProductEventDomain(store),context=new ProjectChatContextService({store});
  function scope(metadata){
-  const id=text(metadata?.sessionId,'sessionId'),route=store.getLogicalSession(id)??store.getLogicalSessionByLegacySessionId(id),session=store.getSession(route?.legacySessionId??id);
+  const id=text(metadata?.sessionId,'sessionId'),route=store.getLogicalSession(id),session=store.getSession(route?.legacySessionId??id);
   if(!session||session.deletedAt||session.archived||session.sessionKind!=='projectChat'||session.projectId!==metadata?.projectId
     ||route?.archived||route?.deletedAt||route?.activeBinding?.state!=='active'
     ||metadata.logicalSessionId&&metadata.logicalSessionId!==route.logicalSessionId

@@ -293,7 +293,7 @@ struct UnifiedConsoleView: View {
             .presentationBackground(.clear)
         }
         .sheet(item: $taskDeletionPresentation) { task in
-            TaskDeletionInspectionView(task: task, client: entityClient, onCancel: { taskDeletionPresentation = nil }) { plan in
+            TaskDeletionInspectionView(task: task, client: entityClient, onCancel: { taskDeletionPresentation = nil }) { task, plan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: plan,

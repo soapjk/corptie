@@ -157,7 +157,7 @@ class ProjectSessionStartupDatabase {
     if(operation.state!=='compensating') throw coded('START_EFFECT_PHASE_INVALID','Startup is not compensating.',409,false);
     const binding=this.#binding(operation.startup_operation_id);
     if(binding) this.store.db.run(`UPDATE project_session_startup_bindings SET status='failed',failure_code=?,retired_at=?,resource_version=resource_version+1 WHERE provider_binding_id=? AND status<>'ready'`,[operation.error_code,this.clock(),binding.provider_binding_id]);
-    this.store.db.run(`UPDATE project_session_startup_operations SET logical_session_id=NULL,legacy_session_id=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating'`,[this.clock(),operation.startup_operation_id]);
+    this.store.db.run(`UPDATE project_session_startup_operations SET logical_session_id=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating'`,[this.clock(),operation.startup_operation_id]);
     return {binding,operation};
   }
   completeCompensation(operation,result,errorCode) {
@@ -167,7 +167,7 @@ class ProjectSessionStartupDatabase {
     const manualRequired=result.status==='manual_required';
     this.store.db.run(`UPDATE project_session_startup_operations SET state=?,error_code=?,compensation_state=?,compensation_result_json=?,failed_at=?,resource_version=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating' AND resource_version=?`,[manualRequired?'failed_manual_cleanup':'failed_compensated',errorCode,result.status,canonicalJson(result),now,nextVersion,now,operation.startup_operation_id,latest.resource_version]);
     requireSingleRowChange(this.store,"Startup compensation result lost its claim.");
-    this.store.db.run(`UPDATE tasks SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.legacy_session_id,operation.legacy_session_id,now,operation.legacy_session_id,operation.legacy_session_id,operation.task_id]);
+    this.store.db.run(`UPDATE tasks SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.logical_session_id,operation.logical_session_id,now,operation.logical_session_id,operation.logical_session_id,operation.task_id]);
     failReservedSession(this.store, latest.reserved_session_id, errorCode);
     this.#insertAudit(latest,manualRequired?'startup.compensation_failed':'startup.compensation_completed',latest.resource_version,nextVersion,result);
     return this.#operation(operation.startup_operation_id);
@@ -325,7 +325,7 @@ class ProjectSessionStartupDatabase {
         [currentTask.current_session_id, taskId]
       );
       const readyStartup = this.store.selectOne(
-        `SELECT legacy_session_id FROM project_session_startup_operations
+        `SELECT logical_session_id FROM project_session_startup_operations
          WHERE task_id=? AND state='ready' LIMIT 1`,
         [taskId]
       );
@@ -335,7 +335,7 @@ class ProjectSessionStartupDatabase {
           "Task already has an active Worker Session.",
           409,
           false,
-          { sessionId: existingSession?.id ?? readyStartup.legacy_session_id }
+          { sessionId: existingSession?.id ?? readyStartup.logical_session_id }
         );
       }
       const active = this.store.selectOne(
@@ -450,7 +450,7 @@ class ProjectSessionStartupDatabase {
     return {
       providerId: binding.provider_id,
       logicalSessionId: operation.logical_session_id,
-      legacySessionId: operation.legacy_session_id,
+      legacySessionId: operation.logical_session_id,
       providerBindingId: binding.provider_binding_id,
       bindingGeneration: binding.binding_generation,
       workingDirectory: allocation.canonicalWorktreePath,
@@ -497,7 +497,7 @@ class ProjectSessionStartupDatabase {
 
   #commitReady(operation, allocation) {
     const binding = this.#binding(operation.startup_operation_id);
-    const session = this.store.getSession(operation.legacy_session_id);
+    const session = this.store.getSession(operation.logical_session_id);
     const logical = this.#verifiedLogicalSession(operation, session, allocation);
     const task = this.store.getTask(operation.task_id);
     const inventory = this.store.getGitWorktree(allocation.worktreeId);
@@ -628,10 +628,10 @@ class ProjectSessionStartupDatabase {
         requireSingleRowChange(this.store, "Startup allocation transition lost its CAS claim.");
       } else if (details.logicalSessionId) {
         this.store.db.run(
-          `UPDATE project_session_startup_operations SET state=?, logical_session_id=?, legacy_session_id=?,
+          `UPDATE project_session_startup_operations SET state=?, logical_session_id=?,
            ${timestampColumn}=?, resource_version=?, lease_expires_at=?, updated_at=?
            WHERE startup_operation_id=? AND state=? AND resource_version=?`,
-          [state, details.logicalSessionId, details.legacySessionId, now, nextVersion,
+          [state, details.logicalSessionId, now, nextVersion,
             expiresAt(now, this.leaseTtlMs), now, operation.startup_operation_id, operation.state,
           operation.resource_version]
         );
@@ -719,7 +719,7 @@ class ProjectSessionStartupDatabase {
       idempotentReplay,
       receipt,
       operation: this.#operationView(operation),
-      session: this.store.getSession(operation.legacy_session_id),
+      session: this.store.getSession(operation.logical_session_id),
       task: this.store.getTask(operation.task_id)
     };
   }
@@ -1034,8 +1034,7 @@ export function authorizeStartupDatabase(store,input) {
       workspaceRootPath, workspaceUpdatedAt:workspaceContext.workspace.updatedAt, executionStrategy, taskTitle:task.title };
 }
 function resolveSourceSession(store, sourceSessionId) {
-  const logical = store.getLogicalSession(sourceSessionId)
-    ?? store.getLogicalSessionByLegacySessionId(sourceSessionId);
+  const logical = store.getLogicalSession(sourceSessionId);
   const session = logical?.legacySessionId
     ? store.getSession(logical.legacySessionId)
     : store.getSession(sourceSessionId);

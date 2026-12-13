@@ -7,8 +7,7 @@ export class SessionAbilityPreferences {
   }
 
   resolve(reference) {
-    const logical = this.store.getLogicalSession(reference)
-      ?? this.store.getLogicalSessionByLegacySessionId(reference);
+    const logical = this.store.getLogicalSession(reference);
     if (!logical) throw failure("SESSION_NOT_FOUND", "Session not found.", 404);
     const session = this.store.getSession(logical.legacySessionId);
     if (!session) throw failure("SESSION_NOT_FOUND", "Session projection not found.", 404);

@@ -7,7 +7,7 @@ test('canonical identity and binding reuse one read without legacy ownership que
   const repository = new SessionRouteRepository({
     selectOne: () => {
       reads++;
-      return { logical_session_id: 'logical:one', legacy_session_id: 'old-session',
+      return { logical_session_id: 'logical:one',
         title: 'canonical title', project_id: 'project', lifecycle_state: 'in_progress', owner_lifecycle: 'in_progress',
         session_kind: 'worker', owner_agent_id: 'role', routing_version: 8,
         binding_id: 'binding', provider_thread_id: 'thread', active_thread_id: 'thread',

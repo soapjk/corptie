@@ -37,7 +37,7 @@ async function fixture() {
   const startup = {
     getSessionBinding: id => {
       const logical = store.getLogicalSession(id), current = store.getSession(logical?.legacySessionId);
-      const receipt = store.selectOne("SELECT receipt_json FROM project_session_startup_receipts r JOIN project_session_startup_operations o USING(startup_operation_id) WHERE o.legacy_session_id=?", [current?.id]);
+      const receipt = store.selectOne("SELECT receipt_json FROM project_session_startup_receipts r JOIN project_session_startup_operations o USING(startup_operation_id) WHERE o.logical_session_id=?", [current?.id]);
       return { status: "ready", session: current, task: store.getTask(current?.taskId), receipt: receipt && JSON.parse(receipt.receipt_json) };
     },
     get start() { return async input => {

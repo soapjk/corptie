@@ -223,7 +223,6 @@ export const projectTaskSchemaSql = `
           'compensating', 'failed_compensated', 'failed_manual_cleanup'
         )),
         logical_session_id TEXT,
-        legacy_session_id TEXT,
         worktree_id TEXT,
         provider_binding_id TEXT,
         binding_generation INTEGER,
@@ -256,8 +255,7 @@ export const projectTaskSchemaSql = `
         FOREIGN KEY (assignee_agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT,
         FOREIGN KEY (repository_id) REFERENCES git_repositories(repository_id) ON DELETE RESTRICT,
         FOREIGN KEY (worktree_id) REFERENCES git_worktrees(worktree_id) ON DELETE RESTRICT,
-        FOREIGN KEY (logical_session_id) REFERENCES logical_sessions(logical_session_id) ON DELETE RESTRICT,
-        FOREIGN KEY (legacy_session_id) REFERENCES sessions(id) ON DELETE RESTRICT
+        FOREIGN KEY (logical_session_id) REFERENCES logical_sessions(logical_session_id) ON DELETE RESTRICT
       );
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_project_session_startup_active_task

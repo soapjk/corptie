@@ -57,7 +57,7 @@ export class ProjectSessionStartApplicationService {
     const view = await this.coordinator.getReceipt({ taskId, startupOperationId: operation.startup_operation_id });
     return { taskId, projectId: task.project_id, parentTaskId: task.parent_task_id ?? null,
       status: view.status, phase: operation.state, startupOperationId: operation.startup_operation_id,
-      sessionId: operation.state === "ready" ? operation.legacy_session_id : null,
+      sessionId: operation.state === "ready" ? operation.logical_session_id : null,
       ...(deletion && {cleanup: {operationId:deletion.operationId,state:deletion.state,
         errorCode:deletion.errorCode,retryable:deletion.retryable}}),
       canRetry: !deletion && operation.state === "failed_compensated" && operation.compensation_state === "completed"

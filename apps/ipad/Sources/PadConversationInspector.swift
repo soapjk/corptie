@@ -203,16 +203,6 @@ struct PadConversationInspector: View {
                 if let memory = detailMemory(target.id) {
                     detailDocument = .init(title: "记忆审计", resource: "memory-audit", value: memory, parameters: ["id": memory["id"]])
                 }
-            case "task":
-                detailOpeningGeneration = UUID()
-                let generation = detailOpeningGeneration
-                Task {
-                    do {
-                        let result = try await ClientSessionAPI(transport: connection.transport()).historicalTaskSession(taskID: target.id)
-                        guard generation == detailOpeningGeneration, inspector.connected else { return }
-                        workspace.selection = result.historicalSessionId ?? workspace.detailSession(result.logicalSessionId)?.id ?? result.logicalSessionId
-                    } catch { if generation == detailOpeningGeneration { inspector.error = "历史会话不可用或无权读取" } }
-                }
             default: break
             }
         })

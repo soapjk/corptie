@@ -1,7 +1,7 @@
 // Connection-local row identities. SQLite rolls these entries back with the
 // domain mutation, including writes performed by foreign keys and triggers.
 const identities = {
-  logical_sessions: { logical_session_id: "logical", legacy_session_id: "session" },
+  logical_sessions: { logical_session_id: "logical" },
   provider_thread_bindings: { logical_session_id: "logical", binding_id: "binding" },
   session_capability_grants: { session_id: "session" },
   session_ability_preferences: { logical_session_id: "logical" },

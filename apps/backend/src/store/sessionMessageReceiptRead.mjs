@@ -7,11 +7,7 @@ export function readSessionMessageReceipt(database, input) {
   if (isMainThread) throw failure("DATABASE_THREAD_BOUNDARY", 503);
   const requestedSessionId = identifier(input?.sessionId);
   const messageId = identifier(input?.messageId);
-  const route = database.get(
-    "SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=? AND deleted_at IS NULL",
-    [requestedSessionId.trim()]
-  );
-  const storedSessionId = route?.legacy_session_id ?? requestedSessionId.trim();
+  const storedSessionId = requestedSessionId.trim();
   const session = database.get("SELECT id FROM sessions WHERE id=? AND deleted_at IS NULL", [storedSessionId]);
   if (!session) throw failure("SESSION_NOT_FOUND", 404);
   // Including the owner in SQL prevents another Session's delivery from ever

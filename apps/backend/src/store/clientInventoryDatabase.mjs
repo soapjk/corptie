@@ -25,6 +25,7 @@ const projectors = {
       lifecycleState: row.lifecycle_state,
       executionStatus,
       currentSessionId: boundSession ? row.current_session_id : null,
+      logicalSessionId: boundSession?.logicalSessionId ?? null,
       // Presentation-only flags mirrored from the macOS outline (ConsoleScheduledWakeIcon / deleting spinner).
       hasPendingScheduledWake: context.pendingWakeTaskIds.has(row.id),
       deletionStatus: ["deleting", "delete_failed"].includes(row.deletion_status) ? row.deletion_status : null,

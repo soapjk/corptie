@@ -77,7 +77,7 @@ export class TaskDeletionRepository {
       // the deletion claim so cleanup never tries to delete a nonexistent thread.
       this.db.run(`UPDATE sessions SET deleted_at=?,updated_at=? WHERE task_id=? AND deleted_at IS NULL
         AND json_extract(raw_json,'$.awaitingStartupBinding')=1 AND NOT EXISTS
-        (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id)`, [timestamp,timestamp,id]);
+        (SELECT 1 FROM logical_sessions l WHERE l.logical_session_id=sessions.id)`, [timestamp,timestamp,id]);
       if (existing) {
         this.db.run(
           `UPDATE task_deletion_operations SET state='queued', stage='freezing',

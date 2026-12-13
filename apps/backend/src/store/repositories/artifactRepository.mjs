@@ -39,7 +39,7 @@ export class ArtifactRepository {
 
   getArtifact(artifactId, logicalSessionId = null) {
     const row = logicalSessionId ? this.selectOne(`SELECT a.* FROM artifacts a
-      JOIN logical_sessions l ON l.legacy_session_id=a.bound_session_id AND l.project_id=a.project_id
+      JOIN logical_sessions l ON l.logical_session_id=a.bound_session_id AND l.project_id=a.project_id
       WHERE a.artifact_id=? AND l.logical_session_id=? AND l.deleted_at IS NULL`, [artifactId,logicalSessionId])
       : this.selectOne(`SELECT * FROM artifacts WHERE artifact_id = ?`, [artifactId]);
     return row ? artifactFromRow(row) : null;

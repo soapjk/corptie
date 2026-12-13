@@ -2,7 +2,7 @@
 // only runtime cleanup and the durable, claimed follow-up effect.
 export function createProviderTerminalLifecycle({
   store, continuePendingWorkspaceTransition, continuePendingProviderSwitch,
-  scheduleAgentWorkDrain, onTurnSettled = () => {}, checklistSettled = () => {},
+  scheduleAgentWorkDrain, onTurnSettled = () => {}, settleNativeTurn, checklistSettled = () => {},
   flushMemoryTopics = () => {}, logger = console
 }) {
   let inflight = null, closed = false, timer = null;
@@ -16,6 +16,11 @@ export function createProviderTerminalLifecycle({
     const { event, session, logicalRoute, claimId, effectId } = context;
     try {
       await onTurnSettled({ event, logicalRoute, session });
+      if (session?.superAgentRole === "request" && logicalRoute?.logicalSessionId && event.turnId && event.bindingId) {
+        await settleNativeTurn(logicalRoute.logicalSessionId, {
+          sessionId: session.id, bindingId: event.bindingId, turnId: event.turnId
+        });
+      }
       if (session) await flushMemoryTopics(session.id);
       if (context.mayContinue && event.payload?.suppressAutomaticContinuation !== true) {
         await checklistSettled({ event, session, logicalRoute });

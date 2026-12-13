@@ -336,8 +336,12 @@ final class EntityAPIClient: ObservableObject {
     }
 
     private func sessionManagementURL(taskId: String, operation: String) -> URL? {
+        sessionManagementURL(logicalSessionID: task(taskId)?.logicalSessionId, operation: operation)
+    }
+
+    private func sessionManagementURL(logicalSessionID: String?, operation: String) -> URL? {
         do {
-            let id = try ClientSessionOwnershipContract.requireLogicalID(task(taskId)?.logicalSessionId)
+            let id = try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID)
             return baseURL.appending(path: "sessions/\(id)/\(operation)")
         } catch {
             errorMessage = error.localizedDescription
@@ -418,8 +422,8 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    func inspectCorptieTaskDeletion(taskId: String) async -> CorptieTaskDeletionPlan? {
-        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "deletion") else { return nil }
+    func inspectCorptieTaskDeletion(task: CorptieTask) async -> CorptieTaskDeletionPlan? {
+        guard let ownershipURL = sessionManagementURL(logicalSessionID: task.logicalSessionId, operation: "deletion") else { return nil }
         let url = ownershipURL
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
@@ -428,6 +432,9 @@ final class EntityAPIClient: ObservableObject {
                 throw EntityLaunchError(message: envelope?.displayMessage ?? L10n("Unable to inspect CorptieTask deletion."), code: envelope?.code)
             }
             let plan = try decoder.decode(CorptieTaskDeletionPlan.self, from: data)
+            guard plan.taskId == task.id else {
+                throw EntityLaunchError(message: L10n("删除目标已变更，请重新选择任务。"), code: "TASK_DELETE_SCOPE_INVALID")
+            }
             errorMessage = nil
             return plan
         } catch {
@@ -438,13 +445,13 @@ final class EntityAPIClient: ObservableObject {
     }
 
     func deleteCorptieTask(
-        taskId: String,
+        task: CorptieTask,
         force: Bool = false,
         deleteWorktree: Bool = true,
         artifactDisposition: CorptieTaskArtifactDisposition = .delete,
         options: ClientTaskDeletionOptions = .init()
     ) async -> Bool {
-        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "actions/delete") else { return false }
+        guard let ownershipURL = sessionManagementURL(logicalSessionID: task.logicalSessionId, operation: "actions/delete") else { return false }
         var request = URLRequest(url: ownershipURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -454,7 +461,7 @@ final class EntityAPIClient: ObservableObject {
             "artifactDisposition": artifactDisposition.rawValue,
             "stopRunning": options.stopRunning, "cancelStartup": options.cancelStartup,
             "deleteAssociatedTasks": options.deleteAssociatedTasks, "cancelIntegration": options.cancelIntegration,
-            "idempotencyKey": "task-delete:\(taskId):\(UUID().uuidString)"
+            "idempotencyKey": "task-delete:\(task.id):\(UUID().uuidString)"
         ]
         if force {
             body["acknowledgeDataLoss"] = true

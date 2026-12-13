@@ -4,13 +4,10 @@ import { requireSessionOwner, presentSessionManagement } from './clientSessionOw
 
 // Local-user command surface. Provider/Tool Host actors must use their scoped
 // protocol handler; passing Session headers cannot impersonate a desktop user.
-// Historical IDs resolve only on the explicit read-only route. Mutations always
-// name a logicalSessionId and carry expectedRoutingVersion.
 export function handleSessionOwnershipHttpRequest({ request, response, url, store, readJson, sendJson }) {
   const root = '/desktop/session-owners';
-  const historical = /^\/history\/tasks\/([^/]+)\/session$/.exec(url.pathname);
   const management = /^\/sessions\/([^/]+)\/management$/.exec(url.pathname);
-  if (!management && !historical && url.pathname !== root && !url.pathname.startsWith(root + '/')) return false;
+  if (!management && url.pathname !== root && !url.pathname.startsWith(root + '/')) return false;
   void (async () => {
     try {
       desktopUserIdentity(request);
@@ -27,19 +24,7 @@ export function handleSessionOwnershipHttpRequest({ request, response, url, stor
         sendJson(response,200,sessionOwnershipDTO(updated));
         return;
       }
-      if (historical) {
-        if (request.method !== 'GET') throw Object.assign(new Error('HISTORY_READ_ONLY'), { statusCode: 405 });
-        const taskId = decodeURIComponent(historical[1]);
-        const result = historicalTaskSessionResponse(taskId, await store.resolveHistoricalSessionOwner('task', taskId));
-        sendJson(response, result.status, result.body);
-        return;
-      }
       const segments = url.pathname.slice(root.length).split('/').filter(Boolean).map(decodeURIComponent);
-      if (request.method === 'GET' && segments[0] === 'resolve' && segments.length === 3) {
-        const result = await store.resolveHistoricalSessionOwner(segments[1], segments[2]);
-        sendJson(response, result.status === 'missing' ? 404 : result.status === 'ambiguous' ? 409 : 200, result);
-        return;
-      }
       const id = segments[0];
       if (!id || segments.length > 2) throw Object.assign(new Error('NOT_FOUND'), { statusCode: 404 });
       if (request.method === 'POST' && segments[1] === 'delete') {
@@ -74,11 +59,4 @@ export function handleSessionOwnershipHttpRequest({ request, response, url, stor
     }
   })();
   return true;
-}
-
-export function historicalTaskSessionResponse(taskId, result) {
-  if (result.status !== 'resolved') return { status: result.status === 'ambiguous' ? 409 : 404,
-    body: { schemaVersion: 1, taskId, code: result.status === 'ambiguous' ? 'HISTORICAL_SESSION_AMBIGUOUS' : 'HISTORICAL_SESSION_NOT_FOUND', candidates: result.candidates } };
-  return { status: 200, body: { schemaVersion: 1, taskId, logicalSessionId: result.logicalSessionId,
-    historicalSessionId: result.candidates[0].historicalSessionId, deletedAt: result.candidates[0].deletedAt } };
 }

@@ -1,6 +1,4 @@
-// Owns the temporary translation between legacy public Session ids and the
-// stable Logical Session / Agent Provider binding model. No application service
-// or controller should parse codex:/pty: prefixes directly.
+// Provider thread identifiers are resolved independently from the product session ID.
 export class SessionBindingRepository {
   constructor(options = {}) {
     this.store = options.store;
@@ -12,23 +10,22 @@ export class SessionBindingRepository {
   resolve(requestedSessionId) {
     const requested = normalizedText(requestedSessionId);
     if (!requested) return null;
-    const logical = this.store.getLogicalSession(requested)
-      ?? this.store.getLogicalSessionByLegacySessionId(requested);
-    const legacySessionId = logical?.legacySessionId ?? requested;
+    const logical = this.store.getLogicalSession(requested);
+    const sessionId = requested;
     // Binding resolution is on every command and Timeline request path. It is
     // an indexed point read; constructing the complete Session collection here
     // turns active background sync into an N-by-N query loop.
-    const session = this.store.getSession(legacySessionId);
+    const session = this.store.getSession(sessionId);
     if (!session || session.awaitingStartupBinding) return null;
     const binding = logical?.activeBinding ?? null;
     const providerId = binding?.providerId ?? providerIdForLegacySession(session, this.resolveProviderId);
     const providerSessionId = binding?.providerSessionId
       ?? session.external?.threadId
       ?? session.external?.sessionId
-      ?? this.normalizeLegacySessionId(legacySessionId);
+      ?? this.normalizeLegacySessionId(sessionId);
     if (!providerId || !providerSessionId) return null;
     return {
-      sessionId: legacySessionId,
+      sessionId,
       logicalSessionId: logical?.logicalSessionId ?? null,
       requestedSessionId: requested,
       bindingId: binding?.bindingId ?? null,
@@ -38,7 +35,7 @@ export class SessionBindingRepository {
       metadata: {
         session,
         providerMetadata: binding?.providerMetadata ?? {},
-        legacySessionId
+        legacySessionId: sessionId
       }
     };
   }

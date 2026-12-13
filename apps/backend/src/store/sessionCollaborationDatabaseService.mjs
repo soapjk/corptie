@@ -792,7 +792,7 @@ export class SessionCollaborationDatabaseService {
 
 export function collaborationSessionEligibility(store, sessionOrId) {
   const logical = typeof sessionOrId === "string"
-    ? (store.getLogicalSession(sessionOrId) ?? store.getLogicalSessionByLegacySessionId(sessionOrId))
+    ? (store.getLogicalSession(sessionOrId))
     : (store.getLogicalSession(sessionOrId?.logicalSessionId) ?? store.getLogicalSessionByLegacySessionId(sessionOrId?.id));
   const session = typeof sessionOrId === "string"
     ? (logical?.legacySessionId ? store.getSession(logical.legacySessionId) : store.getSession(sessionOrId))

@@ -3,7 +3,7 @@
 const foundationalDelegates = Object.freeze({
   sessionOwnershipRepository: [
     "createOwnedSession", "getSessionOwnership", "updateSessionOwnership", "listOwnedSessionEventsAfter",
-    "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "tombstoneOwnedSession", "readOwnedSessionHierarchyPage", "patchOwnedSessionMetadata"
+    "listOwnedSessionChildren", "tombstoneOwnedSession", "readOwnedSessionHierarchyPage", "patchOwnedSessionMetadata"
   ],
   skillRegistryRepository: [
     "listRegistrySkills", "getRegistrySkill", "createRegistrySkill", "updateRegistrySkill",

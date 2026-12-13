@@ -186,7 +186,7 @@ export class SkillRegistryRepository {
       `SELECT DISTINCT s.id, s.title, s.status, a.agent_id, a.name AS agent_name
        FROM session_ability_activations activation
        JOIN logical_sessions logical ON logical.logical_session_id = activation.logical_session_id
-       JOIN sessions s ON s.id = logical.legacy_session_id
+       JOIN sessions s ON s.id = logical.logical_session_id
        LEFT JOIN agents a ON a.agent_id = s.agent_id
        WHERE EXISTS (SELECT 1 FROM json_each(activation.enabled_skills_json) WHERE value = ?)
          AND s.status IN ('running', 'blocked')

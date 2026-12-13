@@ -103,7 +103,7 @@ extension UnifiedConsoleView {
         ) {
             pendingTaskDeletionIds.insert(task.id)
             let deleted = await entityClient.deleteCorptieTask(
-                taskId: task.id,
+                task: task,
                 force: force,
                 deleteWorktree: deleteWorktree,
                 artifactDisposition: artifactDisposition, options: options

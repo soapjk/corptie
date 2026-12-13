@@ -8,8 +8,8 @@ import { sessionProjectionSelectSQL, sessionPresentationTitle, effectiveSessionA
 // consumers (including archive and task pickers) retain ordinary sessions only.
 function visibleSessionScope(options) {
   if (options.includeCoordinationShadows && !options.archived && !options.includeArchived) return "";
-  return `AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)`;
+  return `AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.logical_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.logical_session_id=sessions.id)`;
 }
 
 // Read projections only; database and transaction lifecycles remain owned by Store.
@@ -59,7 +59,7 @@ export class SessionReadRepository {
               binding.provider_id,
               binding.provider_session_id
        FROM logical_sessions logical
-       JOIN sessions ON sessions.id = logical.legacy_session_id
+       JOIN sessions ON sessions.id = logical.logical_session_id
        JOIN provider_thread_bindings binding
          ON binding.provider_thread_id = logical.active_thread_id
        WHERE logical.archived = 0
@@ -90,21 +90,21 @@ export class SessionReadRepository {
   hasVisibleProvider(providerId) {
     return Boolean(this.selectOne(
       `SELECT 1 FROM (${sessionProjectionSelectSQL()} WHERE sessions.deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.logical_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.logical_session_id=sessions.id)
          AND ${effectiveSessionArchivedSQL()} = ?)
        WHERE COALESCE(projection_provider_id, provider) = ? LIMIT 1`, [0, providerId]));
   }
 
   visibleSessionIdsForProviders(names) {
     return this.selectAll(`SELECT sessions.id FROM sessions
-      LEFT JOIN logical_sessions l ON l.legacy_session_id=sessions.id AND l.deleted_at IS NULL
+      LEFT JOIN logical_sessions l ON l.logical_session_id=sessions.id AND l.deleted_at IS NULL
       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
         AND b.logical_session_id=l.logical_session_id AND b.state='active'
       WHERE sessions.deleted_at IS NULL AND ${effectiveSessionArchivedSQL()}=0
         AND lower(COALESCE(b.provider_id,sessions.provider)) IN (SELECT value FROM json_each(?))
-        AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
-        AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)`, [JSON.stringify(names)]);
+        AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.logical_session_id=sessions.id)
+        AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.logical_session_id=sessions.id)`, [JSON.stringify(names)]);
   }
 
   listSessions(options = {}) {
@@ -248,11 +248,11 @@ export class SessionReadRepository {
 
   rowToSession(row) {
     if (row.projection_owner_lifecycle != null) {
-      row = { ...row, project_id: row.projection_owner_project_id, task_id: row.projection_historical_task_id ?? row.task_id,
+      row = { ...row, project_id: row.projection_owner_project_id,
         title: row.projection_owner_title ?? row.title, session_kind: row.projection_owner_kind,
         super_agent_enabled: row.projection_owner_coordination, mode_owner_session_id: row.id,
         agent_id: row.projection_owner_role_id ?? row.agent_id,
-        bound_parent_task_id: row.projection_historical_parent_task_id ?? row.bound_parent_task_id, projection_task_status: null, projection_task_archived: 0 };
+        projection_task_status: null, projection_task_archived: 0 };
     }
     const rawStatus = parseJson(row.raw_json, {});
     const args = parseJson(row.args_json, []);
@@ -286,7 +286,7 @@ export class SessionReadRepository {
       : this.selectOne(
         `SELECT logical_session_id, transition_state, routing_version,
                 active_workspace_id, repository_id
-         FROM logical_sessions WHERE legacy_session_id = ? AND deleted_at IS NULL`,
+         FROM logical_sessions WHERE logical_session_id = ? AND deleted_at IS NULL`,
         [row.id]
       );
     const routingVersion = logicalIdentity?.routing_version == null

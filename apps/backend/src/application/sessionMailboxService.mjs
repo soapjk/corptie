@@ -23,7 +23,7 @@ export class SessionMailboxService {
   }
 
   logical(sessionId) {
-    const logical = this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = this.store.getLogicalSession(sessionId);
     if (!logical) fail("MAILBOX_SESSION_NOT_FOUND", 404);
     return logical;
   }
@@ -494,7 +494,7 @@ export class SessionMailboxService {
   }
 
   settleAdopted(sessionId, turnId, status) {
-    const logical = this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = this.store.getLogicalSession(sessionId);
     if (!logical) return;
     const rows = this.store.records.sessionMailbox.adoptedOperations(logical.logicalSessionId, turnId);
     if (!rows.length) return;

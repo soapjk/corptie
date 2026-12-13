@@ -2,7 +2,7 @@
 // Communication identities remain unchanged when execution is delegated.
 export function childManagementRelation(store, senderId, recipientId) {
   const resolve = id => {
-    const logical = store.getLogicalSession(id) ?? store.getLogicalSessionByLegacySessionId(id);
+    const logical = store.getLogicalSession(id);
     const session = logical && store.getSession(logical.legacySessionId);
     return { logical, session, task: session?.taskId && store.getTask(session.taskId) };
   };

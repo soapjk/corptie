@@ -300,11 +300,11 @@ export function createSessionApplicationComposition({
       settle: (sessionId, ids, status) => store.settleStandaloneMemoryAudit(sessionId, ids, status)
     } : null,
     observeMemoryDispatch: async (recall, status) => await memoryRecallService.markInjection?.(recall, status),
-    bindCreatedSession: async ({ providerId, session, input, context }) => {
-      const productSession = context.reservedSessionId ? {
-        ...session, id: context.reservedSessionId,
+    bindCreatedSession: async ({ providerId, session, input, context, productSessionId }) => {
+      const productSession = {
+        ...session, id: productSessionId,
         external: { ...session.external, sessionId: session.external?.sessionId ?? session.external?.threadId ?? session.id }
-      } : session;
+      };
       const created = await store.persistCreatedProviderSession({ providerId, session: productSession,
         input: { actorId: input.toolHost?.actorId ?? context.actorId ?? null, sessionKind: input.sessionKind },
         context: creationScope(context) });
@@ -317,7 +317,7 @@ export function createSessionApplicationComposition({
         sandbox: input.sandbox
       });
       if (!logical) return null;
-      const reference = { sessionId: logical.legacySessionId, logicalSessionId: logical.logicalSessionId,
+      const reference = { sessionId: logical.logicalSessionId, logicalSessionId: logical.logicalSessionId,
         bindingId: logical.activeBinding?.bindingId ?? null, routingVersion: logical.routingVersion,
         providerId, providerSessionId: logical.activeBinding?.providerSessionId ?? null };
       const bound = await store.commitCreatedSessionReservation(reference, creationScope(context));

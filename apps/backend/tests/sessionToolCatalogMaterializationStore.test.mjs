@@ -339,7 +339,7 @@ test("Session recovery binding and applied Tool materialization share one transa
   const value = await fixture();
   try {
     value.store.upsertSession({
-      id: "session:one",
+      id: "logical:one",
       title: "Recovery Store",
       agent: "Codex",
       provider: "codex-app-server",
@@ -351,9 +351,6 @@ test("Session recovery binding and applied Tool materialization share one transa
         sessionId: "thread:one"
       }
     });
-    value.store.db.run(
-      "UPDATE logical_sessions SET legacy_session_id='session:one' WHERE logical_session_id='logical:one'"
-    );
     value.store.db.run(
       "UPDATE provider_thread_bindings SET provider_id='codex-app-server' WHERE binding_id='binding:one'"
     );
@@ -409,7 +406,7 @@ test("non-Codex Session recovery atomically preserves desired Tool domains witho
   const value = await fixture();
   try {
     value.store.upsertSession({
-      id: "session:one",
+      id: "logical:one",
       title: "Restricted Provider Recovery",
       agent: "OpenClacky",
       provider: "fake",
@@ -417,9 +414,6 @@ test("non-Codex Session recovery atomically preserves desired Tool domains witho
       sessionKind: "assistantChat",
       external: { provider: "fake", threadId: "thread:one", sessionId: "thread:one" }
     });
-    value.store.db.run(
-      "UPDATE logical_sessions SET legacy_session_id='session:one' WHERE logical_session_id='logical:one'"
-    );
     applySourceMaterializationWithDesiredUnion(value.store);
     const attempt = value.store.freezeSessionRecoveryAttempt({
       attemptId: "attempt:restricted",

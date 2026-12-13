@@ -265,6 +265,8 @@ test("startup migrates the legacy Agent-wide running index to a Session-wide ind
     store.db.run("DROP INDEX IF EXISTS idx_agent_operations_one_running_per_session");
     store.db.run(`CREATE UNIQUE INDEX idx_agent_operations_one_running
       ON agent_operations(agent_id) WHERE status = 'running'`);
+    // The legacy index predates schema versioning. A current database skips migration.
+    store.db.run("PRAGMA user_version = 0");
     await store.close();
 
     reopened = new CorptieStore({ dbPath, configPath: join(directory, "config.json") });

@@ -50,7 +50,7 @@ export function migrateVerificationBudget(db) {
 export function migrateSessionVerificationBudgets(db) {
   const legacy = db.all(`SELECT b.*, l.logical_session_id AS owner_session_id
     FROM verification_budgets b
-    JOIN logical_sessions l ON l.logical_session_id=b.session_id OR l.legacy_session_id=b.session_id
+    JOIN logical_sessions l ON l.logical_session_id=b.session_id OR l.logical_session_id=b.session_id
     WHERE b.instruction_id<>l.logical_session_id
     ORDER BY b.created_at DESC,b.rowid DESC`);
   for (const budget of legacy) {
@@ -66,12 +66,12 @@ export function migrateSessionVerificationBudgets(db) {
 
     const charges = db.all(`SELECT c.*, l.logical_session_id AS executor_id
       FROM verification_budget_charges c
-      LEFT JOIN logical_sessions l ON l.logical_session_id=c.executor_session_id OR l.legacy_session_id=c.executor_session_id
+      LEFT JOIN logical_sessions l ON l.logical_session_id=c.executor_session_id OR l.logical_session_id=c.executor_session_id
       WHERE c.instruction_id=? ORDER BY c.rowid`, [budget.instruction_id]);
     for (const charge of charges) {
       const sessionId = charge.executor_id ?? owner;
       const sessionOwner = db.get(`SELECT s.task_id FROM logical_sessions l
-        JOIN sessions s ON s.id=l.legacy_session_id JOIN tasks t ON t.id=s.task_id
+        JOIN sessions s ON s.id=l.logical_session_id JOIN tasks t ON t.id=s.task_id
         WHERE l.logical_session_id=?`, [sessionId]);
       const ledger = sessionOwner ? sessionId : owner;
       if (ledger !== owner) {

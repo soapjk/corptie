@@ -3,6 +3,19 @@ import Testing
 @testable import CorptieMac
 
 struct CorptieTaskDeletionInteractionTests {
+    @Test func deletionCapturesRowOwnerWithoutMutatingTheTask() throws {
+        let decoder = JSONDecoder()
+        var task = try decoder.decode(CorptieTask.self, from: Data(#"{"id":"task:a","projectId":"p","title":"A","priority":"high","lifecycleState":"active","resourceVersion":1,"revision":1,"createdAt":"","updatedAt":""}"#.utf8))
+        let row = try decoder.decode(TaskSession.self, from: Data(#"{"id":"session:old","logicalSessionId":"logical:row","taskId":"task:a","projectId":"p","title":"A","agent":"a","status":"complete","progress":1,"summary":"","updatedAt":"","accent":"mint"}"#.utf8))
+        let target = task.deletionTarget(for: row)
+        #expect(task.logicalSessionId == nil)
+        task.logicalSessionId = "logical:other"
+        #expect(target.logicalSessionId == "logical:row")
+        #expect(task.deletionTarget(for: nil).logicalSessionId == "logical:other")
+        task.projectId = "different"
+        #expect(task.deletionTarget(for: row).logicalSessionId == nil)
+    }
+
     @Test func recoveryPlanDecodesWithoutWeakeningTheBlocker() throws {
         let data = Data(#"{"taskId":"task:one","status":"blocked","retryable":true,"associatedSessionCount":1,"recoveryAvailable":true,"risks":[],"blockers":[{"code":"TASK_DELETE_SCOPE_INVALID","message":"目标已被替换"}]}"#.utf8)
         let plan = try JSONDecoder().decode(CorptieTaskDeletionPlan.self, from: data)

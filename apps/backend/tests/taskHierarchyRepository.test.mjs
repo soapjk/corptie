@@ -15,7 +15,7 @@ test("only a compensated child failure before parent-base capture proves no allo
     compensation_result_json:JSON.stringify({status:"completed",completedSteps:["task_claim_released"],failedStep:null})};
   assert.equal(startupHasNoDeliveryResources(operation,true),true);
   assert.equal(startupHasNoDeliveryResources(operation,false),false);
-  for(const field of ["worktree_id","allocation_json","logical_session_id","legacy_session_id","provider_binding_id",
+  for(const field of ["worktree_id","allocation_json","logical_session_id","provider_binding_id",
     "binding_generation","worktree_prepared_at","session_bound_at","provider_bound_at","ready_at","worktree_base_context_json"])
     assert.equal(startupHasNoDeliveryResources({...operation,[field]:"evidence"},true),false,field);
   for(const patch of [{state:"allocated"},{state:"failed_manual_cleanup"},{error_stage:"session_creation"},

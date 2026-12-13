@@ -158,10 +158,11 @@ export class SessionApplicationService {
       toolHost ? { ...preparedInput, toolHost } : preparedInput,
       context
     ));
+    const productSessionId = context.reservedSessionId ?? `logical:${randomUUID()}`;
     let reference = null;
     try {
       reference = this.bindCreatedSession && context.deferSessionBinding !== true
-        ? await measureStartup(startupTiming, "session.store.bind", () => this.bindCreatedSession({ providerId, session, input: preparedInput, context }))
+        ? await measureStartup(startupTiming, "session.store.bind", () => this.bindCreatedSession({ providerId, session, input: preparedInput, context, productSessionId }))
         : null;
       if (operationId) {
         const productID = reference?.sessionId ?? session.id;
@@ -178,7 +179,7 @@ export class SessionApplicationService {
       // A failed bind can leave a persisted projection without an executable
       // route. Remove only this newly created resource, preserving the cause.
       const failedReference = {
-        sessionId: context.reservedSessionId ?? session.id,
+        sessionId: reference?.sessionId ?? productSessionId,
         providerId,
         providerSessionId: session.external?.sessionId ?? session.external?.threadId ?? session.id
       };

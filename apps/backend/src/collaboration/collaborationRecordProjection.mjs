@@ -3,7 +3,7 @@ export function agentFromRow(row, store, sessionReference = null) {
     ? sessionReference
     : sessionReference?.logicalSessionId ?? sessionReference?.legacySessionId ?? row.current_session_id;
   const logical = selectedSessionId
-    ? (store.getLogicalSession(selectedSessionId) ?? store.getLogicalSessionByLegacySessionId(selectedSessionId))
+    ? (store.getLogicalSession(selectedSessionId))
     : null;
   const selectedProviderSessionId = logical?.legacySessionId ?? selectedSessionId;
   const selectedSession = selectedProviderSessionId ? store.getSession(selectedProviderSessionId) : null;

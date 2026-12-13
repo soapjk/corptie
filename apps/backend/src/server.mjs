@@ -671,15 +671,9 @@ const handleCommittedProviderTerminalLifecycle = createProviderTerminalLifecycle
   continuePendingWorkspaceTransition: (...args) => continuePendingWorkspaceTransition(...args),
   continuePendingProviderSwitch: (...args) => continuePendingProviderSwitch(...args),
   resumeWorkAfterTransition, scheduleAgentWorkDrain,
-  onTurnSettled: async entry => {
-    await settleMcpTurn(entry);
-    const {event,logicalRoute} = entry;
-    if (logicalRoute?.logicalSessionId && event.turnId && event.bindingId) {
-      await coordinationRequestService.settleNativeTurn(logicalRoute.logicalSessionId, {
-        sessionId:logicalRoute.legacySessionId, bindingId:event.bindingId, turnId:event.turnId
-      });
-    }
-  },checklistSettled:entry=>checklistContinuationService?.onTurnSettled(entry)
+  onTurnSettled: entry => settleMcpTurn(entry),
+  settleNativeTurn: (id, turn) => coordinationRequestService.settleNativeTurn(id, turn),
+  checklistSettled: entry => checklistContinuationService?.onTurnSettled(entry)
 });
 const assistantService = new AssistantService({
   store: domainStore,
@@ -2168,7 +2162,10 @@ const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork, contextPublished,
   admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
-  hasDispatchContext: ref => Boolean(publishedContexts.current(ref)),
+  hasDispatchContext: ref => {
+    const context = publishedContexts.current(ref);
+    return Boolean(context) && domainStore.ordinaryDispatchEpoch(context) !== null;
+  },
   store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
   publishLiveTerminal: stateSyncPublisher.publishLiveTerminal,
   providerDispatchDecision: (item, session) => {

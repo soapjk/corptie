@@ -211,7 +211,7 @@ export class ProjectSessionStartupCoordinator {
       }
 
       (await this.#assertNotDeleting(operation));
-      let session = operation.legacy_session_id ? (await this.store.getSession(operation.legacy_session_id)) : null;
+      let session = operation.logical_session_id ? (await this.store.getSession(operation.logical_session_id)) : null;
       if (operation.state === "worktree_prepared") {
         let logical;
         try {
@@ -232,7 +232,7 @@ export class ProjectSessionStartupCoordinator {
         }
         if(operation.state==="worktree_prepared") operation=await this.#recordSession(operation,session,allocation,null);
       } else {
-        session = (await this.store.getSession(operation.legacy_session_id));
+        session = (await this.store.getSession(operation.logical_session_id));
         (await this.#verifiedLogicalSession(operation, session, allocation));
       }
 
@@ -335,7 +335,7 @@ export class ProjectSessionStartupCoordinator {
     return {
       providerId: binding.provider_id,
       logicalSessionId: operation.logical_session_id,
-      legacySessionId: operation.legacy_session_id,
+      legacySessionId: operation.logical_session_id,
       providerBindingId: binding.provider_binding_id,
       bindingGeneration: binding.binding_generation,
       workingDirectory: allocation.canonicalWorktreePath,
@@ -371,7 +371,7 @@ export class ProjectSessionStartupCoordinator {
       this.#verifiedActivationProof(binding,jsonObject(binding.activation_proof_json),allocation);
       return operation;
     }
-    const session=await this.store.getSession(operation.legacy_session_id);
+    const session=await this.store.getSession(operation.logical_session_id);
     return this.#runEffect(operation,"activate_provider",()=>this.providerProjectSessionPort.activateSession({
       ...this.#inputFor(operation),...this.#providerBindingInput(operation,binding,allocation),session,
       startupOperationId:operation.startup_operation_id,dispatchInitialTurn:false,
@@ -436,11 +436,11 @@ export class ProjectSessionStartupCoordinator {
     const completedSteps=[];
     let failedStep=null,manualRequired=false,errorCode=current.error_code??stableErrorCode(error);
     const binding=await this.#binding(current.startup_operation_id);
-    if(current.legacy_session_id) {
+    if(current.logical_session_id) {
       try {
         await this.#runEffect(current,"compensate_session",async()=>{
           await this.#database("releaseProjectSessionCompensationSession",current);
-          return this.providerProjectSessionPort.compensateSession({reservedSessionId:current.reserved_session_id,sessionId:current.legacy_session_id,providerBinding:binding,startupOperationId:current.startup_operation_id,errorCode});
+          return this.providerProjectSessionPort.compensateSession({reservedSessionId:current.reserved_session_id,sessionId:current.logical_session_id,providerBinding:binding,startupOperationId:current.startup_operation_id,errorCode});
         },(_,effect)=>this.#database("resolveProjectSessionStartupEffect",effect,{compensated:true}));
         if(binding) completedSteps.push("provider_binding_retired");
         completedSteps.push("provider_session_compensated");

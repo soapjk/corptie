@@ -355,21 +355,36 @@ test("detached background work blocks even when the Session turn is complete", a
   assert.equal((await f.service.delete("task:one", { stopRunning: true })).ok, true);
 });
 
-test("temporary conflict session cleanup deletes only the recorded merged checkout without running delivery",async()=>{
-  for (const branchName of ["integration/one","other"]) {
-    const f=fixture({sessions:[{id:"resolver",status:"complete"}],inspection:{status:"available",
-      worktree:{worktreeId:"tree",headOid:"merged",path:"/integration",branchName,dirty:false}}});
-    f.service.store.getWorktreeIntegrationJob=()=>({details:{conflictAutomation:{workspaceId:"tree",workspaceBranch:"integration/one"},
-      plan:{items:[{resolutionHead:"merged",mergeMainHead:"parent",mergeStatus:"completed"}]}}});
-    const action=f.service.delete("task:one",{deleteWorktree:true},{type:"conflict_cleanup",id:"job"});
-    if(branchName==="other") {
-      await assert.rejects(action,{code:"CONFLICT_CLEANUP_WORKTREE_CHANGED"});
-      assert.deepEqual(f.calls,[]);
-    } else {
-      assert.equal((await action).ok,true);
-      assert.deepEqual(f.calls.filter(([name])=>name==="deleteSession"),[["deleteSession","resolver"]]);
-      assert.equal(f.calls.filter(([name])=>name==="remove").length,1);
-    }
+test("conflict cleanup uses the live destination even when recovery recorded no resolution head", async () => {
+  const job = { status: "completed", details: {
+    conflictAutomation: { workspaceId: "tree", workspaceBranch: "integration/one" },
+    plan: { targetWorktreeId: "goal", items: [{ mergeStatus: "recovered", mergeMainHead: "earlier" }] }
+  } };
+  const worktree = { worktreeId: "tree", headOid: "merged", path: "/integration",
+    branchName: "integration/one", dirty: false, mergedIntoMain: true };
+  const f = fixture({ sessions: [{ id: "resolver", status: "complete" }] });
+  f.service.store.getWorktreeIntegrationJob = () => job;
+  f.service.inspectWorktree = async (_id, _operation, snapshot) => {
+    assert.equal(snapshot.conflictJob, job);
+    return { status: "available", worktree };
+  };
+  assert.equal((await f.service.delete("task:one", { deleteWorktree: true }, { type: "conflict_cleanup", id: "job" })).ok, true);
+  assert.deepEqual(f.calls.filter(([name]) => name === "deleteSession"), [["deleteSession", "resolver"]]);
+  assert.equal(f.calls.filter(([name]) => name === "remove").length, 1);
+});
+
+test("recorded conflict steps cannot override a changed, dirty, locked or unmerged checkout", async () => {
+  for (const change of [{ branchName: "other" }, { worktreeId: "other" }, { dirty: true },
+    { isLocked: true }, { mergedIntoMain: false }, { mergedIntoMain: undefined }]) {
+    const f = fixture({ inspection: { status: "available", worktree: { worktreeId: "tree", headOid: "merged",
+      branchName: "integration/one", dirty: false, mergedIntoMain: true, ...change } } });
+    f.service.store.getWorktreeIntegrationJob = () => ({ status: "completed", details: {
+      conflictAutomation: { workspaceId: "tree", workspaceBranch: "integration/one" },
+      plan: { targetWorktreeId: "goal", items: [{ resolutionHead: "merged", mergeMainHead: "parent", mergeStatus: "completed" }] }
+    } });
+    await assert.rejects(f.service.delete("task:one", { deleteWorktree: true }, { type: "conflict_cleanup", id: "job" }),
+      { code: "CONFLICT_CLEANUP_WORKTREE_CHANGED" });
+    assert.deepEqual(f.calls, []);
   }
 });
 
@@ -418,4 +433,11 @@ test("only confirmed deletion releases managed processes before removing the Wor
   await f.service.delete("task:one");
   assert.deepEqual(f.calls.find(([name]) => name === "release"), ["release", "task:one", "/repo-one"]);
   assert.ok(f.calls.findIndex(([name]) => name === "release") < f.calls.findIndex(([name]) => name === "remove"));
+});
+
+test("deletion inspection rejects an unrelated selected session before cleanup", async () => {
+  const f = fixture({ sessions: [{ id: "logical:other", status: "idle" }] });
+  await assert.rejects(f.service.inspect("task:one", { selectedSessionId: "logical:chosen" }),
+    { code: "TASK_DELETE_SCOPE_INVALID" });
+  assert.deepEqual(f.calls, []);
 });

@@ -242,12 +242,12 @@ export class GitWorkspaceManager {
     return { ...status, worktrees };
   }
 
-  async taskDeletionStatus(logicalSessionId) {
+  async taskDeletionStatus(logicalSessionId, conflictJob = null) {
     const logical = (await this.requireLogicalRoute(logicalSessionId));
     if (!logical.repositoryId || !logical.activeWorkspaceId) {
       throw new Error("The active session is not attached to a Git worktree.");
     }
-    return (await this.taskDeletionStatusForWorktree(logical.repositoryId, logical.activeWorkspaceId));
+    return this.taskDeletionStatusForWorktree(logical.repositoryId, logical.activeWorkspaceId, conflictJob);
   }
 
   async taskDeletionDeliveryComparison(taskId, worktree) {
@@ -264,10 +264,17 @@ export class GitWorkspaceManager {
     return { target: "parent", parentTaskId: task.parent_task_id, parentHeadOid: parentHead, delivered, commitCount };
   }
 
-  async taskDeletionStatusForWorktree(repositoryId, worktreeId) {
+  async taskDeletionStatusForWorktree(repositoryId, worktreeId, conflictJob = null) {
     const startedAt = performance.now();
     const target = (await this.store.getGitWorktree(worktreeId, repositoryId));
-    const main = (await this.store.listGitWorktrees(repositoryId)).find((worktree) => worktree.isMain);
+    // For a conflict checkout the merge destination can itself be a task branch.
+    const destination = conflictJob && conflictCleanupDestination(conflictJob, worktreeId);
+    const main = destination
+      ? await this.store.getGitWorktree(destination.worktreeId, repositoryId)
+      : (await this.store.listGitWorktrees(repositoryId)).find(worktree => worktree.isMain);
+    if (destination && (main?.repositoryId !== repositoryId || (destination.branchName && main.branchName !== destination.branchName))) {
+      throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED", "原合并目标工作树或分支不可用，已保留现场。");
+    }
     if (!target || target.repositoryId !== repositoryId || target.isMain || !main) {
       throw new Error("The Task Worktree or repository main Worktree is unavailable.");
     }
@@ -2675,11 +2682,10 @@ export class GitWorkspaceManager {
       error.code = "WORKTREE_IN_USE";
       throw error;
     }
-    const cleanupJob = operation?.input.actor?.type === "conflict_cleanup"
-      ? await this.store.getWorktreeIntegrationJob(operation.input.actor.id) : null;
-    const cleanupPlan = cleanupJob?.details.plan;
-    const destinationId = cleanupPlan?.orchestration?.mainWorktreeId ?? cleanupPlan?.targetWorktreeId ?? cleanupPlan?.mainWorktreeId;
-    const snapshot = await this.operationSnapshot(input.workingDirectory, destinationId ? {...input,targetWorktreeId:destinationId} : input);
+    const conflictCleanup = operation?.input.actor?.type === "conflict_cleanup";
+    const cleanupJob = conflictCleanup ? await this.store.getWorktreeIntegrationJob(operation.input.actor.id) : null;
+    const destination = conflictCleanup && conflictCleanupDestination(cleanupJob, sourceWorktreeId);
+    const snapshot = await this.operationSnapshot(input.workingDirectory, destination ? {...input,targetWorktreeId:destination.worktreeId} : input);
     const main = snapshot.worktrees.find((worktree) => worktree.isMain && worktree.availability === "available");
     if (!main) throw new Error("The repository's main worktree is unavailable.");
     const currentSource = snapshot.worktrees.find((worktree) => {
@@ -2693,14 +2699,20 @@ export class GitWorkspaceManager {
     const operationState = await this.integrationOperationState(currentSource.path);
     const conflicts = (await this.gitOutput(currentSource.path, ["diff", "--name-only", "--diff-filter=U"]))
       .split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
-    let merged = await this.gitSucceeds(main.path, [
-      "merge-base",
-      "--is-ancestor",
-      currentSource.headOid,
-      main.headOid
-    ]);
+    let merged;
     const startupCleanup = operation?.input.actor?.type === "startup_cleanup";
-    if (startupAllocation) {
+    if (conflictCleanup) {
+      const owner = cleanupJob.details.conflictAutomation;
+      const goal = snapshot.worktrees.find(tree => tree.worktreeId === destination.worktreeId && tree.availability === "available");
+      if (owner?.taskId !== target.taskId || owner.workspaceId !== sourceWorktreeId ||
+          currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName ||
+          dirty || operationState || currentSource.isLocked || conflicts.length || !goal ||
+          (destination.branchName && goal.branchName !== destination.branchName)) {
+        throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED","目标分支或临时工作树已变化，已保留现场。");
+      }
+      merged = await this.revisionContains(goal.path, currentSource.headOid, "HEAD");
+      if (!merged) throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED","无法确认合并目标已包含临时分支的最新提交，已保留现场。");
+    } else if (startupAllocation) {
       if (!startupAllocation.sourceCommitOid || currentSource.headOid !== startupAllocation.sourceCommitOid ||
           currentSource.branchName !== startupAllocation.headIdentity.branch || dirty)
         throw deletionSafetyError("STARTUP_WORKTREE_CHANGED", "创建失败的工作树含有新的改动，已保留现场。");
@@ -2711,17 +2723,8 @@ export class GitWorkspaceManager {
       merged = true;
     } else if (target && (await this.store.getTask(target.taskId))?.parent_task_id) {
       merged = (await this.taskDeletionDeliveryComparison(target.taskId, currentSource)).delivered;
-    }
-    if (operation?.input.actor?.type === "conflict_cleanup") {
-      const owner = cleanupJob?.details.conflictAutomation;
-      const destination = snapshot.worktrees.find(tree => tree.worktreeId === destinationId && tree.availability === "available");
-      if (cleanupJob?.status !== "completed" || owner?.taskId !== target.taskId || owner.workspaceId !== sourceWorktreeId ||
-          currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName ||
-          dirty || operationState || currentSource.isLocked || conflicts.length || !destination ||
-          !await this.gitSucceeds(destination.path,["merge-base","--is-ancestor",currentSource.headOid,"HEAD"])) {
-        throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED","目标分支或临时工作树已变化，已保留现场。");
-      }
-      merged = true;
+    } else {
+      merged = await this.revisionContains(main.path, currentSource.headOid, main.headOid);
     }
     let discardedCommitCount = 0;
     if (!merged) {
@@ -3112,6 +3115,16 @@ function gitArgumentsMutateWorkspace(arguments_) {
     return true;
   }
   return command === "worktree" && ["add", "remove", "move", "prune", "repair"].includes(arguments_?.[1]);
+}
+
+function conflictCleanupDestination(job, sourceWorktreeId) {
+  const plan = job?.details.plan;
+  const worktreeId = plan?.orchestration?.mainWorktreeId ?? plan?.targetWorktreeId ?? plan?.mainWorktreeId;
+  if (job?.status !== "completed" || !worktreeId || worktreeId === sourceWorktreeId) {
+    throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED", "无法确定已完成作业的合并目标，已保留现场。");
+  }
+  const branchName = worktreeId === plan.targetWorktreeId ? plan.targetBranchName : job.details.completionEvidence?.branchName;
+  return { worktreeId, branchName };
 }
 
 function deletionSafetyError(code, message) {

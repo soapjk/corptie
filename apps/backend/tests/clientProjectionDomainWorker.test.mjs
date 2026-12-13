@@ -90,7 +90,7 @@ test('queued operation source is read in the snapshot: direct discussion bypasse
  f.seed.createWorkspace({workspaceId:"workspace:wait",kind:"linkedLocal",ownership:"userManaged",rootPath:"/tmp/client-wait"});
  f.seed.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES('repository:wait','workspace:wait','/tmp/client-wait.git',?,?)",[now,now]);
  f.seed.db.run("INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,is_main,availability,inventory_version,observed_at,raw_json) VALUES('tree:wait','repository:wait','/tmp/client-wait','/tmp/client-wait',0,'available','v1',?,'{}')",[now]);
- f.seed.db.run("UPDATE logical_sessions SET repository_id='repository:wait',active_workspace_id='tree:wait' WHERE legacy_session_id=?",[session.id]);
+ f.seed.db.run("UPDATE logical_sessions SET repository_id='repository:wait',active_workspace_id='tree:wait' WHERE logical_session_id=?",[session.id]);
  f.seed.createWorktreeIntegrationJob({id:'job:wait',repositoryId:'repository:wait',status:'running',planFingerprint:'v1',details:{plan:{orchestration:{},reservedWorktreeIds:['tree:wait']}}});
  f.seed.createUserMessageDelivery({deliveryId:'delivery:wait',messageId:'message:wait',sessionId:session.id,
    agentId:f.agent.agentId,text:'waiting',binding:f.seed.getLogicalSessionByLegacySessionId(session.id).activeBinding,

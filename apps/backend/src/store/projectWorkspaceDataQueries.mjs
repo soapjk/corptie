@@ -9,9 +9,9 @@ export function readParentDeliveryWorktree(store, worktreeId) {
 }
 
 export function hasBusyWorktreeSession(store, worktreeId, baselineId) {
-  const routes = store.selectAll("SELECT DISTINCT legacy_session_id FROM logical_sessions WHERE active_workspace_id IN (?,?) AND legacy_session_id IS NOT NULL",
+  const routes = store.selectAll("SELECT DISTINCT logical_session_id FROM logical_sessions WHERE active_workspace_id IN (?,?) AND logical_session_id IS NOT NULL",
     [worktreeId, baselineId ?? null]);
-  for (const { legacy_session_id: id } of routes) {
+  for (const { logical_session_id: id } of routes) {
     if (sessionHasActiveRun(store.getSession(id)) || store.hasUnsettledSessionRuntimeWork(id)) return true;
   }
   return false;

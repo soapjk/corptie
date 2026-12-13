@@ -94,9 +94,6 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
 
       CREATE TABLE IF NOT EXISTS logical_sessions (
         logical_session_id TEXT PRIMARY KEY,
-        resource_id TEXT,
-        historical_task_id TEXT,
-        historical_parent_task_id TEXT,
         project_id TEXT,
         title TEXT,
         lifecycle_state TEXT,
@@ -107,7 +104,6 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
         role_id TEXT,
         auto_title_enabled INTEGER NOT NULL DEFAULT 1,
         coordination_enabled INTEGER NOT NULL DEFAULT 0,
-        legacy_session_id TEXT UNIQUE,
         active_thread_id TEXT,
         active_workspace_id TEXT,
         repository_id TEXT,

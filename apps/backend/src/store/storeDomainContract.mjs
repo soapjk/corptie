@@ -63,7 +63,7 @@ const reads = [
   "getLogicalSession", "getLogicalSessionByLegacySessionId", "getProviderThreadBinding",
   "getSessionOwnership", "listOwnedSessionEventsAfter",
   "listArtifactsReferencedBySession", "countArtifactsReferencedBySession",
-  "resolveHistoricalSessionOwner", "listOwnedSessionChildren", "readOwnedSessionHierarchyPage",
+  "listOwnedSessionChildren", "readOwnedSessionHierarchyPage",
   "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",
   "getAgentTask", "getRunningAgentTaskForSession", "getSessionRuntimeBlocker",
   "getGitRepository", "getGitRepositoryForWorkspace", "getGitWorktree", "listGitWorktrees",
