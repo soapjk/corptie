@@ -175,7 +175,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     const address = server.address();
     const client = new CollaborationHttpClient({
       baseUrl: `http://127.0.0.1:${address.port}`,
-      agentId: agent.agentId,
+      roleId: agent.agentId,
       sessionScope: { sessionId: "session:source", projectId: project.id }
     });
     const started = await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create", {

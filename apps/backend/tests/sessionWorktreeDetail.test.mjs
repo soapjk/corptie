@@ -125,6 +125,15 @@ test("bounded Detail enrichment reads local Git markers and retains changed/conf
   assert.deepEqual(result.worktrees[0].changedFiles, ["conflict.swift", "new.swift"]);
   assert.deepEqual(result.worktrees[0].conflictFiles, ["conflict.swift"]);
   assert.deepEqual(calls, [["/tree", ["diff", "--name-only", "--diff-filter=U"]]]);
+  assert.equal(result.worktrees[1].operationState, null);
+
+  calls.length = 0;
+  manager.repositoryStatus = async () => ({ worktrees: [
+    { path: "/main", gitDirCanonicalPath: join(directory,"main-git"), availability: "available", statusSummary: "UU conflict.swift" }
+  ] });
+  const unmerged = await manager.sessionDetailInspection("logical");
+  assert.equal(unmerged.worktrees[0].operationState, "unmerged_index");
+  assert.deepEqual(calls, [["/main", ["ls-files", "--unmerged"]], ["/main", ["diff", "--name-only", "--diff-filter=U"]]]);
 });
 
 test("Development can read the new projection but cannot mutate Git", () => {

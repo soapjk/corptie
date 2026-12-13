@@ -246,7 +246,7 @@ export class GitWorkspaceManager {
     // Enrich only these rows; do not run full management/push inspections.
     const worktrees = await mapConcurrentOrdered(status.worktrees, this.inspectionConcurrency, async row => {
       if (row.availability !== "available") return { ...row, changedFiles: [], conflictFiles: [], operationState: null };
-      const operationState = await this.integrationOperationState(row.path, row.gitDirCanonicalPath);
+      const operationState = await this.integrationOperationState(row.path, row.gitDirCanonicalPath, row.statusSummary);
       const conflictFiles = operationState
         ? (await this.gitOutput(row.path, ["diff", "--name-only", "--diff-filter=U"])).split(/\r?\n/).filter(Boolean)
         : [];
@@ -676,8 +676,8 @@ export class GitWorkspaceManager {
     return { ...status, worktrees };
   }
 
-  integrationOperationState(path, gitDir) {
-    return gitWorktreeOperationState(path, { gitOutput: this.gitOutput.bind(this), gitDir });
+  integrationOperationState(path, gitDir, statusSummary) {
+    return gitWorktreeOperationState(path, { gitOutput: this.gitOutput.bind(this), gitDir, statusSummary });
   }
 
   async recoverGitOperation(input) {
@@ -2590,6 +2590,7 @@ export class GitWorkspaceManager {
 
   async synchronizeWorktreeWithMainForRepository(input) {
     const sourceWorktreeId = input.sourceWorktreeId;
+    await this.store.assertStandaloneWorktreeMutation?.({ worktreeIds: [sourceWorktreeId] });
     const registered = sourceWorktreeId && await this.store.getGitWorktree(sourceWorktreeId, input.repositoryId);
     if (!registered?.path || !input.repositoryId || !input.workingDirectory) {
       throw integrationGitError("WORKTREE_UNAVAILABLE", "Choose an available branch Worktree.");
@@ -2613,8 +2614,6 @@ export class GitWorkspaceManager {
     if (operation) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `Finish the current ${operation} in ${source.branchName} before synchronizing.`);
     const alreadySynchronized = await this.revisionContains(source.path, main.headOid, source.headOid);
     if (!alreadySynchronized) {
-      // Reading an already-aligned parent is permitted. Mutations still require the hierarchy workflow.
-      await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:[sourceWorktreeId]});
       try {
         await this.runGit(source.path, ["merge", "--ff", "--no-squash", "--no-edit", "--commit", "--no-autostash", "--no-overwrite-ignore", main.headOid]);
       } catch (error) {

@@ -14,7 +14,7 @@ const operationMarkers = [
 
 // Use the per-worktree Git directory. The common directory would make an
 // operation in one linked worktree appear to belong to every branch.
-export async function gitWorktreeOperationState(path, { gitOutput, gitDir }) {
+export async function gitWorktreeOperationState(path, { gitOutput, gitDir, statusSummary }) {
   const directory = gitDir ?? (await gitOutput(path, ["rev-parse", "--absolute-git-dir"])).trim();
   for (const [operation, marker] of operationMarkers) {
     try {
@@ -24,6 +24,9 @@ export async function gitWorktreeOperationState(path, { gitOutput, gitDir }) {
       if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
     }
   }
+  // An empty porcelain result already rules out unmerged index entries for
+  // the session detail snapshot. Mutation preflights always probe the index.
+  if (statusSummary === "") return null;
   // For example, a conflicting stash application can leave unresolved
   // index entries without creating a merge or rebase marker.
   const unmerged = await gitOutput(path, ["ls-files", "--unmerged"]);

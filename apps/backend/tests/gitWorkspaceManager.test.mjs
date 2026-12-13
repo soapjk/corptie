@@ -1354,6 +1354,11 @@ test("child Worktree starts from the parent's current files without a Git effect
     const workspace=await manager.ensureTaskWorktreeForRepository({repositoryId:f.repositoryId,taskId:parent.id,workingDirectory:f.repository});
     await writeFile(join(workspace.path,"parent.txt"),"parent\n");
     await git(["add","parent.txt"],workspace.path); await git(["commit","-m","parent feature"],workspace.path);
+    const syncInput={repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository};
+    await git(["config","user.name","Corptie Tests"],workspace.path);
+    await git(["config","user.email","tests@corptie.local"],workspace.path);
+    await git(["commit","--allow-empty","-m","main before hierarchy"],f.repository);
+    assert.ok((await manager.synchronizeWorktreeWithMainForRepository(syncInput)).synchronized);
     const oid=(await gitOutput(["rev-parse","HEAD"],workspace.path)).trim();
     const tree=(await gitOutput(["rev-parse","HEAD^{tree}"],workspace.path)).trim();
     const now=new Date().toISOString();
@@ -1399,9 +1404,10 @@ test("child Worktree starts from the parent's current files without a Git effect
     assert.equal(store.getGitWorktree(workspace.worktreeId).availability,"available");
     assert.equal(await readFile(join(workspace.path,"pending.txt"),"utf8"),"uncommitted parent change");
     await assert.rejects(manager.mergeWorktreeIntoMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
-    await git(["config","user.name","Corptie Tests"],workspace.path);
-    await git(["config","user.email","tests@corptie.local"],workspace.path);
-    assert.ok((await manager.synchronizeWorktreeWithMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository})).synchronized);
+    // Once children participate, all three standalone writes require an integration plan.
+    const beforeSync = await gitOutput(["rev-parse","HEAD"],workspace.path);
+    await assert.rejects(manager.synchronizeWorktreeWithMainForRepository(syncInput),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
+    assert.equal(await gitOutput(["rev-parse","HEAD"],workspace.path),beforeSync);
     await assert.rejects(manager.removeWorktreeForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
     assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainHead);
   } finally { await f.close(); }
