@@ -35,9 +35,20 @@ test("deletion admission rechecks the selected logical owner after preflight", a
       cwd: f.directory, deferTaskProjection: true, status: "idle" });
     f.store.createLogicalSessionRoute({ logicalSessionId: selectedSession.logicalSessionId, legacySessionId: selectedSession.id,
       providerId: "codex-app-server", providerThreadId: "thread:chosen", providerSessionId: "thread:chosen", boundCwd: f.directory });
+    f.store.bindSessionToTask(selectedSession.id, "task:delete", selectedSession.projectId);
+    const actor = { ...localUser, selectedSessionId: selectedSession.id, selectedLogicalSessionId: selectedSession.logicalSessionId,
+      selectedProjectId: selectedSession.projectId };
+    assert.equal((await f.deletion.inspect("task:delete", actor)).status, "safe");
     const admit = owner => f.store.beginTaskDeletionOperation("task:delete", { actor: localUser }, "delete:chosen", { selectedSession: owner });
     assert.throws(() => admit({ ...selectedSession, logicalSessionId: "logical:other" }), { code: "TASK_DELETE_SCOPE_INVALID" });
+    f.store.createSession({ id: "session:replacement", title: "Replacement", provider: "codex-app-server",
+      agentId: "agent:deletion", sessionKind: "worker", projectId: "work:delete", taskId: "task:delete",
+      cwd: f.directory, deferTaskProjection: true, status: "idle" });
+    f.store.bindSessionToTask("session:replacement", "task:delete", selectedSession.projectId);
+    assert.equal(f.store.getSession(selectedSession.id).taskId, "task:delete");
+    assert.throws(() => admit(selectedSession), { code: "TASK_DELETE_SCOPE_INVALID" });
     assert.equal(f.store.getTask("task:delete").deletion_status, null);
+    f.store.bindSessionToTask(selectedSession.id, "task:delete", selectedSession.projectId);
     assert.equal(admit(selectedSession).state, "queued");
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });

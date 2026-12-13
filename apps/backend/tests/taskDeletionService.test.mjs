@@ -19,10 +19,11 @@ test("empty children are deletable and child presence is no longer a blanket rej
 });
 
 test("selected desktop session must still be part of the inspected task and project", async () => {
-  const f = fixture({ task: { project_id: "p" }, sessions: [{ id: "session:selected", projectId: "p", status: "idle" }] });
-  const actor = { type: "user", selectedProjectId: "p", selectedSessionId: "session:selected" };
+  const f = fixture({ task: { project_id: "p", current_session_id: "session:selected" },
+    sessions: [{ id: "session:selected", logicalSessionId: "logical:selected", projectId: "p", status: "idle" }] });
+  const actor = { type: "user", selectedProjectId: "p", selectedSessionId: "session:selected", selectedLogicalSessionId: "logical:selected" };
   assert.equal((await f.service.inspect("task:one", actor)).status, "safe");
-  for (const changed of [{ selectedProjectId: "other" }, { selectedSessionId: "session:moved" }]) {
+  for (const changed of [{ selectedProjectId: "other" }, { selectedSessionId: "session:moved" }, { selectedLogicalSessionId: "logical:other" }]) {
     await assert.rejects(f.service.inspect("task:one", { ...actor, ...changed }), { code: "TASK_DELETE_SCOPE_INVALID" });
   }
   assert.deepEqual(f.calls, []);
