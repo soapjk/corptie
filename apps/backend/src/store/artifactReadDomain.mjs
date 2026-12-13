@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ARTIFACT_READ_DEFAULT_LIMITS, artifactPageKey } from "../application/artifactReadCoordinator.mjs";
+import { ARTIFACT_READ_DEFAULT_LIMITS, artifactPageKey, receiptMatchesInput } from "../application/artifactReadCoordinator.mjs";
 import { runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
 
 export function createArtifactReadDomain(store, service, authority) {
@@ -14,6 +14,7 @@ export function createArtifactReadDomain(store, service, authority) {
       const plan = service.prepareReadDatabase(authority(context), id, options);
       const input = plan.input, readReceiptId = `artifact_read_receipt:${hash(artifactPageKey(input))}`;
       const receipt = store.getArtifactReadReceipt(readReceiptId);
+      if (receipt && !receiptMatchesInput(receipt, input)) fail("ARTIFACT_READ_RECEIPT_INVALID");
       const existing = store.selectOne("SELECT * FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);
       if (existing && existing.status === "reserved" && existing.authorization_revision !== input.authorizationRevision) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
       if (!receipt && existing?.status !== "reserved") {
@@ -34,8 +35,9 @@ export function createArtifactReadDomain(store, service, authority) {
       const input = current.input, expectedId = `artifact_read_receipt:${hash(artifactPageKey(input))}`;
       if (expectedId !== readReceiptId || !Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > input.anticipatedBytes) fail("ARTIFACT_READ_RECEIPT_INVALID");
       const existing = store.getArtifactReadReceipt(readReceiptId);
-      let deduplicated = Boolean(existing);
+      const deduplicated = Boolean(existing);
       if (existing) {
+        if (!receiptMatchesInput(existing, input)) fail("ARTIFACT_READ_RECEIPT_INVALID");
         if (existing.authorizationRevision !== input.authorizationRevision || existing.referenceId !== input.referenceId) fail("ARTIFACT_READ_CONCURRENT_UPDATE");
       } else {
         const row = store.selectOne("SELECT * FROM artifact_page_reservations WHERE receipt_id=?", [readReceiptId]);

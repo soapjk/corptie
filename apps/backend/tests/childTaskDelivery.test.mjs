@@ -79,9 +79,9 @@ async function workingFile(f, title, content = title, extra = {}) {
     {title,content,idempotencyKey:`working:${title}`, ...extra}));
 }
 
-function fileLink(f, file, version = 1) {
-  const hash = f.store.getArtifactVersion(file.artifactId, version).contentHash;
-  return `[${file.title}](${file.artifactId}?version=${version}&hash=${hash})`;
+function fileLink(f, file) {
+  assert.ok(f.store.getArtifact(file.artifactId));
+  return `[${file.title}](${file.artifactId})`;
 }
 
 function reply(f, text, id = "final", sessionId = "session:child") {
@@ -89,22 +89,63 @@ function reply(f, text, id = "final", sessionId = "session:child") {
     status:"completed", text, createdAt:new Date().toISOString() });
 }
 
+function reviewedDispatch(f, text="Completed child work") {
+  const now=new Date().toISOString();
+  const operation=f.store.enqueueAgentTask({taskId:"operation:reviewed",sessionId:"session:child",
+    agentId:f.agent.agentId,kind:"user",priority:50,text:"Implement"});
+  f.store.updateAgentTask(operation.taskId,{status:"completed",targetTurnId:"turn:reviewed"});
+  f.store.upsertTimelineItemProjection("session:child",{id:"final",turnId:"turn:reviewed",type:"agentMessage",
+    presentationRole:"final_answer",status:"completed",text,createdAt:now});
+  f.store.db.run(`INSERT INTO task_coordination_dispatches
+    (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,
+     target_task_id,operation_id,status,created_at,updated_at)
+    VALUES('dispatch:reviewed','logical:main',?,?,'reviewed',?,'{}',1,?,?,'completed',?,?)`,
+    [f.parent.id,f.agent.agentId,JSON.stringify({action:"create",closeoutMode:"model_review",reviewCriteria:"Review child result"}),
+      f.child.id,operation.taskId,now,now]);
+  return JSON.stringify({latestDispatchId:"dispatch:reviewed",evidence:["final"]});
+}
+
+test("self delivery resumes after the child turn finishes and preserves its session", async t => {
+  const f = await fixture(t);
+  const session = f.store.getSession("session:child");
+  const snapshot = await f.service.captureVersion(f.child.id);
+  const op = new ChildTaskDeliveryRepository(f.store).createFromApproval({operationId:"self-queue"},
+    snapshot,{type:"child_session",id:"logical:child"},"deliver_only");
+  f.store.upsertSession({...session,status:"running"});
+  await f.service.wake(op.operationId);
+  const waiting = await settled(f,op.operationId);
+  assert.equal(waiting.state,"waiting");
+  assert.equal(f.store.selectOne("SELECT subject FROM coordination_waits WHERE owner=? AND condition='session_idle'",[op.operationId])?.subject,session.id);
+  f.store.upsertSession({...session,status:"idle"});
+  const final = await settled(f,op.operationId);
+  assert.equal(final.state,"completed",final.errorMessage);
+  assert.ok(f.store.getSession(session.id));
+  assert.ok(f.store.getTask(f.child.id));
+});
+
 test("recovering independent deliveries pins successive Artifact versions and retains the child", async t => {
   const f = await fixture(t);
   const file = await workingFile(f,"Report");
   for (const version of [1,2]) {
     if (version === 2) await f.artifacts.publishVersion(f.context,file.artifactId,{content:"revised"});
-    reply(f,fileLink(f,file,version),`final-${version}`);
+    f.store.upsertTimelineItemProjection("session:child", {
+      id:`final-${version}`, type:"agentMessage", presentationRole:"final_answer", status:"completed",
+      text:file.title, createdAt:new Date().toISOString(),
+      rawMetadataJSON:JSON.stringify({artifacts:[{artifactId:file.artifactId,version}]})
+    });
     const repository = new ChildTaskDeliveryRepository(f.store);
     const snapshot = await f.service.captureVersion(f.child.id);
-    const op = repository.createFromApproval({operationId:`test:${version}`},snapshot,actor,"deliver_only");
+    assert.equal(snapshot.artifacts[0]?.deliveryVersions[0]?.version,version);
+    const op = repository.createFromApproval({operationId:`test:${version}`},snapshot,
+      {type:"child_session",id:"logical:child"},"deliver_only");
     await f.service.recover();
     const final = await settled(f,op.operationId);
     assert.equal(final.state,"completed",final.errorMessage);
     assert.ok(f.store.getTask(f.child.id));
     assert.ok(f.store.getSession("session:child"));
     assert.equal(f.store.getArtifact(file.artifactId).boundTaskId,f.child.id);
-    assert.ok(f.store.listArtifactReferences({artifactId:file.artifactId}).some(ref=>ref.taskId===f.parent.id && ref.pinnedVersion===version));
+    const references = f.store.listArtifactReferences({artifactId:file.artifactId});
+    assert.ok(references.some(ref=>ref.taskId===f.parent.id && ref.pinnedVersion===version));
   }
 });
 
@@ -131,13 +172,14 @@ test("read-only preview selects the fixed version from the result and leaves int
   const draft = await f.artifacts.create(f.context, { scope: "task", boundTaskId: f.child.id, title: "Scratch", content: "draft" });
   await f.artifacts.publishVersion(f.context, report.artifactId, { content: "later draft" });
   const first = f.store.getArtifactVersion(report.artifactId, 1);
-  const message = (id, text, time) => f.store.upsertTimelineItemProjection("session:child", {
-    id, type: "agentMessage", presentationRole: "final_answer", status: "completed", text, createdAt: time
+  const message = (id, text, time, artifacts = []) => f.store.upsertTimelineItemProjection("session:child", {
+    id, type: "agentMessage", presentationRole: "final_answer", status: "completed", text, createdAt: time,
+    rawMetadataJSON:JSON.stringify({artifacts})
   });
   message("old", `[scratch](${draft.artifactId})`, "2026-01-01T01:00:00Z");
-  message("result", `[report](${report.artifactId}?version=1&hash=${first.contentHash})`, "2026-01-01T02:00:00Z");
+  message("result", "Report", "2026-01-01T02:00:00Z", [{artifactId:report.artifactId,version:first.version}]);
   const preview = await f.service.previewArtifacts(f.store.getTask(f.child.id));
-  assert.deepEqual(preview.deliverables, [{ artifactId: report.artifactId, title: "Report", version: 1, contentHash: first.contentHash }]);
+  assert.deepEqual(preview.deliverables, [{ artifactId: report.artifactId, title: "Report", version: 1 }]);
   assert.equal(f.store.getArtifact(draft.artifactId).boundTaskId, f.child.id);
   assert.equal((await f.service.listParentDeliveries(f.parent.id)).items.length, 0);
 });
@@ -181,7 +223,7 @@ test("empty child can be retired without a Git Job or Artifact",async t=>{
 test("shadow reclamation cleans working files without a user completion approval", async t => {
   const f = await fixture(t);
   const owned = await workingFile(f, "Result", "delivered result");
-  reply(f, fileLink(f, owned));
+  const evidence=reviewedDispatch(f,fileLink(f,owned));
   const now = new Date().toISOString();
   f.store.createSession({ id: "session:main", title: "Main", provider: "codex-app-server", agentId: f.agent.agentId,
     sessionKind: "worker", projectId: f.project.id, taskId: f.parent.id });
@@ -192,7 +234,7 @@ test("shadow reclamation cleans working files without a user completion approval
   f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at)
     VALUES(?,?,?,?,0,?,?)`, ["review:one", "logical:main", "logical:shadow", "review-turn", "技术验收通过", now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at)
-    VALUES(?,?,?,?,'delivery','{"evidence":["final"]}',?,?)`, [f.child.id, "logical:main", "logical:shadow", "review:one", now, now]);
+    VALUES(?,?,?,?,'delivery',?,?,?)`, [f.child.id, "logical:main", "logical:shadow", "review:one", evidence, now, now]);
   f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,taskId:f.parent.id,deferTaskProjection:true});
   f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
   const route = f.store.createLogicalSessionRoute({logicalSessionId:'logical:delivery-child',legacySessionId:'session:child',
@@ -456,7 +498,7 @@ async function shadowReviewFixture(t) {
  f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
  f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready','[]',?,?)`,['logical:main',f.parent.id,'logical:shadow',now,now]);
  f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at) VALUES(?,?,?,?,0,?,?)`,['review:auto','logical:main','logical:shadow','auto-turn','结果已检查',now]);
- f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,'delivery','{}',?,?)`,[f.child.id,'logical:main','logical:shadow','review:auto',now,now]);
+ f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,'delivery',?,?,?)`,[f.child.id,'logical:main','logical:shadow','review:auto',reviewedDispatch(f),now,now]);
  return f;
 }
 
@@ -652,6 +694,7 @@ test("resource release resumes only the bound Git job; queued child input surviv
 
 test("a renewed shadow review reuses its blocked delivery only after its evidence is current", async t => {
   const f = await shadowReviewFixture(t);
+  const current = f.store.selectOne("SELECT recovery_json FROM coordination_shadow_reclamation WHERE task_id=?",[f.child.id]);
   f.service.ensureCodeDelivered = async () => false;
   const { operationId } = await f.service.requestShadowDelivery(f.child.id);
   const waiting = await settled(f, operationId);
@@ -660,7 +703,11 @@ test("a renewed shadow review reuses its blocked delivery only after its evidenc
     [JSON.stringify({latestDispatchId:"dispatch:obsolete"}), f.child.id]);
   await f.service.requestShadowDelivery(f.child.id);
   assert.equal((await settled(f, operationId)).state, "blocked");
-  f.store.db.run("UPDATE coordination_shadow_reclamation SET recovery_json='{}' WHERE task_id=?", [f.child.id]);
+  f.store.db.run("UPDATE coordination_shadow_reclamation SET recovery_json=? WHERE task_id=?",
+    [JSON.stringify({latestDispatchId:"dispatch:reviewed",evidence:["stale"]}),f.child.id]);
+  await f.service.requestShadowDelivery(f.child.id);
+  assert.equal((await settled(f,operationId)).state,"blocked");
+  f.store.db.run("UPDATE coordination_shadow_reclamation SET recovery_json=? WHERE task_id=?", [current.recovery_json,f.child.id]);
   await f.service.requestShadowDelivery(f.child.id);
   assert.equal((await settled(f, operationId)).state, "waiting");
 });
@@ -751,18 +798,18 @@ test("keep a fixed older version across devices and reclaim a document cycle aft
   const second = await workingFile(f, "doc", fileLink(f, first));
   await f.artifacts.publishVersion(f.context, first.artifactId, {content:fileLink(f,second)});
   const pin = f.store.getArtifactVersion(first.artifactId,1);
-  const keep = {action:"keep",version:1,hash:pin.contentHash,expectedRevision:f.store.getArtifact(first.artifactId).resourceVersion};
+  const keep = {action:"keep",version:pin.version,expectedRevision:f.store.getArtifact(first.artifactId).resourceVersion};
   await api.command(owner, first.artifactId, keep);
   const replay = await api.command(peer, first.artifactId, keep);
   assert.equal(replay.versions.find(v=>v.version===1).isKept,true);
-  await assert.rejects(api.command(peer, first.artifactId, {...keep, hash:"0".repeat(64)}), {code:"RESOURCE_VERSION_NOT_FOUND"});
+  await assert.rejects(api.command(peer, first.artifactId, {...keep, version:3}), {code:"RESOURCE_VERSION_NOT_FOUND"});
   reply(f,"调查已完成");
   const received = await f.accept(await f.issue());
   const final = await settled(f,received.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
   assert.deepEqual((await f.service.read(final.operationId)).artifacts,[]);
   const kept = (await api.list(new URLSearchParams({status:"kept"}))).items;
-  assert.deepEqual(kept.map(item=>[item.id,item.matchedVersion,item.matchedHash]), [[first.artifactId,1,pin.contentHash]]);
+  assert.deepEqual(kept.map(item=>[item.id,item.matchedVersion]), [[first.artifactId,1]]);
   assert.ok(f.store.getArtifact(second.artifactId));
   await api.command(peer,first.artifactId,{...keep,action:"unkeep",expectedRevision:kept[0].revision});
   await f.artifacts.childCleanup.drain();
@@ -821,7 +868,9 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   const file=await workingFile(f,"Versions","one");
   for (const content of ["two","three","four"]) await f.artifacts.publishVersion(f.context,file.artifactId,{content});
   await workingFile(f,"Scratch","only a draft");
-  reply(f,fileLink(f,file,3));
+  f.store.upsertTimelineItemProjection("session:child",{id:"final",type:"agentMessage",presentationRole:"final_answer",
+    status:"completed",text:"Versions",createdAt:new Date().toISOString(),
+    rawMetadataJSON:JSON.stringify({artifacts:[{artifactId:file.artifactId,version:3}]})});
   (await f.artifacts.createReference(f.context,file.artifactId,{taskId:f.parent.id,relation:"research_evidence",versionPolicy:"fixed",version:1}));
   const legacy=await f.service.captureVersion(f.child.id,1);
   assert.equal(legacy.version,1);
@@ -831,7 +880,7 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   const final=await settled(f,accepted.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
   const [pinned]=(await f.service.read(final.operationId)).artifacts;
-  assert.deepEqual([pinned.version,pinned.contentHash],[3,f.store.getArtifactVersion(file.artifactId,3).contentHash]);
+  assert.deepEqual([pinned.artifactId,pinned.version],[file.artifactId,3]);
   assert.deepEqual(f.store.listArtifactReferences({artifactId:file.artifactId}).filter(r=>r.taskId===f.parent.id).map(r=>r.pinnedVersion).sort(),[1,3]);
   assert.equal(f.store.getArtifact(file.artifactId).currentVersion,4);
 });
@@ -860,7 +909,7 @@ test("unversioned legacy links resolve at message write and retain that pin thro
   await f.artifacts.publishVersion(f.context,file.artifactId,{content:"newer draft"});
   reply(f,original+"。");
   const selected=await f.service.captureVersion(f.child.id);
-  assert.deepEqual(selected.artifacts[0].deliveryVersions,[{version:1,contentHash:f.store.getArtifactVersion(file.artifactId,1).contentHash}]);
+  assert.deepEqual(selected.artifacts[0].deliveryVersions,[{version:1}]);
   reply(f,"`"+original+"`");
   assert.deepEqual((await f.service.captureVersion(f.child.id)).artifacts,[]);
 });

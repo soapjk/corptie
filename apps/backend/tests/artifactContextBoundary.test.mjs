@@ -139,6 +139,26 @@ test("durable fixed-page replay reauthorizes and never reserves or charges twice
   assert.deepEqual(store.usage.get(store.key("turn:durable")), usageAfterFirst);
 });
 
+test("joined and durable readers keep their own authorization without spending the same page twice", async () => {
+  const store = new MemoryReadStore();
+  const coordinator = new ArtifactReadCoordinator({ store });
+  const input = readInput({ turnExecutionId: "turn:grants" });
+  const alternate = { ...input, referenceId: "artifact_reference:2", authorizationRevision: "auth:2" };
+  const [first, other] = await Promise.all([coordinator.read(input), coordinator.read(alternate)]);
+  assert.notEqual(other.readReceiptId, first.readReceiptId);
+  assert.equal(store.getArtifactReadReceipt(first.readReceiptId).referenceId, input.referenceId);
+  assert.equal(store.getArtifactReadReceipt(other.readReceiptId).referenceId, alternate.referenceId);
+  const restarted = new ArtifactReadCoordinator({ store });
+  const replay = await restarted.read(alternate);
+  assert.equal(replay.readReceiptId, other.readReceiptId);
+  assert.equal(replay.deduplicated, true);
+  assert.equal(store.receipts.size, 2);
+  await assert.rejects(restarted.read({ ...alternate, reauthorize: async () => {
+    throw Object.assign(new Error("revoked"), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  } }), { code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN" });
+  assert.deepEqual(store.usage.get(store.key(input.turnExecutionId)), { uniqueBytes: 1, uniquePages: 1 });
+});
+
 function readInput(overrides = {}) {
   const byteLength = overrides.byteLength ?? overrides.anticipatedBytes ?? 1;
   return {

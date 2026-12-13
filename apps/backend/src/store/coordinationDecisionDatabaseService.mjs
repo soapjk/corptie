@@ -73,6 +73,7 @@ export class CoordinationDecisionDatabaseService {
     const item=this.store.getSessionItem(sessionId,id);
     if(!validateInteractionAnswers(item?.userInput,answers))fail('INVALID_USER_INPUT_ANSWER','请回答卡片中的问题。');
     const target=this.shadow.mailboxRecipient(decision.mainId),answer=answers[item.userInput.questions[0].id][0];
+    if(!target.sessionId)fail('SHADOW_SESSION_PREPARING','汇总影子会话暂不可用，问题仍保留，答复尚未提交。');
     const now=new Date().toISOString();let message;
       this.store.runInTransaction(()=>{
         const live=this.get(id);if(live.status==='answered'){decision.answerMessageId=live.answerMessageId;return;}

@@ -1,4 +1,5 @@
 import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
+import { matchesReviewedResult } from "./storedDispatchRequest.mjs";
 import { acceptsChildDeliveryEvent } from "../domain/coordinationEventInterests.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { cleanupSessionBlocker } from "./taskWorktreeInspectionDomain.mjs";
@@ -367,8 +368,7 @@ export class ChildTaskDeliveryDatabaseService {
     return next;
   }
   reviewMatchesLatestDispatch(review) {
-    const latest = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND COALESCE(json_extract(request_json,'$.action'),'')<>'request_reclamation' ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [review.task_id]);
-    return (JSON.parse(review.recovery_json).latestDispatchId ?? null) === (latest?.dispatch_id ?? null);
+    return matchesReviewedResult(this.store,review);
   }
   authorizesCleanup(taskId,id) {
     try { const op=this.assertAuthority(id); return op.taskId===taskId && op.phase==="cleanup"; } catch { return false; }

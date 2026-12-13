@@ -1,6 +1,6 @@
 import { associateChecklistFailure } from "./storedTimelinePresentation.mjs";
 import { isMainThread } from "node:worker_threads";
-import { selectChecklistWork } from "../domain/executionChecklistPolicy.mjs";
+import { selectChecklistWork, eligibleChecklistSteps } from "../domain/executionChecklistPolicy.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { manualChildHold, MANUAL_CHILD_STOP_MESSAGE } from "../application/manualChildStop.mjs";
 
@@ -38,37 +38,75 @@ export class ExecutionChecklistContinuationDatabaseService {
       const turn=this.store.selectOne('SELECT execution_status FROM session_turns WHERE session_id=? AND turn_id=? ORDER BY started_at DESC LIMIT 1',[operation.sessionId,operation.targetTurnId]);
       if(turn&&['completed','failed','cancelled'].includes(turn.execution_status))status=turn.execution_status;
     }
-    return operation?{operationId:operation.taskId,status,stepIds,authorized:true,executionRevision:revision}:null;
+    return operation?{operationId:operation.taskId,turnId:operation.targetTurnId??null,status,stepIds,authorized:true,executionRevision:revision}:null;
   }
   coverage(plan,runtime) {
-    const result=[];
+    const result=[], unfinished=plan.steps.filter(s=>s.status!=='completed');
     const original=!runtime.operationId&&runtime.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
-    if(original)for(const step of plan.steps)result.push(this.operationFact(original,[step.stepId],0));
+    if(original)result.push(this.operationFact(original,unfinished.map(s=>s.stepId)));
     const own=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
-    if(own&&own.source?.checklistContinuation?.generation===runtime.generation) {
-      const ids=own.source.checklistContinuation.stepIds;
-      for(const id of ids)result.push(this.operationFact(own,[id],own.source.checklistContinuation.stepRevisions?.[id]??0));
+    const link=own?.source?.checklistContinuation;
+    if(link && link.planId===plan.planId && link.generation===runtime.generation) {
+      const fact=this.operationFact(own,link.stepIds);
+      for(const id of link.stepIds) result.push({...fact,stepIds:[id],executionRevision:link.stepRevisions?.[id]??0});
     }
-    for(const step of plan.steps) {
-      if(!step.assignment)continue;
-      const d=step.assignment.dispatchId?this.store.selectOne('SELECT * FROM task_coordination_dispatches WHERE dispatch_id=? AND parent_task_id=?',[step.assignment.dispatchId,plan.taskId])
-        :this.store.selectOne('SELECT * FROM task_coordination_dispatches WHERE target_task_id=? AND parent_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1',[step.assignment.taskId,plan.taskId]);
-      if(!d)continue;
-      const work=d.operation_id&&this.store.getAgentTask(d.operation_id);
-      const childResume=d.target_task_id&&this.store.selectOne(`SELECT r.operation_id FROM execution_checklist_runtime r JOIN execution_checklist_plans p USING(plan_id)
-        WHERE p.task_id=? AND r.enabled=1 AND r.state IN ('queued','running') AND json_extract(r.body_json,'$.sourceOperationId')=? LIMIT 1`,[d.target_task_id,d.operation_id]);
-      const currentWork=childResume?.operation_id?this.store.getAgentTask(childResume.operation_id):work;
-      result.push(currentWork?this.operationFact(currentWork,[step.stepId],step.assignment.executionRevision??0):{operationId:d.dispatch_id,status:d.status,stepIds:[step.stepId],authorized:true,executionRevision:step.assignment.executionRevision??0});
+    const cache=new Map();
+    for (const step of unfinished) {
+      const a=step.assignment;
+      if (!a || (a.executionRevision??0)!==(step.executionRevision??0)) continue;
+      const key=a.dispatchId??a.taskId;
+      if (!cache.has(key)) {
+        const d=a.dispatchId?this.store.selectOne('SELECT * FROM task_coordination_dispatches WHERE dispatch_id=? AND parent_task_id=?',[a.dispatchId,plan.taskId])
+          :this.store.selectOne(`SELECT * FROM task_coordination_dispatches WHERE target_task_id=? AND parent_task_id=?
+             AND json_extract(request_json,'$.action') IN ('send','create') ORDER BY rowid DESC LIMIT 1`,[a.taskId,plan.taskId]);
+        let fact=null;
+        if (d && (!a.taskId || d.target_task_id===a.taskId)) {
+          const childResume=d.operation_id && this.store.selectOne(`SELECT r.operation_id FROM execution_checklist_runtime r JOIN execution_checklist_plans p USING(plan_id)
+            WHERE p.task_id=? AND r.enabled=1 AND r.state IN ('queued','running') AND json_extract(r.body_json,'$.sourceOperationId')=? LIMIT 1`,[d.target_task_id,d.operation_id]);
+          const opId=childResume?.operation_id??d.operation_id;
+          const op=opId && this.store.getAgentTask(opId);
+          fact=op?this.operationFact(op,[]):{dispatchId:d.dispatch_id,status:d.status,authorized:true};
+          if (d.status==='completed' && !childResume) {
+            const active=this.store.selectOne(`SELECT operation_id,state FROM child_task_delivery_operations
+              WHERE parent_task_id=? AND child_task_id=? AND created_at>=? AND state IN ('queued','running','waiting') LIMIT 1`,
+              [plan.taskId,d.target_task_id,d.created_at]);
+            if (active) fact={dispatchId:d.dispatch_id,deliveryOperationId:active.operation_id,status:active.state,authorized:true};
+          }
+        }
+        cache.set(key,fact);
+      }
+      const fact=cache.get(key);
+      if(fact)result.push({...fact,stepIds:[step.stepId],executionRevision:a.executionRevision??0});
     }
-    return result.filter(Boolean);
+    return result;
   }
-  resolveWait(wait) {
-    if(wait.kind==='decision')return ['answered','superseded'].includes(this.store.selectOne('SELECT status FROM coordination_decisions WHERE decision_id=?',[wait.resourceId])?.status);
-    if(wait.kind==='operation')return ['completed','failed','cancelled'].includes(this.store.getAgentTask(wait.resourceId)?.status);
-    if(wait.kind==='dispatch')return ['completed','failed','cancelled'].includes(this.store.selectOne('SELECT status FROM task_coordination_dispatches WHERE dispatch_id=?',[wait.resourceId])?.status);
-    if(wait.kind==='step')return this.checklists.read(wait.taskId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===wait.resourceId)?.status==='completed';
-    return false;
+  waitState(wait) {
+    const id=wait.resourceId;
+    let status;
+    if(wait.kind==='decision')status=this.store.selectOne('SELECT status FROM coordination_decisions WHERE decision_id=?',[id])?.status;
+    if(wait.kind==='operation')status=this.operationFact(this.store.getAgentTask(id),[])?.status;
+    if(wait.kind==='dispatch') {
+      // A completed reclamation dispatch only acknowledges handoff. The receipt
+      // follows the job when deliver-only switches to a separate purge operation.
+      const row=this.store.selectOne(`SELECT d.status,json_extract(d.request_json,'$.action') AS action,
+        c.completed_at,c.operation_id,c.phase,op.state FROM task_coordination_dispatches d
+        LEFT JOIN child_reclamation_receipts c ON c.task_id=d.target_task_id AND c.parent_task_id=d.parent_task_id
+        LEFT JOIN child_task_delivery_operations op ON op.operation_id=c.operation_id WHERE d.dispatch_id=?`,[id]);
+      status=row?.status;
+      if (row?.action==='request_reclamation' && status==='completed') {
+        if(row.completed_at && row.phase==='completed') return 'succeeded';
+        if(!row.operation_id)return 'missing';
+        return ['failed','cancelled'].includes(row.state)?row.state:'waiting';
+      }
+    }
+    if(wait.kind==='step') status=this.checklists.read(wait.taskId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===id)?.status;
+    if (!status) return 'missing';
+    if (['completed','answered'].includes(status)) return 'succeeded';
+    if (['failed','rejected'].includes(status)) return 'failed';
+    if (['cancelled','superseded'].includes(status)) return 'cancelled';
+    return 'waiting';
   }
+  resolveWait(wait) { return this.waitState(wait)==='succeeded'; }
   manualChildWaits(plan) {
     return plan.steps.flatMap(step => {
       if (step.status === "completed" || !step.assignment) return [];
@@ -95,47 +133,52 @@ export class ExecutionChecklistContinuationDatabaseService {
     const row=this.store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
     const plan=row&&this.checklists.read(row.task_id,{planId});if(!plan)return null;
     const owner=this.owner(plan);
+    const budget=this.budget?.read(runtime.instructionId);
     if (manualChildHold(this.store, plan.taskId) && runtime.pauseReason !== "user") {
       return this.update(plan,{...runtime,state:"paused_user",reason:MANUAL_CHILD_STOP_MESSAGE});
     }
+    if (runtime.pauseReason==='user' || runtime.state==='cancelled' ||
+        runtime.pauseReason==='budget' && budget?.paused) return null;
     if (runtime.state === "paused_user" && runtime.reason === MANUAL_CHILD_STOP_MESSAGE) {
       runtime={...runtime,state:"idle",reason:null,lastNoProgress:null,lastCompletedKey:null};
     }
     this.coordinator?.shadow?.decisions?.reconcilePlan(plan);
     let delivered=false;
-    for (const step of plan.steps) if (this.applyDelivery(plan,step)) delivered=true;
+    for (const step of eligibleChecklistSteps(plan.steps)) if (this.applyDelivery(plan,step)) delivered=true;
     if(delivered){plan.revision++;this.checklists.save(plan);}
-    const budget=this.budget?.read(runtime.instructionId);
     if(runtime.pauseReason==='budget'&&!budget?.paused)runtime={...runtime,state:'idle',pauseReason:null,lastNoProgress:null,lastCompletedKey:null};
     if(runtime.pauseReason!==this.repository.runtime(planId).pauseReason)this.repository.saveRuntime(planId,runtime);
-    const waits=this.repository.waits(planId).map(wait=>({...wait,satisfied:this.resolveWait(wait)}));
-    const resolvedWaits = waits.filter(wait => wait.satisfied);
+    const waits=this.repository.waits(planId).map(wait=>({...wait,outcome:this.waitState(wait)}));
+    const resolvedWaits = waits.filter(wait => wait.outcome!=='waiting');
     if (resolvedWaits.length) this.store.runInTransaction(() => {
       let unblocked = false;
       for (const wait of resolvedWaits) {
         this.repository.clearWait(planId, wait.stepId);
         const step = plan.steps.find(item => item.stepId === wait.stepId);
-        if (step?.status === 'blocked') {
+        if (step?.status === 'blocked' && wait.outcome==='succeeded') {
           step.status = 'pending';
           step.reason = null;
           unblocked = true;
         }
       }
       if (unblocked) { plan.revision++; this.checklists.save(plan); }
+      if (runtime.state==='needs_attention' && !runtime.pauseReason && resolvedWaits.some(wait=>wait.outcome==='succeeded'))
+        runtime={...runtime,state:'idle',reason:null};
       runtime = {...runtime, lastNoProgress:null, lastCompletedKey:null};
       this.repository.saveRuntime(planId, runtime);
     });
     const manualWaits=this.manualChildWaits(plan);
     const heldSteps=new Set(manualWaits.map(wait=>wait.stepId));
     const coverage=this.coverage(plan,runtime).filter(fact=>!fact.stepIds?.some(id=>heldSteps.has(id)));
-    const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits,...manualWaits],budgetPaused:budget?.paused===true});
+    const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits.filter(w=>w.outcome==='waiting'),...manualWaits],budgetPaused:budget?.paused===true});
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
       const source=this.store.getLogicalSession(runtime.responsibleSessionId);
       let target=owner.route;
       if(owner.task.coordination_enabled===1||plan.steps.some(step=>step.assignment)) {
-        const id=this.coordinator?.shadow?.mailboxRecipient(plan.logicalSessionId).sessionId ?? plan.logicalSessionId;
-        target=this.store.getLogicalSession(id);
+        const recipient=this.coordinator?.shadow?.mailboxRecipient(plan.logicalSessionId);
+        if(!recipient?.sessionId)return {kind:'waiting_dependency',stepIds:selection.stepIds,reason:recipient?.reason??'SHADOW_SESSION_PREPARING'};
+        target=this.store.getLogicalSession(recipient.sessionId);
       }else if(source&&(!coordinationDelegation(this.store,source.logicalSessionId)||this.coordinator?.shadow?.forShadow(source.logicalSessionId)))target=source;
       const fresh=this.repository.runtime(planId);
       if(fresh.generation!==runtime.generation||fresh.pauseReason==='user')return null;
@@ -224,7 +267,9 @@ export class ExecutionChecklistContinuationDatabaseService {
     const route=this.store.getLogicalSessionByLegacySessionId(session.id);if(!route)return;
     for(const plan of this.repository.activeForSession(route.logicalSessionId)) {
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
-      if(event.type==='turn.cancelled'&&(runtime.pauseReason==='user'||event.payload?.reason==='user'&&!manualChildHold(this.store, plan.taskId))) {
+      const ownsTurn=operation?.targetTurnId===event.turnId || plan.anchorTurnId===event.turnId;
+      if(event.type==='turn.cancelled' && !ownsTurn)continue;
+      if(event.type==='turn.cancelled'&&event.payload?.reason==='user'&&runtime.pauseReason!=='user'&&!manualChildHold(this.store, plan.taskId)) {
         changes.update(plan, runtime, {state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
       }else if(runtime.pauseReason!=='user'&&operation&&operation.targetTurnId===event.turnId) {
         const key=progressKey(plan),noProgress=key===runtime.queuedProgressKey;
@@ -271,13 +316,15 @@ export class ExecutionChecklistContinuationDatabaseService {
   }
   applyDelivery(plan,step,receipt=null) {
     const assignment=step.assignment;
-    if (!assignment || step.status==="completed" || (assignment.executionRevision??0)!==(step.executionRevision??0)) return false;
+    if (!assignment || step.status==="completed" || step.phase==="verification" ||
+        (assignment.executionRevision??0)!==(step.executionRevision??0)) return false;
+    if(step.phase==="delivery" && (!assignment.dispatchId || plan.steps.some(s=>
+      s!==step && s.phase!=="delivery" && s.assignment?.dispatchId===assignment.dispatchId)))return false;
     const dispatch=assignment.dispatchId && this.store.selectOne(
-      "SELECT target_task_id,progress_batch_id,parent_task_id,created_at FROM task_coordination_dispatches WHERE dispatch_id=?", [assignment.dispatchId]);
+      "SELECT target_task_id,parent_task_id,created_at,status,json_extract(request_json,'$.action') AS action FROM task_coordination_dispatches WHERE dispatch_id=?", [assignment.dispatchId]);
     if (assignment.dispatchId && (!dispatch || dispatch.parent_task_id!==plan.taskId ||
+        !["create","send"].includes(dispatch.action) || dispatch.status!=="completed" ||
         (assignment.taskId && dispatch.target_task_id!==assignment.taskId))) return false;
-    const owner=dispatch && this.repository.planForBatch(dispatch.progress_batch_id);
-    if (owner && owner!==plan.planId) return false;
     const child=assignment.taskId??dispatch?.target_task_id;
     if (!child) return false;
     const since=assignment.assignedAt??plan.createdAt;
@@ -285,10 +332,16 @@ export class ExecutionChecklistContinuationDatabaseService {
       WHERE parent_task_id=? AND child_task_id=? AND state='completed' AND created_at>=? ORDER BY updated_at DESC LIMIT 1`,[plan.taskId,child,since]);
     if (!delivery || delivery.child_task_id!==child || delivery.parent_task_id!==plan.taskId || delivery.created_at<since) return false;
     // A later instruction for a reused child can produce a different delivery.
-    if (dispatch && this.store.selectOne(`SELECT 1 FROM task_coordination_dispatches
-      WHERE parent_task_id=? AND target_task_id=? AND dispatch_id<>? AND created_at>=? AND created_at<=?
-        AND status NOT IN ('failed','rejected','cancelled') AND json_extract(request_json,'$.action') IN ('send','create') LIMIT 1`,
-      [plan.taskId,child,assignment.dispatchId,dispatch.created_at,delivery.created_at])) return false;
+    if (dispatch) {
+      const latest=this.store.selectOne(`SELECT dispatch_id FROM task_coordination_dispatches
+        WHERE parent_task_id=? AND target_task_id=? AND created_at<=? AND status NOT IN ('failed','rejected','cancelled')
+        AND json_extract(request_json,'$.action') IN ('send','create') ORDER BY rowid DESC LIMIT 1`,
+        [plan.taskId,child,delivery.created_at]);
+      if(latest?.dispatch_id!==assignment.dispatchId)return false;
+    } else {
+      const links=this.repository.assignments(plan.taskId,[],{childId:child});
+      if(links.some(link=>link.planId!==plan.planId || link.step.assignment.dispatchId))return false;
+    }
     step.status="completed";
     step.reason="已交付至父任务";
     step.completionEvidence={deliveryOperationId:delivery.operation_id,...(assignment.dispatchId && {dispatchId:assignment.dispatchId})};
@@ -298,10 +351,12 @@ export class ExecutionChecklistContinuationDatabaseService {
     if(this.readOnly)return;
     const delivery=this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE child_task_id=? AND state='completed' ORDER BY updated_at DESC LIMIT 1",[childId]);
     if(!delivery)return;
-    const rows=this.store.selectAll('SELECT body_json FROM execution_checklist_plans WHERE task_id=?',[delivery.parent_task_id]);
-    for(const row of rows){
-      const plan=JSON.parse(row.body_json);let changed=false;
-      for (const step of plan.steps) if (this.applyDelivery(plan,step,delivery)) changed=true;
+    const ids=this.store.selectAll("SELECT dispatch_id FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?",[delivery.parent_task_id,childId]);
+    const links=this.repository.assignments(delivery.parent_task_id,ids.map(row=>row.dispatch_id),{childId});
+    const relevant=new Set(links.map(link=>link.step.stepId));
+    for(const planId of new Set(links.map(link=>link.planId))){
+      const plan=this.checklists.read(delivery.parent_task_id,{planId});let changed=false;
+      for (const step of eligibleChecklistSteps(plan.steps)) if (relevant.has(step.stepId)&&this.applyDelivery(plan,step,delivery)) changed=true;
       if(changed){plan.revision++;this.checklists.save(plan);this.checklists.publish(plan);this.coordinator?.progress?.refreshGroup(plan.planId);}
     }
   }
@@ -309,7 +364,7 @@ export class ExecutionChecklistContinuationDatabaseService {
     const route=this.store.getLogicalSessionByLegacySessionId(sessionId);if(!route)return;
     for(const plan of this.repository.activeForSession(route.logicalSessionId)){
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
-      if(plan.anchorTurnId!==turnId&&operation?.targetTurnId!==turnId)continue;
+      if(runtime.pauseReason==='user' || (plan.anchorTurnId!==turnId && operation?.targetTurnId!==turnId))continue;
       this.repository.saveRuntime(plan.planId,{...runtime,state:'paused_user',pauseReason:'user',generation:runtime.generation+1});this.publish(plan);
     }
   }
@@ -350,9 +405,9 @@ export class ExecutionChecklistContinuationDatabaseService {
     for(const plan of page){
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
       const original=!runtime.operationId&&runtime.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
-      if(runtime.pauseReason==='user'||runtime.state==='cancelled')continue;
+      if(runtime.pauseReason==='user'||runtime.state==='cancelled'||runtime.pauseReason==='budget'&&this.budget?.read(runtime.instructionId)?.paused)continue;
       if(manualChildHold(this.store,plan.taskId)||runtime.reason===MANUAL_CHILD_STOP_MESSAGE){this.changed(plan);continue;}
-      if(operation&&['failed','cancelled','unknown'].includes(operation.status)||original&&['failed','cancelled','unknown'].includes(original.status))
+      if(['failed','cancelled'].includes(this.operationFact(operation||original,[])?.status))
         this.update(plan,{...runtime,state:'needs_attention',reason:'原执行已失败、中断或结果不确定。请先核对已有结果，再明确继续；不会自动重放。'});
       else this.changed(plan);
     }
@@ -425,6 +480,16 @@ export class ExecutionChecklistContinuationDatabaseService {
       else if(operation?.taskId)changes.dependency('operation',operation.taskId);
     }
     if(type==='VerificationBudgetChanged')for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE r.enabled=1 AND r.state='paused_budget' AND json_extract(r.body_json,'$.instructionId')=?",[payload.instructionId??null]))changes.changed(JSON.parse(row.body_json));
+    if(type==='TaskChanged' && payload.action==='coordination-state' && payload.taskId){
+      // Progress refresh following the purge carries the parent's ID. Only
+      // wake plans that are actually waiting on a terminal dispatch.
+      const rows=this.store.selectAll(`SELECT DISTINCT w.plan_id FROM task_coordination_dispatches d
+        JOIN execution_checklist_waits w ON w.kind='dispatch' AND w.resource_id=d.dispatch_id
+        JOIN execution_checklist_runtime r ON r.plan_id=w.plan_id
+        WHERE d.parent_task_id=? AND d.status IN ('completed','failed','cancelled')
+          AND r.enabled=1 AND r.state='waiting_dependency'`,[payload.taskId]);
+      for(const row of rows)changes.changed({planId:row.plan_id,steps:[]});
+    }
     if(type.startsWith('ChildTaskDelivery')||type==='TaskChanged'){
       const parent=payload.operation?.parentTaskId??payload.task?.parentTaskId??payload.parentTaskId??payload.entity?.parent_task_id??payload.entity?.parentTaskId??payload.delivery?.parentTaskId??this.store.getTask(payload.taskId??payload.entity?.id??'')?.parent_task_id;
       if(parent)for(const row of this.store.selectAll("SELECT p.body_json FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id) WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')",[parent]))changes.changed(JSON.parse(row.body_json));

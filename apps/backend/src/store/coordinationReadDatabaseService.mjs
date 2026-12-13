@@ -1,4 +1,4 @@
-import { requireAccess } from "../domain/sessionAuthorization.mjs";
+import { requireAccess, isDescendant } from "../domain/sessionAuthorization.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { isMainThread } from "node:worker_threads";
 import { manualChildHold } from "../application/manualChildStop.mjs";
@@ -24,7 +24,7 @@ export class CoordinationReadDatabaseService {
     const {source,route,root}=this.scope(reference,rootTaskId);
     if(!tools.includes(input.tool))fail("COORDINATION_READ_TOOL_UNSUPPORTED");
     if(['read_checklist','read_continuations','read_decisions'].includes(input.tool)){
-      const task=this.task(input.taskId??root.id),plan=this.checklists?.read(task.id,input.targetId?{planId:input.targetId}:{});
+      const task=this.task(root,input.taskId),plan=this.checklists?.read(task.id,input.targetId?{planId:input.targetId}:{});
       if(input.tool==='read_decisions'){
         const owner=coordinationDelegation(this.store,route.logicalSessionId)?.mainSessionId??route.logicalSessionId;
         const rows=this.store.selectAll("SELECT body_json FROM coordination_decisions WHERE main_session_id=? AND status='pending' ORDER BY created_at LIMIT ?",[owner,input.limit??6]);
@@ -39,7 +39,7 @@ export class CoordinationReadDatabaseService {
         root:{id:root.id,projectId:root.project_id,revision:root.revision,resourceVersion:root.resource_version},
         authority:{bindingId:route.activeBinding.bindingId,routingVersion:route.routingVersion,rootRevision:root.revision,rootResourceVersion:root.resource_version}};
     }
-    const task=this.task(input.taskId??root.id);
+    const task=this.task(root,input.taskId);
     const limit=Math.max(1,Math.min(12,input.limit??6));
     const before=input.tool === "read_mailbox" ? null : position(input.cursor);
     let result;
@@ -60,7 +60,7 @@ export class CoordinationReadDatabaseService {
         truncated:false};
     }else if(input.tool==="read_execution"){
       const session=this.session(task,input.sessionId,input.taskId);
-      result=this.executionSnapshot(session.taskId ? this.task(session.taskId) : task,session);
+      result=this.executionSnapshot(session.taskId===task.id ? task : this.store.getTask(session.taskId),session);
     }else if(input.tool==="list_sessions"){
       result=page(this.store.selectAll(`SELECT id,title,status,archived,created_at AS createdAt FROM sessions
         WHERE task_id=? AND project_id=? AND deleted_at IS NULL
@@ -143,7 +143,7 @@ export class CoordinationReadDatabaseService {
     const turnId=adopted?.adopted_turn_id ?? operation?.targetTurnId ?? session.external?.activeTurnId ?? null;
     const bindingId=adopted?.adopted_binding_id ?? logical?.activeBinding?.bindingId;
     const turn=turnId && this.store.getSessionTurn(session.id,bindingId,turnId);
-    const status=turn?.executionStatus ?? turn?.execution_status ?? (adopted ? "unknown" : operation?.status) ?? session.status;
+    const status=turn?.executionStatus ?? turn?.execution_status ?? (adopted ? "blocked" : operation?.status) ?? session.status;
     const final=turnId && this.store.selectOne(`SELECT id,substr(text,1,1200) AS text FROM session_items WHERE session_id=? AND turn_id=?
       AND type='agentMessage' AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning') ORDER BY created_at DESC,id DESC LIMIT 1`,[session.id,turnId]);
     const activity=turnId && this.store.selectOne(`SELECT id,type,title,substr(text,1,800) AS text,status,created_at FROM session_items
@@ -154,7 +154,8 @@ export class CoordinationReadDatabaseService {
     const endedAt=turn?.endedAt ?? turn?.ended_at ?? (adopted ? null : operation?.completedAt) ?? null;
     const observedAt=new Date().toISOString();
     const duration=(start,end)=>{const a=Date.parse(start),b=Date.parse(end);return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?b-a:null;};
-    const dispatchBlock=operation?.source?.dispatchBlock ?? null;
+    const dispatchBlock=adopted && !turn ? {kind:"blocked",code:"DISPATCH_RECEIPT_NOT_FOUND",message:"接手该消息的执行缺少有效回执，保留原消息。"}
+      : operation?.source?.dispatchBlock ?? null;
     return {taskId:task.id,sessionId:session.id,operationId:operation?.taskId??null,dispatchId:dispatch?.dispatch_id??null,
       turnId,status,targetOutcome:"not_assessed",acceptanceState:task.lifecycle_state,
       phase:['completed','failed','cancelled'].includes(status) ? status : dispatchBlock?.kind==='paused' ? 'paused' : dispatchBlock ? "waiting_dispatch" : ["queued","accepted"].includes(status) ? "queued" : status === "running" ? "executing" : status,
@@ -179,7 +180,7 @@ export class CoordinationReadDatabaseService {
     return {items:snapshots,selection:"active_and_recent_dispatch_targets",hasMore:targets.length===20};
   }
   revisionFor(reference,rootTaskId,input) {
-    const {root}=this.scope(reference,rootTaskId),task=this.task(input.taskId??rootTaskId);
+    const {root}=this.scope(reference,rootTaskId),task=this.task(root,input.taskId);
     if(["read_execution","read_messages","read_message","read_mailbox"].includes(input.tool)) {
       const session=this.session(task,input.sessionId,input.taskId);
       const latest=this.store.selectOne("SELECT task_id,status,updated_at FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",[session.id]);
@@ -192,16 +193,19 @@ export class CoordinationReadDatabaseService {
     if(input.tool==="read_task")return JSON.stringify([task.id,task.revision,task.resource_version,task.lifecycle_state,task.execution_status,task.creation_state,task.current_session_id,task.archived,task.deletion_status]);
     return String(this.store.stateRevision());
   }
-  task(id) {
+  task(root,id) {
+    if (id==null || id===root.id) return root;
     const task=this.store.getTask(id);
     if (!task) fail("COORDINATION_READ_TASK_NOT_FOUND");
+    if (!isDescendant(this.store,root,task)) fail("COORDINATION_READ_OUTSIDE_SCOPE");
     return task;
   }
   session(task,id,explicitTaskId) {
     const route=id && this.store.getLogicalSession(id);
     const session=this.store.getSession(route?.legacySessionId ?? id ?? task.current_session_id);
     if (!session) fail("COORDINATION_READ_SESSION_NOT_FOUND");
-    if (explicitTaskId && session.taskId!==explicitTaskId) fail("COORDINATION_READ_TARGET_MISMATCH");
+    if (!session.taskId || explicitTaskId && session.taskId!==explicitTaskId) fail("COORDINATION_READ_OUTSIDE_SCOPE");
+    if (session.taskId!==task.id) this.task(task,session.taskId);
     return session;
   }
 }

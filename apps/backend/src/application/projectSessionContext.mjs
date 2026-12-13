@@ -120,6 +120,7 @@ export function buildTaskCoordinationContext(task, coordination) {
     `Children and dispatch receipts: ${JSON.stringify({children:coordination.children,dispatches:coordination.dispatches})}`
   ].join("\n");
   if (task.parent_task_id) return [
+    "To initiate delivery of your own results, use corptie_child_deliver with your bound Task ID and a stable request_key. Finish your turn after admission so the host can proceed when idle. Report queued delivery accurately. Reclamation remains separate.",
     "Corptie child Tasks can manage existing descendants but cannot create further Corptie children. Provider-native subagents are independent of this limit. Execute the assigned child module independently using the latest authorized instruction. Follow batch development and the verification ownership set at dispatch.",
     "When finished, give the result and any remaining gap in this Session's final response, then stop. Code changes and verification already have host records. Return a fixed Artifact link for each requested file or file-only result; an ordinary code or investigation task may deliver zero files. The host detects stopped execution; the summary shadow reads the result and handles review, integration, verification and reclamation.",
     "Do not send completion or status messages upward, search for a summary Session, request receipt confirmation or wait for review. Only an essential unresolved question may use the existing mailbox route; batch related questions and continue independent work.",
@@ -129,7 +130,7 @@ export function buildTaskCoordinationContext(task, coordination) {
     ? "Coordination mode is ON. Answer discussion and factual questions directly. Promptly dispatch implementation through corptie_child_create or corptie_child_instruct, then END this turn so the user can continue."
     : "Coordination mode is OFF. Work normally; delegate independent modules when useful, without an extra planning call or explicit user request to create children. Keep small or tightly dependent work local. Prefer Corptie child Tasks for independent implementation; Provider-native subagents may assist local reading or review.";
   if (task.coordination_enabled !== 1 && !coordination?.children?.length && !coordination?.dispatches?.length) {
-    return "Coordination mode is OFF. Work locally or dispatch independent modules via corptie_task_dispatch; the summary shadow handles child review, integration and reclamation.";
+    return policy;
   }
   return [policy,
     "Supply scope, completion conditions and verification ownership once. Reuse suitable children and pending dispatches; queued or preparing is not failure. Use stable idempotency keys and read current records before reporting status.",

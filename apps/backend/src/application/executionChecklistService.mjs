@@ -75,6 +75,8 @@ export class ExecutionChecklistService {
   resolveAssignment(parentTaskId, assignment, strict = false) {
     if (!assignment) return null;
     const dispatch = assignment.dispatchId && this.store.records.executionChecklist.dispatch(assignment.dispatchId);
+    if (strict && dispatch && JSON.parse(dispatch.request_json).action==="request_reclamation")
+      fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID",403);
     const taskId = assignment.taskId ?? dispatch?.target_task_id ?? null;
     const task = taskId && this.store.getTask(taskId);
     const parent = this.store.getTask(parentTaskId);
@@ -179,9 +181,8 @@ export class ExecutionChecklistService {
             assignment = { ...(input.taskId ? { taskId: text(input.taskId, 200) } : {}),
               ...(input.dispatchId ? { dispatchId: text(input.dispatchId, 200) } : {}) };
             if (assignment.dispatchId) {
-              const batch=this.store.records.executionChecklist.dispatchBatch(assignment.dispatchId);
-              const owner=this.repository.planForBatch(batch?.progress_batch_id);
-              if (owner && owner!==value.planId) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID",403);
+              const links=this.repository.assignments(taskId,[assignment.dispatchId],{activeOnly:false});
+              if (links.some(link=>link.planId!==value.planId)) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID",403);
             }
             const resolved=this.resolveAssignment(taskId, assignment, true);
             assignment={...assignment,...(resolved.taskId?{taskId:resolved.taskId}:{}),title:resolved.title};
@@ -213,6 +214,7 @@ export class ExecutionChecklistService {
             if(input.phase!==undefined)step.phase=input.phase;
             if(input.dependsOnStepIds!==undefined)step.dependsOnStepIds=input.dependsOnStepIds;
             step.executionRevision=(step.executionRevision??0)+1;
+            delete step.completionEvidence;
             step.definitionChangedAt=this.clock();
           } else if (input.action === "move") {
             if (!Number.isInteger(input.position) || input.position < 0 || input.position >= value.steps.length) fail("CHECKLIST_INVALID_POSITION", 400);

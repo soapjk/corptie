@@ -9,7 +9,7 @@ import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
 import { constants } from "node:fs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
-import { readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
+import { readArtifactDocumentPages, readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
 import { AsyncChildArtifactCleanup } from "./asyncChildArtifactCleanup.mjs";
 import { artifactAuthorityDTO } from "./artifactAuthorityPort.mjs";
 import { artifactDatabaseMethods } from "../store/artifactDomainContract.mjs";
@@ -188,30 +188,8 @@ export class AsyncArtifactService {
   async readDocument(contextInput, target, { cursor = null, signal } = {}) {
     const input = { ...contextInput, coordinationRead: true, signal };
     const context = await artifactAuthorityDTO(input); delete context.signal;
-    const { artifact, pin } = await this.store.artifactDocumentLocatorDatabase(context, target, { cursor });
-    const artifactId = artifact.artifactId;
-    const chunks = [], receipts = [], startOffset = pin.offset;
-    let bytesRead = 0;
-    let page, limit = 65536;
-    do {
-      signal?.throwIfAborted();
-      page = await this.get(input, artifactId, { ...pin, limit, format: "text", signal });
-      chunks.push(page.content); receipts.push(page.readReceiptId);
-      bytesRead += page.range.byteLength;
-      pin.offset = page.range.nextOffset;
-      pin.continuationReceiptId = page.readReceiptId;
-      if (page.complete) break;
-      const remaining = page.turnBudget.uniqueBytesLimit - page.turnBudget.uniqueBytesUsed;
-      if (remaining < 4 || page.turnBudget.uniquePagesUsed >= page.turnBudget.uniquePagesLimit) break;
-      limit = Math.min(65536, remaining);
-    } while (true);
-    return { artifactId, title: artifact.title, version: pin.version, contentHash: pin.contentHash,
-      mimeType: page.mimeType, content: chunks.join(""), encoding: "utf-8", totalBytes: page.totalBytes,
-      range: { offset: startOffset, byteLength: bytesRead, nextOffset: pin.offset },
-      complete: page.complete, truncated: !page.complete, nextCursor: page.complete ? null : JSON.stringify(pin),
-      readReceiptIds: receipts, pendingUpdate: page.pendingUpdate, turnBudget: page.turnBudget,
-      ...(!page.complete ? { readBlocked: { code: "ARTIFACT_TURN_READ_BUDGET_EXCEEDED",
-        message: "Only this range was read. The existing Artifact Turn read budget is exhausted; do not retry in this Turn or claim the whole document was read." } } : {}) };
+    const locator = await this.store.artifactDocumentLocatorDatabase(context, target, { cursor });
+    return readArtifactDocumentPages(locator, options => this.get(input, locator.artifact.artifactId, options), signal);
   }
 
   admitFileEffect(kind, context, artifactId, input) {

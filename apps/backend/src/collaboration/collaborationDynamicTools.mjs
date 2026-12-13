@@ -92,7 +92,7 @@ export const collaborationDynamicTools = Object.freeze([
   coordinationTool("corptie_child_instruct", "Submit one follow-up instruction for an existing child Task through its scoped mailbox. Use interrupt_running only when this instruction supersedes the ongoing work. Admission does not indicate execution has finished.", {
     task_id: taskIdSchema, text: instructionSchema, idempotency_key: requestKeySchema, conflict_job_id: conflictJobSchema, interrupt_running: { type: "boolean" }
   }, ["task_id","text","idempotency_key"]),
-  coordinationTool("corptie_child_deliver", "Deliver the current code and requested Artifact versions to the parent. Keep the child Task, Session and worktree available for subsequent work.", {
+  coordinationTool("corptie_child_deliver", "Deliver a direct child or your own bound child Task to its immediate parent. For self-delivery pass your own task_id, then finish your turn so delivery can proceed. Queued does not mean merged. Retains the child, Session and worktree.", {
     task_id: taskIdSchema, request_key: requestKeySchema
   }, ["task_id", "request_key"]),
   coordinationTool("corptie_child_reclaim", "Deliver outstanding results and clean up selected direct children or explicitly all direct children. Inspect per-child progress for completion.", {

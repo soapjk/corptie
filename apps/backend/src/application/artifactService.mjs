@@ -300,76 +300,29 @@ export class ArtifactService {
       throw artifactError("ARTIFACT_TEXT_ENCODING_INVALID", "Text format is unavailable for this MIME type.", 415);
     }
     const turnExecutionId = requiredText(options.turnExecutionId ?? contextInput.turnExecutionId, "turnExecutionId");
-    const priorPage = contextInput.coordinationRead === true && options.continuationReceiptId
-      ? this.store.getArtifactReadReceipt(options.continuationReceiptId) : null;
-    const authorizedContinuation = priorPage && priorPage.logicalSessionId === context.logicalSessionId
-      && priorPage.providerBindingId === context.providerBindingId && priorPage.artifactId === artifactId
-      && priorPage.version === requestedVersion
-      && priorPage.referenceId === authorized.reference.referenceId && priorPage.format === "text"
-      && priorPage.byteOffset + priorPage.byteLength === offset;
-    if (format === "text" && !this.store.hasArtifactTextReadBoundary({
-      logicalSessionId: context.logicalSessionId,
-      providerBindingId: context.providerBindingId,
-      turnExecutionId,
-      artifactId,
-      version: requestedVersion,
-
-      referenceId: authorized.reference.referenceId,
-      authorizationRevision: authorized.authorizationRevision,
-      offset
-    }) && !authorizedContinuation) throw artifactError("ARTIFACT_RANGE_INVALID", "Text offset must continue an authorized page from this exact Turn and Reference.", 416);
     const anticipatedBytes = authorized.version.storageKey ? limit : 0;
-    return { context: { ...context, revalidateUser: undefined }, authorized,
-      input: { logicalSessionId: context.logicalSessionId, providerBindingId: context.providerBindingId,
-        turnExecutionId, artifactId, version: requestedVersion,
-        offset, limit, format, referenceId, authorizationRevision: authorized.authorizationRevision, anticipatedBytes },
+    const input = { logicalSessionId: context.logicalSessionId, providerBindingId: context.providerBindingId,
+      turnExecutionId, artifactId, version: requestedVersion,
+      offset, limit, format, referenceId, authorizationRevision: authorized.authorizationRevision, anticipatedBytes };
+    if (format === "text" && contextInput.coordinationRead === true && options.continuationReceiptId != null) {
+      // A supplied cursor must prove its own boundary, even when this Turn
+      // independently reached the same offset under a different grant.
+      const prior = this.store.getArtifactReadReceipt(options.continuationReceiptId);
+      if (!prior || prior.logicalSessionId !== input.logicalSessionId || prior.providerBindingId !== input.providerBindingId
+        || prior.artifactId !== artifactId || prior.version !== requestedVersion || prior.referenceId !== referenceId
+        || prior.format !== format || prior.byteOffset + prior.byteLength !== offset) {
+        throw artifactError("ARTIFACT_RANGE_INVALID", "Document cursor does not match the authorized text page.", 416);
+      }
+    } else if (format === "text" && !this.store.hasArtifactTextReadBoundary(input)) {
+      throw artifactError("ARTIFACT_RANGE_INVALID", "Text offset must continue an authorized page from this exact Turn and Reference.", 416);
+    }
+    return { context: { ...context, revalidateUser: undefined }, authorized, input,
       userRead: context.kind === "local_user" && options.userRead === true };
   }
 
   async get(contextInput, artifactId, options = {}) {
-    const context = this.#pinnedReadContext(contextInput);
-    if (options.version == null) throw artifactError("ARTIFACT_INVALID_INPUT", "version is required.", 400);
-    const requestedVersion = boundedInteger(options.version, 1, Number.MAX_SAFE_INTEGER, null, "version");
-    let referenceId = optionalText(options.referenceId);
-    if (!referenceId) {
-      const readable = this.#readableArtifact(context, artifactId);
-      const version = this.store.getArtifactVersion(artifactId, requestedVersion);
-      if (!version) {
-        throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested Artifact version does not exist.", 409);
-      }
-      referenceId = this.#ensureProjectScopeReadReference(context, readable, version).referenceId;
-    }
-    const authorized = this.referenceAuthorizer.authorize(context, {
-      artifactId, version: requestedVersion,
-      referenceId
-    });
-    const offset = boundedInteger(options.offset, 0, Number.MAX_SAFE_INTEGER, 0, "offset");
-    const limit = boundedInteger(options.limit, 1, MAX_READ_BYTES, ARTIFACT_READ_DEFAULT_LIMITS.defaultPageBytes, "limit");
-    const format = options.format ?? (isTextMime(authorized.version.mimeType) ? "text" : "base64");
-    if (!["text", "base64"].includes(format)) throw artifactError("ARTIFACT_INVALID_INPUT", "format must be text or base64.", 400);
-    if (format === "text" && !isTextMime(authorized.version.mimeType)) {
-      throw artifactError("ARTIFACT_TEXT_ENCODING_INVALID", "Text format is unavailable for this MIME type.", 415);
-    }
-    const turnExecutionId = requiredText(options.turnExecutionId ?? contextInput.turnExecutionId, "turnExecutionId");
-    const priorPage = contextInput.coordinationRead === true && options.continuationReceiptId
-      ? this.store.getArtifactReadReceipt(options.continuationReceiptId) : null;
-    const authorizedContinuation = priorPage && priorPage.logicalSessionId === context.logicalSessionId
-      && priorPage.providerBindingId === context.providerBindingId && priorPage.artifactId === artifactId
-      && priorPage.version === requestedVersion
-      && priorPage.referenceId === authorized.reference.referenceId && priorPage.format === "text"
-      && priorPage.byteOffset + priorPage.byteLength === offset;
-    if (format === "text" && !this.store.hasArtifactTextReadBoundary({
-      logicalSessionId: context.logicalSessionId,
-      providerBindingId: context.providerBindingId,
-      turnExecutionId,
-      artifactId,
-      version: requestedVersion,
-
-      referenceId: authorized.reference.referenceId,
-      authorizationRevision: authorized.authorizationRevision,
-      offset
-    }) && !authorizedContinuation) throw artifactError("ARTIFACT_RANGE_INVALID", "Text offset must continue an authorized page from this exact Turn and Reference.", 416);
-    const anticipatedBytes = authorized.version.storageKey ? limit : 0;
+    const { context, authorized, input, userRead } = this.prepareReadDatabase(contextInput, artifactId, options);
+    const { version: requestedVersion, referenceId, offset, limit, format } = input;
     const reauthorize = async () => {
       const currentContext = this.#pinnedReadContext(contextInput);
       const current = this.referenceAuthorizer.authorize(currentContext, {
@@ -384,22 +337,11 @@ export class ArtifactService {
     };
     // Human catalog reading has its own bounded window; never enlarges Agent
     // Turn budgets or allows a tool caller to opt out of those limits.
-    const coordinator = context.kind === "local_user" && options.userRead === true
+    const coordinator = userRead
       ? (this.userReadCoordinator ??= new ArtifactReadCoordinator({ store: this.store,
         limits: { maxUniqueBytesPerTurn: 2 * 1024 * 1024, maxUniquePagesPerTurn: 32 } })) : this.readCoordinator;
     const page = await coordinator.read({
-      logicalSessionId: context.logicalSessionId,
-      providerBindingId: context.providerBindingId,
-      turnExecutionId,
-      artifactId,
-      version: requestedVersion,
-
-      offset,
-      limit,
-      format,
-      referenceId,
-      authorizationRevision: authorized.authorizationRevision,
-      anticipatedBytes,
+      ...input,
       signal: options.signal ?? contextInput.signal,
       reauthorize,
       load: () => this.#readPinnedPage(authorized.version, { offset, limit, format }),
@@ -413,7 +355,6 @@ export class ArtifactService {
     return Object.freeze({
       artifactId,
       version: requestedVersion,
-
       mimeType: authorized.version.mimeType,
       totalBytes: page.totalBytes ?? 0,
       encoding: page.encoding,
@@ -445,9 +386,10 @@ export class ArtifactService {
     let pin;
     if (cursor) {
       try { pin = JSON.parse(cursor); } catch { /* validated below */ }
-      if (!pin || pin.artifactId !== artifactId || !Number.isSafeInteger(pin.offset) || pin.offset < 0
+      if (!pin || pin.artifactId !== artifactId || !Number.isSafeInteger(pin.offset) || pin.offset <= 0
         || !Number.isSafeInteger(pin.version) || pin.version < 1
-        || typeof pin.continuationReceiptId !== "string"
+        || typeof pin.continuationReceiptId !== "string" || !pin.continuationReceiptId
+        || Object.keys(pin).some(key => !["artifactId", "version", "referenceId", "offset", "continuationReceiptId"].includes(key))
         || pin.referenceId !== (reference?.referenceId ?? null)) {
         throw artifactError("ARTIFACT_RANGE_INVALID", "Use the document's returned nextCursor with the same targetId.", 400);
       }
@@ -469,60 +411,8 @@ export class ArtifactService {
 
   async readDocument(contextInput, target, { cursor = null, signal } = {}) {
     const input = { ...contextInput, coordinationRead: true, signal };
-    const context = this.context(input, { allowCoordinationRead: true });
-    const raw = requiredText(target, "targetId");
-    const [identity, query = ""] = raw.split("?");
-    const params = new URLSearchParams(query);
-    const reference = identity.startsWith("artifact_reference:") ? this.store.getArtifactReference(identity) : null;
-    if (identity.startsWith("artifact_reference:") && (!reference || reference.revokedAt)) {
-      throw artifactError("ARTIFACT_NOT_FOUND_OR_FORBIDDEN", "Artifact Reference is missing or revoked; search for an active Artifact locator.", 404);
-    }
-    const artifactId = reference?.artifactId ?? (identity.startsWith("artifact:") ? identity : `artifact:${identity}`);
-    const artifact = this.#readableArtifact(context, artifactId);
-    let pin;
-    if (cursor) {
-      try { pin = JSON.parse(cursor); } catch { /* validated below */ }
-      if (!pin || pin.artifactId !== artifactId || !Number.isSafeInteger(pin.offset) || pin.offset < 0
-        || !Number.isSafeInteger(pin.version) || pin.version < 1
-        || typeof pin.continuationReceiptId !== "string"
-        || pin.referenceId !== (reference?.referenceId ?? null)) {
-        throw artifactError("ARTIFACT_RANGE_INVALID", "Use the document's returned nextCursor with the same targetId.", 400);
-      }
-    } else {
-      const requestedVersion = params.has("version") ? Number(params.get("version")) : reference?.pinnedVersion;
-      const selected = this.#selectedVersion(context, artifact, requestedVersion);
-      if (!selected) throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested Artifact version does not exist.", 409);
-      pin = { artifactId, version: selected.version,
-        referenceId: reference?.referenceId ?? null, offset: 0 };
-    }
-    // A caller cannot change an explicitly supplied link/Reference pin by
-    // forging a continuation. Page authorization still revalidates every read.
-    if (params.has("version") && Number(params.get("version")) !== pin.version
-      || reference && (reference.pinnedVersion !== pin.version)) {
-      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Document continuation does not match its immutable locator.", 409);
-    }
-    const chunks = [], receipts = [], startOffset = pin.offset;
-    let bytesRead = 0;
-    let page, limit = MAX_READ_BYTES;
-    do {
-      signal?.throwIfAborted();
-      page = await this.get(input, artifactId, { ...pin, limit, format: "text", signal });
-      chunks.push(page.content); receipts.push(page.readReceiptId);
-      bytesRead += page.range.byteLength;
-      pin.offset = page.range.nextOffset;
-      pin.continuationReceiptId = page.readReceiptId;
-      if (page.complete) break;
-      const remaining = page.turnBudget.uniqueBytesLimit - page.turnBudget.uniqueBytesUsed;
-      if (remaining < 4 || page.turnBudget.uniquePagesUsed >= page.turnBudget.uniquePagesLimit) break;
-      limit = Math.min(MAX_READ_BYTES, remaining);
-    } while (true);
-    return { artifactId, title: artifact.title, version: pin.version, contentHash: pin.contentHash,
-      mimeType: page.mimeType, content: chunks.join(""), encoding: "utf-8", totalBytes: page.totalBytes,
-      range: { offset: startOffset, byteLength: bytesRead, nextOffset: pin.offset },
-      complete: page.complete, truncated: !page.complete, nextCursor: page.complete ? null : JSON.stringify(pin),
-      readReceiptIds: receipts, pendingUpdate: page.pendingUpdate, turnBudget: page.turnBudget,
-      ...(!page.complete ? { readBlocked: { code: "ARTIFACT_TURN_READ_BUDGET_EXCEEDED",
-        message: "Only this range was read. The existing Artifact Turn read budget is exhausted; do not retry in this Turn or claim the whole document was read." } } : {}) };
+    const locator = this.documentLocatorDatabase(input, target, { cursor });
+    return readArtifactDocumentPages(locator, options => this.get(input, locator.artifact.artifactId, options), signal);
   }
 
   evidenceDatabase(contextInput, artifactId, options = {}) {
@@ -3095,6 +2985,45 @@ export class ArtifactService {
       fromVersion, toVersion, details, createdAt: this.clock()
     });
   }
+}
+
+export async function readArtifactDocumentPages({ artifact, pin }, getPage, signal) {
+  const { artifactId } = artifact;
+  const chunks = [], receipts = [], startOffset = pin.offset;
+  let page, bytesRead = 0, limit = MAX_READ_BYTES, available = MAX_READ_BYTES;
+  do {
+    signal?.throwIfAborted();
+    try {
+      page = await getPage({ ...pin, limit, format: "text", signal });
+    } catch (error) {
+      // A paid full page can be replayed even when the Turn cannot fund a
+      // new one. Only a definite budget refusal permits a smaller fresh page.
+      if (error.code !== "ARTIFACT_TURN_READ_BUDGET_EXCEEDED" || !page || limit <= available) throw error;
+      if (available < 4) break;
+      limit = available;
+      continue;
+    }
+    chunks.push(page.content);
+    receipts.push(page.readReceiptId);
+    bytesRead += page.range.byteLength;
+    pin.offset = page.range.nextOffset;
+    pin.continuationReceiptId = page.readReceiptId;
+    if (page.complete) break;
+    const budget = page.turnBudget;
+    available = budget.uniquePagesUsed >= budget.uniquePagesLimit ? 0
+      : Math.min(MAX_READ_BYTES, budget.uniqueBytesLimit - budget.uniqueBytesUsed);
+    // The requested width is part of the page key. Shrinking a replay to
+    // the unspent balance would charge the same text again under a new key.
+    limit = page.deduplicated && receipts.length < budget.uniquePagesUsed
+      ? Math.min(MAX_READ_BYTES, budget.uniqueBytesLimit - bytesRead) : available;
+  } while (limit >= 4);
+  return { artifactId, title: artifact.title, version: pin.version, contentHash: pin.contentHash,
+    mimeType: page.mimeType, content: chunks.join(""), encoding: "utf-8", totalBytes: page.totalBytes,
+    range: { offset: startOffset, byteLength: bytesRead, nextOffset: pin.offset },
+    complete: page.complete, truncated: !page.complete, nextCursor: page.complete ? null : JSON.stringify(pin),
+    readReceiptIds: receipts, pendingUpdate: page.pendingUpdate, turnBudget: page.turnBudget,
+    ...(!page.complete ? { readBlocked: { code: "ARTIFACT_TURN_READ_BUDGET_EXCEEDED",
+      message: "Only this range was read. The existing Artifact Turn read budget is exhausted; do not retry in this Turn or claim the whole document was read." } } : {}) };
 }
 
 export async function readVerifiedArtifactPage({ path, version, offset, limit, format }) {

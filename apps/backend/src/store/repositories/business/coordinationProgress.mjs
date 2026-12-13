@@ -35,7 +35,7 @@ export function createCoordinationProgressRecords(store) {
       return store.selectAll('SELECT batch_id FROM coordination_progress_assignments WHERE dispatch_id=?', [id]);
     },
 
-    assignments(batchId, parentTaskId, sourceSessionId) {
+    assignments(batchId, limit, offset, excludedDispatches=null) {
       return store.selectAll(`SELECT a.*,charge.status AS verification_status,charge.created_at AS verification_at,json_extract(d.request_json,'$.action') AS request_action,cr.completed_at AS reclaimed_at,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
       json_extract(d.request_json,'$.closeoutMode') AS review_mode,
       json_extract(report.authorization_json,'$.purpose') AS report_purpose,report.disposition AS report_disposition,
@@ -93,7 +93,8 @@ export function createCoordinationProgressRecords(store) {
           OR recent.operation_id=cr.operation_id)
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
       LEFT JOIN child_progress_attention attention ON attention.owner_id=COALESCE(delivery.operation_id,a.dispatch_id,a.assignment_id)
-      WHERE a.batch_id=? AND (cr.completed_at IS NOT NULL OR json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`, [batchId, parentTaskId, sourceSessionId]);
+      WHERE a.batch_id=? AND (a.dispatch_id IS NULL OR a.dispatch_id NOT IN (SELECT value FROM json_each(?)))
+        AND (cr.completed_at IS NOT NULL OR json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`, [batchId, excludedDispatches, limit, offset]);
     },
 
     requestForMessage(sessionId, requestId, source_session_id, id) {
@@ -148,17 +149,26 @@ export function createCoordinationProgressRecords(store) {
       return store.db.run('UPDATE coordination_progress_batches SET revision=?,snapshot_json=? WHERE batch_id=?', [revision, snapshot, batchId]);
     },
 
+    batchDispatches(batchId) {
+      return store.selectAll('SELECT dispatch_id FROM coordination_progress_assignments WHERE batch_id=? AND dispatch_id IS NOT NULL',[batchId]);
+    },
+
     planTask(planId) {
       return store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?', [planId]);
     },
 
     planBatches(planId, dispatchIds) {
-      return store.selectAll(`SELECT b.* FROM coordination_progress_batches b JOIN execution_plan_batches p ON p.batch_id=b.batch_id WHERE p.plan_id=? AND EXISTS(SELECT 1 FROM coordination_progress_assignments a WHERE a.batch_id=b.batch_id AND a.dispatch_id IN (SELECT value FROM json_each(?))) ORDER BY b.created_at,b.rowid`, [planId, dispatchIds]);
+      return store.selectAll(`SELECT b.* FROM execution_checklist_plans p JOIN coordination_progress_batches b
+        ON b.parent_task_id=p.task_id AND b.source_session_id=p.owner_session_id
+        WHERE p.plan_id=? AND b.batch_id IN (SELECT a.batch_id FROM coordination_progress_assignments a
+          WHERE a.dispatch_id IN (SELECT value FROM json_each(?))) ORDER BY b.created_at,b.rowid`, [planId, dispatchIds]);
     },
 
-    planRuntime(taskId) {
+    planRuntime(taskId,operationId) {
       return store.selectOne(`SELECT r.* FROM execution_checklist_runtime r JOIN execution_checklist_plans p USING(plan_id)
-        WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled') ORDER BY r.updated_at DESC LIMIT 1`, [taskId]);
+        WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled')
+          AND (? IS NULL OR json_extract(r.body_json,'$.sourceOperationId')=?)
+        ORDER BY r.updated_at DESC LIMIT 1`, [taskId,operationId,operationId]);
     },
 
     summaryReport(sessionId, sourceTurnId) {
@@ -169,15 +179,11 @@ export function createCoordinationProgressRecords(store) {
       return store.db.run('UPDATE coordination_progress_batches SET milestones_json=? WHERE batch_id=?', [milestones, batchId]);
     },
 
-    assignmentOwned(batchId, taskId, reportDispatchIds) {
-      return store.selectOne(`SELECT 1 FROM coordination_progress_assignments a
-          JOIN task_coordination_dispatches d ON d.dispatch_id=a.dispatch_id
-          WHERE a.batch_id=? AND COALESCE(d.target_task_id,a.task_id)=? AND a.dispatch_id IN (SELECT value FROM json_each(?))`, [batchId, taskId, reportDispatchIds]);
-    },
-
-    setAssignmentSummary(summary, batchId, taskId, dispatchId) {
+    setAssignmentSummary(summary, batchId, taskId, reportDispatchIds) {
       return store.db.run(`UPDATE coordination_progress_assignments SET summary=? WHERE batch_id=?
-          AND (task_id=? OR dispatch_id IN (SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=?))`, [summary, batchId, taskId, dispatchId]);
+          AND (task_id=? OR dispatch_id IN (SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=?))
+          AND (? IS NULL OR dispatch_id IN (SELECT value FROM json_each(?)))`,
+        [summary,batchId,taskId,taskId,reportDispatchIds,reportDispatchIds]);
     },
 
     updateFocus(focus, decision, batchId) {

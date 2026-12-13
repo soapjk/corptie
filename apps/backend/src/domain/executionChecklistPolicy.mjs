@@ -1,10 +1,25 @@
-const active = new Set(["accepted", "preparing", "queued", "waiting_dispatch", "waiting_workspace", "running"]);
+const active = new Set(["accepted", "preparing", "queued", "waiting_dispatch", "waiting_workspace", "waiting", "running"]);
 const fail = (code, message) => { throw Object.assign(new Error(message), { code, statusCode: 400 }); };
+const phaseOrder = { implementation: 0, verification: 1, delivery: 2 };
+
+// Shared by selection, planner gap checks and the final admission transaction.
+export function eligibleChecklistSteps(steps) {
+  const completed = new Set();
+  let phase = phaseOrder.delivery;
+  for (const step of steps) {
+    if (step.status === "completed") completed.add(step.stepId);
+    else phase = Math.min(phase, phaseOrder[step.phase ?? "implementation"]);
+  }
+  return steps.filter(step => !completed.has(step.stepId)
+    && phaseOrder[step.phase ?? "implementation"] === phase
+    && (step.dependsOnStepIds ?? []).every(id => completed.has(id)));
+}
 
 export function validateChecklistDependencies(steps) {
   const ids = new Set(steps.map(step => step.stepId));
   if (ids.size !== steps.length) fail("CHECKLIST_INVALID_DEPENDENCY", "Checklist item identities must be unique.");
   const graph = new Map(steps.map(step => [step.stepId, step.dependsOnStepIds ?? []]));
+  const phase = new Map(steps.map(step => [step.stepId, phaseOrder[step.phase ?? "implementation"]]));
   if ([...graph.values()].some(value => !Array.isArray(value))) fail("CHECKLIST_INVALID_DEPENDENCY", "Checklist dependencies must be an array of item identities.");
   const visiting = new Set(), visited = new Set();
   function visit(id) {
@@ -13,6 +28,7 @@ export function validateChecklistDependencies(steps) {
     visiting.add(id);
     for (const dependency of graph.get(id)) {
       if (!ids.has(dependency)) fail("CHECKLIST_INVALID_DEPENDENCY", "A dependency is outside this checklist.");
+      if (phase.get(dependency) > phase.get(id)) fail("CHECKLIST_DEPENDENCY_CYCLE", "清单事项不能依赖后续阶段。");
       visit(dependency);
     }
     visiting.delete(id); visited.add(id);
@@ -34,20 +50,15 @@ export function selectChecklistWork({ plan, runtime, operations = [], waits = []
   const steps = plan.steps;
   if (runtime.pauseReason === "user" || runtime.state === "cancelled") return { kind: "paused_user", stepIds: [] };
   if (runtime.pauseReason === "budget" || budgetPaused) return { kind: "paused_budget", stepIds: [] };
-  if (runtime.state === "needs_attention") return { kind: "needs_attention", stepIds: [], reason:runtime.reason??null };
   if (!steps.length) return { kind: "needs_attention", stepIds: [], reason: "An empty checklist does not prove the original request was completed." };
   const unfinished = steps.filter(step => step.status !== "completed");
   if (!unfinished.length) return { kind: "complete", stepIds: [] };
-  const completed = new Set(steps.filter(step => step.status === "completed").map(step => step.stepId));
-  const allDevelopmentDone = steps.filter(step => (step.phase ?? "implementation") === "implementation")
-    .every(step => completed.has(step.stepId));
-  const eligible = unfinished.filter(step => (step.dependsOnStepIds ?? []).every(id => completed.has(id))
-    && (step.phase !== "verification" || allDevelopmentDone)
-    && (step.phase !== 'delivery' || steps.filter(s=>s.phase!=='delivery').every(s=>completed.has(s.stepId))));
+  if (runtime.state === "needs_attention") return { kind: "needs_attention", stepIds: [], reason:runtime.reason??null };
+  const eligible = eligibleChecklistSteps(steps);
   const covered = [], waiting = [], blocked = [];
   for (const step of eligible) {
     const coverage = checklistStepCoverage(step, operations);
-    if (coverage) { covered.push({ stepId: step.stepId, operationId: coverage.operationId }); continue; }
+    if (coverage) { covered.push({ stepId: step.stepId, ...(coverage.dispatchId ? {dispatchId:coverage.dispatchId}:{operationId:coverage.operationId}) }); continue; }
     const wait = waits.find(value => value.stepId === step.stepId && value.satisfied !== true);
     if (wait) { waiting.push(wait); continue; }
     if (step.status === "blocked") { blocked.push(step); continue; }

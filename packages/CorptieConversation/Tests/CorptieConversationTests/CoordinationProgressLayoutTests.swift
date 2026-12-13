@@ -7,12 +7,25 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct CoordinationProgressLayoutTests {
-    private func progress(count: Int = 3, summary: String = "", title: String = "恢复测试", state: String = "running", reason: String = "") throws -> ClientCoordinationProgress {
-        let items = (0..<count).map { ["assignmentId":"item:\($0)", "title":title, "state":state, "summary":summary, "reason":reason, "updatedAt":""] }
+    private func progress(count: Int = 3, summary: String = "", title: String = "恢复测试", state: String = "running", reason: String = "", sessionID: String? = nil) throws -> ClientCoordinationProgress {
+        var items = (0..<count).map { ["assignmentId":"item:\($0)", "title":title, "state":state, "summary":summary, "reason":reason, "updatedAt":""] }
+        if let sessionID {
+            for index in items.indices { items[index]["sessionId"] = sessionID }
+        }
         return try JSONDecoder().decode(ClientCoordinationProgress.self, from: JSONSerialization.data(withJSONObject: [
             "version":1,"batchId":"batch:test","parentSessionId":"session:test","revision":1,"updatedAt":"",
             "counts":[state:count],"total":count,"items":items,"hasMore":false,"focus":"","decision":""
         ]))
+    }
+    @Test func singleItemOpensItsSessionOrMeaningfulDetailsOnly() throws {
+        for state in ["running", "queued"] {
+            let linked = try progress(count: 1, state: state, sessionID: "session:child")
+            let plain = try progress(count: 1, state: state)
+            #expect(linked.destination(for: linked.items[0], hasAPI: true) == .session("session:child"))
+            #expect(plain.destination(for: plain.items[0], hasAPI: true) == .none)
+        }
+        let blocked = try progress(count: 1, state: "blocked", reason: "需要提供工作区")
+        #expect(blocked.destination(for: blocked.items[0], hasAPI: true) == .details)
     }
     private func height(_ value: ClientCoordinationProgress, width: CGFloat = 600) -> CGFloat {
         let host = NSHostingView(rootView: CoordinationProgressCard(progress: value, openSession: { _ in }).frame(width: width))

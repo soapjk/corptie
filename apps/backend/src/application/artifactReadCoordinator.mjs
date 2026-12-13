@@ -267,7 +267,7 @@ function withAbort(promise, signal) {
   });
 }
 
-function receiptMatchesInput(receipt, input) {
+export function receiptMatchesInput(receipt, input) {
   return receipt.logicalSessionId === input.logicalSessionId
     && receipt.providerBindingId === input.providerBindingId
     && receipt.turnExecutionId === input.turnExecutionId
