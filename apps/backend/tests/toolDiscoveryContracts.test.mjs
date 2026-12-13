@@ -125,7 +125,19 @@ test("Automation discovery contract explains long-process wakeup without foregro
   assert.deepEqual(create.inputSchema.properties.actions.items.oneOf
     .map((item) => item.properties.type.const), ["activateSession", "localNotification"]);
   assert.match(create.inputSchema.properties.process.properties.expected_start_time.description, /PID reuse/);
-  assert.match(create.inputSchema.properties.expires_after_seconds.description, /exactly one expiration field/);
+  assert.match(create.description, /repeats indefinitely/);
+  assert.match(create.inputSchema.properties.expires_after_seconds.description, /Optional/);
+});
+
+test("Automation creation examples can be submitted without an expiration", async () => {
+  const catalog = catalogFixture();
+  const contract = catalog.domainContract({}, "scheduled-tasks");
+  for (const name of ["corptie_automations_create", "corptie_scheduled_tasks_manage"]) {
+    const { minimalExample } = contract.tools.find(tool => tool.canonicalName === name);
+    assert.equal(Object.hasOwn(minimalExample, "expires_at"), false);
+    assert.equal(Object.hasOwn(minimalExample, "expires_after_seconds"), false);
+    await catalog.execute({ tool: name, arguments: minimalExample });
+  }
 });
 
 test("discovery contracts distinguish read-only context from mutating operations", () => {
@@ -157,7 +169,7 @@ test("schema validation aggregates missing, enum, range, combination, and unknow
     assert.ok(keywords.has("minLength"));
     assert.ok(keywords.has("enum"));
     assert.ok(keywords.has("minimum"));
-    assert.ok(keywords.has("oneOf"));
+    assert.ok(keywords.has("not"));
     assert.ok(keywords.has("additionalProperties"));
     assert.ok(paths.has("$.name"));
     assert.ok(paths.has("$.schedule_type"));

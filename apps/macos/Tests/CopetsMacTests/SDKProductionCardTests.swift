@@ -35,6 +35,33 @@ final class SDKProductionCardTests: XCTestCase {
         }
     }
 
+    func testProductionAutomationReceiptIsVisibleAndBoundsLongLiteralContent() async throws {
+        func makeRow(_ lines: Int) throws -> AppKitChatTimelineRow {
+            let plan = ["message": String(repeating: "raw instruction\n", count: lines), "original": #"{"expiresAt":null}"#]
+            let data = try JSONSerialization.data(withJSONObject: [
+                "schemaVersion": 1, "revision": "r\(lines)", "plan": plan
+            ] as [String: Any])
+            var row = message("")
+            row.contentRevision = lines
+            row.scheduledTrigger = .init(text: "", isExpanded: false, expansionID: "trigger",
+                receipt: try JSONDecoder().decode(ConversationAutomationReceipt.self, from: data))
+            return row
+        }
+        for skin in ConversationSkin.allCases {
+            let harness = ProductionSDKHarness(row: try makeRow(1), skin: skin)
+            defer { harness.window.contentView = nil }
+            await harness.settle()
+            let short = harness.height
+            XCTAssertGreaterThan(short, 100)
+            try await harness.replace(makeRow(100))
+            let long = harness.height
+            XCTAssertGreaterThan(long, short)
+            XCTAssertLessThanOrEqual(long, short + MessageCardMetrics.maximumUserCardHeight)
+            try await harness.replace(makeRow(1000))
+            XCTAssertEqual(harness.height, long, accuracy: 2)
+        }
+    }
+
     func testProductionScheduledTriggerAndProcessExpandNaturally() async throws {
         for skin in ConversationSkin.allCases {
             var row = message("事件类型：创建\n创建时间：2026-11-05\n执行计划：每天\n过期时间：未设置")

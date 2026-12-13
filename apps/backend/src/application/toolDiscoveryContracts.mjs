@@ -89,7 +89,6 @@ const EXAMPLE_OVERRIDES = Object.freeze({
     name: "One-time reminder",
     schedule_type: "after",
     delay_seconds: 60,
-    expires_after_seconds: 3600,
     message: "Reminder triggered"
   }),
   corptie_scheduled_tasks_manage: Object.freeze({
@@ -97,7 +96,6 @@ const EXAMPLE_OVERRIDES = Object.freeze({
     name: "One-time reminder",
     schedule_type: "after",
     delay_seconds: 60,
-    expires_after_seconds: 3600,
     message: "Reminder triggered"
   })
 });

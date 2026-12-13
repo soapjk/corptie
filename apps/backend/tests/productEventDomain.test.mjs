@@ -35,6 +35,33 @@ test("product event executor rejects the HTTP thread before opening or reading S
   assert.throws(() => createProductEventDomain(new Proxy({}, { get() { assert.fail("main Store access"); } })), /database Worker/);
 });
 
+test("live Automation events write one creation receipt and update one stable card per run", async t => {
+  const { store } = await fixture(t);
+  const record = input => store.command("recordProductEvent", [input]);
+  const task = { taskId: "automation", name: "Original plan", timezone: "Asia/Shanghai",
+    message: { text: "Original instruction" }, expiresAt: "2026-12-12T22:05:00Z" };
+  const created = event("ScheduledSessionTaskCreated", { task }, "created");
+  await record(created);
+  assert.ok((await record(created)).duplicate);
+  const creation = await store.getSessionItem("session:one", "automation-event:created");
+  assert.equal(creation.automationReceipt.plan.message, task.message.text);
+  const run = { runId: "first", status: "queued", createdAt: "2026-12-12T22:00:00Z" };
+  await record(event("ScheduledSessionRunQueued", { task, run }, "queued"));
+  const queued = await store.getSessionItem("session:one", "automation-run:first");
+  assert.equal(queued.automationReceipt.execution.status, "queued");
+  await record(event("ScheduledSessionRunCompleted", {
+    task: { ...task, name: "Edited", expiresAt: null, message: { text: "Next instruction" } },
+    run: { ...run, status: "completed", completedAt: "2026-12-12T22:01:00Z" }
+  }, "done"));
+  const done = await store.getSessionItem("session:one", "automation-run:first");
+  assert.equal(done.createdAt, queued.createdAt);
+  assert.equal(done.automationReceipt.revision, "done");
+  assert.deepEqual(done.automationReceipt.plan, queued.automationReceipt.plan);
+  assert.equal(done.automationReceipt.execution.status, "completed");
+  assert.equal(done.automationReceipt.execution.completedAt, "2026-12-12T22:01:00Z");
+  assert.equal(await store.getSessionItem("session:one", "automation-event:done"), null);
+});
+
 test("real product command atomically records canonical metadata, visible notices and synchronous message eligibility", { timeout: 30000 }, async t => {
   const { store, task, paths } = await fixture(t);
   const record = input => store.command("recordProductEvent", [input]);
@@ -72,9 +99,29 @@ test("real product command atomically records canonical metadata, visible notice
   assert.equal((await store.query("readPendingProductEventOutbox", [200])).some(row => row.eventId === "rollback"), false);
 });
 
+const crashAfterCommit = { createWorker: workerData =>
+  new Worker(new URL("./fixtures/productEventCrashWorker.mjs", import.meta.url), { workerData }) };
+
+test("Automation recovery preserves the original card when the Worker exits before acknowledging the write", async t => {
+  const { store, open } = await fixture(t, crashAfterCommit);
+  const task = { taskId: "a", message: { text: "Only run once" }, expiresAt: "2026-12-12T22:05:00Z" };
+  const input = event("ScheduledSessionTaskCreated", { task }, "stable:receipt");
+  const result = await store.command("recordProductEvent", [input]);
+  assert.equal(result.eventId, input.eventId);
+  assert.equal(result.duplicate, false);
+  await store.close();
+  const recovered = await open();
+  const item = await recovered.getSessionItem("session:one", "automation-event:stable:receipt");
+  assert.equal(item.automationReceipt.plan.message, task.message.text);
+  assert.equal(item.automationReceipt.plan.expiresAt, task.expiresAt);
+  assert.equal((await recovered.command("recordProductEvent", [input])).duplicate, true);
+  const pending = await recovered.query("readPendingProductEventOutbox", [20]);
+  assert.deepEqual(pending.map(record => record.eventId), [input.eventId]);
+});
+
 test("commit before Worker crash remains recoverable after a new publisher starts", { timeout: 30000 }, async t => {
-  const { store, open } = await fixture(t, { createWorker: workerData =>
-    new Worker(new URL("./fixtures/productEventCrashWorker.mjs", import.meta.url), { workerData }) });
+  const { store, paths, open } = await fixture(t, crashAfterCommit);
+  await mutate(paths, "omitProductEventResult");
   const input = event("SessionCommandCompleted", { item: { id: "recoverable", type: "agentMessage", text: "durable" } }, "stable:crash");
   await assert.rejects(store.command("recordProductEvent", [input]), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   await store.close();

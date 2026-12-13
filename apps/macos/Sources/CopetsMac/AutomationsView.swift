@@ -521,7 +521,8 @@ private struct AutomationCard: View {
                 if automation.scheduleType.hasPredictableNextRun {
                     metric(L10n("预计下次执行时间"), dateLabel(automation.nextRunAt), "calendar")
                 }
-                metric(L10n("过期时间"), dateLabel(automation.expiresAt), "calendar.badge.exclamationmark")
+                metric(L10n("过期时间"), automation.expiresAt.map { dateLabel($0) }
+                    ?? (automation.scheduleType == .interval ? L10n("永久循环") : L10n("不过期")), "calendar.badge.exclamationmark")
             }
 
             Label(

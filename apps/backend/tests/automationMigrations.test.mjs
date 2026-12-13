@@ -2,6 +2,50 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { migrateAutomationSources, migrateAutomationCompletedStatusV1 } from "../src/store/migrations/automationMigrations.mjs";
+import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
+
+test("upgrading v37 permits a null deadline without losing dates, sources, runs, triggers or indexes", async () => {
+  const store = new CorptieStore({
+    dbPath: ":memory:", configPath: "/unused-automation-migration-config", manageProcessEnvironment: false
+  });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    const schema = () => store.selectAll(
+      "SELECT type, name, sql FROM sqlite_schema WHERE tbl_name = 'scheduled_session_tasks' AND sql IS NOT NULL ORDER BY name"
+    );
+    const objects = schema();
+    const definition = objects.find(row => row.type === "table").sql;
+    const dependencies = objects.filter(row => row.type !== "table");
+    const legacy = definition.replace(/\bexpires_at TEXT\b/, "expires_at TEXT NOT NULL");
+    assert.notEqual(legacy, definition);
+    store.db.run("DROP TABLE scheduled_session_tasks");
+    store.db.run(legacy);
+    for (const object of dependencies) store.db.run(object.sql);
+    store.db.run("PRAGMA user_version = 37");
+    const input = {
+      taskId: "bounded", logicalSessionId: "logical:test", name: "Existing plan",
+      scheduleType: "interval", intervalSeconds: 3600, timezone: "UTC", message: { text: "check" },
+      missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:test",
+      environment: "development", nextRunAt: "2027-01-01T01:00:00.000Z"
+    };
+    const task = store.createScheduledSessionTask({ ...input, expiresAt: "2027-01-02T00:00:00.000Z" });
+    const run = store.createScheduledSessionRun({
+      runId: "run:previous", runKey: "bounded:previous", taskId: task.taskId, scheduledFor: "2027-01-01T00:00:00.000Z",
+      triggerKind: "scheduled", triggerReason: "schedule_due", status: "completed"
+    });
+    assert.equal(store.migrate(), true);
+    assert.equal(store.selectOne("PRAGMA user_version").user_version, EXPECTED_SCHEMA_VERSION);
+    assert.deepEqual(store.getScheduledSessionTask(task.taskId), task);
+    assert.deepEqual(store.getScheduledSessionRun(run.runId), run);
+    assert.deepEqual(schema().filter(row => row.type !== "table").map(row => row.name), dependencies.map(row => row.name));
+    assert.equal(store.createScheduledSessionTask({ ...input, taskId: "indefinite" }).expiresAt, null);
+    assert.equal(store.updateScheduledSessionTask("bounded", { expiresAt: null }).expiresAt, null);
+    assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
+    assert.equal(store.migrate(), false);
+  } finally {
+    await store.close();
+  }
+});
 
 test("completed-status migration rolls back a failed copy and can be retried", async () => {
   const store = new CorptieStore({

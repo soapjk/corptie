@@ -21,10 +21,15 @@ const triggerConditionalRules = Object.freeze([
   })
 ]);
 
+const expirationRule = { not: { required: ["expires_at", "expires_after_seconds"] } };
+const createRequirements = {
+  required: ["name", "schedule_type"],
+  anyOf: [{ required: ["message"] }, { required: ["actions"] }]
+};
 const scheduledSessionTaskManageTool = Object.freeze({
     type: "function",
     name: "corptie_scheduled_tasks_manage",
-    description: "Manage provider-neutral Corptie Automations（计划任务）for a Logical Session. For a non-interactive task expected to run longer than two minutes, start it as a background process, then create a processExit trigger for its PID or a read-only condition trigger so Automation wakes the Session instead of the model polling. processExit observes only and never starts or restarts the process. Create requires a concise name plus exactly one expiration field. Actor identity is injected by the Tool Host and permissions are rechecked before every run.",
+    description: "Manage provider-neutral Corptie Automations（计划任务）for a Logical Session. For a non-interactive task expected to run longer than two minutes, start it as a background process, then create a processExit trigger for its PID or a read-only condition trigger so Automation wakes the Session instead of the model polling. processExit observes only and never starts or restarts the process. Create requires a concise name. Expiration is optional. Omit both expiration fields for indefinite intervals. Actor identity is injected by the Tool Host and permissions are rechecked before every run.",
     deferLoading: false,
     inputSchema: {
       type: "object",
@@ -55,8 +60,8 @@ const scheduledSessionTaskManageTool = Object.freeze({
         delay_seconds: { type: "integer", minimum: 1, maximum: 31536000 },
         interval_seconds: { type: "integer", minimum: 1, description: "Fixed interval in seconds for interval tasks." },
         timezone: { type: "string" },
-        expires_at: { type: "string", description: "ISO-8601 expiration timestamp. For create, specify exactly one of expires_at or expires_after_seconds." },
-        expires_after_seconds: { type: "integer", minimum: 1, maximum: 315360000, description: "Countdown from creation to expiration in seconds. For create, specify exactly one expiration field." },
+        expires_at: { type: ["string", "null"], description: "Optional ISO-8601 expiration time. On update, omit to keep the deadline or pass null to remove it. Mutually exclusive with expires_after_seconds." },
+        expires_after_seconds: { type: "integer", minimum: 1, maximum: 315360000, description: "Optional seconds until expiration, measured from creation or update. Mutually exclusive with expires_at." },
         missed_policy: { type: "string", enum: ["skip", "fireOnce", "catchUp", "coalesce_once"] },
         actions: {
           type: "array", minItems: 1, maxItems: 15, description: "Optional supplemental effects. Message delivery is controlled only by the top-level message field.",
@@ -112,16 +117,8 @@ const scheduledSessionTaskManageTool = Object.freeze({
       required: ["action"],
       allOf: [{
         if: { properties: { action: { const: "create" } }, required: ["action"] },
-        then: {
-          required: ["name", "schedule_type"],
-          anyOf: [{ required: ["message"] }, { required: ["actions"] }],
-          oneOf: [
-            { required: ["expires_at"], not: { required: ["expires_after_seconds"] } },
-            { required: ["expires_after_seconds"], not: { required: ["expires_at"] } }
-          ],
-          allOf: triggerConditionalRules
-        }
-      }, ...triggerConditionalRules]
+        then: createRequirements
+      }, expirationRule, ...triggerConditionalRules]
     }
   });
 
@@ -161,7 +158,7 @@ export const scheduledSessionTaskDynamicTools = Object.freeze([
   Object.freeze({
     type: "function",
     name: "corptie_automations_create",
-    description: "Create a provider-neutral Corptie Automation for this authenticated logical Session. Pass message only when the trigger must send a Session message; omit it otherwise. actions contains only supplemental activation or local-notification effects. For long non-interactive work, start the command in the background and use processExit or condition to wake the Session without model polling. processExit never starts or restarts the process; identify it with pid and, when available, expected_start_time. Set exactly one expiration field so abandoned observers terminate.",
+    description: "Create a provider-neutral Corptie Automation for this authenticated logical Session. Pass message only when the trigger must send a Session message; omit it otherwise. actions contains only supplemental activation or local-notification effects. For long non-interactive work, start the command in the background and use processExit or condition to wake the Session without model polling. processExit never starts or restarts the process; identify it with pid and, when available, expected_start_time. Expiration is optional. Omit both expiration fields unless a deadline is requested. An interval then repeats indefinitely. A one-time trigger still runs only once.",
     deferLoading: false,
     inputSchema: {
       type: "object",
@@ -169,14 +166,8 @@ export const scheduledSessionTaskDynamicTools = Object.freeze([
       properties: Object.fromEntries(Object.entries(manageProperties).filter(([name]) => ![
         "action", "task_id", "status"
       ].includes(name))),
-      required: ["name", "schedule_type"],
-      allOf: [{
-        anyOf: [{ required: ["message"] }, { required: ["actions"] }],
-        oneOf: [
-          { required: ["expires_at"], not: { required: ["expires_after_seconds"] } },
-          { required: ["expires_after_seconds"], not: { required: ["expires_at"] } }
-        ]
-      }]
+      required: createRequirements.required,
+      allOf: [{ anyOf: createRequirements.anyOf }, expirationRule]
     }
   }),
   Object.freeze({
@@ -207,7 +198,8 @@ export const scheduledSessionTaskDynamicTools = Object.freeze([
           "action", "task_id", "logical_session_id", "schedule_type", "delay_seconds", "status"
         ].includes(name)))
       },
-      required: ["automation_id", "resource_version"]
+      required: ["automation_id", "resource_version"],
+      allOf: [expirationRule]
     }
   }),
   ...automationActionTools
@@ -241,7 +233,6 @@ export async function callScheduledSessionTaskDynamicTool(service, input = {}) {
 
 function toTaskInput(args) {
   required(args.name, "name");
-  requireExpiration(args);
   return {
     name: args.name,
     logicalSessionId: args.logical_session_id,
@@ -301,15 +292,6 @@ function toTaskPatch(args) {
   if (Object.hasOwn(patch, "condition")) patch.condition = toCondition(patch.condition);
   if (Object.hasOwn(patch, "process")) patch.process = toProcess(patch.process);
   return patch;
-}
-
-function requireExpiration(args) {
-  const count = Number(args.expires_at != null) + Number(args.expires_after_seconds != null);
-  if (count === 1) return;
-  const error = new TypeError("Create requires exactly one of expires_at or expires_after_seconds.");
-  error.code = "INVALID_INPUT";
-  error.field = "expires_at";
-  throw error;
 }
 
 function toCondition(condition) {

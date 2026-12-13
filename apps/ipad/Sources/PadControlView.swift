@@ -98,7 +98,8 @@ struct PadControlView: View {
                         if let status = item.status { LabeledContent("状态", value: PadControlPresentation.status(status)) }
                         if let type = item.scheduleType { LabeledContent("触发方式", value: PadControlPresentation.status(type)) }
                         if let time = item.nextRunAt { LabeledContent("下次触发", value: PadControlPresentation.date(time)) }
-                        if let time = item.expiresAt { LabeledContent("到期", value: PadControlPresentation.date(time)) }
+                        LabeledContent("到期", value: item.expiresAt.map { PadControlPresentation.date($0) }
+                            ?? (item.scheduleType == "interval" ? "永久循环" : "不过期"))
                         if let status = item.lastRunStatus { LabeledContent("最近执行", value: PadControlPresentation.status(status)) }
                         if let id = item.sessionId { Button("进入目标会话") { openSession(id) } }
                     }

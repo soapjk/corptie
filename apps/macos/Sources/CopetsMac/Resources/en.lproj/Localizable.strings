@@ -804,6 +804,15 @@
 "排队时间" = "Queued at";
 "事件时间" = "Event time";
 "过期时间" = "Expires at";
+"设置过期时间" = "Set expiration";
+"永久循环" = "Repeat indefinitely";
+"不过期" = "No expiration";
+"过期：%@" = "Expires %@";
+"下一次：%@ · %@ · 一次性 · %@" = "Next run %@ · %@ · Once · %@";
+"下一次（预计）：%@ · %@ · 每 %@ · %@" = "Estimated next run %@ · %@ · Every %@ · %@";
+"错过后补执行一次" = "Run once if missed";
+"错过后跳过" = "Skip missed runs";
+"%lld 天" = "%lld d";
 "于 %@ 执行" = "Run at %@";
 "延时至 %@ 执行" = "Run after the delay, at %@";
 "每 %@ 执行；下次执行：%@" = "Run every %@; next run: %@";

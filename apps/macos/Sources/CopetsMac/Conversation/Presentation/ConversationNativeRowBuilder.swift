@@ -129,7 +129,8 @@ struct ConversationNativeRowBuilder {
                 ?? nativeSystemEventCardPresentation(for: item)
             if let specialEvent, specialEvent.detailsMarkdown != nil {
                 let id = ScheduledTriggerPresentation.expansionID(for: item.id)
-                scheduledTrigger = .init(text: specialEvent.messageText, isExpanded: expandedTurnIds.contains(id), expansionID: id)
+                scheduledTrigger = .init(text: item.automationReceipt == nil ? specialEvent.messageText : "",
+                    isExpanded: expandedTurnIds.contains(id), expansionID: id, receipt: item.automationReceipt)
             }
             style = !isCollaborationMessage && specialEvent == nil && item.type == "userMessage" ? .user : .agent
             copyText = item.type == "userInput" && item.userInput?.schemaVersion == 1
@@ -181,7 +182,8 @@ struct ConversationNativeRowBuilder {
             let checklistDisclosureID = item.executionPlan?.taskId == nil ? nil
                 : ScheduledTriggerPresentation.expansionID(for: item.id)
             let coordinationDisclosureID = item.coordinationEvent.map { _ in CoordinationSummaryContent.expansionID(for: item.id) }
-            expandableTurnId = coordinationDisclosureID ?? collaborationDisclosureID ?? scheduledTrigger?.expansionID ?? checklistDisclosureID
+            let triggerDisclosureID = scheduledTrigger?.receipt == nil ? scheduledTrigger?.expansionID : nil
+            expandableTurnId = coordinationDisclosureID ?? collaborationDisclosureID ?? triggerDisclosureID ?? checklistDisclosureID
             isExpanded = coordinationDisclosureID.map { expandedTurnIds.contains($0) } ?? (collaborationDisclosureID != nil ? collaborationExpanded
                 : checklistDisclosureID.map { expandedTurnIds.contains($0) } ?? false)
             processCount = nil
@@ -624,6 +626,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.messageOrigin ?? "")
         signatureParts.append(item.automationName ?? "")
         signatureParts.append(item.automationRunStatus ?? "")
+        signatureParts.append(item.automationReceipt?.revision ?? "")
         signatureParts.append(item.automationRunError ?? "")
         signatureParts.append(item.queuePosition.map(String.init) ?? "")
         signatureParts.append(item.turnStatus)

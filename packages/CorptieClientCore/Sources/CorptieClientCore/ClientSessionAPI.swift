@@ -58,6 +58,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let collaborationAuthorizationKind: String?
     public let collaborationChannelId: String?
     public let automationName: String?
+    public var automationReceipt: ConversationAutomationReceipt? = nil
     public var messageOrigin: String? = nil
     public var automationRunId: String? = nil
     public var automationRunStatus: String? = nil
@@ -105,7 +106,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case collaborationRoutingVersion, collaborationRequestTitle, collaborationMessageKind
         case collaborationProcessingStatus, collaborationConfirmationId, collaborationConfirmationStatus
         case collaborationAuthorizationKind, collaborationChannelId
-        case automationName, automationEventType, automationEventOccurredAt, automationRunAt, automationNextRunAt
+        case automationName, automationReceipt, automationEventType, automationEventOccurredAt, automationRunAt, automationNextRunAt
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
         case automationExpiresAt, systemEventKind, systemEventReason, systemEventSource
@@ -169,6 +170,9 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationAuthorizationKind = try container.decodeIfPresent(String.self, forKey: .collaborationAuthorizationKind)
         collaborationChannelId = try container.decodeIfPresent(String.self, forKey: .collaborationChannelId)
         automationName = try container.decodeIfPresent(String.self, forKey: .automationName)
+        if type == "automationEvent" {
+            automationReceipt = try container.decodeIfPresent(ConversationAutomationReceipt.self, forKey: .automationReceipt)
+        }
         messageOrigin = try container.decodeIfPresent(String.self, forKey: .messageOrigin)
         automationRunId = try container.decodeIfPresent(String.self, forKey: .automationRunId)
         automationRunStatus = try container.decodeIfPresent(String.self, forKey: .automationRunStatus)
@@ -477,10 +481,11 @@ public struct ClientSessionUsage: Decodable, Equatable, Sendable {
 
 public struct ClientMessageSchedule: Encodable, Sendable {
     public let runAt: String
-    public let expiresAt: String
+    public let expiresAt: String?
     public let intervalSeconds: Int?
-    public init(runAt: Date, expiresAt: Date, intervalSeconds: Int? = nil) {
-        self.runAt = runAt.ISO8601Format(); self.expiresAt = expiresAt.ISO8601Format()
+    public init(runAt: Date, expiresAt: Date? = nil, intervalSeconds: Int? = nil) {
+        self.runAt = runAt.ISO8601Format()
+        self.expiresAt = expiresAt?.ISO8601Format()
         self.intervalSeconds = intervalSeconds
     }
 }

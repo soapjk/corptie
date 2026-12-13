@@ -128,7 +128,7 @@ export function migrateAutomationExpirationV1({ selectOne, db }) {
   const table = selectOne(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_session_tasks'"
   );
-  if (table?.sql && /expires_at\s+TEXT\s+NOT\s+NULL/i.test(table.sql)
+  if (table?.sql && /\bexpires_at"?\s+TEXT\b/i.test(table.sql)
     && /status\s+IN\s*\([^)]*'expired'[^)]*'error'/i.test(table.sql)) return;
 
   db.run("PRAGMA foreign_keys = OFF");
@@ -151,7 +151,7 @@ export function migrateAutomationExpirationV1({ selectOne, db }) {
         condition_specs_json TEXT NOT NULL DEFAULT '[]', actions_json TEXT NOT NULL DEFAULT '[]',
         policy_spec_json TEXT NOT NULL DEFAULT '{}', risk_json TEXT NOT NULL DEFAULT '{}',
         max_concurrent_runs INTEGER NOT NULL DEFAULT 1, timeout_seconds INTEGER NOT NULL DEFAULT 3600,
-        backpressure_limit INTEGER NOT NULL DEFAULT 100, expires_at TEXT NOT NULL,
+        backpressure_limit INTEGER NOT NULL DEFAULT 100, expires_at TEXT,
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
       )
     `);
@@ -178,8 +178,7 @@ export function migrateAutomationExpirationV1({ selectOne, db }) {
         last_error_message, last_run_at, resource_version, created_at, updated_at, paused_at,
         cancelled_at, completed_at, name, trigger_spec_json, condition_specs_json, actions_json,
         policy_spec_json, risk_json, max_concurrent_runs, timeout_seconds, backpressure_limit,
-        CASE WHEN status = 'completed' THEN COALESCE(completed_at, updated_at)
-          ELSE strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+1 year') END
+        NULL
       FROM scheduled_session_tasks
     `);
     db.run("DROP TABLE scheduled_session_tasks");
@@ -228,7 +227,7 @@ export function migrateAutomationCompletedStatusV1({ selectOne, db }) {
         condition_specs_json TEXT NOT NULL DEFAULT '[]', actions_json TEXT NOT NULL DEFAULT '[]',
         policy_spec_json TEXT NOT NULL DEFAULT '{}', risk_json TEXT NOT NULL DEFAULT '{}',
         max_concurrent_runs INTEGER NOT NULL DEFAULT 1, timeout_seconds INTEGER NOT NULL DEFAULT 3600,
-        backpressure_limit INTEGER NOT NULL DEFAULT 100, expires_at TEXT NOT NULL,
+        backpressure_limit INTEGER NOT NULL DEFAULT 100, expires_at TEXT,
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
       )
     `);
@@ -269,6 +268,22 @@ export function migrateAutomationCompletedStatusV1({ selectOne, db }) {
   } finally {
     db.run("PRAGMA foreign_keys = ON");
   }
+}
+
+// Run inside the upgrade transaction. Change only the expiration column so
+// child runs, audit events, source identities and foreign keys stay in place.
+export function migrateOptionalAutomationExpiration(db) {
+  const column = db.get("SELECT * FROM pragma_table_info('scheduled_session_tasks') WHERE name = 'expires_at'");
+  if (!column?.notnull) return;
+  const trigger = db.get("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'state_sync_scheduled_session_tasks_update'");
+  db.run("DROP TRIGGER IF EXISTS state_sync_scheduled_session_tasks_update");
+  db.run("DROP INDEX IF EXISTS idx_scheduled_session_tasks_expiration");
+  db.run("ALTER TABLE scheduled_session_tasks ADD COLUMN optional_expires_at TEXT");
+  db.run("UPDATE scheduled_session_tasks SET optional_expires_at = expires_at");
+  db.run("ALTER TABLE scheduled_session_tasks DROP COLUMN expires_at");
+  db.run("ALTER TABLE scheduled_session_tasks RENAME COLUMN optional_expires_at TO expires_at");
+  db.run("CREATE INDEX idx_scheduled_session_tasks_expiration ON scheduled_session_tasks(environment, status, expires_at)");
+  if (trigger) db.run(trigger.sql);
 }
 
 export function migrateAutomationTitlesV1({ selectOne, runInTransaction, db }) {

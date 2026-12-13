@@ -5,6 +5,7 @@ import { statSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { promisify } from "node:util";
 import {
+  beforeExpiration,
   isReadOnlySshConditionScript,
   nextIntervalRun,
   validateScheduledSessionTaskInput,
@@ -487,7 +488,7 @@ export class ScheduledSessionTaskService {
         }))
       });
       let currentTask = await this.store.getScheduledSessionTask(task.taskId);
-      if (currentTask?.status !== "active" || new Date(currentTask.expiresAt).getTime() <= now.getTime()) {
+      if (currentTask?.status !== "active" || beforeExpiration(now.toISOString(), currentTask.expiresAt) == null) {
         if (currentTask?.status === "active") currentTask = await this.#expireTask(currentTask, now);
         const cancelledRun = await this.store.updateScheduledSessionRun(run.runId, {
           status: "cancelled",
@@ -628,7 +629,7 @@ export class ScheduledSessionTaskService {
       const nextRunAt = nextIntervalRun(run.scheduledFor, task.intervalSeconds, now);
       return {
         status: "active",
-        nextRunAt: this.#beforeExpiration(nextRunAt, task.expiresAt),
+        nextRunAt: beforeExpiration(nextRunAt, task.expiresAt),
         lastRunId: run.runId,
         lastRunStatus: run.status,
         lastRunAt: now.toISOString(),
@@ -650,10 +651,12 @@ export class ScheduledSessionTaskService {
 
   async #advanceWithoutDispatch(task, now, reason) {
     const patch = task.scheduleType === "interval"
-      ? { status: "active", nextRunAt: this.#beforeExpiration(
+      ? { status: "active", nextRunAt: beforeExpiration(
         nextIntervalRun(task.nextRunAt, task.intervalSeconds, now), task.expiresAt
       ) }
-      : { status: "active", nextRunAt: null };
+      : task.expiresAt == null
+        ? { status: "completed", nextRunAt: null, completedAt: now.toISOString() }
+        : { status: "active", nextRunAt: null };
     const updated = await this.store.updateScheduledSessionTask(task.taskId, {
       ...patch,
       leaseOwner: null,
@@ -693,7 +696,7 @@ export class ScheduledSessionTaskService {
       });
       lastRun = await this.#dispatch(task, run, { preserveSchedule: true });
     }
-    const nextRunAt = this.#beforeExpiration(
+    const nextRunAt = beforeExpiration(
       nextIntervalRun(slots.at(-1) ?? firstScheduledFor, task.intervalSeconds, now), task.expiresAt
     );
     await this.store.updateScheduledSessionTask(task.taskId, {
@@ -806,7 +809,7 @@ export class ScheduledSessionTaskService {
     const updated = await this.store.updateScheduledSessionTask(task.taskId, {
       status,
       nextRunAt: status === "active" && !options.preserveSchedule
-        ? this.#beforeExpiration(new Date(now.getTime() + delayMs).toISOString(), task.expiresAt)
+        ? beforeExpiration(new Date(now.getTime() + delayMs).toISOString(), task.expiresAt)
         : task.nextRunAt,
       pendingScheduledFor: status === "active" && !options.preserveSchedule ? scheduledFor : task.pendingScheduledFor,
       retryCount,
@@ -832,10 +835,6 @@ export class ScheduledSessionTaskService {
     for (const task of await this.store.listExpiredActiveScheduledSessionTasks(this.environment, now.toISOString())) {
       await this.#expireTask(task, now);
     }
-  }
-
-  #beforeExpiration(candidate, expiresAt) {
-    return new Date(candidate).getTime() < new Date(expiresAt).getTime() ? candidate : null;
   }
 
   async #expireTask(task, now) {

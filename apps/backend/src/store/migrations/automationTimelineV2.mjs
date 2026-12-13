@@ -15,7 +15,7 @@ export function* migrateAutomationTimelineV2({ db, selectAll, selectOne }) {
       AND s.deleted_at IS NULL ORDER BY f.rowid`, [start,end]);
     for (const row of rows) {
       const event = sessionEventFromRow(row);
-      for (const item of automationTimelineItems([event], { resolveRun(id) {
+      for (const item of automationTimelineItems([event], { historical: true, resolveRun(id) {
         const run = selectOne("SELECT * FROM scheduled_session_runs WHERE run_id=?", [id]);
         return run ? { ...event.payload.run, runId: id, status: run.status,
           createdAt: run.created_at, scheduledFor: run.scheduled_for } : null;

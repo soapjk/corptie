@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { collaborationRuntimeInstructions } from "../src/application/collaborationRuntimeInstructions.mjs";
+
+test("the scheduler owns receipts and a completed run is not proof of the requested outcome", () => {
+  const instruction = collaborationRuntimeInstructions("role");
+  assert.match(instruction, /Automation creation and execution receipts/);
+  assert.match(instruction, /Do not write a second summary/);
+  assert.match(instruction, /completed run alone does not prove/);
+});
 
 test("runtime instructions route long non-interactive work through background Automation wakeup", async () => {
   const source = await readFile(new URL(

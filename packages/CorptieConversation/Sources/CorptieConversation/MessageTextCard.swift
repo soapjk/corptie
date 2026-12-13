@@ -131,7 +131,7 @@ public struct MessageTextCardMenuConfiguration {
     }
 }
 
-private struct UserMessageContentLayout: Layout {
+struct UserMessageContentLayout: Layout {
     let maximumHeight: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

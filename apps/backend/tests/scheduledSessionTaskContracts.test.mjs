@@ -11,7 +11,8 @@ import {
 test("Host Tool contract injects the runtime actor and never accepts an actor from model arguments", async () => {
   const calls = [];
   const service = {
-    create(input, actor) { calls.push({ input, actor }); return { taskId: "task:one" }; }
+    create(input, actor) { calls.push({ input, actor }); return { taskId: "task:one" }; },
+    update(id, patch) { return { id, patch }; }
   };
   const catalog = new HostToolCatalog([{
     id: "scheduled",
@@ -29,7 +30,6 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
     "at", "after", "interval", "processExit", "condition", "once"
   ]);
   assert.equal(definition.inputSchema.additionalProperties, false);
-  assert.equal(definition.inputSchema.allOf[0].then.oneOf.length, 2);
   assert.deepEqual(definition.inputSchema.allOf[0].then.required, ["name", "schedule_type"]);
   assert.match(definition.inputSchema.properties.message.description, /Omit it when no Session message/);
   assert.deepEqual(definition.inputSchema.properties.actions.items.oneOf
@@ -77,17 +77,33 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
     timeoutSeconds: 9,
     workingDirectory: "/tmp"
   });
-  await assert.rejects(() => catalog.execute({
+  const runtime = {
     actorId: "agent:runtime",
-    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" },
-    tool: definition.name,
-    arguments: {
-      action: "create", name: "Missing expiration", schedule_type: "after",
-      delay_seconds: 10, message: "missing expiration"
-    }
-  }), (error) => error.code === "TOOL_ARGUMENT_SCHEMA_INVALID"
-    && error.issues.some((issue) => issue.path === "$.expires_at")
-    && error.issues.some((issue) => issue.path === "$.expires_after_seconds"));
+    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" }
+  };
+  const create = { name: "Repeat", schedule_type: "interval", interval_seconds: 60, message: "tick" };
+  const conflict = { expires_at: "2030-01-01T00:00:00Z", expires_after_seconds: 60 };
+  for (const [tool, args] of [
+    [definition.name, { action: "create", ...create }],
+    ["corptie_automations_create", create]
+  ]) {
+    await catalog.execute({ ...runtime, tool, arguments: args });
+    assert.equal(calls.at(-1).input.expiresAt, undefined);
+    assert.equal(calls.at(-1).input.expiresAfterSeconds, undefined);
+    await assert.rejects(catalog.execute({ ...runtime, tool, arguments: { ...args, ...conflict } }),
+      { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
+  }
+  for (const [tool, args] of [
+    [definition.name, { action: "update", task_id: "task:one" }],
+    ["corptie_automations_update", { automation_id: "task:one" }]
+  ]) {
+    const update = patch => catalog.execute({
+      ...runtime, tool, arguments: { ...args, resource_version: 2, ...patch }
+    });
+    assert.equal((await update({ expires_at: null })).patch.expiresAt, null);
+    assert.equal(Object.hasOwn((await update({ name: "New" })).patch, "expiresAt"), false);
+    await assert.rejects(update(conflict), { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
+  }
   await assert.rejects(() => catalog.execute({
     actorId: "agent:forged",
     metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" },

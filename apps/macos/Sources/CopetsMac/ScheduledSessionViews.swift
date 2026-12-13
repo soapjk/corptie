@@ -262,13 +262,13 @@ struct ScheduledTaskEditorSheet: View {
             }
             .accessibilityIdentifier(ScheduledSessionAccessibilityID.editorTimezone)
 
-            DatePicker(
-                L10n("过期时间"),
-                selection: $draft.expiresAt,
-                displayedComponents: [.date, .hourAndMinute]
-            )
+            HStack {
+                ScheduleExpirationPicker(
+                    L10n("设置过期时间"), expiresAt: $draft.expiresAt,
+                    firstRunAt: draft.firstRunAt(), pickerID: ScheduledSessionAccessibilityID.editorExpiresAt
+                )
+            }
             .environment(\.timeZone, TimeZone(identifier: draft.timezone) ?? .current)
-            .accessibilityIdentifier(ScheduledSessionAccessibilityID.editorExpiresAt)
 
             Picker(L10n("错过时间策略"), selection: $draft.missedPolicy) {
                 Text(L10n("恢复后补执行一次")).tag(ScheduledSessionMissedPolicy.coalesceOnce)
@@ -347,19 +347,22 @@ extension ScheduledSessionTaskDraft {
             intervalSeconds: task.intervalSeconds ?? 3600,
             timezone: task.timezone,
             missedPolicy: task.missedPolicy,
-            expiresAt: ScheduledSessionDateFormatting.date(from: task.expiresAt) ?? .distantFuture
+            expiresAt: ScheduledSessionDateFormatting.date(from: task.expiresAt),
+            intervalStart: task.scheduleType == .interval ? ScheduledSessionDateFormatting.date(from: task.runAt) : nil
         )
     }
 
     @MainActor
     var summaryText: String {
         let policy = missedPolicy == .coalesceOnce ? L10n("错过后补执行一次") : L10n("错过后跳过")
+        let end = expiresAt.map { L10nFormat("过期：%@", Self.display($0, timezone: timezone)) }
+            ?? (scheduleType == .interval ? L10n("永久循环") : L10n("不过期"))
         switch scheduleType {
         case .once:
-            return L10n("下一次：\(Self.display(runAt, timezone: timezone)) · 过期：\(Self.display(expiresAt, timezone: timezone)) · 一次性 · \(policy)")
+            return L10nFormat("下一次：%@ · %@ · 一次性 · %@", Self.display(runAt, timezone: timezone), end, policy)
         case .interval:
             let estimatedNext = Date().addingTimeInterval(TimeInterval(max(0, intervalSeconds)))
-            return L10n("下一次（预计）：\(Self.display(estimatedNext, timezone: timezone)) · 过期：\(Self.display(expiresAt, timezone: timezone)) · 每 \(Self.intervalText(intervalSeconds)) · \(policy)")
+            return L10nFormat("下一次（预计）：%@ · %@ · 每 %@ · %@", Self.display(estimatedNext, timezone: timezone), end, Self.intervalText(intervalSeconds), policy)
         case .condition:
             return L10n("条件轮询 · \(policy)")
         case .process:
@@ -369,10 +372,10 @@ extension ScheduledSessionTaskDraft {
 
     @MainActor
     fileprivate static func intervalText(_ seconds: Int) -> String {
-        if seconds % 86_400 == 0 { return L10n("\(seconds / 86_400) 天") }
-        if seconds % 3_600 == 0 { return L10n("\(seconds / 3_600) 小时") }
-        if seconds % 60 == 0 { return L10n("\(seconds / 60) 分钟") }
-        return L10n("\(seconds) 秒")
+        if seconds % 86_400 == 0 { return L10nFormat("%lld 天", seconds / 86_400) }
+        if seconds % 3_600 == 0 { return L10nFormat("%lld 小时", seconds / 3_600) }
+        if seconds % 60 == 0 { return L10nFormat("%lld 分钟", seconds / 60) }
+        return L10nFormat("%lld 秒", seconds)
     }
 
     @MainActor

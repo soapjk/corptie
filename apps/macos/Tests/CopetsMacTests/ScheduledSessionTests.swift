@@ -55,6 +55,44 @@ struct ScheduledSessionModelTests {
         #expect(task.nextRunAt == "2026-08-23T01:00:00.000Z")
         #expect(task.expiresAt == "2026-09-23T01:00:00.000Z")
         #expect(task.timezone == "Asia/Shanghai")
+        var draft = ScheduledSessionTaskDraft(task: task)
+        #expect(draft.expiresAt != nil)
+        draft.expiresAt = nil
+        let patch = draft.requestBody(updating: task)
+        #expect(patch["expiresAt"] is NSNull)
+        #expect(patch["resourceVersion"] as? Int == 3)
+        #expect(patch["scheduleType"] == nil)
+        #expect(draft.summaryText.contains(L10n("永久循环")))
+        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for value in [NSNull(), nil] {
+            json["expiresAt"] = value
+            let unbounded = try JSONDecoder().decode(ScheduledSessionTask.self, from: JSONSerialization.data(withJSONObject: json))
+            #expect(unbounded.expiresAt == nil)
+            let edit = ScheduledSessionTaskDraft(task: unbounded)
+            #expect(edit.expiresAt == nil)
+            #expect(edit.requestBody(updating: unbounded)["expiresAt"] == nil)
+        }
+    }
+
+    @Test func expirationIsOptInAndMustFollowFirstExecution() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var draft = ScheduledSessionTaskDraft.fresh(message: "检查", now: now)
+        draft.title = "检查"
+        #expect(draft.validationError(now: now) == nil)
+        #expect(draft.requestBody()["expiresAt"] == nil)
+        #expect(draft.summaryText.contains(L10n("不过期")))
+        draft.expiresAt = draft.runAt
+        #expect(draft.validationError(now: now) == .expirationBeforeRun)
+        draft.scheduleType = .interval
+        draft.expiresAt = nil
+        #expect(draft.validationError(now: now) == nil)
+        #expect(draft.requestBody()["expiresAt"] == nil)
+        #expect(draft.requestBody()["intervalSeconds"] as? Int == 3600)
+        #expect(draft.summaryText.contains(L10n("永久循环")))
+        draft.expiresAt = now.addingTimeInterval(3600)
+        #expect(draft.validationError(now: now) == .expirationBeforeRun)
+        draft.expiresAt = now.addingTimeInterval(3601)
+        #expect(draft.validationError(now: now) == nil)
     }
 
     @Test func validatesEveryClientSideBoundary() {
@@ -114,8 +152,8 @@ struct ScheduledSessionModelTests {
         )
 
         #expect(draft.summaryText.contains("Asia/Shanghai"))
-        #expect(draft.summaryText.contains("下一次"))
-        #expect(draft.summaryText.contains("过期"))
+        #expect(draft.summaryText.contains(L10n("下一次：%@ · %@ · 一次性 · %@").components(separatedBy: "%@")[0]))
+        #expect(draft.summaryText.contains(L10n("过期：%@").components(separatedBy: "%@")[0]))
     }
 
     @Test func managementTimesUseTheSystemZoneInsteadOfTheTaskZone() throws {

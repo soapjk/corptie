@@ -8,7 +8,7 @@ struct PadScheduleMessageView: View {
     let workspace: PadWorkspace
     let sessionID: String
     @State private var runAt = Date().addingTimeInterval(3600)
-    @State private var expiresAt = Date().addingTimeInterval(86400 * 7)
+    @State private var expiresAt: Date?
     @State private var interval = 0
     @State private var submitting = false
 
@@ -24,7 +24,11 @@ struct PadScheduleMessageView: View {
                         Text("每天").tag(86400)
                         Text("每周").tag(604800)
                     }
-                    DatePicker("到期时间", selection: $expiresAt, in: runAt...)
+                    ScheduleExpirationPicker("设置过期时间", expiresAt: $expiresAt,
+                                             firstRunAt: runAt, pickerID: "scheduled-session.editor.expires-at")
+                    if interval > 0 && expiresAt == nil {
+                        Text("永久循环").font(.footnote).foregroundStyle(.secondary)
+                    }
                     Text("由 Mac 后端执行。Mac 需要在线；撤销本设备授权后不再发送。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -43,7 +47,7 @@ struct PadScheduleMessageView: View {
                             if workspace.pending != nil || (workspace.drafts[sessionID] ?? "").isEmpty { dismiss() }
                         }
                     }.disabled(submitting || connection.busy || workspace.selection != sessionID
-                        || runAt <= Date() || expiresAt <= runAt)
+                        || runAt <= Date() || expiresAt.map { $0 <= runAt } == true)
                 }
             }
             .interactiveDismissDisabled(submitting)

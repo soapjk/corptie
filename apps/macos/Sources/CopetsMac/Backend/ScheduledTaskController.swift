@@ -216,15 +216,12 @@ final class ScheduledTaskController: ObservableObject {
             commands.scheduledTaskError = validationError.localizedDescription
             return false
         }
-        var body = draft.requestBody()
-        body.removeValue(forKey: "scheduleType")
-        body["resourceVersion"] = task.resourceVersion
         return await performScheduledTaskMutation(
             session: session,
             mutationId: task.id,
             method: "PATCH",
             path: ScheduledSessionAPIContract.itemPath(taskId: task.id),
-            body: body
+            body: draft.requestBody(updating: task)
         )
     }
 

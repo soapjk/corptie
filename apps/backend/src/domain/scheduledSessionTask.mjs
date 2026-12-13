@@ -64,7 +64,7 @@ export function validateScheduledSessionTaskInput(input = {}, options = {}) {
     nextRunAt = input.runAt == null ? now.toISOString() : timestamp(input.runAt, "runAt");
     runAt = nextRunAt;
   }
-  if (nextRunAt != null && new Date(nextRunAt).getTime() >= new Date(expiresAt).getTime()) {
+  if (nextRunAt != null && beforeExpiration(nextRunAt, expiresAt) == null) {
     invalid("expiresAt", "must be later than the first execution time");
   }
 
@@ -116,9 +116,8 @@ export function validateScheduledSessionTaskPatch(input = {}, task, options = {}
       ? input.message
       : task.actions?.some((action) => action.type === "queueSessionMessage") ? task.message : undefined,
     runAt: Object.hasOwn(input, "runAt") ? input.runAt : task.runAt,
-    expiresAt: Object.hasOwn(input, "expiresAfterSeconds")
-      ? undefined
-      : (Object.hasOwn(input, "expiresAt") ? input.expiresAt : task.expiresAt),
+    expiresAt: Object.hasOwn(input, "expiresAt") ? input.expiresAt
+      : Object.hasOwn(input, "expiresAfterSeconds") ? undefined : task.expiresAt,
     expiresAfterSeconds: Object.hasOwn(input, "expiresAfterSeconds") ? input.expiresAfterSeconds : undefined,
     intervalSeconds: Object.hasOwn(input, "intervalSeconds") ? input.intervalSeconds : task.intervalSeconds,
     timezone: Object.hasOwn(input, "timezone") ? input.timezone : task.timezone,
@@ -134,7 +133,16 @@ export function validateScheduledSessionTaskPatch(input = {}, task, options = {}
     backpressureLimit: Object.hasOwn(input, "backpressureLimit") ? input.backpressureLimit : task.policySpec?.backpressureLimit,
     risk: Object.hasOwn(input, "risk") ? input.risk : task.risk
   };
-  return validateScheduledSessionTaskInput(candidate, options);
+  const normalized = validateScheduledSessionTaskInput(candidate, options);
+  // Editing the end date must not replay a previously delivered interval.
+  if (task.scheduleType !== "interval" || normalized.runAt !== task.runAt
+    || normalized.intervalSeconds !== task.intervalSeconds) return normalized;
+  const nextRunAt = task.nextRunAt ?? nextIntervalRun(task.runAt, task.intervalSeconds, options.now);
+  return Object.freeze({ ...normalized, nextRunAt: beforeExpiration(nextRunAt, normalized.expiresAt) });
+}
+
+export function beforeExpiration(candidate, expiresAt) {
+  return expiresAt == null || Date.parse(candidate) < Date.parse(expiresAt) ? candidate : null;
 }
 
 function emptyMonitorState() {
@@ -330,12 +338,11 @@ function systemTimezone() {
 }
 
 function normalizeExpiration(input, now) {
-  const hasTimestamp = input.expiresAt != null;
-  const hasDuration = input.expiresAfterSeconds != null;
-  if (hasTimestamp === hasDuration) {
-    invalid("expiresAt", "requires exactly one of expiresAt or expiresAfterSeconds");
+  if (input.expiresAt !== undefined && input.expiresAfterSeconds !== undefined) {
+    invalid("expiresAt", "cannot be combined with expiresAfterSeconds");
   }
-  const expiresAt = hasTimestamp
+  if (input.expiresAt == null && input.expiresAfterSeconds === undefined) return null;
+  const expiresAt = input.expiresAt != null
     ? timestamp(input.expiresAt, "expiresAt")
     : new Date(now.getTime() + integer(input.expiresAfterSeconds, "expiresAfterSeconds", 1, 315_360_000) * 1000).toISOString();
   if (new Date(expiresAt).getTime() <= now.getTime()) invalid("expiresAt", "must be later than the creation time");

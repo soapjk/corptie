@@ -55,6 +55,9 @@ export function createProductEventDomain(store) {
             item.createdAt = previous.createdAt;
             item.automationName = previous.automationName;
             item.automationEventOccurredAt = previous.automationEventOccurredAt;
+            if (previous.automationReceipt?.plan && item.automationReceipt) {
+              item.automationReceipt.plan = previous.automationReceipt.plan;
+            }
             for (const key of ["automationTriggerType", "automationScheduleType", "automationRunAt",
               "automationNextRunAt", "automationIntervalSeconds", "automationConditionCheckIntervalSeconds",
               "automationProcessPollIntervalSeconds", "automationExpiresAt"]) item[key] = previous[key];

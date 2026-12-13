@@ -12,7 +12,7 @@ import { outstandingConflictCleanup } from "../repositories/repositoryIntegratio
 import { installSessionErasure } from "../sessionErasure.mjs";
 import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
 import { repairStartupReceiptHashes } from "./startupReceiptRepair.mjs";
-import { migrateAutomationSources } from "./automationMigrations.mjs";
+import { migrateAutomationSources, migrateOptionalAutomationExpiration } from "./automationMigrations.mjs";
 import { repairDeliveredUserInputCards } from "./deliveredUserInputCards.mjs";
 import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
 import { migrateAgentClaimReceipts } from "../agentClaimOperation.mjs";
@@ -140,6 +140,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     steps.migrateAutomationSchedulerV1();
     steps.migrateAutomationExpirationV1();
     steps.migrateAutomationCompletedStatusV1();
+    runInTransaction(() => migrateOptionalAutomationExpiration(db));
     steps.migrateScheduledSessionTaskReadIndexes();
     steps.migrateAutomationTitlesV1();
     runDataMigrationOnce("automation-session-user-source-v1", () => {

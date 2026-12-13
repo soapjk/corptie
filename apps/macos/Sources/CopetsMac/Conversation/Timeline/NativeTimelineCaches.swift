@@ -408,7 +408,7 @@ final class NativeTimelineLayoutCache {
                 .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular),
                 .foregroundColor: NSColor(calibratedRed: 0.38, green: 0.41, blue: 0.43, alpha: 1)]))
         if skin.showsTimelineTimeSeparators { content.timeSeparatorHeight = row.timeSeparatorHeight }
-        if let trigger = row.scheduledTrigger {
+        if let trigger = row.scheduledTrigger, trigger.receipt == nil {
             let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byCharWrapping
             let message = reusable?.triggerText ?? NSAttributedString(string: trigger.text, attributes: [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium),

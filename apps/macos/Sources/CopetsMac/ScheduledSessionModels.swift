@@ -242,7 +242,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
     let scheduleType: ScheduledSessionScheduleType
     let runAt: String?
     let nextRunAt: String?
-    let expiresAt: String
+    let expiresAt: String?
     let intervalSeconds: Int?
     let timezone: String
     let status: ScheduledSessionTaskStatus
@@ -310,7 +310,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
         scheduleType = try values.decode(ScheduledSessionScheduleType.self, forKey: .scheduleType)
         runAt = try values.decodeIfPresent(String.self, forKey: .runAt)
         nextRunAt = try values.decodeIfPresent(String.self, forKey: .nextRunAt)
-        expiresAt = try values.decode(String.self, forKey: .expiresAt)
+        expiresAt = try values.decodeIfPresent(String.self, forKey: .expiresAt)
         intervalSeconds = try values.decodeIfPresent(Int.self, forKey: .intervalSeconds)
         timezone = try values.decode(String.self, forKey: .timezone)
         status = try values.decode(ScheduledSessionTaskStatus.self, forKey: .status)
@@ -348,7 +348,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
         scheduleType: ScheduledSessionScheduleType,
         runAt: String?,
         nextRunAt: String?,
-        expiresAt: String = "2099-12-31T23:59:59.000Z",
+        expiresAt: String? = nil,
         intervalSeconds: Int?,
         timezone: String,
         status: ScheduledSessionTaskStatus,
@@ -440,7 +440,8 @@ struct ScheduledSessionTaskDraft: Equatable, Sendable {
     var intervalSeconds: Int
     var timezone: String
     var missedPolicy: ScheduledSessionMissedPolicy
-    var expiresAt: Date = .distantFuture
+    var expiresAt: Date?
+    var intervalStart: Date?
 
     static func fresh(message: String = "", now: Date = Date(), timezone: TimeZone = .current) -> Self {
         Self(
@@ -450,9 +451,13 @@ struct ScheduledSessionTaskDraft: Equatable, Sendable {
             runAt: now.addingTimeInterval(5 * 60),
             intervalSeconds: 60 * 60,
             timezone: timezone.identifier,
-            missedPolicy: .coalesceOnce,
-            expiresAt: now.addingTimeInterval(30 * 24 * 60 * 60)
+            missedPolicy: .coalesceOnce
         )
+    }
+
+    func firstRunAt(now: Date = Date()) -> Date {
+        guard scheduleType == .interval else { return runAt }
+        return intervalStart ?? now.addingTimeInterval(TimeInterval(intervalSeconds))
     }
 
     func validationError(now: Date = Date()) -> ScheduledSessionValidationError? {
@@ -461,28 +466,36 @@ struct ScheduledSessionTaskDraft: Equatable, Sendable {
         if normalizedTitle.count > 120 { return .titleTooLong }
         if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .emptyMessage }
         guard TimeZone(identifier: timezone) != nil else { return .invalidTimezone }
-        if expiresAt <= now { return .pastExpiration }
+        if let expiresAt, expiresAt <= now { return .pastExpiration }
         switch scheduleType {
         case .once:
             if runAt <= now { return .pastRunAt }
-            if runAt >= expiresAt { return .expirationBeforeRun }
         case .interval:
             if intervalSeconds < 60 || intervalSeconds > 31_536_000 { return .invalidInterval }
         case .condition, .process:
             return .unsupportedTrigger
         }
+        if let expiresAt, expiresAt <= firstRunAt(now: now) { return .expirationBeforeRun }
         return nil
     }
 
-    func requestBody() -> [String: Any] {
+    func requestBody(updating task: ScheduledSessionTask? = nil) -> [String: Any] {
         var body: [String: Any] = [
             "name": title.trimmingCharacters(in: .whitespacesAndNewlines),
             "message": ["text": message.trimmingCharacters(in: .whitespacesAndNewlines)],
-            "scheduleType": scheduleType.rawValue,
             "timezone": timezone,
-            "missedPolicy": missedPolicy.rawValue,
-            "expiresAt": ScheduledSessionDateFormatting.string(from: expiresAt)
+            "missedPolicy": missedPolicy.rawValue
         ]
+        if let task {
+            body["resourceVersion"] = task.resourceVersion
+        } else {
+            body["scheduleType"] = scheduleType.rawValue
+        }
+        if let expiresAt {
+            body["expiresAt"] = ScheduledSessionDateFormatting.string(from: expiresAt)
+        } else if task?.expiresAt != nil {
+            body["expiresAt"] = NSNull()
+        }
         switch scheduleType {
         case .once: body["runAt"] = ScheduledSessionDateFormatting.string(from: runAt)
         case .interval: body["intervalSeconds"] = intervalSeconds

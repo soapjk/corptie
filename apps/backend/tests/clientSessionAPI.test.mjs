@@ -618,10 +618,16 @@ test("scheduled messages are scoped and deduplicated without immediate model sen
     assert.equal((await api.command(identity, "session:test", "send", input)).status, "accepted");
     await api.command(identity, "session:test", "send", input);
     assert.deepEqual(scheduled, [["session:test", "later", schedule, identity]]);
-    for (const bad of [{ ...schedule, process: { pid: 1 } }, { ...schedule, intervalSeconds: 0 }, { ...schedule, runAt: "invalid" }]) {
+    const indefinite = { runAt: schedule.runAt, intervalSeconds: 3600 };
+    const repeated = { ...input, requestId: "schedule_recurring", schedule: indefinite };
+    await api.command(identity, "session:test", "send", repeated);
+    await api.command(identity, "session:test", "send", repeated);
+    assert.deepEqual(scheduled[1], ["session:test", "later", indefinite, identity]);
+    for (const bad of [{ ...schedule, process: { pid: 1 } }, { ...schedule, intervalSeconds: 0 }, { ...schedule, runAt: "invalid" },
+      { ...schedule, expiresAt: schedule.runAt }, { ...schedule, expiresAt: "invalid" }]) {
       await assert.rejects(api.command(identity, "session:test", "send", { ...input, schedule: bad }), { code: "INVALID_SCHEDULE" });
     }
-    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled.length, 2);
   } finally { await f.close(); }
 });
 

@@ -321,6 +321,12 @@ struct MacSharedMessageTextCard: View {
                 else if let progress = row.coordinationProgress {
                     MacCoordinationProgressCard(progress: progress)
                 }
+                else if let receipt = row.scheduledTrigger?.receipt {
+                    ConversationAutomationReceiptCard(title: row.title, receipt: receipt,
+                        languageCode: AppLanguageController.shared.languageCode)
+                        .frame(width: layout.cardWidth, alignment: .leading)
+                        .accessibilityIdentifier("chat.timeline.scheduled-task")
+                }
                 else if let trigger = row.scheduledTrigger {
                     MacScheduledTriggerCard(trigger: trigger, title: row.title, metadata: row.metadata,
                         cardWidth: layout.cardWidth,

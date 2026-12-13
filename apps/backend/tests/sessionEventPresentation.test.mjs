@@ -1,10 +1,89 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeStoredItem } from "../src/store/storedTimelinePresentation.mjs";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
 import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../src/utils/sessionEventPresentation.mjs";
 import {
   automationTimelineItems,
 } from "../src/utils/sessionEventPresentation.mjs";
+
+test("the public receipt keeps the actual deadline, full literal instructions and action parameters without provider secrets", () => {
+  const text = "只运行一次，06:05 起跳过。\n" + "keep line breaks\n".repeat(700) + "最后一行 **原文**";
+  const payload = { detail: "raw ".repeat(2400), nested: { api_key: "credential" } };
+  const task = {
+    taskId: "task", automationId: "task", name: "Reminder", timezone: "Asia/Shanghai",
+    runAt: "2026-12-12T22:00:00.000Z", expiresAt: "2026-12-12T22:05:00.000Z", status: "active",
+    policySpec: { misfire: "skip", executionOwner: "private-owner" }, maxRetries: 0, timeoutSeconds: 60,
+    triggerSpec: { type: "at", at: "2026-12-12T22:00:00.000Z" }, leaseOwner: "private-owner",
+    actions: [{ type: "queueSessionMessage", message: { type: "scheduled_session_message", text, payload } },
+      { type: "notify", title: "Check", body: "password=credential" }]
+  };
+  const [item] = automationTimelineItems([{ eventId: "creation", type: "ScheduledSessionTaskCreated", payload: { task } }]);
+  const message = publicClientMessage(item);
+  const { plan, execution } = message.automationReceipt;
+  assert.equal(execution, undefined);
+  assert.equal(plan.message, text);
+  assert.equal(plan.timezone, task.timezone);
+  assert.equal(plan.runAt, task.runAt);
+  assert.equal(plan.expiresAt, task.expiresAt);
+  assert.equal(plan.misfire, "skip");
+  assert.equal(plan.maxRetries, 0);
+  assert.equal(plan.timeoutSeconds, 60);
+  const original = JSON.parse(plan.original);
+  assert.equal(original.expiresAt, task.expiresAt);
+  assert.equal(original.message.payload.detail, payload.detail);
+  assert.equal(original.message.payload.nested.api_key, "[REDACTED]");
+  assert.equal(original.actions[1].title, "Check");
+  assert.doesNotMatch(JSON.stringify(message), /credential|private-owner/);
+  assert.equal(publicClientMessage({ ...item, type: "userMessage" }).automationReceipt, undefined);
+});
+
+test("receipts preserve indefinite notification-only schedules without synthesizing a trigger message", () => {
+  const task = { taskId: "t", trigger: { type: "interval", intervalSeconds: 90 }, intervalSeconds: 90,
+    message: { text: "Automation triggered" }, actions: [{ type: "notify", title: "Alert", body: "Actual notification" }] };
+  const [item] = automationTimelineItems([{ eventId: "c", type: "ScheduledSessionTaskCreated", payload: { task } }]);
+  const { plan } = publicClientMessage(item).automationReceipt;
+  assert.equal(plan.message, null);
+  assert.equal(plan.expiresAt, null);
+  assert.equal(JSON.parse(plan.original).expiresAt, null);
+  assert.deepEqual(JSON.parse(plan.original).actions, task.actions);
+  assert.doesNotMatch(JSON.stringify(item), /Automation triggered/);
+});
+
+test("run receipts carry raw condition, stage, failure and retry information without routing metadata", () => {
+  const task = { taskId: "t", name: "Watch", trigger: { type: "condition", condition: { script: "echo ok" } },
+    message: { text: "Do this" } };
+  const run = { runId: "r", status: "failed", errorCode: "DENIED", errorMessage: "First line\nSecond line",
+    conditionResult: { state: "matched", message: "Actual trigger", stdout: "raw output", exitCode: 0 },
+    providerSessionId: "private-routing", stages: [{ name: "routing", at: "start", status: "completed",
+      details: { bindingId: "private-routing" } }], actionResults: [{ type: "notify", status: "requested" }] };
+  const [item] = automationTimelineItems([{ eventId: "f", type: "ScheduledSessionRunFailed",
+    payload: { task, run, willRetry: false, operation: { text: "private-routing" } } }]);
+  const { execution, plan } = publicClientMessage(item).automationReceipt;
+  assert.equal(execution.status, "failed");
+  assert.equal(execution.triggerMessage, "Actual trigger");
+  assert.equal(execution.errorMessage, run.errorMessage);
+  assert.equal(JSON.parse(plan.original).trigger.condition.script, "echo ok");
+  const record = JSON.parse(execution.original);
+  assert.equal(record.willRetry, false);
+  assert.deepEqual(record.conditionResult, run.conditionResult);
+  assert.deepEqual(record.actionResults, run.actionResults);
+  assert.equal(record.stages[0].name, "routing");
+  assert.doesNotMatch(execution.original, /private-routing/);
+});
+
+test("expiry and observer errors get explicit receipts even when no run was allocated", () => {
+  const task = { taskId: "t", status: "expired" };
+  const [expired, observer] = automationTimelineItems([
+    { eventId: "e", type: "ScheduledSessionTaskExpired", createdAt: "end", payload: { task } },
+    { eventId: "o", type: "ScheduledSessionRunFailed", payload: { task: { ...task, status: "error" },
+      errorCode: "CONDITION_SCRIPT_TIMEOUT", errorMessage: "timed out", willRetry: false } }
+  ]).map(publicClientMessage);
+  assert.equal(expired.automationReceipt.execution.status, "expired");
+  assert.equal(expired.automationReceipt.execution.completedAt, "end");
+  assert.equal(observer.automationReceipt.execution.status, "failed");
+  assert.equal(observer.automationReceipt.execution.errorCode, "CONDITION_SCRIPT_TIMEOUT");
+});
 
 test("unnamed automation leaves localization to clients without changing an explicit Automation title", () => {
   const make = name => automationTimelineItems([{type: "ScheduledSessionTaskCreated", eventId: "e",

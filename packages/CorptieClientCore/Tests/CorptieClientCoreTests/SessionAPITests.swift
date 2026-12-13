@@ -3,6 +3,22 @@ import Testing
 @testable import CorptieClientCore
 
 struct SessionAPITests {
+    @Test func messageScheduleOnlyEncodesAnExplicitExpiration() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let end = start.addingTimeInterval(7200)
+        func body(_ schedule: ClientMessageSchedule) throws -> [String: Any] {
+            let data = try JSONEncoder().encode(schedule)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let once = try body(.init(runAt: start))
+        #expect(once["expiresAt"] == nil && once["intervalSeconds"] == nil)
+        let recurring = try body(.init(runAt: start, intervalSeconds: 3600))
+        #expect(recurring["expiresAt"] == nil)
+        #expect(recurring["intervalSeconds"] as? Int == 3600)
+        let bounded = try body(.init(runAt: start, expiresAt: end, intervalSeconds: 3600))
+        #expect(bounded["expiresAt"] as? String == end.ISO8601Format())
+    }
+
     @Test func managementRejectsMissingOwnershipBeforeNetworkAndPreservesRequestIdentity() async throws {
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
             #expect(request.url?.path == "/client/v1/sessions/logical:owner/archive")

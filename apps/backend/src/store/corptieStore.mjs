@@ -62,6 +62,7 @@ import {
   migrateScheduledSessionTaskReadIndexes,
   migrateAutomationExpirationV1,
   migrateAutomationCompletedStatusV1,
+  migrateOptionalAutomationExpiration,
   migrateAutomationTitlesV1
 } from "./migrations/automationMigrations.mjs";
 import { createdAtFrom, createdAtFromOrNow } from "../utils/timestamps.mjs";
@@ -417,7 +418,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 37) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 38) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -427,8 +428,11 @@ export class CorptieStore {
         if (version < 34) disableNavigationMessages(this.db);
         this.db.run("DROP INDEX IF EXISTS idx_session_events_cursor");
         if (version < 36) migrateArtifactMetadataIndex(this.db);
-        prepareSessionOwnershipColumns(this.ensureColumn.bind(this));
-        this.db.run(artifactSessionPublishSchemaSql);
+        if (version < 37) {
+          prepareSessionOwnershipColumns(this.ensureColumn.bind(this));
+          this.db.run(artifactSessionPublishSchemaSql);
+        }
+        migrateOptionalAutomationExpiration(this.db);
         writeSchemaVersion(this.db);
       });
       return true;

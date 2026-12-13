@@ -1606,6 +1606,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var collaborationChannelId: String? = nil
     var automationId: String? = nil
     var automationName: String? = nil
+    var automationReceipt: ConversationAutomationReceipt? = nil
     var messageOrigin: String? = nil
     var automationRunStatus: String? = nil
     var automationRunError: String? = nil

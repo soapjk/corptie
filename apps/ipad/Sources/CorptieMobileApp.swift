@@ -2127,6 +2127,17 @@ private struct PadSpecialEventCard: View {
     }
 
     var body: some View {
+        if message.presentationKind == .automationEvent, let receipt = message.automationReceipt {
+            ConversationAutomationReceiptCard(title: title, receipt: receipt, languageCode: locale.identifier)
+                .frame(maxWidth: 560, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("conversation-special-event")
+        } else {
+            eventCard
+        }
+    }
+
+    private var eventCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Image(systemName: isChildTaskResult ? "tray.and.arrow.down" : isSystemEvent ? "exclamationmark.triangle" : "clock.arrow.circlepath")

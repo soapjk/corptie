@@ -107,7 +107,7 @@ function* backfillPages(db, onResidentReady, onMessageTimesReady) {
       scheduleSave() {}, notifyTimelineDirty() {} });
     yield* migrationPages(db,"history-items-merged-v1","session_items",(start,end) => {
       const rows = db.all(`SELECT i.rowid,i.id,i.session_id,i.turn_id,i.binding_id,i.created_at,i.type,(${LEGACY_PROVIDER_NOISE_WHERE}) AS noise,
-        CASE WHEN type='userMessage' THEN raw_metadata_json END AS metadata
+        CASE WHEN type IN ('userMessage','automationEvent') THEN raw_metadata_json END AS metadata
         /* , CASE WHEN type IN ('agentMessage','userMessage') AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning')
              THEN substr(COALESCE(presentation_text,text,''),1,180) ELSE '' END AS preview */
         , CASE WHEN type IN ('commandExecution','fileChange','mcpToolCall','webSearch') THEN

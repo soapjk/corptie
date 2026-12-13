@@ -68,23 +68,16 @@ async function fixture(options = {}) {
     inspectProcess: options.inspectProcess
   });
   const createWithoutDefaults = service.create.bind(service);
-  const createWithoutExpirationDefault = (input, actor) => createWithoutDefaults({
+  service.create = (input, actor) => createWithoutDefaults({
     ...input,
     name: input.name ?? "Test automation"
   }, actor);
-  service.create = (input, actor) => createWithoutExpirationDefault(
-    input.expiresAt != null || input.expiresAfterSeconds != null
-      ? input
-      : { ...input, expiresAfterSeconds: 86_400 },
-    actor
-  );
   return {
     directory, dbPath, store, core, service, queued,
     actor: { type: "session", id: "logical:stable" },
     setNow(value) { current = new Date(value); },
     advance(ms) { current = new Date(current.getTime() + ms); },
     revokeAuthorization() { authorizationActive = false; },
-    createWithoutExpirationDefault,
     createWithoutDefaults
   };
 }
@@ -257,13 +250,20 @@ test("a newly created Automation runs immediately through the production route a
   }
 });
 
-test("requires an expiration, supports timestamp and countdown inputs, and defaults to the system time zone", async () => {
+test("expiration is optional and accepts at most one valid deadline after the first run", async () => {
   const f = await fixture();
   try {
-    await assert.rejects(() => f.createWithoutExpirationDefault({
-      logicalSessionId: "logical:stable", message: "missing", scheduleType: "after", delaySeconds: 10
-    }, f.actor), (error) => error.code === "INVALID_SCHEDULED_SESSION_TASK"
-      && error.field === "expiresAt" && /requires exactly one/.test(error.message));
+    const input = { logicalSessionId: "logical:stable", message: "once", scheduleType: "after", delaySeconds: 10 };
+    const once = await f.service.create(input, f.actor);
+    assert.equal(once.expiresAt, null);
+    for (const invalid of [
+      { expiresAt: "invalid" }, { expiresAfterSeconds: 0 }, { expiresAfterSeconds: 10 },
+      { expiresAt: "2026-08-22T11:59:00Z" },
+      { expiresAt: "2026-08-22T13:00:00Z", expiresAfterSeconds: 60 }
+    ]) {
+      await assert.rejects(f.service.create({ ...input, ...invalid }, f.actor), { code: "INVALID_SCHEDULED_SESSION_TASK" });
+      await assert.rejects(f.service.update(once.taskId, invalid, f.actor), { code: "INVALID_SCHEDULED_SESSION_TASK" });
+    }
 
     await assert.rejects(() => f.createWithoutDefaults({
       logicalSessionId: "logical:stable", message: "missing title", scheduleType: "after",
@@ -271,14 +271,14 @@ test("requires an expiration, supports timestamp and countdown inputs, and defau
     }, f.actor), (error) => error.code === "INVALID_SCHEDULED_SESSION_TASK"
       && error.field === "name" && /required/.test(error.message));
 
-    const absolute = await f.createWithoutExpirationDefault({
+    const absolute = await f.service.create({
       logicalSessionId: "logical:stable", message: "absolute", scheduleType: "after", delaySeconds: 10,
       expiresAt: "2026-08-22T13:00:00+00:00"
     }, f.actor);
     assert.equal(absolute.expiresAt, "2026-08-22T13:00:00.000Z");
     assert.equal(absolute.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
 
-    const countdown = await f.createWithoutExpirationDefault({
+    const countdown = await f.service.create({
       logicalSessionId: "logical:stable", message: "countdown", scheduleType: "after", delaySeconds: 10,
       expiresAfterSeconds: 3600, timezone: "Asia/Shanghai"
     }, f.actor);
@@ -291,6 +291,70 @@ test("requires an expiration, supports timestamp and countdown inputs, and defau
   }
 });
 
+test("intervals keep their cadence when a deadline is added, retained, removed or reached", async () => {
+  const f = await fixture();
+  try {
+    const plan = await f.service.create({
+      logicalSessionId: "logical:stable", message: "repeat", scheduleType: "interval", intervalSeconds: 60
+    }, f.actor);
+    const read = () => f.store.getScheduledSessionTask(plan.taskId);
+    const edit = patch => f.service.update(plan.taskId, patch, f.actor);
+    assert.equal(plan.expiresAt, null);
+    f.advance(60_000);
+    await f.service.tick();
+    assert.equal(f.queued.length, 1);
+    const next = read().nextRunAt;
+    assert.equal(next, "2026-08-22T12:02:00.000Z");
+    const bounded = await edit({ expiresAfterSeconds: 90 });
+    assert.equal(bounded.nextRunAt, next);
+    assert.equal((await edit({ name: "Renamed" })).expiresAt, bounded.expiresAt);
+    assert.equal((await edit({ expiresAt: next })).nextRunAt, null);
+    const unbounded = await edit({ expiresAt: null });
+    assert.equal(unbounded.nextRunAt, next);
+    assert.equal(unbounded.expiresAt, null);
+    await f.service.tick();
+    assert.equal(f.queued.length, 1);
+    f.advance(60_000);
+    await f.service.tick();
+    assert.equal(f.queued.length, 2);
+    await edit({ expiresAfterSeconds: 61 });
+    f.advance(60_000);
+    await f.service.tick();
+    assert.equal(f.queued.length, 3);
+    assert.equal(read().nextRunAt, null);
+    f.advance(1_000);
+    await f.service.tick();
+    assert.equal(read().status, "expired");
+    assert.equal(f.queued.length, 3);
+  } finally { await cleanup(f); }
+});
+
+test("an unbounded interval stays visible and runs across years until explicitly cancelled", async () => {
+  const f = await fixture();
+  try {
+    const plan = await f.service.create({
+      logicalSessionId: "logical:stable", scheduleType: "interval", intervalSeconds: 3600,
+      actions: [{ type: "activateSession" }]
+    }, f.actor);
+    const read = () => f.store.getScheduledSessionTask(plan.taskId);
+    f.setNow("2045-01-01T00:00:00.000Z");
+    assert.deepEqual((await f.service.list({ status: "active" }, f.actor)).map(t => t.taskId), [plan.taskId]);
+    assert.deepEqual(await f.service.list({ status: "expired" }, f.actor), []);
+    await f.service.tick();
+    assert.equal(read().nextRunAt, "2045-01-01T01:00:00.000Z");
+    f.advance(3_600_000);
+    await f.service.tick();
+    assert.equal(read().nextRunAt, "2045-01-01T02:00:00.000Z");
+    assert.equal(read().expiresAt, null);
+    await f.service.cancel(plan.taskId, f.actor);
+    f.advance(3_600_000);
+    await f.service.tick();
+    assert.equal(read().status, "cancelled");
+    assert.equal(read().nextRunAt, null);
+    assert.equal(f.store.listScheduledSessionRuns(plan.taskId).filter(run => run.status === "completed").length, 2);
+  } finally { await cleanup(f); }
+});
+
 test("expiration is persisted, transitions before trigger evaluation, and permits five task states", async () => {
   let observations = 0;
   const f = await fixture({ evaluateCondition: async () => {
@@ -298,7 +362,7 @@ test("expiration is persisted, transitions before trigger evaluation, and permit
     return { state: "matched", exitCode: 0, stdout: "", stderr: "" };
   } });
   try {
-    const task = await f.createWithoutExpirationDefault({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "do not run", scheduleType: "condition",
       condition: { script: "true" }, expiresAfterSeconds: 10
     }, f.actor);
@@ -315,10 +379,15 @@ test("expiration is persisted, transitions before trigger evaluation, and permit
     ).sql;
     assert.match(schema, /status IN \('active', 'cancelled', 'completed', 'expired', 'error'\)/);
 
+    const unbounded = await f.service.create({
+      logicalSessionId: "logical:stable", message: "persist", scheduleType: "interval", intervalSeconds: 60
+    }, f.actor);
     await f.store.close();
     const reopened = new CorptieStore({ dbPath: f.dbPath, configPath: join(f.directory, "reopened.json") });
     await reopened.initialize();
     f.store = reopened;
+    assert.equal(reopened.getScheduledSessionTask(unbounded.taskId).expiresAt, null);
+    assert.equal(reopened.getScheduledSessionTask(unbounded.taskId).nextRunAt, unbounded.nextRunAt);
     assert.equal(reopened.getScheduledSessionTask(task.taskId).status, "expired");
     assert.equal(reopened.getScheduledSessionTask(task.taskId).expiresAt, "2026-08-22T12:00:10.000Z");
   } finally {
@@ -463,8 +532,6 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
     assert.equal(work.length, 1);
     assert.match(work[0].source.deliveryId, /^scheduled_delivery:/);
     assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "completed");
-    assert.equal(f.store.listScheduledSessionEvents(task.taskId)
-      .some((event) => event.type === "ScheduledSessionDeliveryDeduplicated"), true);
 
     const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "recover interval", scheduleType: "interval",
@@ -476,12 +543,18 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
     assert.equal(intervalRuns.filter((run) => run.status === "queued").length, 1);
     assert.equal(new Date(f.store.getScheduledSessionTask(interval.taskId).nextRunAt) > f.service.now(), true);
 
+    // Drain the service's asynchronous audit writes before reopening the store.
+    await f.service.stop();
     await f.store.close();
     const reopened = new CorptieStore({ dbPath: f.dbPath, configPath: join(f.directory, "config.json") });
     await reopened.initialize();
     f.store = reopened;
     assert.equal(reopened.getScheduledSessionTask(task.taskId).status, "completed");
     assert.equal(reopened.listScheduledSessionRuns(task.taskId).length >= 2, true);
+    assert.equal(reopened.listScheduledSessionEvents(task.taskId)
+      .some((event) => event.type === "ScheduledSessionDeliveryDeduplicated"), true);
+    assert.equal(reopened.getScheduledSessionTask(interval.taskId).expiresAt, null);
+    assert.equal(reopened.getScheduledSessionTask(interval.taskId).status, "active");
   } finally {
     await cleanup(f);
   }
@@ -1173,6 +1246,14 @@ test("misfire policies support skip, fireOnce, and bounded catchUp", async () =>
     f.advance(1_000);
     await f.service.tick();
     assert.equal(f.store.getScheduledSessionTask(skipped.taskId).status, "expired");
+
+    const skippedOnce = await f.service.create({
+      logicalSessionId: "logical:stable", message: "skip", scheduleType: "once",
+      runAt: "2026-08-22T11:00:00Z", misfirePolicy: "skip"
+    }, f.actor);
+    await f.service.tick();
+    assert.equal(f.store.getScheduledSessionTask(skippedOnce.taskId).status, "completed");
+    assert.equal(f.store.getScheduledSessionTask(skippedOnce.taskId).lastRunStatus, "missed");
 
     const fireOnce = await f.service.create({
       logicalSessionId: "logical:stable", message: "one", scheduleType: "once",

@@ -799,8 +799,8 @@ export class ClientSessionAPI {
       if (!schedule || Array.isArray(schedule) || typeof schedule !== "object" || images.length || mentions.length
         || Object.keys(schedule).some(key => !["runAt", "expiresAt", "intervalSeconds"].includes(key))
         || typeof schedule.runAt !== "string" || !Number.isFinite(Date.parse(schedule.runAt))
-        || typeof schedule.expiresAt !== "string" || !Number.isFinite(Date.parse(schedule.expiresAt))
-        || Date.parse(schedule.expiresAt) <= Date.parse(schedule.runAt)
+        || (schedule.expiresAt != null && (typeof schedule.expiresAt !== "string"
+          || !Number.isFinite(Date.parse(schedule.expiresAt)) || Date.parse(schedule.expiresAt) <= Date.parse(schedule.runAt)))
         || (schedule.intervalSeconds != null && (!Number.isInteger(schedule.intervalSeconds)
           || schedule.intervalSeconds < 60 || schedule.intervalSeconds > 31536000))) throw deviceError("INVALID_SCHEDULE", 400);
     }

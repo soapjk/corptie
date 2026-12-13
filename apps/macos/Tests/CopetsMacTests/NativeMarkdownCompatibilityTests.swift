@@ -480,6 +480,28 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testAutomationReceiptUsesLiteralContentAndPreservesTheRawResultAcrossSync() throws {
+        let object: [String: Any] = [
+            "id": "automation-run:one", "type": "automationEvent", "text": "", "presentationRole": "automation",
+            "automationName": "Reminder", "automationEventType": "ScheduledSessionRunCompleted",
+            "automationReceipt": ["schemaVersion": 1, "revision": "finished",
+                "plan": ["original": #"{"expiresAt":null}"#, "message": "**literal**\n![link](file:///example)"],
+                "execution": ["status": "completed", "original": #"{"status":"completed"}"#]] as [String: Any]
+        ]
+        let client = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: object))
+        let automation = CodexThreadItem(syncMessage: client)
+        let receipt = try XCTUnwrap(automation.automationReceipt)
+        XCTAssertEqual(receipt.revision, "finished")
+        let card = try XCTUnwrap(nativeAutomationCardPresentation(for: automation))
+        XCTAssertEqual(card.title, "Reminder")
+        XCTAssertEqual(card.detailsMarkdown, "")
+        XCTAssertEqual(card.bodyMarkdown, "")
+        XCTAssertTrue(card.messageText.contains("**literal**\n![link](file:///example)"))
+        XCTAssertTrue(card.messageText.contains(#"{"expiresAt":null}"#))
+        XCTAssertTrue(card.messageText.contains(#"{"status":"completed"}"#))
+    }
+
+    @MainActor
     func testCompletedAutomationEventRetainsItsMessageCard() throws {
         var automation = item(id: "automation", type: "automationEvent", text: "Done")
         automation.presentationRole = "automation"

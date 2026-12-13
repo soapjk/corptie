@@ -153,6 +153,7 @@ test("one remaining pending plan keeps the Task indicator visible", async () => 
     createSchedule(f.store, { taskId: "scheduled:first" });
     createSchedule(f.store, {
       taskId: "scheduled:second",
+      scheduleType: "interval", intervalSeconds: 3600, expiresAt: null,
       nextRunAt: "2026-09-06T01:00:00.000Z"
     });
     f.store.updateScheduledSessionTask("scheduled:first", {
@@ -160,6 +161,7 @@ test("one remaining pending plan keeps the Task indicator visible", async () => 
       nextRunAt: null
     });
     assert.equal(f.store.hasPendingScheduledWakeForTask(f.task.id, options), true);
+    assert.deepEqual(f.store.listSessionIdsWithPendingScheduledWake(options), ["session:one"]);
     f.store.updateScheduledSessionTask("scheduled:second", {
       status: "completed",
       nextRunAt: null

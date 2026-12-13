@@ -1,3 +1,5 @@
+import { isAutomationReceipt } from "../utils/sessionEventPresentation.mjs";
+
 // Execution transport kinds are not presentation roles. Mailbox input remains
 // inspectable in the mailbox even when a Provider receives it as a user prompt.
 export function isMailboxOperation(operation) {
@@ -7,7 +9,13 @@ export function isMailboxOperation(operation) {
 }
 
 export function isMailboxTimelineInput(item, facts) {
-  if (item.type === "automationEvent") return true;
+  if (item.type === "automationEvent") {
+    // Only a scheduler receipt can enter chat. Its mailbox delivery and
+    // Provider echo remain internal even when they refer to the same run.
+    if (item.automationReceipt) return !isAutomationReceipt(item);
+    try { return !isAutomationReceipt({ ...JSON.parse(item.rawMetadataJSON), ...item }); }
+    catch { return true; }
+  }
   if (item.type !== "userMessage") return false;
   let metadata = {};
   try { metadata = JSON.parse(item.rawMetadataJSON ?? "{}"); } catch { /* Legacy metadata. */ }

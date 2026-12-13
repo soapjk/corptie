@@ -17,6 +17,13 @@ try {
     store.updateMessageDelivery("delivery:one", { status: "failed" });
     store.updateAgentTask("message:one", { status: "failed" });
     value = { task: store.getAgentTask("message:one") };
+  } else if (workerData.action === "omitProductEventResult") {
+    // Simulate a commit whose response could not fit in the recovery receipt.
+    // Losing the Worker alone still lets a reader recover a normal response.
+    store.db.run(`CREATE TRIGGER omit_product_event_result AFTER INSERT ON store_write_receipts
+      WHEN NEW.method='recordProductEvent' BEGIN
+        UPDATE store_write_receipts SET result_json=NULL WHERE request_id=NEW.request_id;
+      END;`);
   } else if (workerData.action === "rejectOutbox") {
     store.db.run(`CREATE TRIGGER reject_product_outbox BEFORE INSERT ON product_event_outbox
       WHEN NEW.outbox_id='product-event:rollback' BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END;`);

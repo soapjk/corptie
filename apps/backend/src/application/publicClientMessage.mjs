@@ -6,6 +6,7 @@ import { publicToolExecution } from "../utils/toolExecutionProjection.mjs";
 import { publicChangeSet } from "../utils/changeSetProjection.mjs";
 import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { publicUserInput } from "./interactionInput.mjs";
+import { isAutomationReceipt } from "../utils/sessionEventPresentation.mjs";
 
 function publicExecutionPlan(value) {
   if (!value || value.schemaVersion !== 1 || typeof value.planId !== "string"
@@ -114,6 +115,7 @@ export function publicClientMessage(item) {
       ? item.taskId ?? item.id : null,
     queuedMessageTaskId: item.type === "userMessage" && ["queued","paused"].includes(item.userMessageStatus)
       && typeof item.taskId === "string" ? item.taskId : null,
+    ...(isAutomationReceipt(item) ? { automationReceipt: item.automationReceipt } : {}),
     ...Object.fromEntries(PUBLIC_PRESENTATION_STRING_FIELDS.map(key => [key,
       publicPresentationString(item[key], key === "presentationText" ? 200_000 : 4_000)])),
     collaborationRoutingVersion: Number.isSafeInteger(item.collaborationRoutingVersion)

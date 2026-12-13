@@ -193,6 +193,7 @@ private func detailSourceItemSignature(_ item: CodexThreadItem) -> String {
     signatureParts.append(item.automationEventOccurredAt ?? "")
     signatureParts.append(item.messageOrigin ?? "")
     signatureParts.append(item.automationRunStatus ?? "")
+    signatureParts.append(item.automationReceipt?.revision ?? "")
     signatureParts.append(item.automationRunError ?? "")
     signatureParts.append(item.automationScheduleType ?? "")
     signatureParts.append(item.automationRunAt ?? "")
@@ -344,6 +345,7 @@ struct ScheduledTriggerPresentation: Equatable {
     let text: String
     let isExpanded: Bool
     let expansionID: String
+    var receipt: ConversationAutomationReceipt? = nil
     static func expansionID(for itemID: String) -> String { "scheduled-trigger:" + itemID }
 }
 
@@ -487,6 +489,12 @@ func nativeAutomationCardPresentation(for item: CodexThreadItem) -> NativeSpecia
     let eventType = item.automationEventType ?? ""
     let name = nonEmptyPresentationValue(item.automationName)
         ?? ConversationEventText(languageCode: AppLanguageController.shared.languageCode).automationTitle
+    if let receipt = item.automationReceipt {
+        let words = ConversationEventText(languageCode: AppLanguageController.shared.languageCode)
+        return NativeSpecialEventCardPresentation(title: name, metadata: receipt.statusLabel(words),
+            bodyMarkdown: "", messageText: [receipt.plan.message, receipt.plan.original, receipt.execution?.original]
+                .compactMap { $0 }.joined(separator: "\n\n"), detailsMarkdown: "")
+    }
     let message = [item.presentationText, item.text].compactMap { $0 }
         .first { nonEmptyPresentationValue($0) != nil } ?? ""
     let words = ConversationEventText(languageCode: AppLanguageController.shared.languageCode)

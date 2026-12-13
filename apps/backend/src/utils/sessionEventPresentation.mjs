@@ -1,9 +1,12 @@
+import { redactInlineSecrets, redactSecretField } from "./providerRawMetadata.mjs";
+
 // Stable product-owned report envelope, shared by its producer and read-only presenter.
 export const CHILD_TASK_RESULT_NOTICE_PREFIX = "子任务执行结果通知。";
 
 const AUTOMATION_EVENT_PREFIXES = ["ScheduledSession", "Automation"];
 export const AUTOMATION_TIMELINE_EVENT_TYPES = new Set([
   "ScheduledSessionTaskCreated",
+  "ScheduledSessionTaskExpired",
   "ScheduledSessionTaskDue",
   "ScheduledSessionRunQueued",
   "ScheduledSessionRunStarted",
@@ -16,6 +19,19 @@ export const AUTOMATION_TIMELINE_EVENT_TYPES = new Set([
 export function isAutomationSessionEvent(event) {
   const type = normalizedText(event?.type);
   return AUTOMATION_EVENT_PREFIXES.some((prefix) => type.startsWith(prefix));
+}
+
+export function isAutomationReceipt(item) {
+  return item?.type === "automationEvent" && item.presentationRole === "automation"
+    && item.sourceType === "automation" && item.automationReceipt?.schemaVersion === 1
+    && typeof item.automationReceipt.revision === "string"
+    && typeof item.automationReceipt.plan?.original === "string"
+    && (item.automationEventType === "ScheduledSessionTaskCreated"
+      ? !item.automationRunId && !item.automationReceipt.execution
+      : typeof item.automationReceipt.execution?.status === "string" && typeof item.automationReceipt.execution.original === "string")
+    && AUTOMATION_TIMELINE_EVENT_TYPES.has(item.automationEventType)
+    && (item.automationRunId ? item.id === `automation-run:${item.automationRunId}`
+      : item.id === `automation-event:${item.automationReceipt.revision}`);
 }
 
 export function automationTimelineItems(events = [], options = {}) {
@@ -34,15 +50,24 @@ export function automationTimelineItems(events = [], options = {}) {
     const automationId = normalizedText(task.automationId ?? task.taskId) ?? referencedAutomationId;
     if (!automationId) return null;
     const trigger = task.trigger ?? task.triggerSpec ?? {};
-    const triggerType = normalizedText(run?.triggerKind ?? trigger.type ?? task.scheduleType) ?? "unknown";
+    const triggerType = normalizedText(trigger.type ?? task.scheduleType ?? run?.triggerKind);
     const eventType = normalizedText(event.type) ?? "AutomationEvent";
     const runId = normalizedText(run?.runId ?? event.payload?.runId ?? event.runId);
-    const isRun = eventType !== "ScheduledSessionTaskCreated" && runId != null;
+    const isRun = eventType !== "ScheduledSessionTaskCreated" && runId != null && run != null;
+    // Observer failures can happen before a run is allocated. An expired
+    // schedule can also have no run at all.
+    const terminalNotice = (eventType === "ScheduledSessionTaskExpired" && task.status === "expired")
+      || (eventType === "ScheduledSessionRunFailed" && !isRun && event.payload?.errorCode);
     // Unlinked legacy lifecycle events must not create duplicate run cards.
-    if (!isRun && !["ScheduledSessionTaskCreated", "ScheduledSessionTaskDue", "ScheduledSessionRunQueued"].includes(eventType)) return null;
+    if (!isRun && !terminalNotice && !["ScheduledSessionTaskCreated", "ScheduledSessionTaskDue", "ScheduledSessionRunQueued"].includes(eventType)) return null;
     const identity = isRun ? `automation-run:${runId}` : `automation-event:${event.eventId ?? event.sequence}`;
-    const message = normalizedText(task.message?.text);
+    const actions = task.actions;
+    const requested = Array.isArray(actions) ? actions.find(action => action?.type === "queueSessionMessage")?.message : task.message;
+    const message = safeText(typeof requested === "string" ? requested : requested?.text);
     const eventOccurredAt = automationEventOccurredAt(eventType, event, run);
+    const receipt = !options.historical && (eventType === "ScheduledSessionTaskCreated" || isRun || terminalNotice)
+      ? automationReceipt(event, task, isRun ? run : null, trigger, triggerType, requested, message)
+      : null;
     return {
       id: identity,
       turnId: identity,
@@ -59,8 +84,9 @@ export function automationTimelineItems(events = [], options = {}) {
       automationRunId: isRun ? runId : null,
       automationRunStatus: isRun ? run.status : null,
       automationRunError: isRun && run.status === "failed" ? "execution_failed" : null,
-      automationName: normalizedText(task.name) ?? message ?? null,
-      automationTriggerType: normalizedText(trigger.type ?? task.scheduleType) ?? triggerType,
+      automationName: safeText(normalizedText(task.name)) ?? message ?? null,
+      automationTriggerType: triggerType,
+      ...(receipt ? { automationReceipt: receipt } : {}),
       automationEventType: eventType,
       automationEventOccurredAt: isRun ? run.createdAt ?? run.scheduledFor ?? eventOccurredAt : eventOccurredAt,
       automationScheduleType: normalizedText(task.scheduleType ?? trigger.type),
@@ -76,6 +102,83 @@ export function automationTimelineItems(events = [], options = {}) {
       automationExpiresAt: normalizedText(task.expiresAt)
     };
   }).filter(Boolean);
+}
+
+function safeText(value) {
+  return typeof value === "string" ? redactInlineSecrets(value) : null;
+}
+
+// Only expose the product's schedule and execution data. Never serialize an
+// event envelope, provider binding, worker operation or authentication context.
+function fields(source, keys) {
+  return Object.fromEntries(keys.filter(key => source?.[key] === null
+    || ["string", "boolean", "number"].includes(typeof source?.[key])).map(key => [key, source[key]]));
+}
+
+function automationReceipt(event, task, run, trigger, triggerType, requested, message) {
+  const policy = task.policy ?? task.policySpec;
+  const processSpec = trigger.process ?? task.processSpec;
+  const condition = trigger.condition ?? task.conditionSpec;
+  const plan = {
+    ...fields(task, ["createdAt", "timezone", "maxRetries", "timeoutSeconds"]),
+    runAt: task.runAt ?? trigger.at ?? trigger.startAt,
+    intervalSeconds: task.intervalSeconds ?? trigger.intervalSeconds,
+    triggerType, expiresAt: task.expiresAt ?? null, misfire: policy?.misfire ?? task.missedPolicy,
+    message
+  };
+  const original = {
+    ...fields(task, ["automationId", "name", "createdAt", "status", "scheduleType", "runAt", "nextRunAt", "timezone", "intervalSeconds",
+      "maxRetries", "timeoutSeconds", "maxConcurrentRuns", "backpressureLimit", "missedPolicy"]),
+    expiresAt: plan.expiresAt,
+    trigger: {
+      ...fields(trigger, ["type", "at", "startAt", "delaySeconds", "intervalSeconds"]),
+      ...(processSpec ? {process: fields(processSpec, ["pid", "expectedStartTime", "pollIntervalSeconds"])} : {}),
+      ...(condition ? {condition: fields(condition, ["script", "workingDirectory", "timeoutSeconds", "checkIntervalSeconds", "protocol"])} : {})
+    },
+    policy: fields(policy, ["misfire", "maxCatchUpRuns", "maxConcurrentRuns", "timeoutSeconds", "backpressureLimit"]),
+    actions: task.actions?.map(action => ({
+      ...fields(action, ["type", "title", "body"]),
+      ...(action?.type === "queueSessionMessage" && action.message !== requested
+        ? { message: { ...fields(action.message, ["type", "text"]), payload: action.message?.payload } } : {})
+    })),
+    risk: fields(task.risk, ["level", "summary", "remoteWrite", "destructive"]),
+    // Show the full message separately as literal text, including line breaks.
+    message: requested ? {type: requested.type, payload: requested.payload} : null
+  };
+  plan.original = JSON.stringify(original, redactSecretField, 2);
+  const receipt = { schemaVersion: 1, revision: event.eventId ?? String(event.sequence), plan };
+  if (event.type === "ScheduledSessionTaskCreated") return receipt;
+  const failure = event.type === "ScheduledSessionRunFailed";
+  const execution = {
+    ...fields(run, ["scheduledFor", "queuedAt", "startedAt", "completedAt", "attemptCount"]),
+    errorCode: safeText(run?.errorCode),
+    errorMessage: safeText(run?.errorMessage),
+    status: run?.status ?? (failure ? (event.payload?.willRetry ? "retry_wait" : "failed") : "expired")
+  };
+  if (!run && execution.status !== "retry_wait") execution.completedAt = task.completedAt ?? event.createdAt;
+  if (failure && ["failed", "retry_wait"].includes(execution.status)) {
+    execution.errorCode ??= safeText(event.payload.errorCode);
+    execution.errorMessage ??= safeText(event.payload.errorMessage);
+  }
+  execution.original = JSON.stringify({
+    eventType: event.type, eventTime: event.createdAt,
+    ...execution, ...fields(run, ["runId", "triggerKind", "triggerReason", "createdAt", "claimedAt", "deadlineAt", "updatedAt"]),
+    ...fields(event.payload, ["willRetry", "retryCount", "retrySuppressed"]),
+    ...fields(task, ["nextRunAt"]),
+    ...(run?.exitStatus ? {exitStatus: fields(run.exitStatus, ["kind", "code", "signal", "diagnostic"])} : {}),
+    ...(run?.conditionResult ? {conditionResult: fields(run.conditionResult,
+      ["state", "fire", "message", "exitCode", "stdout", "stderr", "protocol", "sandbox", "errorCode", "errorMessage"])} : {}),
+    stages: run?.stages?.map(stage => ({
+      ...fields(stage, ["name", "status", "at"]),
+      details: fields(stage?.details, ["reason", "missed", "policy", "status"])
+    })),
+    actionResults: run?.actionResults?.map(action => fields(action, ["type", "status", "completedAt", "errorCode", "errorMessage"]))
+  }, redactSecretField, 2);
+  if (message && run?.conditionResult?.message) {
+    execution.triggerMessage = safeText(run.conditionResult.message);
+  }
+  receipt.execution = execution;
+  return receipt;
 }
 
 function automationEventOccurredAt(eventType, event, run) {

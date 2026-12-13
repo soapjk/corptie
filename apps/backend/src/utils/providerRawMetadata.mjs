@@ -16,6 +16,12 @@ export function providerSafeDiagnosticPayload(value) {
   return sanitizeValue(value ?? {}, "payload", 0, new WeakSet());
 }
 
+// JSON replacer for product-owned records that must retain full-length text.
+export function redactSecretField(key, value) {
+  if (SENSITIVE_KEY.test(key)) return "[REDACTED]";
+  return typeof value === "string" ? redactInlineSecrets(value) : value;
+}
+
 export function providerSafeToolText(value, { pretty = false } = {}) {
   if (value == null) return "";
   if (typeof value === "string") {

@@ -59,7 +59,7 @@ export class AutomationRepository {
         input.maxConcurrentRuns ?? 1,
         input.timeoutSeconds ?? 3600,
         input.backpressureLimit ?? 100,
-        input.expiresAt,
+        input.expiresAt ?? null,
         timestamp,
         timestamp
       ]
@@ -85,7 +85,7 @@ export class AutomationRepository {
       params.push(options.asOf);
     } else if (options.status) {
       if (options.asOf && ["active", "error"].includes(options.status)) {
-        clauses.push("expires_at > ?");
+        clauses.push("(expires_at IS NULL OR expires_at > ?)");
         params.push(options.asOf);
       }
       clauses.push("status = ?");
@@ -99,7 +99,7 @@ export class AutomationRepository {
        ORDER BY created_at DESC, task_id ASC`,
       params
     ).map(row => {
-      if (options.asOf && ["active", "error"].includes(row.status) && row.expires_at <= options.asOf) {
+      if (options.asOf && row.expires_at != null && ["active", "error"].includes(row.status) && row.expires_at <= options.asOf) {
         return scheduledSessionTaskFromRow({ ...row, status: "expired", next_run_at: null,
           pending_scheduled_for: null, lease_owner: null, lease_expires_at: null, completed_at: row.expires_at });
       }
@@ -121,7 +121,7 @@ export class AutomationRepository {
        WHERE scheduled.environment = ?
          AND scheduled.status = 'active'
          AND scheduled.next_run_at IS NOT NULL
-         AND scheduled.expires_at > ?
+         AND (scheduled.expires_at IS NULL OR scheduled.expires_at > ?)
          AND logical.deleted_at IS NULL
          AND logical.archived = 0
          AND session.deleted_at IS NULL
@@ -145,7 +145,7 @@ export class AutomationRepository {
        JOIN logical_sessions logical ON logical.logical_session_id = scheduled.logical_session_id
        JOIN sessions session ON session.id = logical.legacy_session_id
        WHERE scheduled.environment = ? AND scheduled.status = 'active'
-         AND scheduled.next_run_at IS NOT NULL AND scheduled.expires_at > ?
+         AND scheduled.next_run_at IS NOT NULL AND (scheduled.expires_at IS NULL OR scheduled.expires_at > ?)
          AND logical.deleted_at IS NULL AND logical.archived = 0
          AND session.deleted_at IS NULL AND session.archived = 0
          ${options.sessionId ? "AND session.id = ?" : ""}`,
@@ -229,7 +229,7 @@ export class AutomationRepository {
     return this.runInTransaction(() => {
       const rows = this.selectAll(
         `SELECT task_id FROM scheduled_session_tasks
-         WHERE environment = ? AND status = 'active' AND expires_at > ? AND next_run_at IS NOT NULL
+         WHERE environment = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND next_run_at IS NOT NULL
            AND next_run_at <= ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
          ORDER BY next_run_at ASC, task_id ASC LIMIT ?`,
         [environment, now, now, now, limit]

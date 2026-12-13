@@ -9,7 +9,7 @@ export function indexLegacyMailboxItems(db) {
   if (db.get("SELECT 1 FROM data_migrations WHERE migration_id='mailbox-inputs-outside-conversation-v2'")) return;
   const facts = mailboxFacts(db.get.bind(db));
   for (const item of db.iterate(`SELECT id, session_id AS sessionId, type, raw_metadata_json AS rawMetadataJSON
-      FROM session_items WHERE type='userMessage'`)) {
+      FROM session_items WHERE type IN ('userMessage','automationEvent')`)) {
     if (isMailboxTimelineInput(item, facts)) {
       db.run("INSERT OR IGNORE INTO legacy_mailbox_items VALUES(?,?)", [item.sessionId, item.id]);
     }
