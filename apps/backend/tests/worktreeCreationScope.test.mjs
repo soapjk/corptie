@@ -48,3 +48,16 @@ test("occupied managed names get a short alternative and creation never adopts a
   assert.equal(await availableShortWorktreePath(directory, "br", "feature/one"), first + "-2");
   await assert.rejects(createGitWorktree(assert.fail, directory, { targetPath: first, branch: "feature/one" }), /already exists/);
 });
+
+test("verified paused checkout lends a clean baseline only for its current revision",()=>{
+  const details={dispatchRevision:3,plan:{targetWorktreeId:"parent",writeWorktreeIds:["parent"],items:[]},
+    dispatchSafety:{verifiedRevision:3,safeWorktrees:[{worktreeId:"parent",path:"/parent",headOid:"abc",branchName:"topic"}]}};
+  const job={status:"paused",phase:"failed",details};
+  assert.equal(integrationBlocksWorkspaceCapture(job,"parent"),false);
+  assert.equal(integrationBlocksWorkspaceCapture({...job,details:{...details,dispatchRevision:4}},"parent"),true);
+  assert.equal(integrationBlocksWorkspaceCapture({...job,status:"running"},"parent"),true);
+  assert.equal(integrationBlocksWorkspaceCapture(job,"alias",[{worktreeId:"parent",branchName:"topic"},{worktreeId:"alias",branchName:"topic"}]),true);
+  details.plan.items.push({worktreeId:"source",mergeStatus:"conflict"});
+  assert.equal(integrationBlocksWorkspaceCapture(job,"parent"),true);
+  assert.equal(integrationBlocksWorkspaceCapture(job,"independent"),false);
+});

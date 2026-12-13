@@ -17,7 +17,7 @@ import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
-import { createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace, inspectListedGitWorktreeFromMarker, linkedWorktreeRegistrations } from "../utils/gitWorktreeInventory.mjs";
+import { listGitWorktrees, createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace, inspectListedGitWorktreeFromMarker, linkedWorktreeRegistrations } from "../utils/gitWorktreeInventory.mjs";
 import {
   DEFAULT_SHARED_AGENT_CONFIGURATION_PATHS
 } from "./sharedAgentConfiguration.mjs";
@@ -2007,14 +2007,29 @@ export class GitWorkspaceManager {
 
   async withCommittedParent(parentPath, binding, operationId, createWorktree) {
     return withWorktreeOperationLock(parentPath, async () => {
-      await this.store.assertTaskWorkspaceCaptureAllowed?.(binding.repository_id, binding.worktree_id);
+      const capture = await this.store.assertTaskWorkspaceCaptureAllowed?.(binding.repository_id, binding.worktree_id);
       const ref = (await this.gitOutput(parentPath, ["symbolic-ref", "--quiet", "HEAD"])).trim();
       const owner = this.acquireDirectCommit({repositoryId: binding.repository_id, worktreeId: binding.worktree_id,
         ref, operationId: operationId});
       try {
-        if (await this.integrationOperationState(parentPath)) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", "Finish the parent Git operation before creating a child.");
+        const identity = await inspectGitWorkspace(parentPath,{execFile:this.execFile});
+        if (identity.repositoryId !== binding.repository_id || identity.worktreeId !== binding.worktree_id
+            || !ref.startsWith("refs/heads/") || capture?.branchName && ref !== "refs/heads/"+capture.branchName)
+          throw integrationGitError("TASK_DELIVERY_BINDING_CHANGED","父工作树或分支已变化。");
+        const registrations = (await listGitWorktrees(parentPath,{execFile:this.execFile})).filter(tree=>tree.branchRef===ref);
+        if (registrations.length!==1 || registrations[0].isLocked || registrations[0].isPrunable
+            || await realpath(registrations[0].path)!==identity.canonicalPath)
+          throw integrationGitError("TASK_HIERARCHY_BUSY","父工作树已锁定或分支被占用。");
+        for (const lock of [resolve(identity.gitDirCanonicalPath,"index.lock"),resolve(identity.gitDirCanonicalPath,"HEAD.lock"),
+            resolve(identity.commonGitDirCanonicalPath,ref+".lock")]) {
+          try { await lstat(lock); } catch (error) { if (error.code==="ENOENT") continue; throw error; }
+          throw integrationGitError("TASK_HIERARCHY_BUSY","父工作树仍有 Git 写入锁。");
+        }
+        if (await this.integrationOperationState(parentPath,identity.gitDirCanonicalPath))
+          throw integrationGitError("GIT_OPERATION_IN_PROGRESS", "Finish the parent Git operation before creating a child.");
         const statusArgs = ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"];
         if ((await this.gitOutput(parentPath, statusArgs)).trim()) {
+          if (capture?.snapshotOnly) throw integrationGitError("TASK_HIERARCHY_BUSY","合并暂停时只能从干净的父工作树创建子任务。");
           await this.prepareCommitProtection?.(parentPath);
           await stageValidatedIntegrationTree({cwd: parentPath, execFile: this.execFile});
           if (!await this.gitSucceeds(parentPath, ["diff", "--cached", "--quiet", "HEAD"])) {

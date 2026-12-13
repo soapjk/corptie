@@ -107,6 +107,13 @@ export class ChildTaskDeliveryDatabaseService {
     return !parent.deletion_status || (parent.deletion_status === "delete_failed" &&
       Boolean(unboundStartupId(this.store,child)));
   }
+  reclamationApproval(taskId, dispatchId) {
+    if (dispatchId) return dispatchId;
+    const last = this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
+      WHERE child_task_id=? AND state='superseded' AND json_extract(progress_json,'$.withdrawal') IS NOT NULL
+      ORDER BY rowid DESC LIMIT 1`, [taskId]);
+    return "native-reclamation:" + taskId + (last ? ":after:" + last.operation_id : "");
+  }
   admitReclamation({taskId,parentId,actor,dispatchId=null}) {
     const child = readTaskResource(this.store.selectOne.bind(this.store), taskId, { includeDeleted: true });
     const parent = this.store.getTask(parentId);
@@ -142,11 +149,12 @@ export class ChildTaskDeliveryDatabaseService {
     if (op?.progress.purpose === "deliver_only" && op.state === "completed") op = null;
     if (!op && child.deletion_status !== 'deleted') {
       // The driver captures and validates the live inputs before any Git or Artifact mutation.
-      op = this.repository.createFromApproval({operationId:dispatchId ?? `native-reclamation:${taskId}`},{
+      op = this.repository.createFromApproval({operationId:this.reclamationApproval(taskId,dispatchId)},{
         version:2,taskId:child.id,parentTaskId:parent.id,projectId:child.project_id,title:child.title,
         taskRevision:child.revision,sessionIds:[],git:null,artifacts:[]
       },actor);
     }
+    if (op?.state === "superseded") throw failure("CHILD_REQUEST_SUPERSEDED","旧回收请求已失效。");
     this.store.db.run(`INSERT INTO child_reclamation_receipts(task_id,parent_task_id,session_id,native_user_id,dispatch_id,operation_id,phase)
       VALUES(?,?,?,?,?,?,?)`,[child.id,parent.id,isSessionDelivery(actor) ? actor.id : null,actor.type === "user" ? actor.id : null,dispatchId,op?.operationId ?? null,
       child.deletion_status==='deleted'?'purge':'delivery']);
@@ -355,7 +363,7 @@ export class ChildTaskDeliveryDatabaseService {
       const request = this.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[next.operationId]);
       if (request) {
         const actor = request.native_user_id ? {type:"user",id:request.native_user_id} : {type:"parent_session",id:request.session_id};
-        const reclaim = this.repository.createFromApproval({operationId:request.dispatch_id ?? `native-reclamation:${next.taskId}`},next.snapshot,actor);
+        const reclaim = this.repository.createFromApproval({operationId:this.reclamationApproval(next.taskId,request.dispatch_id)},next.snapshot,actor);
         this.store.db.run("UPDATE child_reclamation_receipts SET operation_id=? WHERE operation_id=?",[reclaim.operationId,next.operationId]);
         this.wake(reclaim.operationId);
       }
@@ -390,6 +398,7 @@ export class ChildTaskDeliveryDatabaseService {
     void this.wake(id); return this.present(operation);
   }
   onRepositoryCommitReleased(repositoryId, reviewedWorktreeId = null) {
+    this.onCommitReleased?.(repositoryId,reviewedWorktreeId);
     if (reviewedWorktreeId) this.onRuntimeEvent("GitWorktreeChanged", {worktreeId:reviewedWorktreeId});
 
     for (const row of this.store.selectAll(`SELECT d.operation_id FROM child_task_delivery_operations d

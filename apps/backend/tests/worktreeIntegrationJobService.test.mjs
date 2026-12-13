@@ -3030,3 +3030,15 @@ test("cleanup retires only bound inactive deliveries whose source was preserved"
   await service.retireDeliveredJobs(operation, async head => head === "aaaa");
   assert.deepEqual((await service.retry(old.id)).availableActions, []);
 });
+
+test("resume rechecks the released target before any merge writes",async()=>{
+  const {service,store,id,worktrees,calls}=await pausedAcceptanceFixture();
+  await service.reconcileDispatchSafety(id);
+  const target=worktrees.find(tree=>tree.worktreeId==="wt:main");
+  target.headOid="changed-while-paused";
+  await service.retry(id);
+  const paused=await waitForJob(service,id,"paused");
+  assert.equal(paused.failureDiagnostic.code,"INTEGRATION_BASELINE_CHANGED");
+  assert.equal(calls.some(call=>call.startsWith("merge:")),false);
+  assert.ok(store.getWorktreeIntegrationJob(id).details.dispatchSafety);
+});

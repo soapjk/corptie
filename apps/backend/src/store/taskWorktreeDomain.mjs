@@ -1,7 +1,7 @@
 import {isMainThread} from "node:worker_threads";
 import {taskHierarchyError as error} from "./repositories/taskHierarchyRepository.mjs";
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
-import {integrationBlocksWorkspaceCapture} from "../domain/worktreeCreationScope.mjs";
+import {workspaceCaptureMode} from "../domain/worktreeCreationScope.mjs";
 class TaskWorktreeDatabase {
  constructor(store){if(isMainThread)throw new Error("Task delivery data requires the database Worker.");this.store=store;}
   deliveryChildren(taskId) {
@@ -118,8 +118,9 @@ export const taskWorktreeDomainHandlers=Object.freeze({
  assertTaskWorkspaceCaptureAllowed(store,repositoryId,worktreeId){
   const jobs=store.selectAll(`SELECT * FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('queued','running','paused','cancellation_requested','replanning')`,[repositoryId]);
   const trees=store.listGitWorktrees(repositoryId);
-  if(jobs.some(job=>integrationBlocksWorkspaceCapture(job,worktreeId,trees)))throw error("TASK_HIERARCHY_BUSY");
-  return true;
+  const modes=jobs.map(job=>workspaceCaptureMode(job,worktreeId,trees));
+  if(modes.includes("blocked"))throw error("TASK_HIERARCHY_BUSY");
+  return {snapshotOnly:modes.includes("snapshot"),branchName:trees.find(tree=>tree.worktreeId===worktreeId)?.branchName};
  },
 
 });

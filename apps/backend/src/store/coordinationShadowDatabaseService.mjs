@@ -305,6 +305,9 @@ export class CoordinationShadowDatabaseService {
       if (!found) fail("SHADOW_REVIEW_EVIDENCE_INVALID");
     }
     if(!this.allowsModelReview(taskId))fail("CHILD_MODEL_REVIEW_NOT_REQUESTED","未登记模型评审标准。请按宿主交付流程处理。");
+    if (this.store.selectOne(`SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=?
+      AND approval_operation_id=? AND state='superseded' AND json_extract(progress_json,'$.withdrawal') IS NOT NULL`,
+      [taskId,reportId+":"+taskId])) fail("SHADOW_REVIEW_CHANGED","已撤销这次交付，请核对返工后的结果。");
     const latestDispatchId=latestWorkDispatch(this.store,taskId)?.dispatch_id;
     const reviewed=target??this.reviewTarget(latestDispatchId,delegation.parent_task_id);
     if(!reviewed || reviewed.taskId!==taskId || !evidence.includes(reviewed.finalMessageId)

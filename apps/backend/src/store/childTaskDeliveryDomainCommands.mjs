@@ -1,3 +1,4 @@
+import { reversibleReclamation, reworkVersion } from "./childRework.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { matchesReviewedResult } from "./storedDispatchRequest.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
@@ -23,7 +24,8 @@ export function presentChildDelivery(store, operation) {
     UNION ALL SELECT 1 FROM child_reclamation_receipts WHERE task_id=? AND completed_at IS NULL
     UNION ALL SELECT 1 FROM coordination_shadow_reclamation WHERE task_id=? AND ?='shadow_session' LIMIT 1`,
   [operation.taskId, operation.taskId, operation.taskId, operation.taskId, operation.actor?.type ?? ""]));
-  return { operationId: operation.operationId, taskId: operation.taskId, parentTaskId: operation.parentTaskId,
+  return { operationId: operation.operationId, revision: operation.revision,
+    withdrawalVersion: reversibleReclamation(store,operation) ? reworkVersion(operation) : null, taskId: operation.taskId, parentTaskId: operation.parentTaskId,
     purpose: operation.progress.purpose ?? "deliver_and_reclaim", title: operation.snapshot.title, state: operation.state, phase: operation.phase,
     errorCode: operation.errorCode, errorMessage: operation.errorMessage,
     createdAt: operation.createdAt, updatedAt: operation.updatedAt, cleanupPending,
@@ -31,7 +33,7 @@ export function presentChildDelivery(store, operation) {
     deliveredGit: operation.progress.codeDelivered && operation.snapshot.git ? operation.progress.deliveredGit ?? { headOid: operation.snapshot.git.headOid } : null,
     gitJobId: operation.progress.gitJobId ?? null,
     acceptedHeadOid: store.getTaskCompletionOperation(operation.approvalOperationId)?.details?.childDelivery?.git?.headOid ?? null,
-    artifacts: operation.snapshot.artifacts.filter(pin => pin.disposition !== "legacy").flatMap(pin =>
+    artifacts: (operation.snapshot.artifacts ?? []).filter(pin => pin.disposition !== "legacy").flatMap(pin =>
       (pin.deliveryVersions ?? [{ version: pin.currentVersion,
         contentHash: pin.versions?.find(item => item.version === pin.currentVersion)?.contentHash }])
         .map(version => ({ artifactId: pin.artifactId, title: pin.title, ...version }))),

@@ -1,3 +1,5 @@
+import { recoverRejectedInstruction } from "./coordinationReassignment.mjs";
+import { withdrawReclamation } from "./childRework.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
 import { createCoordinationDeliveryDomain } from "./coordinationDeliveryDomain.mjs";
@@ -144,6 +146,11 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   Object.assign(collaboration, { taskCoordinationService: dispatch });
   dispatch.verificationBudget = budget;
   dispatch.childDelivery = childDelivery;
+  childDelivery.onCommitReleased = (repositoryId,worktreeId) => {
+    for (const row of store.selectAll(`SELECT * FROM task_coordination_dispatches WHERE status='waiting_workspace'
+        AND error_code IN ('REPOSITORY_BUSY','REPOSITORY_COMMIT_IN_PROGRESS')`))
+      dispatch.resumeWorkspace(row,{repositoryId,worktreeId});
+  };
   childDelivery.onDelivered = (parentId, childId) => dispatch.resumeAfterDelivery(parentId, childId);
   childReclamation.onPurged = taskId => progress.scheduleTask(taskId);
   mailbox.onDispatchFailure = operation => {
@@ -151,6 +158,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     if (!id || operation.status !== "failed" || operation.targetTurnId) return;
     const row = dispatch.get(id);
     if (!row || row.mailbox_message_id !== operation.source.mailboxMessageId) return;
+    if (recoverRejectedInstruction(dispatch,row,operation)) return;
     dispatch.update(id,{status:"failed",error_code:operation.source.dispatchBlock?.code ?? "DISPATCH_FAILED",
       error_message:operation.lastError ?? "消息投递失败，任务未启动。"});
   };
@@ -236,7 +244,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       // Route preparation only persists a recovery intent before this refusal.
       if (error.code === "SHADOW_SESSION_PREPARING" &&
         (operation.service === "channels" && operation.serviceMethod === "resolveDeliveryRoute" ||
-         ["shadow","decisions"].includes(operation.service) && ["answer","deliveryBlocked"].includes(operation.serviceMethod))) return refused(error);
+         ["shadow","decisions"].includes(operation.service) && ["answer","deliveryBlocked","channelRecipient"].includes(operation.serviceMethod))) return refused(error);
       throw error;
     }
     if (operation.service === "channels" && operation.serviceMethod === "taskLineage" && result) {
@@ -267,6 +275,14 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     const item=store.getSessionItem(sessionId,itemId);
     if(!item||item.turnId)return false;
     store.removeItem(sessionId,itemId);return true;
+  };
+  handlers.withdrawNativeChildReclamation=(operationId,version,actor)=>{
+    if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
+    return store.runInTransaction(()=>{
+      const retired = withdrawReclamation(childDelivery,operationId,version,{type:"user",id:actor.id});
+      progress.scheduleTask(retired.taskId);
+      return childDelivery.present(retired);
+    });
   };
   handlers.requestNativeChildReclamation=(taskId,actor,preserve=null,expectedParentId=null)=>{
     if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
@@ -337,7 +353,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       d.operation_id operationId,d.state,COALESCE(r.error_message,d.error_message) reason,json_extract(d.progress_json,'$.gitJobId') gitJobId,
       (SELECT x.mailbox_message_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id AND x.parent_task_id=t.parent_task_id ORDER BY x.rowid DESC LIMIT 1) mailboxId,
       (SELECT x.dispatch_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id
-        AND x.parent_task_id=t.parent_task_id AND json_extract(x.request_json,'$.action')='request_reclamation'
+        AND x.parent_task_id=t.parent_task_id AND x.status<>'cancelled' AND json_extract(x.request_json,'$.action')='request_reclamation'
         ORDER BY x.rowid DESC LIMIT 1) requestId
       FROM task_presentation t LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
       LEFT JOIN child_task_delivery_operations d ON d.rowid=(SELECT o.rowid FROM child_task_delivery_operations o

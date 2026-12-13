@@ -250,7 +250,14 @@ export class CoordinationRequestDatabaseService {
     }
     this.update(id, { status: "accepted", phase: "reading", shadow_session_id: null,
       message_json: JSON.stringify(message), source_json: JSON.stringify(source), response_item_id:null, error_code: null, error_message: null });
-    if (row.delivery_id && this.store.getMessageDelivery(row.delivery_id)) {
+    if (delivery) {
+      if (delivery.messageId !== row.message_id || delivery.sessionId !== this.owner(row).sessionId)
+        throw fault("REQUEST_OUTCOME_UNCERTAIN");
+      if (delivery.status === "failed") {
+        // Only an explicit retry of the same unattempted input may reopen its receipt.
+        this.store.records.sessionMailbox.retryDelivery(now(),row.delivery_id,row.message_id,delivery.sessionId);
+        if (this.store.getMessageDelivery(row.delivery_id)?.status !== "queued") throw fault("REQUEST_OUTCOME_UNCERTAIN");
+      }
       this.store.updateMessageDelivery(row.delivery_id, { status: "processing", lastError: null });
       this.emitEvent("MessageDeliveryChanged", { delivery: this.store.getMessageDelivery(row.delivery_id) }, { sessionId: this.owner(row).sessionId });
     }

@@ -295,3 +295,27 @@ test("empty child workspace output produces an actionable error rather than a nu
       startupOperationId: "startup:empty" }), { code: "START_WORKTREE_INVENTORY_MISMATCH" });
   }
 });
+
+test("paused integration permits an independent child while Git locks and dirty snapshots remain protected",async t=>{
+  const f=await fixture(t);
+  const tree=f.parentTree;
+  const head=await git(tree.path,"rev-parse","HEAD");
+  const branch=await git(tree.path,"branch","--show-current");
+  const details={dispatchRevision:2,plan:{targetWorktreeId:tree.worktreeId,writeWorktreeIds:[tree.worktreeId],items:[]},
+    dispatchSafety:{verifiedRevision:2,safeWorktrees:[{worktreeId:tree.worktreeId,path:tree.path,branchName:branch,headOid:head}]}};
+  f.store.createWorktreeIntegrationJob({id:"job:held",repositoryId:f.repositoryId,planFingerprint:"held",details});
+  f.store.updateWorktreeIntegrationJob("job:held",{status:"paused",phase:"failed",details});
+  const input={parentTaskId:f.parent.id,projectId:f.project.id};
+  const lock=await git(tree.path,"rev-parse","--path-format=absolute","--git-path","index.lock");
+  await writeFile(lock,"held");
+  await assert.rejects(f.manager.prepareParentForChild(input),{code:"TASK_HIERARCHY_BUSY"});
+  await rm(lock);
+  const child=f.store.createTask({projectId:f.project.id,title:"Separate",parentTaskId:f.parent.id,mainAgentId:f.role.agentId});
+  const result=await f.manager.ensureTaskWorktreeForRepository({taskId:child.id});
+  assert.equal(result.baseContext.baseCommitOid,head);
+  assert.notEqual(result.path,tree.path);
+  await writeFile(join(tree.path,"preserve.txt"),"uncommitted");
+  await assert.rejects(f.manager.prepareParentForChild(input),{code:"TASK_HIERARCHY_BUSY"});
+  assert.equal(await git(tree.path,"rev-parse","HEAD"),head);
+  assert.match(await git(tree.path,"status","--porcelain"),/preserve.txt/);
+});
