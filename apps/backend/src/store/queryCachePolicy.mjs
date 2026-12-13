@@ -39,7 +39,8 @@ const freshReads = new Set([
   "coordinationReadDiagnostics", "childDeliveryAuthorizesCleanup", "authorizeWorktreeAutoFollow", "readGitArtifactPromotionReceipts",
   "readTaskDeletionAuthorization", "readProjectSessionStartupReceipt", "authorizeProjectSessionStartup", "readManagedSandboxReceipt",
   "readKnowledgeOperationReceipt", "readClientDatabaseQueryMetrics", "readClientStateDiagnostics", "readClientReadinessSnapshots",
-  "readMessageQueue", "readRuntimeQueueSnapshot", "readOrdinaryMessageScope", "readReliableMessageIntent", "readClientIntentKeys"
+  "readMessageQueue", "readRuntimeQueueSnapshot", "readOrdinaryMessageScope", "readReliableMessageIntent", "readClientIntentKeys",
+  "readSessionInterruptTarget"
 ]);
 export const queryFamily = method => readFamilies.get(method) ?? "composite";
 export const requiresFreshRead = method => freshReads.has(method);

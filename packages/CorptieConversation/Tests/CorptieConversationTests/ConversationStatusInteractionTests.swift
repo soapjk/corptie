@@ -1,4 +1,4 @@
-import CorptieClientCore
+@testable import CorptieClientCore
 import SwiftUI
 import Testing
 #if os(macOS)
@@ -108,6 +108,113 @@ struct ConversationStatusInteractionTests {
         _ = view.accessibilityChildrenInNavigationOrder()
         try await Task.sleep(for: .milliseconds(60))
         view.layoutSubtreeIfNeeded()
+    }
+
+    @MainActor private final class QueueFixture {
+        var ids = ["B", "C"]
+        var paused = false
+        var generation = 0
+        var reads = 0
+        var revision = 2
+        var summary: ClientMessageQueueSummary {
+            .init(schemaVersion: 1, revision: revision, generation: generation, count: ids.count, paused: paused)
+        }
+
+        func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+            let url = try #require(request.url)
+            #expect(url.path.hasPrefix("/client/v1/sessions/fixture/"))
+            var body: [String: Any]
+            switch (request.httpMethod, url.lastPathComponent) {
+            case ("GET", "message-queue"):
+                reads += 1
+                body = ["schemaVersion": 1, "revision": revision, "generation": generation, "paused": paused,
+                        "count": ids.count, "items": ids.map { ["taskId": $0, "text": "preview-\($0)",
+                            "createdAt": "now", "imageCount": 0] as [String: Any] }]
+            case ("POST", "message-queue"):
+                let control = try JSONDecoder().decode(ClientInspectorValue.self, from: #require(request.httpBody))
+                #expect(control["generation"] == .number(Double(generation)))
+                #expect(control["paused"] == .bool(!paused))
+                paused.toggle()
+                revision += 1
+                generation += 1
+                body = ["schemaVersion": 1, "revision": revision, "generation": generation, "paused": paused, "count": ids.count]
+            case ("POST", "cancel-queued-message"):
+                let cancel = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+                try #require(!ids.isEmpty && cancel["taskId"] == ids.first)
+                ids.removeFirst()
+                revision += 1
+                body = ["schemaVersion": 1, "status": "cancelled"]
+            default: throw ClientConnectionError.invalidResponse
+            }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]))
+            return (try JSONSerialization.data(withJSONObject: body), response)
+        }
+    }
+
+    @Test func queueShortcutLoadsOnlyWhenExpandedAndCanResumeAfterLastCancellation() async throws {
+        let service = QueueFixture()
+        let state = ClientMessageQueueState(sessionID: "fixture")
+        var update = SessionViewUpdate(sessionID: state.sessionID)
+        update.status = .live
+        update.messageQueue = service.summary
+        state.receive(update)
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
+        let client = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint,
+            data: { try await service.handle($0) }, bytes: { _ in throw CancellationError() }))
+        let bar = ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: false, messageQueue: ConversationMessageQueue(state: state) { client },
+            quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        let host = NSHostingView(rootView: bar.frame(width: 320, height: 390, alignment: .bottomLeading)
+            .environment(\.accessibilityEnabled, true))
+        let window = mount(host)
+        window.setContentSize(.init(width: 320, height: 390))
+        defer { window.contentView = nil; window.close() }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrolls($0) }
+        }
+        func toggle() async throws {
+            let buttons = controls(host).filter { $0.identifier == "message-queue-toggle" }
+            try #require(buttons.count == 1)
+            let button: AnyObject = buttons[0].element
+            try #require(button.accessibilityPerformPress?() == true)
+            try await settle(host)
+        }
+        // ScrollView's lazy document isn't in the SwiftPM host's AX tree.
+        // Use a local mouse event in its visible first row. The handler
+        // must cancel B first and then C when it moves into that position.
+        func cancelFirst() async throws {
+            let areas = scrolls(host)
+            let area = try #require(areas.first { $0.bounds.width < 315 && $0.bounds.height > 15 },
+                "Queue viewport missing: \(areas.map(\.bounds))")
+            let document = try #require(area.documentView)
+            let bounds = area.documentVisibleRect
+            try #require(bounds.height >= CGFloat(service.ids.count * 20) && bounds.height <= 220)
+            let point = NSPoint(x: bounds.maxX - 32, y: document.isFlipped ? bounds.minY + 17 : bounds.maxY - 17)
+            try click(document, in: window, point: point)
+            try await settle(host)
+        }
+        try await settle(host)
+        #expect(service.reads == 0)
+        #expect(!controls(host).contains { $0.identifier == "message-queue-toggle" })
+        let collapsedAreas = scrolls(host).count
+        // Click the only pill in the 26 pt strip above its 4 pt bottom inset.
+        try click(host, in: window, point: .init(x: 24, y: host.isFlipped ? host.bounds.maxY - 17 : 17))
+        try await settle(host)
+        #expect(service.reads == 1)
+        #expect(scrolls(host).count == collapsedAreas + 1)
+        try await toggle()
+        #expect(state.summary?.paused == true && service.paused)
+        try await cancelFirst()
+        #expect(service.ids == ["C"] && state.summary?.count == 1)
+        try await cancelFirst()
+        #expect(service.ids.isEmpty && state.summary?.isVisible == true)
+        #expect(service.reads == 4)
+        try await toggle()
+        #expect(state.summary?.isVisible == false && !service.paused)
+        #expect(!controls(host).contains { $0.identifier == "message-queue-toggle" })
+        #expect(scrolls(host).count == collapsedAreas)
+        #expect(service.reads == 4)
     }
 
     private func card(_ owner: NSWindow) -> ConversationCardPanel? {

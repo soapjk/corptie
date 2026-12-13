@@ -12,7 +12,8 @@ export function createSessionInteractionCommands({
   async function interruptUnifiedSession(sessionId, source = { type: "desktop" }, options = {}) {
     const reason = options.reason ?? "user_interrupt";
     const userStop = reason === "user_interrupt";
-    const hold = userStop && (options.liveHold ?? holdLiveInterrupt(sessionId, options.expectedTurnId, options.expectedBindingId));
+    const reservation = userStop && (options.liveHold ?? holdLiveInterrupt(sessionId, options.expectedTurnId, options.expectedBindingId));
+    const hold = reservation && await reservation;
     try {
       let target = hold?.target ?? liveInterruptTarget(sessionId, options.expectedBindingId, options.expectedTurnId);
       const lookup = target ? "live" : "store";
@@ -52,9 +53,9 @@ export function createSessionInteractionCommands({
         throw Object.assign(new Error("Queue pause unconfirmed. Stop was not sent.", { cause: error }),
           { code: "QUEUE_PAUSE_UNCONFIRMED", statusCode: 503 });
       }
-      if (hold?.finished()) return { session: null, messageQueue, alreadyEnded: true };
     }
     try {
+      if (hold && await hold.finished()) return { session: null, messageQueue, alreadyEnded: true };
       return { session: await stopTarget(target, source, options, lookup, started), messageQueue };
     } catch (error) {
       if (messageQueue) error.messageQueue = messageQueue;

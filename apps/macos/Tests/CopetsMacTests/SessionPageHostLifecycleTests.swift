@@ -5,6 +5,7 @@ import XCTest
 import Darwin
 import CorptieClientCore
 import CorptieConversation
+import class TGUIKit.TableView
 @testable import CorptieMac
 
 @MainActor final class SessionPageHostLifecycleTests: XCTestCase {
@@ -77,6 +78,24 @@ import CorptieConversation
     }
 }
 
+@MainActor private extension NSView {
+    var dockFrame: NSRect { convert(bounds, to: nil) }
+
+    func dockViews<T: NSView>(_ type: T.Type) -> [T] {
+        if let match = self as? T { return [match] }
+        return subviews.flatMap { $0.dockViews(type) }
+    }
+
+    func dockStrip(above chrome: NSView) -> NSScrollView? {
+        let frame = chrome.dockFrame
+        return dockViews(NSScrollView.self).filter {
+            let candidate = $0.dockFrame
+            return !$0.isHiddenOrHasHiddenAncestor && !($0.documentView is NSTableView)
+                && candidate.minY >= frame.maxY - 0.5 && abs(candidate.midX - frame.midX) < 1
+        }.min { $0.dockFrame.minY < $1.dockFrame.minY }
+    }
+}
+
 @MainActor final class SessionPageRenderInputTests: XCTestCase {
     private func session(_ id: String = "page-a", task: String = "task-a") -> TaskSession {
         TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
@@ -84,9 +103,10 @@ import CorptieConversation
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-09-01",
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
-    private func makeInputs(richToolbar: Bool = false, projection: SessionPresentationState? = nil) -> (SessionPageRenderInputs, AppStateStore, BackendClient, SessionTimelineState) {
+    private func makeInputs(richToolbar: Bool = false, sessionID: String = "page-a",
+                            projection: SessionPresentationState? = nil) -> (SessionPageRenderInputs, AppStateStore, BackendClient, SessionTimelineState) {
         let client = BackendClient(), source = AppStateStore()
-        var value = session()
+        var value = session(sessionID)
         if richToolbar {
             var fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
             fields["capabilities"] = ["canSend": true, "canSwitchModel": true, "canInterrupt": true]
@@ -394,7 +414,7 @@ import CorptieConversation
         let host = NSHostingView(rootView: SessionConversationSurface(
             sessionId: inputs.scope.sessionID, presentationCache: SessionPresentationCache(),
             composerDraftRepository: drafts, backendClient: client,
-            showsHeader: false, renderInputs: inputs))
+            showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding, renderInputs: inputs))
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
@@ -407,20 +427,21 @@ import CorptieConversation
             replacementRange: NSRange(location: NSNotFound, length: 0))
         let text = editor.string
         let selection = editor.selectedRange()
-        func region(_ view: NSView) -> ConversationRegionContainer<AnyView, AnyView>? {
-            (view as? ConversationRegionContainer<AnyView, AnyView>)
-                ?? view.subviews.lazy.compactMap(region).first
-        }
-        let regions = try XCTUnwrap(region(host))
+        let chrome = try XCTUnwrap(host.dockViews(ComposerTransitionAnchor.Anchor.self).first)
         for size in [CGSize(width: 360, height: 500), CGSize(width: 1000, height: 800)] {
             window.setContentSize(size)
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
-            XCTAssertGreaterThan(regions.content.frame.height, size.height / 2)
-            XCTAssertEqual(regions.accessory.frame.minY, regions.bounds.minY, accuracy: 0.5)
-            XCTAssertEqual(regions.content.frame.minY, regions.accessory.frame.maxY, accuracy: 0.5)
+            XCTAssertGreaterThan(host.dockFrame.maxY - chrome.dockFrame.maxY, size.height / 2)
+            XCTAssertEqual(chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)
+            XCTAssertEqual(chrome.dockFrame.width, WorkbenchStyle.lane(viewportWidth: size.width).width, accuracy: 1)
+            XCTAssertTrue(chrome.dockFrame.contains(try XCTUnwrap(editor.enclosingScrollView).dockFrame))
         }
         timeline.apply(detail(1))
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
+        let live = try transcript(in: host)
+        XCTAssertTrue(live.chrome === chrome)
+        XCTAssertEqual(live.chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(live.viewport.minY, live.chrome.dockFrame.maxY)
         XCTAssertTrue(findEditor(host) === editor)
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertEqual(editor.string, text)
@@ -430,7 +451,7 @@ import CorptieConversation
 
     func testRealSessionQuickDockGeometryAcrossChecklistNoticesAndEditorGrowth() async throws {
         _ = NSApplication.shared
-        let (inputs, _, client, timeline) = makeInputs(richToolbar: true)
+        let (inputs, source, client, timeline) = makeInputs(richToolbar: true)
         client.markBackendConnectedFromSessionStream()
         timeline.apply(detail(15)); inputs.resume(); await settle()
         let suite = "welcome-dock-geometry-" + UUID().uuidString
@@ -443,15 +464,15 @@ import CorptieConversation
             text: "A full quick message recommendation \($0)", scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
-            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache))
+            backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
+            renderInputs: inputs, quickMessageCache: cache))
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { inputs.retire(); window.contentView = nil; window.close() }
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-        let region = try XCTUnwrap(descendants(host).compactMap { $0 as? ConversationRegionContainer<AnyView, AnyView> }.first)
-        let editor = try XCTUnwrap(findEditor(host))
+        let probe = try transcript(in: host)
+        let editor = probe.editor
         var revision = 0
         XCTAssertNotNil(inputs.usage?.context)
         XCTAssertEqual(inputs.session.capabilities?.canSwitchModel, true)
@@ -464,90 +485,162 @@ import CorptieConversation
                     "updatedAt": "2026-11-12", "steps": [["stepId": "one", "ordinal": 0, "text": "Completed", "status": "completed"]]]
                 let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
                 NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
-                for notice in [nil, "   ", "Send failed"] as [String?] {
-                    client.sessionCommandController.setSendFailure(notice, sessionID: inputs.scope.sessionID)
+                for notice in [nil, "   ", "Send failed", "Unavailable"] as [String?] {
+                    let unavailable = notice == "Unavailable"
+                    var session = inputs.session
+                    session.readiness = unavailable ? .notReady : .ready
+                    // The local recovery notice needs no preparation API or restart action.
+                    session.notReadyReason = unavailable
+                        ? .init(code: "PROVIDER_SESSION_UNAVAILABLE", message: "Unavailable", retryable: false) : nil
+                    source.acceptCreatedSession(session)
+                    client.sessionCommandController.setSendFailure(unavailable ? nil : notice, sessionID: inputs.scope.sessionID)
                     var shortHeight: CGFloat = 0
                     for longDraft in [false, true] {
                         let text = longDraft ? Array(repeating: "A longer draft line", count: 12).joined(separator: "\n") : "Draft"
                         editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
                         await settle(); host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
-                        let table = try XCTUnwrap(descendants(region.content).compactMap { $0 as? NSTableView }.first)
-                        let timelineScroll = try XCTUnwrap(table.enclosingScrollView)
-                        let last = table.convert(table.rect(ofRow: table.numberOfRows - 1), to: region)
-                        let opaqueTop = region.accessory.frame.maxY + (region.floatingRegionClearance ?? 0)
-                        XCTAssertGreaterThanOrEqual(last.minY, opaqueTop - 0.5)
-                        XCTAssertEqual((timelineScroll.documentView?.frame.height ?? 0) - timelineScroll.contentView.bounds.maxY, 0, accuracy: 0.5)
-                        let scroll = try XCTUnwrap(editor.enclosingScrollView)
-                        let qf = region.floatingHost.convert(region.floatingHost.bounds, to: region)
-                        let ef = scroll.convert(scroll.bounds, to: region)
-                        let laneWidth = WorkbenchStyle.lane(viewportWidth: region.bounds.width).width
-                        let chromeView = try XCTUnwrap(descendants(region.accessory).first {
-                            abs($0.frame.width - laneWidth) < 0.5 && $0.frame.height > ef.height + 20
-                        })
-                        let chromeFrame = chromeView.convert(chromeView.bounds, to: region)
-                        let chromeTop = chromeFrame.maxY
-                        XCTAssertEqual(chromeTop - ef.maxY, 10, accuracy: 0.5)
-                        if width == 1233 { XCTAssertEqual(chromeFrame.height, ef.height + 60, accuracy: 0.5) }
-                        else { XCTAssertGreaterThan(chromeFrame.height, ef.height + 60) }
-                        let noticeHeight = region.accessory.frame.maxY - chromeTop
-                        XCTAssertEqual(qf.minY, region.accessory.frame.maxY, accuracy: 0.5,
-                            "The shared toolbar must touch the editor boundary")
-                        if notice == "Send failed" { XCTAssertGreaterThan(noticeHeight, 6) }
-                        else { XCTAssertEqual(noticeHeight, 0, accuracy: 0.5) }
-                        XCTAssertEqual(region.accessory.frame.minY, region.bounds.minY, accuracy: 0.5)
-                        XCTAssertEqual(region.content.frame.minY, region.accessory.frame.maxY, accuracy: 0.5,
-                            "The transcript viewport must still reach the editor boundary beneath the floating row")
-                        XCTAssertGreaterThanOrEqual(qf.height, 26)
+                        let ef = try XCTUnwrap(editor.enclosingScrollView).dockFrame
+                        let chrome = probe.chrome.dockFrame
+                        let strip = try probe.shortcutStrip().dockFrame
+                        let lane = WorkbenchStyle.lane(viewportWidth: width)
+                        XCTAssertEqual(chrome.width, lane.width, accuracy: 1)
+                        XCTAssertEqual(chrome.midX, host.dockFrame.midX, accuracy: 0.5)
+                        XCTAssertEqual(chrome.minY - host.dockFrame.minY, 6, accuracy: 0.5)
+                        XCTAssertEqual(chrome.maxY - ef.maxY, 10, accuracy: 0.5)
+                        XCTAssertTrue(chrome.insetBy(dx: -0.5, dy: -0.5).contains(ef))
+                        if width == 1233 { XCTAssertEqual(chrome.height, ef.height + 60, accuracy: 0.5) }
+                        else { XCTAssertGreaterThan(chrome.height, ef.height + 60) }
+                        let noticeHeight = strip.minY - 4 - chrome.maxY
+                        XCTAssertEqual(inputs.session.readiness, session.readiness)
+                        XCTAssertEqual(inputs.sendFailure, unavailable ? nil : notice)
+                        if unavailable { XCTAssertGreaterThan(noticeHeight, 6) }
+                        else { XCTAssertEqual(noticeHeight, 0, accuracy: 0.5, "No empty notice row") }
+                        XCTAssertEqual(probe.viewport.minY, strip.maxY, accuracy: 0.5)
+                        XCTAssertGreaterThan(probe.viewport.height, 0)
+                        XCTAssertGreaterThan(ef.height, 0)
+                        probe.assertBottom()
                         if longDraft { XCTAssertGreaterThan(ef.height, shortHeight) }
                         else { shortHeight = ef.height }
                         XCTAssertTrue(findEditor(host) === editor)
-                        XCTAssertEqual(descendants(host).compactMap { $0 as? NSTextView }.filter(\.isEditable).count, 1)
+                        XCTAssertEqual(host.dockViews(NSTextView.self).filter(\.isEditable).count, 1)
                         XCTAssertEqual(editor.string, text)
-                        print("REAL_DOCK width=\(width) checklist=\(checklist) notice=\(notice ?? "nil") long=\(longDraft) rowGap=\(qf.minY - region.accessory.frame.maxY) noticeHeight=\(noticeHeight) editorHeight=\(ef.height) viewport=\(region.content.frame) accessory=\(region.accessory.frame) floating=\(region.floatingHost.frame) quick=\(qf) chrome=\(chromeFrame) editor=\(ef)")
+                        print("REAL_DOCK width=\(width) checklist=\(checklist) notice=\(notice ?? "nil") long=\(longDraft) noticeHeight=\(noticeHeight) viewport=\(probe.viewport) strip=\(strip) chrome=\(chrome) editor=\(ef)")
                     }
                 }
             }
         }
     }
 
+    // SessionConversationPage lays out siblings in a VStack. Measure the AppKit
+    // views installed by those siblings in one (positive Y up) window space.
+    @MainActor private struct TranscriptProbe {
+        let root: NSView
+        let table: NSTableView
+        let scroll: TableView
+        let editor: NSTextView
+        let chrome: ComposerTransitionAnchor.Anchor
+
+        init(_ root: NSView, editor: NSTextView) throws {
+            self.root = root
+            self.editor = editor
+            chrome = try XCTUnwrap(root.dockViews(ComposerTransitionAnchor.Anchor.self).first)
+            let timelines = root.dockViews(TableView.self).filter {
+                $0.documentView is NSTableView && !$0.isHiddenOrHasHiddenAncestor
+            }
+            XCTAssertEqual(timelines.count, 1, "Expected a single mounted session timeline")
+            let timeline = try XCTUnwrap(timelines.first)
+            scroll = timeline
+            table = try XCTUnwrap(timeline.documentView as? NSTableView)
+            XCTAssertFalse(table.isFlipped, "Row zero is the bottom spacer of the native reverse table")
+        }
+
+        var viewport: NSRect { scroll.contentView.dockFrame }
+        var bottom: CGFloat { scroll.contentView.bounds.minY }
+
+        func move(to offset: CGFloat) {
+            let clip = scroll.contentView
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: offset))
+            scroll.reflectScrolledClipView(clip)
+            root.layoutSubtreeIfNeeded()
+        }
+
+        func mountedRow(_ index: Int) throws -> NSView {
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: false),
+                                     "Missing mounted message at row \(index)")
+            XCTAssertEqual(cell.identifier?.rawValue, "chat.message")
+            return cell
+        }
+
+        func rowID(_ index: Int) -> String? {
+            scroll.optionalItem(at: index)?.stableId.base as? String
+        }
+
+        func shortcutStrip() throws -> NSScrollView {
+            let strip = try XCTUnwrap(root.dockStrip(above: chrome))
+            XCTAssertEqual(strip.dockFrame.width, chrome.dockFrame.width, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(strip.dockFrame.height, 26 - 0.5)
+            return strip
+        }
+
+        func assertBottom(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(scroll.isAtBottom, file: file, line: line)
+            XCTAssertEqual(bottom, 0, accuracy: 0.5, file: file, line: line)
+            XCTAssertGreaterThan(table.numberOfRows, 1, file: file, line: line)
+            guard table.numberOfRows > 1 else { return }
+            let latest = table.convert(table.rect(ofRow: 1), to: nil)
+            XCTAssertGreaterThanOrEqual(latest.minY, viewport.minY - 0.5, file: file, line: line)
+            XCTAssertLessThan(latest.minY, viewport.maxY, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(viewport.minY, chrome.dockFrame.maxY - 0.5, file: file, line: line)
+        }
+
+        func assertLatestGlyphBoundary() throws {
+            assertBottom()
+            let cell = try mountedRow(1)
+            let texts = cell.dockViews(NSTextView.self).filter { !$0.string.isEmpty && !$0.isHiddenOrHasHiddenAncestor }
+            XCTAssertFalse(texts.isEmpty, "The latest row must contain measured native text")
+            for text in texts {
+                let layout = try XCTUnwrap(text.layoutManager)
+                let container = try XCTUnwrap(text.textContainer)
+                layout.ensureLayout(for: container)
+                let glyphs = layout.glyphRange(for: container)
+                let glyph = try XCTUnwrap(glyphs.length > 0 ? NSMaxRange(glyphs) - 1 : nil)
+                let used = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+                    .offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+                XCTAssertGreaterThan(used.height, 0)
+                XCTAssertTrue(text.visibleRect.insetBy(dx: -1, dy: -1).contains(used))
+                XCTAssertGreaterThanOrEqual(text.convert(used, to: nil).minY, viewport.minY - 0.5)
+            }
+        }
+    }
+
+    private func transcript(in root: NSView) throws -> TranscriptProbe {
+        try TranscriptProbe(root, editor: XCTUnwrap(findEditor(root)))
+    }
+
     func testLatestRowClearsRealDockAcrossSmallViewportChanges() async throws {
         _ = NSApplication.shared
-        let (inputs, _, client, timeline) = makeInputs(richToolbar: true)
+        let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: UUID().uuidString)
         client.markBackendConnectedFromSessionStream()
         timeline.apply(detail(15)); inputs.resume(); await settle()
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
-            backendClient: client, showsHeader: false, renderInputs: inputs))
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 700),
+            backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
+            renderInputs: inputs))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host
-        defer { inputs.retire(); window.contentView = nil; window.close() }
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
+        defer {
+            inputs.retire(); window.orderOut(nil); window.contentView = nil; window.close()
+            SessionTimelineRepository.shared.remove(inputs.scope.sessionID)
+        }
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
-        let region = try XCTUnwrap(descendants(host).compactMap { $0 as? ConversationRegionContainer<AnyView, AnyView> }.first)
-        let table = try XCTUnwrap(descendants(region.content).compactMap { $0 as? NSTableView }.first)
-        let scroll = try XCTUnwrap(table.enclosingScrollView)
+        let probe = try transcript(in: host)
         func assertDockBoundary() throws {
-            let document = try XCTUnwrap(scroll.documentView)
-            let row = table.rect(ofRow: table.numberOfRows - 1)
-            let rowFrame = table.convert(row, to: region)
-            let opaqueTop = region.accessory.frame.maxY + (region.floatingRegionClearance ?? 0)
-            let gap = document.frame.height - scroll.contentView.bounds.maxY
-            print("BOTTOM_BOUNDARY height=\(window.frame.height) document=\(document.frame.height) clip=\(scroll.contentView.bounds) row=\(rowFrame) opaqueTop=\(opaqueTop) gap=\(gap)")
-            XCTAssertEqual(gap, 0, accuracy: 0.5)
-            XCTAssertGreaterThanOrEqual(rowFrame.minY, opaqueTop - 0.5)
-            var glyphChecks = 0
-            if let cell = table.view(atColumn: 0, row: table.numberOfRows - 1, makeIfNecessary: false) {
-                for text in descendants(cell).compactMap({ $0 as? NSTextView }) where !text.string.isEmpty {
-                    if let manager = text.layoutManager, let container = text.textContainer {
-                        glyphChecks += 1
-                        manager.ensureLayout(for: container)
-                        let used = manager.usedRect(for: container).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
-                        XCTAssertGreaterThanOrEqual(text.convert(used, to: region).minY, opaqueTop - 0.5)
-                    }
-                }
-            }
-            XCTAssertGreaterThan(glyphChecks, 0, "The real last row must include a measured text glyph boundary")
+            let strip = try probe.shortcutStrip()
+            XCTAssertGreaterThanOrEqual(probe.viewport.minY, strip.dockFrame.maxY - 0.5)
+            XCTAssertEqual(probe.chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)
+            XCTAssertTrue(findEditor(host) === probe.editor)
+            try probe.assertLatestGlyphBoundary()
         }
         try assertDockBoundary()
         for height: CGFloat in [699, 697, 694, 690, 685, 679, 672, 664, 700] {
@@ -555,7 +648,6 @@ import CorptieConversation
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded(); await settle()
             try assertDockBoundary()
         }
-        // Same fixture IDs, longer final message: exercise streamed row growth.
         for length in [64, 128, 512] {
             timeline.apply(ChatPerformanceFixture.make(configuration: .init(turnCount: 15,
                 rawItemCount: 45, longMessageCharacters: length)).detail)
@@ -567,6 +659,7 @@ import CorptieConversation
         host.layoutSubtreeIfNeeded(); inputs.resume(); host.isHidden = false
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         try assertDockBoundary()
+
         let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:bottom", "taskId": inputs.session.taskId ?? "task-a",
             "revision": 1, "closed": false, "lifecycle": "active", "completedCount": 0, "updatedAt": "2026-11-13",
             "steps": (0..<20).map { ["stepId": "step-\($0)", "ordinal": $0, "text": "Pending item \($0)", "status": "pending"] as [String: Any] }]
@@ -574,13 +667,12 @@ import CorptieConversation
         NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         try assertDockBoundary()
-        let checklistScroll = try XCTUnwrap(descendants(region.floatingHost).compactMap { $0 as? NSScrollView }.first)
-        let checklistDocument = try XCTUnwrap(checklistScroll.documentView)
-        window.orderBack(nil)
-        defer { window.orderOut(nil) }
-        for _ in 0..<2 {
-            let point = checklistDocument.convert(.init(x: checklistDocument.bounds.width - 43,
-                y: checklistDocument.isFlipped ? 18 : checklistDocument.bounds.height - 18), to: nil)
+        let closedHeight = probe.viewport.height
+        for open in [true, false] {
+            // With no queue, the checklist is the leading shortcut. Dispatch
+            // only into this offscreen test window, never through NSApp.
+            let rect = try probe.shortcutStrip().dockFrame
+            let point = NSPoint(x: rect.minX + 20, y: rect.midY)
             for (number, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -591,7 +683,278 @@ import CorptieConversation
                 try await Task.sleep(for: .milliseconds(35))
                 host.layoutSubtreeIfNeeded(); try assertDockBoundary()
             }
+            if open { XCTAssertLessThan(probe.viewport.height, closedHeight - 26) }
+            else { XCTAssertEqual(probe.viewport.height, closedHeight, accuracy: 1) }
         }
+    }
+
+    func testQueueStripVisibilityPreservesTheNativeEditorAndReadingLane() async throws {
+        _ = NSApplication.shared
+        let id = "queue-dock-" + UUID().uuidString
+        let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: id)
+        client.markBackendConnectedFromSessionStream()
+        let repository = SessionTimelineRepository.shared
+        let queue = repository.state(for: id).messageQueue
+        timeline.apply(SessionTimelineSnapshot(id: "thread", title: "Welcome", source: nil,
+            cwd: nil, createdAt: "", updatedAt: "", turnCount: 0, items: []))
+        inputs.resume(); await settle()
+        let host = NSHostingView(rootView: SessionConversationSurface(sessionId: id,
+            presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
+            backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
+            renderInputs: inputs))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer {
+            inputs.retire(); window.contentView = nil; window.close()
+            repository.remove(id)
+        }
+        await settle(); host.layoutSubtreeIfNeeded(); await settle()
+        let editor = try XCTUnwrap(findEditor(host))
+        let chrome = try XCTUnwrap(host.dockViews(ComposerTransitionAnchor.Anchor.self).first)
+        editor.insertText("保留草稿", replacementRange: NSRange(location: 0, length: 0))
+        await settle(); host.layoutSubtreeIfNeeded()
+        let fixed = chrome.dockFrame
+        var revision = 0
+        // Welcome has no other shortcuts. With history, the quick-message
+        // shortcut shares this row. Never open the network-backed queue panel.
+        for welcome in [true, false] {
+            if !welcome { timeline.apply(detail(15)); await settle(); host.layoutSubtreeIfNeeded(); await settle() }
+            let probe: TranscriptProbe? = welcome ? nil : try transcript(in: host)
+            let height = probe?.viewport.height
+            for (count, paused, visible) in [(0, false, false), (2, false, true), (0, true, true), (0, false, false)] {
+                revision += 1
+                let data = try JSONSerialization.data(withJSONObject: [
+                    "schemaVersion": 1, "revision": revision, "generation": revision, "count": count, "paused": paused
+                ] as [String: Any])
+                queue.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: data))
+                await settle(); host.layoutSubtreeIfNeeded(); await settle()
+                XCTAssertEqual(queue.summary?.isVisible, visible)
+                let strip = host.dockStrip(above: chrome)
+                XCTAssertEqual(strip != nil, !welcome || visible)
+                if let strip {
+                    XCTAssertGreaterThanOrEqual(strip.dockFrame.height, 26 - 0.5)
+                    XCTAssertEqual(strip.dockFrame.width, fixed.width, accuracy: 1)
+                    XCTAssertEqual(strip.dockFrame.minY - fixed.maxY, 4, accuracy: 0.5)
+                }
+                if let probe, let height {
+                    try probe.assertLatestGlyphBoundary()
+                    XCTAssertEqual(probe.viewport.height, height, accuracy: 0.5)
+                    XCTAssertEqual(probe.viewport.minY, try XCTUnwrap(strip).dockFrame.maxY, accuracy: 0.5)
+                }
+                XCTAssertEqual(chrome.dockFrame, fixed)
+                XCTAssertEqual(chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)
+                XCTAssertTrue(findEditor(host) === editor)
+                XCTAssertEqual(editor.string, "保留草稿")
+                print("QUEUE_DOCK welcome=\(welcome) count=\(count) paused=\(paused) strip=\(String(describing: strip?.dockFrame)) chrome=\(chrome.dockFrame)")
+            }
+        }
+    }
+
+    private enum ReadingMode: String {
+        case following, readingEarlier, insertingProcess
+    }
+
+    // These positions are distances down from the top of the viewport. The clip
+    // origin itself uses AppKit's opposite convention (zero at the bottom).
+    private struct ReadingSample {
+        let sentenceY: CGFloat
+        let cardTop: CGFloat
+        let previousRowTop: CGFloat
+        let rowHeight: CGFloat
+        let clipY: CGFloat
+        let renderedTail: Bool
+        var insideCard: CGFloat { sentenceY - cardTop }
+    }
+
+    private func readingSample(_ probe: TranscriptProbe, sentence: String, tail: String) throws -> ReadingSample {
+        let latest = try probe.mountedRow(1)
+        let card = try XCTUnwrap(latest.dockViews(NSHostingView<MacSharedMessageTextCard>.self).first)
+        let row = card.rootView.row
+        XCTAssertEqual(row.id, "message:reading-reply")
+        XCTAssertTrue(row.isStreamingReply)
+        let text = try XCTUnwrap(card.dockViews(NativeTimelineTextView.self).first { $0.string.contains(sentence) })
+        let manager = try XCTUnwrap(text.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        let characters = (text.string as NSString).range(of: sentence)
+        let range = manager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+        XCTAssertGreaterThan(range.length, 0)
+        let ink = manager.boundingRect(forGlyphRange: range, in: container)
+            .offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
+        let frame = text.convert(ink, to: nil)
+        let viewport = probe.viewport
+        XCTAssertGreaterThan(frame.height, 0)
+        XCTAssertTrue(text.visibleRect.insetBy(dx: -1, dy: -1).contains(ink))
+        XCTAssertTrue(viewport.insetBy(dx: -1, dy: -1).contains(frame), "Lost the sentence being read")
+        // MacSharedMessageTextCard lays out separator and identity above the
+        // card. A newly inserted process can take ownership of the identity.
+        let top = viewport.maxY - card.dockFrame.maxY + row.timeSeparatorHeight
+            + row.replyIdentityHeight + MessageCardMetrics.rowInset
+        let previous = try XCTUnwrap((2..<probe.table.numberOfRows).first {
+            probe.rowID($0) == "message:context-4"
+        })
+        let context = probe.table.convert(probe.table.rect(ofRow: previous), to: nil)
+        return ReadingSample(sentenceY: viewport.maxY - frame.maxY, cardTop: top,
+            previousRowTop: viewport.maxY - context.maxY, rowHeight: card.dockFrame.height,
+            clipY: probe.bottom, renderedTail: text.string.contains(tail))
+    }
+
+    private func scrollForReading(_ probe: TranscriptProbe, distance: CGFloat) async throws {
+        XCTAssertGreaterThan(distance, 48)
+        var costs: [Double] = []
+        let clock = ProcessInfo.processInfo
+        let start = probe.bottom
+        for index in 1...24 {
+            let target = start + distance * CGFloat(index) / 24
+            let began = clock.systemUptime
+            probe.move(to: target)
+            costs.append((clock.systemUptime - began) * 1000)
+            try await Task.sleep(for: .milliseconds(12))
+        }
+        await settle()
+        costs.sort()
+        let mounted = probe.table.dockViews(AppKitSharedMessageTextCell.self).count
+        print("READING_SCROLL samples=\(costs.count) synchronousScrollAndLayoutMsP50=\(costs[11]) p95=\(costs[22]) max=\(costs[23]) rows=\(probe.table.numberOfRows) mounted=\(mounted) travelled=\(probe.bottom - start)")
+        XCTAssertEqual(probe.bottom - start, distance, accuracy: 1)
+        XCTAssertFalse(probe.scroll.isAtBottom)
+    }
+
+    // Run the scoped native tests with CORPTIE_CHAT_PERFORMANCE_FIXTURE=standard
+    // so observeSessionPage does not subscribe to a real Session.
+    func testNativeReadingPositionFollowingTheTail() async throws {
+        try await exerciseReading(.following)
+    }
+
+    func testNativeReadingPositionWhileScrolledUp() async throws {
+        try await exerciseReading(.readingEarlier)
+    }
+
+    func testNativeReadingPositionWithProcessInsertion() async throws {
+        try await exerciseReading(.insertingProcess)
+    }
+
+    private func exerciseReading(_ mode: ReadingMode) async throws {
+        _ = NSApplication.shared
+        let sentence = "这句话是固定的阅读位置。"
+        let body = (1...16).map { number in
+            let prefix = number == 7 ? sentence : "第\(number)句。"
+            return prefix + "同一段正文持续显示，窗口宽度与输入区保持固定，便于比较换行时的阅读位置。"
+        }.joined(separator: "  \n")
+        let id = "reading-" + UUID().uuidString
+        let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: id)
+        client.markBackendConnectedFromSessionStream()
+        let history = (0..<5).map { index in
+            CodexThreadItem(id: "context-\(index)", turnId: "older-\(index)", turnStatus: "completed",
+                type: "agentMessage", title: "", text: "历史段落 \(index) " + String(repeating: "保持上方参照消息。", count: 20),
+                options: nil, status: "completed", createdAt: nil)
+        }
+        func snapshot(_ text: String, process: Bool) -> SessionTimelineSnapshot {
+            var items = history
+            if process {
+                items.append(CodexThreadItem(id: "reading-tool", turnId: "reading", turnStatus: "inProgress",
+                    type: "commandExecution", title: "Fixture", text: "Local fixture step",
+                    options: nil, status: "inProgress", createdAt: nil))
+            }
+            items.append(CodexThreadItem(id: "reading-reply", turnId: "reading", turnStatus: "inProgress",
+                type: "agentMessage", title: "", text: text, options: nil, status: "inProgress", createdAt: nil,
+                presentationRole: "final_answer"))
+            return SessionTimelineSnapshot(id: "reading-thread", title: "Reading", source: nil, cwd: nil,
+                createdAt: "", updatedAt: "", turnCount: 6, items: items)
+        }
+        timeline.apply(snapshot(body, process: false))
+        inputs.resume(); await settle()
+        let host = NSHostingView(rootView: SessionConversationSurface(sessionId: id,
+            presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
+            backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
+            renderInputs: inputs))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 900),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
+        defer {
+            inputs.retire(); window.orderOut(nil); window.contentView = nil; window.close()
+            SessionTimelineRepository.shared.remove(id)
+        }
+        await settle(); host.layoutSubtreeIfNeeded(); await settle()
+        let probe = try transcript(in: host)
+        let editor = probe.editor
+        let viewport = probe.viewport
+        let chrome = probe.chrome.dockFrame
+        let count = probe.table.numberOfRows
+        XCTAssertEqual(probe.rowID(2), "message:context-4")
+        probe.assertBottom()
+        let initial = try readingSample(probe, sentence: sentence, tail: "第16句。")
+        XCTAssertTrue(initial.renderedTail)
+        print("READING_BASE mode=\(mode.rawValue) sentence=\(sentence) viewport=\(viewport) chrome=\(chrome) sample=\(initial)")
+        if mode == .readingEarlier {
+            try await scrollForReading(probe, distance: min(120, viewport.height - initial.sentenceY - 60))
+        }
+
+        var text = body
+        var tail = "第16句。"
+        let reference = try readingSample(probe, sentence: sentence, tail: tail)
+        var previous = reference
+        var highestPosition = reference.sentenceY
+        var maximumRebound: CGFloat = 0
+        let clock = ProcessInfo.processInfo
+        let start = clock.systemUptime
+        // Step zero holds the identical content still. The four subsequent
+        // appends each include natural wrapping and an explicit line break.
+        for step in 0...4 {
+            let process = mode == .insertingProcess && step >= 2
+            if step > 0 {
+                tail = "已追加第\(step)段。"
+                text += "  \n" + String(repeating: "继续追加正文并自然换行。", count: 6) + tail
+                timeline.apply(snapshot(text, process: process))
+            }
+            var renderedSamples = 0
+            let required = step == 0 || step == 4 ? 24 : 6
+            for frame in 0..<60 {
+                try await Task.sleep(for: .milliseconds(12))
+                host.layoutSubtreeIfNeeded()
+                let current = try readingSample(probe, sentence: sentence, tail: tail)
+                renderedSamples = current.renderedTail ? renderedSamples + 1 : 0
+                let change = current.sentenceY - previous.sentenceY
+                highestPosition = min(highestPosition, current.sentenceY)
+                maximumRebound = max(maximumRebound, current.sentenceY - highestPosition)
+                if frame == 0 || abs(change) > 0.1 || renderedSamples == required {
+                    print("READING_POSITION mode=\(mode.rawValue) step=\(step) frame=\(frame) ms=\((clock.systemUptime - start) * 1000) sentence=\(current.sentenceY) cardTop=\(current.cardTop) relative=\(current.insideCard) previousRowTop=\(current.previousRowTop) clipY=\(current.clipY) height=\(current.rowHeight) rendered=\(current.renderedTail)")
+                }
+                XCTAssertEqual(current.insideCard, reference.insideCard, accuracy: 1, "Existing text reflowed within the card")
+                if step == 0 || mode == .readingEarlier {
+                    XCTAssertEqual(current.sentenceY, reference.sentenceY, accuracy: 1)
+                    XCTAssertEqual(current.cardTop, reference.cardTop, accuracy: 1)
+                    XCTAssertEqual(current.previousRowTop, reference.previousRowTop, accuracy: 1)
+                } else {
+                    XCTAssertLessThanOrEqual(current.sentenceY - highestPosition, 1, "Old text moved down after following the tail")
+                }
+                if mode == .readingEarlier { XCTAssertFalse(probe.scroll.isAtBottom) }
+                else { probe.assertBottom() }
+                previous = current
+                if renderedSamples >= required { break }
+            }
+            XCTAssertEqual(renderedSamples, required, "The mounted text must catch up with step \(step)")
+            XCTAssertEqual(probe.table.numberOfRows, count + (process ? 1 : 0))
+            if process {
+                XCTAssertEqual(probe.rowID(2), "process:reading")
+                let inserted = try probe.mountedRow(2)
+                XCTAssertTrue(inserted.dockFrame.intersects(viewport))
+            }
+            XCTAssertEqual(probe.viewport, viewport)
+            XCTAssertTrue(findEditor(host) === editor)
+            XCTAssertEqual(probe.chrome.dockFrame, chrome)
+        }
+        let growth = previous.rowHeight - reference.rowHeight
+        XCTAssertGreaterThan(growth, 4 * 16, "Ensure the updates actually added wrapped lines")
+        if mode == .readingEarlier {
+            XCTAssertEqual(previous.clipY - reference.clipY, growth, accuracy: 1)
+        } else {
+            XCTAssertLessThan(previous.sentenceY, reference.sentenceY - 1)
+            if mode == .following {
+                XCTAssertEqual(reference.sentenceY - previous.sentenceY, growth, accuracy: 1)
+                XCTAssertEqual(reference.previousRowTop - previous.previousRowTop, growth, accuracy: 1)
+            }
+        }
+        print("READING_RESULT mode=\(mode.rawValue) maxRebound=\(maximumRebound) growth=\(growth) deltaY=\(previous.sentenceY - reference.sentenceY)")
     }
 
     func testShortHistoryGlyphsStayAboveActualCompletedChecklistAndInsideClip() async throws {
@@ -629,12 +992,9 @@ import CorptieConversation
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
         NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId,
             userInfo: ["checklist": plan])
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
-        let region = try XCTUnwrap(descendants(host).compactMap { $0 as? ConversationRegionContainer<AnyView, AnyView> }.first)
-        let table = try XCTUnwrap(descendants(region.content).compactMap { $0 as? NSTableView }.first)
-        let scroll = try XCTUnwrap(table.enclosingScrollView)
-        let editor = try XCTUnwrap(findEditor(host))
+        let probe = try transcript(in: host)
+        let table = probe.table, scroll = probe.scroll, editor = probe.editor
         // Underfilled, wrapping, and scrollable cases use the same real page and editor.
         for size in [CGSize(width: 1000, height: 760), CGSize(width: 420, height: 760),
                      CGSize(width: 420, height: 320), CGSize(width: 1000, height: 760)] {
@@ -642,20 +1002,21 @@ import CorptieConversation
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded(); await settle()
             let document = try XCTUnwrap(scroll.documentView)
             XCTAssertGreaterThanOrEqual(document.frame.height + 0.5, scroll.contentView.bounds.height)
-            let opaqueTop = region.floatingHost.convert(region.floatingHost.bounds, to: region).maxY
-            let text = try XCTUnwrap(descendants(table).compactMap { $0 as? NSTextView }
+            let opaqueTop = try probe.shortcutStrip().dockFrame.maxY
+            XCTAssertEqual(probe.viewport.minY, opaqueTop, accuracy: 0.5)
+            let text = try XCTUnwrap(table.dockViews(NSTextView.self)
                 .first { $0.string.contains("新建页直接复用") })
             let manager = try XCTUnwrap(text.layoutManager), container = try XCTUnwrap(text.textContainer)
             manager.ensureLayout(for: container)
             let used = manager.usedRect(for: container).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
-            let glyphFrame = text.convert(used, to: region)
+            let glyphFrame = text.convert(used, to: nil)
             // This is an independent native card frame, not clearance subtraction.
             XCTAssertGreaterThanOrEqual(glyphFrame.minY - opaqueTop, 4,
                 "The final complete glyph line must have visible space above the actual opaque card")
             let visible = text.visibleRect.insetBy(dx: -0.5, dy: -0.5)
             XCTAssertTrue(visible.contains(used), "All glyphs must survive native ancestor clipping")
-            let clipFrame = scroll.contentView.convert(scroll.contentView.bounds, to: region)
-            let bodyVisible = region.content.convert(region.content.visibleRect, to: region)
+            let clipFrame = scroll.contentView.convert(scroll.contentView.bounds, to: nil)
+            let bodyVisible = scroll.convert(scroll.visibleRect, to: nil)
             XCTAssertTrue(clipFrame.insetBy(dx: -0.5, dy: -0.5).contains(glyphFrame))
             XCTAssertTrue(bodyVisible.insetBy(dx: -0.5, dy: -0.5).contains(glyphFrame))
             let glyphs = manager.glyphRange(for: container)
@@ -663,8 +1024,8 @@ import CorptieConversation
                 let lastGlyph = NSMaxRange(glyphs) - 1
                 let line = manager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil)
                 let baseline = text.convert(.init(x: text.textContainerOrigin.x,
-                    y: text.textContainerOrigin.y + line.minY + manager.location(forGlyphAt: lastGlyph).y), to: region).y
-                print("SHORT_DOCK size=\(size) doc=\(document.frame) clipBounds=\(scroll.contentView.bounds) documentVisible=\(scroll.documentVisibleRect) table=\(table.frame) clip=\(clipFrame) text=\(text.convert(text.bounds, to: region)) used=\(glyphFrame) lastGlyphBaseline=\(baseline) dockTop=\(opaqueTop)")
+                    y: text.textContainerOrigin.y + line.minY + manager.location(forGlyphAt: lastGlyph).y), to: nil).y
+                print("SHORT_DOCK size=\(size) doc=\(document.frame) clipBounds=\(scroll.contentView.bounds) documentVisible=\(scroll.documentVisibleRect) table=\(table.frame) clip=\(clipFrame) text=\(text.convert(text.bounds, to: nil)) used=\(glyphFrame) lastGlyphBaseline=\(baseline) dockTop=\(opaqueTop)")
             }
             XCTAssertTrue(findEditor(host) === editor)
         }
@@ -712,36 +1073,34 @@ import CorptieConversation
         NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId,
             userInfo: ["checklist": plan])
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
-        let all = ProcessCollapseGeometryTests.descendants
-        let region = try XCTUnwrap(all(host).compactMap { $0 as? ConversationRegionContainer<AnyView, AnyView> }.first)
-        let table = try XCTUnwrap(all(region.content).compactMap { $0 as? NSTableView }.first)
-        let coordinator = try XCTUnwrap(table.delegate as? AppKitChatTimelineCoordinator)
-        let scroll = try XCTUnwrap(table.enclosingScrollView)
-        let editor = try XCTUnwrap(findEditor(host))
+        let probe = try transcript(in: host)
+        let table = probe.table, editor = probe.editor
         let originalCount = table.numberOfRows
-        coordinator.scrollToTurn("collapse-turn"); await settle()
-        let processCell = try XCTUnwrap(table.view(atColumn: 0, row: 10, makeIfNecessary: true) as? AppKitSharedMessageTextCell)
-        processCell.toggleRepresentedProcess()
+        func toggleProcess() throws {
+            let index = try XCTUnwrap((1..<table.numberOfRows).first { probe.rowID($0) == "process:collapse-turn" })
+            let wrapper = try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: true))
+            let process = try XCTUnwrap(wrapper.dockViews(AppKitSharedMessageTextCell.self).first)
+            process.toggleRepresentedProcess()
+        }
+        try toggleProcess()
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         XCTAssertGreaterThan(table.numberOfRows, originalCount, "Expanding the process exposes its grouped phases")
-        coordinator.jumpToLatest(); try await Task.sleep(for: .milliseconds(350))
-        let button = try XCTUnwrap(all(scroll).compactMap { $0 as? NSButton }
-            .first { $0.identifier?.rawValue == "chat.timeline.process-follow-collapse" })
-        XCTAssertFalse(button.isHidden)
-        button.performClick(nil)
+        probe.move(to: 0); try await Task.sleep(for: .milliseconds(350))
+        probe.assertBottom()
+        try toggleProcess()
         for _ in 0..<24 {
             try await Task.sleep(for: .milliseconds(12))
-            let opaqueTop = region.floatingHost.convert(region.floatingHost.bounds, to: region).maxY
-            let cell = try XCTUnwrap(table.view(atColumn: 0, row: table.numberOfRows - 1, makeIfNecessary: false))
-            let text = try XCTUnwrap(all(cell).compactMap { $0 as? NSTextView }
+            let opaqueTop = try probe.shortcutStrip().dockFrame.maxY
+            let cell = try probe.mountedRow(1)
+            let text = try XCTUnwrap(cell.dockViews(NSTextView.self)
                 .first { $0.string.contains("完整正文必须") })
             let manager = try XCTUnwrap(text.layoutManager), container = try XCTUnwrap(text.textContainer)
             manager.ensureLayout(for: container)
             let used = manager.usedRect(for: container).offsetBy(dx: text.textContainerOrigin.x, dy: text.textContainerOrigin.y)
-            let row = try XCTUnwrap(cell.superview)
+            let row = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: false))
             let paintedRow = try XCTUnwrap(row.layer?.presentation())
-            let paintedRegion = try XCTUnwrap(region.layer?.presentation())
-            let paintedGlyphs = paintedRow.convert(text.convert(used, to: row), to: paintedRegion)
+            let paintedHost = try XCTUnwrap(host.layer?.presentation())
+            let paintedGlyphs = host.convert(paintedRow.convert(text.convert(used, to: row), to: paintedHost), to: nil)
             XCTAssertGreaterThanOrEqual(paintedGlyphs.minY, opaqueTop + 3.5,
                 "Painted glyphs, not only final layout rects, stay above the real dock")
             XCTAssertTrue(text.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(used))
@@ -749,7 +1108,7 @@ import CorptieConversation
             XCTAssertTrue(findEditor(host) === editor)
         }
         XCTAssertEqual(table.numberOfRows, originalCount)
-        XCTAssertTrue(coordinator.followsLatest)
+        probe.assertBottom()
     }
 
     private final class TrackingResizeWindow: NSWindow {
@@ -794,34 +1153,34 @@ import CorptieConversation
         NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId,
             userInfo: ["checklist": plan])
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
-        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        let region = try XCTUnwrap(all(host).compactMap { $0 as? ConversationRegionContainer<AnyView, AnyView> }.first)
-        let table = try XCTUnwrap(all(region.content).compactMap { $0 as? IntrinsicHeightTableView }.first)
-        let coordinator = try XCTUnwrap(table.delegate as? AppKitChatTimelineCoordinator)
-        let scroll = try XCTUnwrap(table.enclosingScrollView)
-        let editor = try XCTUnwrap(findEditor(host))
-        coordinator.jumpToLatest(); await settle()
-        let last = table.numberOfRows - 1
-        let cell = try XCTUnwrap(table.view(atColumn: 0, row: last, makeIfNecessary: true) as? AppKitSharedMessageTextCell)
-        XCTAssertEqual(table.numberOfRows, history.count + 2, "The submitted user message must have its zero-step process row")
+        let probe = try transcript(in: host)
+        let table = probe.table, editor = probe.editor
+        probe.move(to: 0); await settle()
+        let last = 1
+        let wrapper = try probe.mountedRow(last)
+        let cell = try XCTUnwrap(wrapper.dockViews(AppKitSharedMessageTextCell.self).first)
+        XCTAssertEqual(table.numberOfRows - 1, history.count + 2, "Exclude only the native bottom spacer")
+        XCTAssertTrue(probe.rowID(last)?.hasPrefix("process:") == true, "Expected the zero-step process row")
         func assertGap(presentation: Bool = false) throws {
-            let dockTop = region.floatingHost.convert(region.floatingHost.bounds, to: region).maxY
-            let processFrame = table.convert(table.rect(ofRow: last), to: region)
+            let dockTop = try probe.shortcutStrip().dockFrame.maxY
+            let processFrame = table.convert(table.rect(ofRow: last), to: nil)
             // A shared process card has exactly one exterior row inset below its painted surface.
             var processBottom = processFrame.minY + MessageCardMetrics.rowInset
             if presentation {
                 let rowView = try XCTUnwrap(table.rowView(atRow: last, makeIfNecessary: false))
                 let layer = try XCTUnwrap(rowView.layer), painted = try XCTUnwrap(layer.presentation())
-                processBottom -= painted.frame.minY - rowView.frame.minY
+                let paintedHost = try XCTUnwrap(host.layer?.presentation())
+                let rect = host.convert(painted.convert(painted.bounds, to: paintedHost), to: nil)
+                processBottom = rect.minY + MessageCardMetrics.rowInset
                 XCTAssertFalse((layer.animationKeys() ?? []).contains("position"))
             }
             XCTAssertGreaterThanOrEqual(processBottom - dockTop, -1,
                 "The process must clear the actual checklist frame before another queue turn")
-            XCTAssertEqual((scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY, 0, accuracy: 0.5)
+            probe.assertBottom()
         }
         try assertGap()
         window.trackingResize = true
-        let commits = region.rootCommitCount, reloads = table.fullReloadCount, configurations = cell.contentConfigurationCount
+        let configurations = cell.contentConfigurationCount
         for size in [CGSize(width: 900, height: 680), .init(width: 740, height: 650),
                      .init(width: 560, height: 620), .init(width: 340, height: 580),
                      .init(width: 341, height: 579), .init(width: 560, height: 620),
@@ -832,8 +1191,9 @@ import CorptieConversation
                 try await Task.sleep(for: .milliseconds(12))
                 try assertGap(presentation: true)
             }
-            XCTAssertEqual(region.rootCommitCount, commits)
-            XCTAssertEqual(table.fullReloadCount, reloads)
+            XCTAssertTrue(try probe.mountedRow(last) === wrapper)
+            XCTAssertTrue(cell.isDescendant(of: wrapper))
+            XCTAssertTrue(host.dockViews(ComposerTransitionAnchor.Anchor.self).first === probe.chrome)
             XCTAssertEqual(cell.contentConfigurationCount, configurations)
             XCTAssertTrue(findEditor(host) === editor)
         }
@@ -864,22 +1224,20 @@ import CorptieConversation
         window.setContentSize(.init(width: 1400, height: 800))
         defer { inputs.retire(); window.orderOut(nil); window.contentViewController = nil; window.close() }
         await settle(); split.view.layoutSubtreeIfNeeded(); await settle()
-        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        let region = try XCTUnwrap(all(split.view).compactMap { $0 as? ConversationRegionContainer<AnyView, AnyView> }.first)
-        let table = try XCTUnwrap(all(region.content).compactMap { $0 as? IntrinsicHeightTableView }.first)
-        let coordinator = try XCTUnwrap(table.delegate as? AppKitChatTimelineCoordinator)
-        let scroll = try XCTUnwrap(table.enclosingScrollView)
-        let editor = try XCTUnwrap(findEditor(split.view))
+        let probe = try transcript(in: split.view)
+        let table = probe.table, scroll = probe.scroll, editor = probe.editor
         window.makeFirstResponder(editor)
         editor.setMarkedText("正在输入", selectedRange: .init(location: 4, length: 0),
             replacementRange: .init(location: NSNotFound, length: 0))
-        coordinator.jumpToLatest(); await settle()
+        probe.move(to: 0); await settle()
         let text = editor.string, selection = editor.selectedRange(), marked = editor.markedRange()
-        print("WORK_COLUMN_BEFORE window=\(window.frame) split=\(split.view.frame) region=\(region.frame) scroll=\(scroll.frame) clip=\(scroll.contentView.bounds) document=\(scroll.documentView?.frame ?? .zero) follows=\(coordinator.followsLatest)")
+        print("WORK_COLUMN_BEFORE window=\(window.frame) split=\(split.view.frame) scroll=\(scroll.frame) clip=\(scroll.contentView.bounds) document=\(table.frame) follows=\(scroll.isAtBottom)")
         XCTAssertGreaterThan(scroll.bounds.height, 200)
-        XCTAssertEqual((scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY, 0, accuracy: 0.5)
-        let roots = region.rootCommitCount, splitRoots = split.detailRootCommitCount, reloads = table.fullReloadCount
-        let resizeCommits = coordinator.resizeLayoutCommitCount, resets = coordinator.sdkRowResetCount
+        probe.assertBottom()
+        let splitRoots = split.detailRootCommitCount
+        let latest = try probe.mountedRow(1)
+        let renderer = try XCTUnwrap(latest.dockViews(AppKitSharedMessageTextCell.self).first)
+        let configurations = renderer.contentConfigurationCount, reflows = renderer.widthLayoutUpdateCount
         var samples = 0
         for collapsed in [true, false, true, false] {
             split.setProjectColumnCollapsed(collapsed)
@@ -891,18 +1249,21 @@ import CorptieConversation
                 XCTAssertEqual(editor.string, text)
                 XCTAssertEqual(editor.selectedRange(), selection)
                 XCTAssertEqual(editor.markedRange(), marked)
-                XCTAssertEqual(region.rootCommitCount, roots)
+                XCTAssertTrue(split.view.dockViews(ComposerTransitionAnchor.Anchor.self).first === probe.chrome)
                 XCTAssertEqual(split.detailRootCommitCount, splitRoots)
-                XCTAssertEqual(table.fullReloadCount, reloads)
-                XCTAssertEqual((scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY, 0, accuracy: 0.5)
+                XCTAssertTrue(try probe.mountedRow(1) === latest)
+                XCTAssertTrue(renderer.isDescendant(of: latest))
+                XCTAssertEqual(renderer.contentConfigurationCount, configurations)
+                probe.assertBottom()
             }
             XCTAssertEqual(split.splitViewItems[0].isCollapsed, collapsed)
             XCTAssertNil(split.projectColumnAnimationTarget)
         }
-        let stableSyncs = coordinator.documentHeightSyncCount
+        let stable = renderer.widthLayoutUpdateCount, stableHeight = table.frame.height
         for _ in 0..<16 { split.view.layoutSubtreeIfNeeded() }
-        XCTAssertEqual(coordinator.documentHeightSyncCount, stableSyncs)
-        print("WORK_COLUMN_ANIMATION samples=\(samples) roots=\(region.rootCommitCount - roots) reloads=\(table.fullReloadCount - reloads) resizeCommits=\(coordinator.resizeLayoutCommitCount - resizeCommits) rowResets=\(coordinator.sdkRowResetCount - resets)")
+        XCTAssertEqual(renderer.widthLayoutUpdateCount, stable)
+        XCTAssertEqual(table.frame.height, stableHeight)
+        print("WORK_COLUMN_ANIMATION samples=\(samples) rootChanges=\(split.detailRootCommitCount - splitRoots) reflows=\(stable - reflows) configurations=\(renderer.contentConfigurationCount - configurations)")
     }
 
     func testRealToolbarWidthChangesKeepMarkedTextDuringNativeLiveResize() async throws {
@@ -913,7 +1274,7 @@ import CorptieConversation
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, renderInputs: inputs))
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1233, height: 700),
+        let window = TrackingResizeWindow(contentRect: .init(x: 0, y: 0, width: 1233, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { inputs.retire(); window.contentView = nil; window.close() }
@@ -923,27 +1284,24 @@ import CorptieConversation
         editor.setMarkedText("输入", selectedRange: NSRange(location: 2, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0))
         let text = editor.string, selection = editor.selectedRange(), marked = editor.markedRange()
-        func region(_ view: NSView) -> ConversationRegionContainer<AnyView, AnyView>? {
-            (view as? ConversationRegionContainer<AnyView, AnyView>) ?? view.subviews.lazy.compactMap(region).first
-        }
-        let native = try XCTUnwrap(region(host))
-        native.liveResizeOverride = true
-        let commits = native.rootCommitCount
-        let mountedProposal = try XCTUnwrap(native.accessory.rootView.proposal)
-        let rootGeneration = mountedProposal.rootGeneration
+        let probe = try transcript(in: host)
+        window.trackingResize = true
         for width: CGFloat in [1000, 740, 560, 340, 560, 740, 1000, 1233] {
             window.setContentSize(.init(width: width, height: 700))
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
-            XCTAssertTrue(native.accessory.rootView.proposal === mountedProposal)
-            XCTAssertEqual(mountedProposal.value ?? -1, native.accessory.bounds.width, accuracy: 0.5)
-            XCTAssertEqual(mountedProposal.rootGeneration, rootGeneration)
+            XCTAssertTrue(host.dockViews(ComposerTransitionAnchor.Anchor.self).first === probe.chrome)
+            XCTAssertEqual(probe.chrome.dockFrame.width, WorkbenchStyle.lane(viewportWidth: width).width, accuracy: 1)
+            XCTAssertEqual(probe.chrome.dockFrame.midX, host.dockFrame.midX, accuracy: 0.5)
             XCTAssertTrue(findEditor(host) === editor)
             XCTAssertTrue(window.firstResponder === editor)
             XCTAssertEqual(editor.string, text); XCTAssertEqual(editor.selectedRange(), selection)
             XCTAssertEqual(editor.markedRange(), marked)
-            XCTAssertEqual(native.rootCommitCount, commits, "Width binding must not commit the retained content roots")
+            XCTAssertTrue(probe.scroll.documentView === probe.table)
+            XCTAssertTrue(probe.scroll.isDescendant(of: host))
         }
-        native.liveResizeOverride = false; native.commitPendingRoots()
+        window.trackingResize = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        host.layoutSubtreeIfNeeded(); await settle()
         XCTAssertTrue(findEditor(host) === editor)
     }
 

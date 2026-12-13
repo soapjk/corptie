@@ -5,9 +5,24 @@ import { parentPort, workerData } from "node:worker_threads";
 const fault = workerData.config?.messageDomainTestFault;
 const methods = new Map();
 let delayed = false;
+let executing = false;
 parentPort.on("message", message => {
-  if (message?.type === "execute") methods.set(message.requestId, message.method);
+  if (message?.type === "execute") {
+    executing = true;
+    methods.set(message.requestId, message.method);
+  }
 });
+if (workerData.sqlCounts) {
+  // Count observed SQL calls, never bindings or statements inside SQLite
+  // triggers. Exclude transaction control, setup and data_version probes.
+  const { SqliteQueryObservability } = await import("../../src/store/queryObservability.mjs");
+  const record = SqliteQueryObservability.prototype.record;
+  SqliteQueryObservability.prototype.record = function(sample) {
+    if (executing && /^\s*(SELECT|WITH)\b/i.test(sample.sql)) Atomics.add(workerData.sqlCounts, 0, 1);
+    if (executing && /^\s*(INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sample.sql)) Atomics.add(workerData.sqlCounts, 1, 1);
+    return record.call(this, sample);
+  };
+}
 if (workerData.writerGate && workerData.kind === "write") {
   const { NativeDatabase } = await import("../../src/store/nativeDatabase.mjs");
   const run = NativeDatabase.prototype.run;
@@ -38,6 +53,7 @@ if (workerData.writerGate && workerData.kind === "write") {
 }
 const send = parentPort.postMessage.bind(parentPort);
 parentPort.postMessage = (message, ...args) => {
+  if (message.type === "result") executing = false;
   if (workerData.kind === "write" && message.type === "result" && message.committed
       && methods.get(message.requestId) === fault?.method && !delayed) {
     delayed = true;

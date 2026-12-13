@@ -15,7 +15,8 @@ struct SettingsWindowLayoutTests {
 
     @Test
     func columnsFillTheViewportAndSidebarStaysBoundedWhenTheWindowGrows() throws {
-        let host = NSHostingView(rootView: SettingsView())
+        let host = NSHostingView(rootView: SettingsView(loadsSettings: false))
+        host.sizingOptions = []
         func split(in view: NSView) -> NSSplitView? {
             if let view = view as? NSSplitView { return view }
             return view.subviews.lazy.compactMap { split(in: $0) }.first
@@ -30,13 +31,19 @@ struct SettingsWindowLayoutTests {
             #expect(sidebar.frame.width >= SettingsPageLayout.sidebarMinimum - 1)
             #expect(sidebar.frame.width <= SettingsPageLayout.sidebarMaximum + 1)
             #expect(detail.frame.width > sidebar.frame.width)
-            // Regresses the previous 6pt outer card gutter: both panes must
-            // reach the top and bottom, regardless of their form content.
+            // Reserve the shared header once. Both edges must meet the
+            // remaining viewport even when the host flips its Y axis.
+            let headerHeight = MainWindowPageLayoutMetrics.outerPadding
+                + MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+            let content = host.bounds.divided(
+                atDistance: headerHeight, from: host.isFlipped ? .minYEdge : .maxYEdge
+            ).remainder
             let viewport = splitView.convert(splitView.bounds, to: host)
-            #expect(abs(viewport.minX) <= 1)
-            #expect(abs(viewport.minY) <= 1)
-            #expect(abs(viewport.width - host.bounds.width) <= 1)
-            #expect(abs(viewport.height - host.bounds.height) <= 1)
+            #expect(abs(viewport.minX - content.minX) <= 1)
+            #expect(abs(viewport.minY - content.minY) <= 1)
+            #expect(abs(viewport.maxY - content.maxY) <= 1)
+            #expect(abs(viewport.width - content.width) <= 1)
+            #expect(abs(viewport.height - content.height) <= 1)
             for pane in [sidebar, detail] {
                 #expect(abs(pane.frame.minY) <= 1)
                 #expect(abs(pane.frame.height - splitView.bounds.height) <= 1)
@@ -177,11 +184,13 @@ struct SettingsWindowLayoutTests {
         let settings = try String(contentsOf: sources.appendingPathComponent("Settings/SettingsView.swift"), encoding: .utf8)
         let page = settings.components(separatedBy: "private var providerSettingsTab: some View {")[1]
             .components(separatedBy: "private var archivedSessionsTab")[0]
+        let verificationBudget = try #require(page.range(of: "VerificationBudgetSettingsView {"))
         let sharedModels = try #require(page.range(of: "TaskCreationDefaultsSettingsView("))
         let backgroundModels = try #require(page.range(of: "FoundationModelSettingsView("))
         let providerGroups = try #require(page.range(of: "ProviderEnvironmentSettingsView("))
         #expect(page.contains("共用配置"))
-        #expect(page.components(separatedBy: "GroupBox {").count == 3)
+        #expect(page.components(separatedBy: "GroupBox {").dropFirst().count == 3)
+        #expect(verificationBudget.lowerBound < sharedModels.lowerBound)
         #expect(sharedModels.lowerBound < backgroundModels.lowerBound)
         #expect(backgroundModels.lowerBound < providerGroups.lowerBound)
         #expect(page.contains("draft: Binding("))
@@ -192,9 +201,9 @@ struct SettingsWindowLayoutTests {
         #expect(groups.contains("ForEach(draft.providers)"))
         #expect(!groups.contains(".filter"))
         #expect(groups.contains("FirstRunProviderCard(provider: provider"))
-        #expect(groups.contains("settingsDraft: draft"))
+        #expect(groups.contains("settingsDraft: draft, automaticallyChecksChanges: false"))
         #expect(!groups.contains("pathChanged"))
-        #expect(firstRun.contains("guard autoCheckTrigger > 0 else { return }"))
+        #expect(firstRun.contains("guard automaticallyChecksChanges, autoCheckTrigger > 0 else { return }"))
         #expect(!firstRun.contains("Button(L10n(\"检测连接\")"))
         #expect(!groups.contains("TaskCreationDefaultsSettingsView"))
     }

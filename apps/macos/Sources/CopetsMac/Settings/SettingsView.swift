@@ -371,16 +371,8 @@ struct SettingsView: View {
                 Text(selectedTab.saveExplanation).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
             Divider()
-            if !draft.isLoaded && selectedTab.hasSharedSettings {
-                if let error = draft.loadError {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                        Button(L10n("Retry")) { Task { await loadSettings() } }
-                    }
-                    .font(WorkbenchTypography.font(for: .help))
-                } else {
-                    ProgressView(L10n("Loading settings…"))
-                }
+            if !draft.isLoaded && selectedTab.hasSharedSettings && selectedTab != .general {
+                settingsLoadingState
                 Spacer(minLength: 0)
             } else {
                 selectedSettingsTab
@@ -405,6 +397,19 @@ struct SettingsView: View {
         .frame(maxWidth: SettingsPageLayout.formMaximumWidth, alignment: .leading)
         .padding(inset)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var settingsLoadingState: some View {
+        if let error = draft.loadError {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(error, systemImage: "exclamationmark.triangle")
+                Button(L10n("Retry")) { Task { await loadSettings() } }
+            }
+            .font(WorkbenchTypography.font(for: .help))
+        } else {
+            ProgressView(L10n("Loading settings…"))
+        }
     }
 
     private var saveStatus: some View {
@@ -547,7 +552,28 @@ struct SettingsView: View {
     }
 
     private var generalSettingsTab: some View {
-        ScrollView {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    // Local updates remain available even when backend settings cannot load.
+                    SoftwareUpdateSettingsSection(updater: .shared)
+                        .id("softwareUpdate")
+                    Divider()
+                    generalPreferences
+                }
+                .padding(.trailing, 8)
+            }
+            .onChange(of: router.pendingSettingsTab) { _, tab in
+                if tab == .general { proxy.scrollTo("softwareUpdate", anchor: .top) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var generalPreferences: some View {
+        if !draft.isLoaded {
+            settingsLoadingState
+        } else {
             VStack(alignment: .leading, spacing: 24) {
                 SettingsSectionHeading(title: L10n("Language and tools"), mode: L10n("Language changes immediately; code diff requires Save Settings."))
                 SettingsOptionRow(title: L10n("Language")) {
@@ -650,10 +676,7 @@ struct SettingsView: View {
                             .accessibilityIdentifier("settings.archivedSessions.open")
                     }
                 }
-
-
             }
-            .padding(.trailing, 8)
         }
     }
 

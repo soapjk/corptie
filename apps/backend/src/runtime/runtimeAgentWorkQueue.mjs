@@ -147,12 +147,48 @@ export function createRuntimeAgentWorkQueue({
   const physicalRoutes = new Map();
   const logicalLanes = new Map();
 
+  // Ordinary work (including a turn observed after restart) has no live
+  // lane. Fence its successors while the socket checks the device and
+  // claims the command receipt. Never infer the target from the client.
+  const storedInterrupts = new Map();
+  const interruptPending = (id, logicalId) => storedInterrupts.has(id) || storedInterrupts.has(logicalId);
+  async function holdStoredInterrupt(id, turnId, bindingId) {
+    storedInterrupts.set(id, (storedInterrupts.get(id) ?? 0) + 1);
+    let target, released = false;
+    function release() {
+      if (released) return;
+      released = true;
+      const count = storedInterrupts.get(id) - 1;
+      if (count) storedInterrupts.set(id, count);
+      else {
+        storedInterrupts.delete(id);
+        if (target?.sessionId) scheduleAgentWorkDrain?.(target.sessionId);
+      }
+    }
+    try {
+      target = await store.readSessionInterruptTarget(id, { includeRunningWork: true });
+      if (target?.turnId !== turnId || (bindingId && target.bindingId !== bindingId)) {
+        release();
+        return null;
+      }
+      return { target, release, async finished() {
+        const current = await store.readSessionInterruptTarget(target.sessionId, { includeRunningWork: true });
+        return current?.turnId !== turnId || current.bindingId !== target.bindingId;
+      } };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   // A validated stop frame can race the terminal before the asynchronous
   // authorization / receipt lookup finishes. Temporarily reserve ONLY the
   // matching head. No queue mutation is authorized by this observation.
   function holdLiveInterrupt(sessionId, expectedTurnId, expectedBindingId) {
     const lane = liveSessions.get(sessionId) ?? logicalLanes.get(sessionId);
     const current = lane?.current;
+    if (!current && expectedTurnId && store.readSessionInterruptTarget)
+      return holdStoredInterrupt(sessionId, expectedTurnId, expectedBindingId);
     if (!current?.turnId || (expectedTurnId && current.turnId !== expectedTurnId)
         || (expectedBindingId && current.reference.bindingId !== expectedBindingId)) return null;
     const {logicalSessionId, bindingId, routingVersion, providerId, providerSessionId} = current.reference;
@@ -382,7 +418,8 @@ export function createRuntimeAgentWorkQueue({
     const session = reference.metadata.session;
     const sessionId = session.id;
     while (changingQueues.has(sessionId)) await changingQueues.get(sessionId);
-    if (pausedQueues.has(sessionId) && isUserConversation({kind:"user", source:input.source}))
+    if ((pausedQueues.has(sessionId) || interruptPending(sessionId, reference.logicalSessionId))
+        && isUserConversation({kind:"user", source:input.source}))
       return scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
     let lane = liveSessions.get(sessionId);
     // Released live reservations are now owned by the transactional drain.
@@ -432,7 +469,8 @@ export function createRuntimeAgentWorkQueue({
     try {
       const task = { kind: "user", sessionId, taskId: input.messageId, agentId: input.agentId, source: input.source, text: input.text };
       const host = await hostDecision(task, { session });
-      if (!host.allowed || changingQueues.has(sessionId) || pausedQueues.has(sessionId))
+      if (!host.allowed || changingQueues.has(sessionId) || pausedQueues.has(sessionId)
+          || interruptPending(sessionId, reference.logicalSessionId))
         return await scheduled(store.admitUserMessage(input, { requireBoundRole: true }));
       const admitted = await scheduled(store.command("admitUserMessage",
         [input, { claimIdle: true, supportsNoTools: host.supportsNoTools === true }]));
@@ -478,9 +516,10 @@ export function createRuntimeAgentWorkQueue({
     if (pending) { await settleFailure(sessionId, pending); return; }
     const observedSwitch = switchRevision;
     let state = await snapshot(sessionId);
+    const held = () => interruptPending(sessionId, state.logical?.logicalSessionId);
     if (state.queuePaused && observedSwitch === switchRevision && !changingQueues.has(sessionId))
       pausedQueues.add(sessionId);
-    if (state.queuePaused || pausedQueues.has(sessionId) || changingQueues.has(sessionId)) {
+    if (state.queuePaused || pausedQueues.has(sessionId) || changingQueues.has(sessionId) || held()) {
       const active = queuedBySession.get(sessionId);
       state.queued = state.queued.filter(task => {
         if (!isUserConversation(task)) return true;
@@ -519,11 +558,12 @@ export function createRuntimeAgentWorkQueue({
       const reserved = new Set(lane.waiting.map(entry => entry.task.taskId));
       state.queued = state.queued.filter(task => !reserved.has(task.taskId));
       if (!state.queued.length) {
-        if (state.priorUnsettled) return;
+        if (state.priorUnsettled || held()) return;
         if (sessionHasActiveRun(state.session) && !["idle", "stopped"].includes(await inspect(sessionId, state))) {
           watchedSessions.add(sessionId);
           return;
         }
+        if (held()) return;
         lane.waitingForPrior = false;
         advanceLive(lane, lane.tail);
         return;
@@ -533,7 +573,7 @@ export function createRuntimeAgentWorkQueue({
     let next = null, claimed = null, host;
     for (const candidate of state.queued) {
       host = await hostDecision(candidate, state);
-      if (isUserConversation(candidate) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId))) continue;
+      if (isUserConversation(candidate) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId) || held())) continue;
       if (host.allowed && candidate.kind === "user" && state.logical?.activeBinding?.state === "active"
           && !state.logical.archived && !state.session.archived && hasDispatchContext
           && !hasDispatchContext({ sessionId, bindingId: state.logical.activeBinding.bindingId, routingVersion: state.logical.routingVersion })) {
@@ -576,7 +616,7 @@ export function createRuntimeAgentWorkQueue({
       if (timer) { clearTimeout(timer); timers.delete(sessionId); }
       host = await hostDecision(next, state);
       if (!host.allowed) { await block(next, host); return; }
-      if (isUserConversation(next) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId))) return;
+      if (isUserConversation(next) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId) || held())) return;
       claimed = await store.claimRuntimeQueueOperation(next, host.supportsNoTools === true);
       if (!claimed) return;
       watchedSessions.add(sessionId);
@@ -589,7 +629,7 @@ export function createRuntimeAgentWorkQueue({
         catch { /* The acknowledged claim is released below without dispatch. */ }
       }
       host = await hostDecision(claimed, state);
-      if (isUserConversation(claimed) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId)))
+      if (isUserConversation(claimed) && (changingQueues.has(sessionId) || pausedQueues.has(sessionId) || held()))
         host = dispatchBlocked("MESSAGE_QUEUE_PAUSED", "paused");
       const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
         reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });

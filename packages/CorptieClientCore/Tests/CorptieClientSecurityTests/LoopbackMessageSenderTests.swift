@@ -138,6 +138,55 @@ final class LoopbackMessageSenderTests: XCTestCase {
         XCTAssertNil(remaining)
     }
 
+    func testUnsubmittedStopThenLostRetryReceiptKeepsTheLatestAttemptUntilReconciled() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let outbox = ReliableMessageOutbox(directory: directory, key: key)
+        let base = URL(string: "http://localhost")!, request = UUID().uuidString
+        let id = "message:" + request
+        let held = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, _, _ in
+            throw ClientServiceFailure(statusCode: 409, code: "QUEUE_PAUSE_UNCONFIRMED")
+        }, synchronizedReceipt: { _ in XCTFail("Held frames have no receipt"); throw CancellationError() })
+        do {
+            _ = try await held.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "delivery",
+                text: "C", managedImages: [], images: [], freshlyAllocated: true)
+            XCTFail("The stop did not confirm a pause")
+        } catch let error as ClientServiceFailure { XCTAssertEqual(error.code, "QUEUE_PAUSE_UNCONFIRMED") }
+        let accepted = try await held.confirmedAfterRestart(baseURL: base, sessionID: "s", messageID: id)
+        XCTAssertFalse(accepted)
+        let before = try await outbox.record(id: request)
+        XCTAssertEqual(before?.state, .rejected)
+        XCTAssertNil(before?.submissionStartedAt)
+        let payload = directory.appendingPathComponent(request + ".sealed")
+        let original = try Data(contentsOf: payload)
+        let retry = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, messageID, submit in
+            XCTAssertEqual(record.id, request)
+            XCTAssertEqual(messageID, id)
+            try await submit()
+            throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN")
+        })
+        do {
+            _ = try await retry.resend(baseURL: base, sessionID: "s", messageID: id)
+            XCTFail("The receipt was lost")
+        } catch let error as ClientServiceFailure { XCTAssertEqual(error.code, "COMMAND_OUTCOME_UNCERTAIN") }
+        let restored = ReliableMessageOutbox(directory: directory, key: key)
+        let unknown = try await restored.record(id: request)
+        XCTAssertEqual(unknown?.errorCode, "COMMAND_OUTCOME_UNCERTAIN")
+        XCTAssertNotNil(unknown?.submissionStartedAt)
+        XCTAssertEqual(try Data(contentsOf: payload), original)
+        let recovery = LoopbackMessageSender(outbox: restored, synchronizedReceipt: { record in
+            XCTAssertEqual(record.id, request)
+            let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": request,
+                "sessionId": "s", "kind": "send", "status": "accepted", "messageId": id, "updatedAt": "now"])
+            return try JSONDecoder().decode(ClientCommandReceipt.self, from: data)
+        })
+        let confirmed = try await recovery.confirmedAfterRestart(baseURL: base, sessionID: "s", messageID: id)
+        XCTAssertTrue(confirmed)
+        let remaining = try await restored.all()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     func testSlashCommandUsesOriginalPayloadAndOneShotTransport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

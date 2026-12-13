@@ -56,7 +56,7 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
   }
   if (operation !== "interrupt" || !isId(params.turnId) || (params.bindingId !== undefined && !isId(params.bindingId))
       || Object.keys(params).some(key => key !== "turnId" && key !== "bindingId")) fail("INVALID_COMMAND");
-  const hold = api.holdLiveInterrupt?.(sessionId, params.turnId, params.bindingId);
+  const hold = await api.holdLiveInterrupt?.(sessionId, params.turnId, params.bindingId);
   try {
     return await runStop(api, identity, sessionId, params, requestId, authenticate, stopping, hold);
   } finally {
@@ -81,7 +81,7 @@ async function runStop(api, identity, sessionId, {turnId, bindingId}, requestId,
         // A matching lane can finish while the command receipt is being
         // claimed. No native interrupt remains in that case, only the same
         // authorized queue pause. Capability/permission denial still wins.
-        const endedInFlight = action?.reason === "NO_ACTIVE_TURN" && hold?.finished()
+        const endedInFlight = action?.reason === "NO_ACTIVE_TURN" && await hold?.finished()
           && api.setMessageQueuePausedHandler;
         if (!action?.available && !endedInFlight) fail("SESSION_INTERRUPT_TARGET_CHANGED");
         authenticate();

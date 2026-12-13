@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Only the release caller may request a Sparkle archive. Do not pass its
+# signing seed path to SwiftPM, npm, bundled helpers or ordinary builds.
+export -n CORPTIE_UPDATE_PRIVATE_KEY_FILE
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+node "${ROOT}/scripts/macos-update.mjs" preflight "$@"
+SIGN_UPDATE=false
+if [[ "${1:-}" == "--signed-update" ]]; then
+  # Keep the seed path out of the public preflight and the entire build.
+  : "${CORPTIE_UPDATE_PRIVATE_KEY_FILE:?Set the Sparkle signing seed file}"
+  SIGN_UPDATE=true
+fi
+
 PRODUCT_NAME="Corptie"
 APP_NAME="${PRODUCT_NAME}.app"
 BUILD_CFG="release"
@@ -436,8 +447,9 @@ fi
   "${APP_DIR}/Contents/Helpers/node" "${ROOT}/scripts/verify-bundled-node.mjs" "${APP_DIR}"
 echo "Bundled Node binary size (bytes): $(stat -f %z "${APP_DIR}/Contents/Helpers/node")"
 
-if [[ -n "${CORPTIE_UPDATE_FEED_URL:-}" ]]; then
-  node "${ROOT}/scripts/macos-update.mjs" archive "${APP_DIR}" "${ARCHIVE_DIR}"
+if [[ "${SIGN_UPDATE}" == true ]]; then
+  CORPTIE_UPDATE_PRIVATE_KEY_FILE="${CORPTIE_UPDATE_PRIVATE_KEY_FILE}" \
+    node "${ROOT}/scripts/macos-update.mjs" archive "${APP_DIR}" "${ARCHIVE_DIR}"
 fi
 
 # Local update verification needs a complete bundle without installer side effects.

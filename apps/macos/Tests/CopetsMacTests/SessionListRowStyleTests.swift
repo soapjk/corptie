@@ -61,7 +61,10 @@ final class SessionListRowStyleTests: XCTestCase {
                     XCTAssertEqual(surface.width, width, accuracy: 0.5)
                     XCTAssertEqual(surface.height, ConsoleSessionItemLayout.groupedTask.height, accuracy: 0.5)
                     let ring = try XCTUnwrap(runningRing(in: host))
-                    let ringY = ring.convert(ring.bounds, to: host).midY
+                    let ringFrame = ring.convert(ring.bounds, to: host)
+                    XCTAssertGreaterThan(ringFrame.minX, button.minX + ConsoleSessionItemLayout.titleLeadingInset,
+                        "The running indicator must follow the title even in a narrow column")
+                    let ringY = ringFrame.midY
                     XCTAssertGreaterThan(host.isFlipped ? surface.midY - ringY : ringY - surface.midY, 5)
                     XCTAssertGreaterThan(button.width, 0)
                     XCTAssertTrue(surface.divided(atDistance: 8, from: .minXEdge).remainder.contains(button),

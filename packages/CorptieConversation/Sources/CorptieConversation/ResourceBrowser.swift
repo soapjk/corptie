@@ -137,7 +137,7 @@ public struct ResourceBrowser: View {
                 let width = columnLayout == nil ? listWidth
                     : ResourceBrowserColumnLayout.sidebarWidth(preferred: listWidth, available: geometry.size.width)
                 HStack(spacing: 0) {
-                    catalogColumn.frame(width: width)
+                    catalogColumn().frame(width: width)
                     Rectangle().fill(columnLayout == nil ? Color.secondary.opacity(0.2) : .clear).frame(width: 1)
                         .overlay { Color.clear.frame(width: 10).contentShape(Rectangle()).gesture(DragGesture().onChanged { value in
                             if dragStart == nil { dragStart = width }
@@ -150,12 +150,16 @@ public struct ResourceBrowser: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
+                let showingDetail = !(focus?.id.isEmpty ?? true)
                 NavigationStack {
-                    catalogColumn.navigationDestination(isPresented: Binding(get: { !(focus?.id.isEmpty ?? true) }, set: { if !$0 { focus = nil } })) {
-                        readingColumn(desktopHeader: nil).navigationTitle("资源详情").navigationBarTitleDisplayModeCompat()
-                    }
+                    catalogColumn(trailingInset: columnLayout?.titlebarTrailingInset ?? 0)
+                        .navigationDestination(isPresented: Binding(get: { !(focus?.id.isEmpty ?? true) }, set: { if !$0 { focus = nil } })) {
+                            readingColumn(desktopHeader: nil).navigationTitle("资源详情").navigationBarTitleDisplayModeCompat()
+                        }
                 }
-                .padding(.top, columnLayout?.titlebarHeight ?? 0)
+                // Only the detail needs room for navigation. The catalog already
+                // supplies the title row and must not move down when columns fold.
+                .padding(.top, showingDetail ? (columnLayout?.titlebarHeight ?? 0) : 0)
             }
         }
         .task(id: requestKey) {
@@ -173,8 +177,8 @@ public struct ResourceBrowser: View {
             }
         }
     }
-    private var catalogColumn: some View {
-        catalog
+    private func catalogColumn(trailingInset: CGFloat = 0) -> some View {
+        catalog(trailingInset: trailingInset)
             .padding(.top, columnLayout?.contentTopInset ?? 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background { if let columnLayout { columnLayout.sidebarBackground.ignoresSafeArea(.container, edges: .vertical) } }
@@ -187,19 +191,49 @@ public struct ResourceBrowser: View {
             .background { if let columnLayout { columnLayout.readingBackground.ignoresSafeArea(.container, edges: .vertical) } }
             .accessibilityIdentifier("resources.reader")
     }
-    private var catalog: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("资源管理", systemImage: "folder")
-                    .font(columnLayout == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
-                Spacer()
-                if store.canCreate { Button { showCreate = true } label: { Image(systemName: "plus") }.help("创建 Artifact").accessibilityLabel("创建 Artifact") }
-                Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }.help("刷新资源").accessibilityLabel("刷新资源")
+    private var catalogTitle: some View {
+        Label("资源管理", systemImage: "folder")
+            .font(columnLayout == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
+            .accessibilityIdentifier("resources.catalog.title")
+    }
+    @ViewBuilder private var catalogActions: some View {
+        if store.canCreate {
+            Button { showCreate = true } label: { Image(systemName: "plus") }
+                .help("创建 Artifact").accessibilityLabel("创建 Artifact")
+                .accessibilityIdentifier("resources.catalog.create")
+        }
+        Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }
+            .help("刷新资源").accessibilityLabel("刷新资源")
+            .accessibilityIdentifier("resources.catalog.refresh")
+    }
+    @ViewBuilder private func catalogHeader(trailingInset: CGFloat) -> some View {
+        let row = HStack {
+            catalogTitle
+            Spacer()
+            catalogActions
+        }
+        .padding(.trailing, trailingInset)
+        .frame(minHeight: columnLayout?.titlebarHeight)
+        if trailingInset > 0 {
+            ViewThatFits(in: .horizontal) {
+                row
+                VStack(alignment: .leading, spacing: 4) {
+                    catalogTitle.padding(.trailing, trailingInset).frame(minHeight: columnLayout?.titlebarHeight)
+                    HStack { catalogActions }
+                }
             }
-            .frame(minHeight: columnLayout?.titlebarHeight)
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            TextField("搜索标题、摘要、标签", text: $query).textFieldStyle(.roundedBorder)
+        } else {
+            row
+        }
+    }
+    private func catalog(trailingInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            catalogHeader(trailingInset: trailingInset)
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+            TextField("搜索标题、摘要、标签", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("resources.catalog.search")
             Picker("项目", selection: $project) {
                 Text("全部项目").tag("")
                 if let currentProjectId { Text("当前项目").tag(currentProjectId) }
