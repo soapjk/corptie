@@ -7,7 +7,7 @@ import CorptieClientCore
 
 @MainActor
 struct MessageStatusBadgeLayoutTests {
-    @Test func clockAndPlaneFillTheirOwnSilhouettes() throws {
+    @Test func clockAndPlaneUseTheSameBadgeAndDistinctMarkings() throws {
         func bitmap(_ state: UserMessageStatusPresentation?) throws -> NSBitmapImageRep {
             let glyph = UserMessageStatusGlyph(status: try #require(state))
             let renderer = ImageRenderer(content: glyph)
@@ -17,11 +17,13 @@ struct MessageStatusBadgeLayoutTests {
         let clock = try bitmap(.init(authoritativeStatus: "queued", legacyStatus: nil))
         let plane = try bitmap(.init(authoritativeStatus: nil, legacyStatus: nil, localDeliveryState: "Sending"))
         let middle = clock.pixelsWide / 2
-        // The clock encloses its centre and its left rim. The plane tapers
-        // towards its tip and must leave the same rim pixel transparent.
+        // Both statuses have an opaque circular base. Their marks differ at
+        // the top of the clock hand, well away from the paper plane.
         #expect(clock.colorAt(x: middle, y: middle)?.alphaComponent == 1)
         #expect(clock.colorAt(x: 5, y: middle)?.alphaComponent == 1)
-        #expect(plane.colorAt(x: 5, y: middle)?.alphaComponent == 0)
+        #expect(plane.colorAt(x: 5, y: middle)?.alphaComponent == 1)
+        #expect(plane.colorAt(x: 0, y: 0)?.alphaComponent == 0)
+        #expect(clock.colorAt(x: middle, y: middle / 2) != plane.colorAt(x: middle, y: middle / 2))
         #expect(plane.colorAt(x: middle + 8, y: middle)?.alphaComponent == 1)
         #expect(clock.colorAt(x: 0, y: 0)?.alphaComponent == 0)
     }

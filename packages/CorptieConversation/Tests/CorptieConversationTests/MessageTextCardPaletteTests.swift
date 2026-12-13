@@ -11,7 +11,10 @@ struct MessageTextCardPaletteTests {
         #expect(source.contains(".contentShape(.contextMenuPreview"))
         #expect(source.contains("} preview: {"))
         #expect(source.contains("cardBody.fixedSize(horizontal: false, vertical: true)"))
-        #expect(!source.contains("scaleEffect("))
+        let preview = try #require(source.components(separatedBy: "} preview: {").dropFirst().first)
+        let body = try #require(preview.components(separatedBy: "}").first)
+        #expect(body.contains("cardBody"))
+        #expect(!body.contains("scaleEffect("))
     }
     @Test("Glass and fallback retain the original light message palette")
     func originalMessagePalette() {

@@ -87,11 +87,6 @@ import AppKit
             func all(_ view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap(all) }
             return all(host)
         }
-        func clickSwitch() async throws {
-            let control = try #require(views(NSSwitch.self).first)
-            if control.isEnabled { control.performClick(nil) }
-            try await settle()
-        }
         func cardHeight() throws -> CGFloat {
             let cards = views(DetailCardProbe.View.self)
             #expect(cards.count == 1, "The removed Session card must leave no slot or native host")
@@ -100,7 +95,7 @@ import AppKit
         func close() { window.orderOut(nil); window.contentView = nil; window.close() }
     }
 
-    @Test func taskCardContainsOnlyFocusProgressAndSwitchAndFitsChangingText() async throws {
+    @Test func taskCardContainsFocusAndProgressAndFitsChangingText() async throws {
         let f = try Fixture(); defer { f.close() }
         try f.publish(); try await f.settle()
         #expect(f.views(NSScrollView.self).count == 1, "Only the Detail rail scrolls")
@@ -117,10 +112,22 @@ import AppKit
         #expect(try f.cardHeight() > baseline + 50, "Progress text must be fully rendered")
         try f.publish(focus: long, progress: long); try await f.settle()
         #expect(try f.cardHeight() > baseline + 100)
-        f.window.setContentSize(.init(width: 244, height: 650)); try await f.settle()
+        f.window.setContentSize(.init(width: 480, height: 650)); try await f.settle()
+        let original = try f.cardHeight()
+        f.window.setContentSize(.init(width: 244, height: 650))
+        for _ in 0..<12 {
+            try await f.settle()
+            if try f.cardHeight() > original { break }
+        }
         let narrow = try f.cardHeight()
-        f.window.setContentSize(.init(width: 324, height: 650)); try await f.settle()
+        #expect(narrow > original)
+        f.window.setContentSize(.init(width: 480, height: 650))
+        for _ in 0..<12 {
+            try await f.settle()
+            if try f.cardHeight() < narrow { break }
+        }
         #expect(try f.cardHeight() < narrow)
+        f.window.setContentSize(.init(width: 324, height: 650))
         try f.publish(); try await f.settle()
         #expect(abs(try f.cardHeight() - baseline) < 1)
         for _ in 0..<16 { f.host.layoutSubtreeIfNeeded() }
@@ -129,24 +136,33 @@ import AppKit
         print("COMPACT_TASK baseline=\(baseline) longNarrow=\(narrow) scrolls=\(f.views(NSScrollView.self).count)")
     }
 
-    @Test func compactCoordinationKeepsBoundActionAndCapabilityGuards() async throws {
+    @Test func desktopModeHasOneComposerControlAndWaitsForTheOwnerReceipt() async throws {
         let f = try Fixture(); defer { f.close() }
-        try f.publish(); try await f.settle()
-        try await f.clickSwitch()
-        #expect(f.commands.values == [true])
-        #expect(f.commands.targets == ["task:current"])
-        f.commands.busy = true; try await f.settle(); try await f.clickSwitch()
-        #expect(f.commands.values == [true], "Updating must disable repeat commands")
-        f.commands.busy = false
-        try f.publish(enabled: false, supported: false); try await f.settle(); try await f.clickSwitch()
-        #expect(f.commands.values == [true], "Unsupported mode cannot be enabled")
-        try f.publish(enabled: true, supported: false); try await f.settle(); try await f.clickSwitch()
-        #expect(f.commands.values == [true, false], "An unsupported active mode can still be disabled")
-        try f.publish(available: false); try await f.settle(); try await f.clickSwitch()
-        #expect(f.commands.values == [true, false])
-        try f.publish(); f.handle.store.markRefreshing(); try await f.settle(); try await f.clickSwitch()
-        #expect(f.commands.values == [true, false])
-        #expect(f.commands.targets == ["task:current", "task:current"])
+        for enabled in [false, true] {
+            try f.publish(enabled: enabled); try await f.settle()
+            #expect(f.views(NSSwitch.self).isEmpty)
+        }
+        #expect(f.commands.values.isEmpty)
+        var change = ComposerSuperModeChange()
+        let unavailable = change.begin(true, available: false)
+        #expect(!unavailable)
+        let initial = change.begin(true, available: true)
+        #expect(initial)
+        let overlap = change.begin(true, available: true)
+        #expect(!overlap)
+        #expect(!change.isOn(enabled: false))
+        change.finish(failure: "unavailable")
+        #expect(!change.isOn(enabled: false))
+        let retry = change.begin(true, available: true)
+        #expect(retry)
+        change.finish(failure: nil)
+        #expect(change.isOn(enabled: false))
+        change.synchronize(with: true)
+        #expect(change.receipt == nil)
+        let disable = change.begin(false, available: true)
+        #expect(disable)
+        change.finish(failure: nil)
+        #expect(!change.isOn(enabled: true))
     }
 }
 #endif
