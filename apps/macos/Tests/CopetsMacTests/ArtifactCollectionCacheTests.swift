@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import XCTest
 @testable import CorptieMac
 
@@ -60,8 +61,12 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
     override func startLoading() {
         do {
             let url = try XCTUnwrap(request.url)
+            if request.httpMethod == "GET" {
+                XCTAssertEqual(url.path, "/sessions/logical:one/artifacts")
+                try respond(["logicalSessionId": "logical:one", "artifacts": []], url: url)
+                return
+            }
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(url.path, "/projects/p/artifacts")
             var bytes = request.httpBody ?? Data()
             if bytes.isEmpty, let stream = request.httpBodyStream {
                 stream.open()
@@ -75,6 +80,32 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
             }
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
             let key = try XCTUnwrap(body["idempotencyKey"] as? String)
+            let contentHash: (String) -> String = { text in
+                SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+            }
+            if url.path == "/sessions/logical:one/artifacts/artifact:one/publish" {
+                XCTAssertEqual(body["referenceId"] as? String, "artifact_reference:one")
+                XCTAssertEqual(body["expectedPinnedHash"] as? String, contentHash("body"))
+                XCTAssertEqual(body["expectedPinnedVersion"] as? Int, 1)
+                XCTAssertEqual(body["expectedResourceVersion"] as? Int, 1)
+                let swapped = Self.requests.firstAttempt("publish", key: key)
+                let hash = contentHash(swapped ? "swap" : "edit")
+                let version: [String: Any] = ["artifactId": "artifact:one", "version": 2, "byteLength": 4,
+                    "mimeType": "text/markdown", "approvalStatus": "approved", "contentHash": hash,
+                    "createdByActorId": "local", "createdAt": "now"]
+                let reference: [String: Any] = ["artifactId": "artifact:one", "referenceId": "artifact_reference:one",
+                    "projectId": "p", "logicalSessionId": "logical:one", "relation": "handoff", "required": true,
+                    "versionPolicy": "fixed", "pinnedVersion": 2, "pinnedHash": hash, "authorizedByActorId": "local",
+                    "authorizedAt": "now", "resourceVersion": 2]
+                let artifact: [String: Any] = ["artifactId": "artifact:one", "projectId": "p", "title": "body",
+                    "summary": "", "status": "active", "visibility": "session_private", "boundSessionId": "logical:one",
+                    "currentVersion": 2, "createdByActorId": "local", "createdAt": "now", "updatedAt": "now",
+                    "resourceVersion": 2, "versions": [version], "references": [reference], "audit": []]
+                try respond(["logicalSessionId": "logical:one", "contentHash": hash, "referenceId": "artifact_reference:one",
+                             "artifact": artifact, "version": version, "reference": reference], url: url)
+                return
+            }
+            XCTAssertEqual(url.path, "/projects/p/artifacts")
             let title = try XCTUnwrap(body["title"] as? String)
             XCTAssertEqual(body["logicalSessionId"] as? String, "logical:one")
             XCTAssertEqual(body["visibility"] as? String, "session_private")
@@ -88,7 +119,7 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
                 return
             }
-            let hash = String(repeating: "a", count: 64)
+            let hash = importing ? String(repeating: "a", count: 64) : contentHash("body")
             let version: [String: Any] = ["artifactId": "artifact:one", "version": 1, "byteLength": 4,
                 "mimeType": importing ? "image/png" : "text/markdown", "approvalStatus": "approved",
                 "createdByActorId": "local", "createdAt": "now", "contentHash": hash]
@@ -100,16 +131,19 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
                 "projectId": "p", "title": title, "summary": "", "status": "active", "visibility": "session_private",
                 "boundSessionId": "logical:one", "currentVersion": 1, "version": 1, "contentHash": hash,
                 "createdByActorId": "local", "createdAt": "now", "updatedAt": "now", "resourceVersion": 1,
-                "versions": [version], "references": [reference], "audit": []]
+                "versions": [version], "references": [reference], "audit": [], "availableActions": ["publish_and_repin"]]
             let receipt: [String: Any] = ["sourcePath": "/fixture/fixed.png", "sourcePreserved": true, "byteLength": 4,
                 "contentHash": hash, "remoteWrite": false]
             let response: [String: Any] = importing ? ["artifact": artifact, "receipt": receipt] : artifact
-            let data = try JSONSerialization.data(withJSONObject: response)
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!,
-                                cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
+            try respond(response, url: url)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+    private func respond(_ response: [String: Any], url: URL) throws {
+        let data = try JSONSerialization.data(withJSONObject: response)
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: request.httpMethod == "GET" ? 200 : 201,
+                            httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
 
@@ -144,6 +178,13 @@ private final class AttachmentCreationProtocol: URLProtocol, @unchecked Sendable
             XCTAssertEqual(replay?.referenceId, "artifact_reference:one")
             XCTAssertEqual(replay?.references.count, 1)
             XCTAssertEqual(replay?.versions.first?.contentHash, replay?.contentHash)
+            if !importing {
+                let artifact = try XCTUnwrap(replay)
+                let swapped = await client.publish(artifact: artifact, taskId: "one", content: "edit", summary: "")
+                XCTAssertFalse(swapped, "A consistent receipt for different bytes must not consume the request key")
+                let published = await client.publish(artifact: artifact, taskId: "one", content: "edit", summary: "")
+                XCTAssertTrue(published)
+            }
         }
     }
 

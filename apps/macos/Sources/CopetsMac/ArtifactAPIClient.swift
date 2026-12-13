@@ -272,16 +272,12 @@ final class ArtifactAPIClient: ObservableObject {
     }
 
     func detail(artifact: ProjectArtifact, version: Int, offset: Int = 0, turnExecutionId: String) async -> ArtifactDetailEnvelope? {
-        guard let pinnedVersion = artifact.versions.first(where: { $0.version == version }) else {
+        guard let pinnedVersion = artifact.versions.first(where: { $0.version == version && $0.artifactId == artifact.artifactId }) else {
             errorMessage = "The selected immutable Artifact version is unavailable."
             return nil
         }
-        let preferredID = artifact.version == version ? artifact.referenceId : nil
-        let reference = artifact.references.first(where: {
-            $0.revokedAt == nil && $0.pinnedVersion == version && $0.artifactId == artifact.artifactId
-                && $0.projectId == artifact.projectId && (preferredID == nil || $0.referenceId == preferredID)
-        })
-        guard preferredID == nil || reference != nil else {
+        let reference = activeReference(artifact, version: version)
+        guard artifact.version != version || artifact.referenceId == nil || reference != nil else {
             errorMessage = "原引用已失效，无法打开此版本。"
             return nil
         }
@@ -328,6 +324,10 @@ final class ArtifactAPIClient: ObservableObject {
             relation: "implementation_spec", required: false, versionPolicy: "fixed") { ($0.artifact, $0.receipt.contentHash) }
     }
 
+    private static func contentDigest(_ content: String) -> String {
+        SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     private func createAttachment<Response: Decodable & Sendable>(
         projectId: String, taskId: String?, visibility: ArtifactVisibility, fields: [String: String],
         relation: String, required: Bool, versionPolicy: String,
@@ -366,10 +366,12 @@ final class ArtifactAPIClient: ObservableObject {
             return nil
         }
         if let target {
+            let submittedHash = fields["content"].map { Self.contentDigest($0) }
             guard artifact.boundSessionId == target, artifact.visibility == .sessionPrivate,
                   let version = artifact.versions.first(where: { $0.version == 1 && $0.artifactId == artifact.artifactId }),
                   let hash = version.contentHash, hash.utf8.count == 64, hash.allSatisfy({ "0123456789abcdef".contains($0) }),
                   artifact.version == 1, artifact.contentHash == hash, importHash == nil || importHash == hash,
+                  submittedHash == nil || submittedHash == hash,
                   let ref = artifact.references.first(where: {
                       $0.referenceId == artifact.referenceId && ($0.logicalSessionId ?? $0.sessionId) == target && $0.revokedAt == nil && $0.pinnedVersion == 1
                   }), !ref.referenceId.isEmpty, ref.artifactId == artifact.artifactId, ref.projectId == projectId,
@@ -428,7 +430,7 @@ final class ArtifactAPIClient: ObservableObject {
             errorMessage = "引用与固定版本不匹配，内容已保留。"
             return false
         }
-        let digest = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = Self.contentDigest(content)
         let parts = [logicalSessionId, artifact.projectId, artifact.artifactId, String(artifact.resourceVersion),
                      reference.referenceId, String(reference.pinnedVersion), knownHashes.first ?? "", summary, digest]
         guard let identityBytes = try? JSONEncoder().encode(parts) else { return false }
@@ -553,9 +555,17 @@ final class ArtifactAPIClient: ObservableObject {
         return receipt
     }
 
+    private func activeReference(_ artifact: ProjectArtifact, version: Int) -> ArtifactReference? {
+        let preferredID = artifact.version == version ? artifact.referenceId : nil
+        return artifact.references.first {
+            $0.revokedAt == nil && $0.pinnedVersion == version && $0.artifactId == artifact.artifactId
+                && $0.projectId == artifact.projectId && (preferredID == nil || $0.referenceId == preferredID)
+        }
+    }
+
     private func pinnedReference(artifact: ProjectArtifact, version: Int) throws -> (referenceId: String, hash: String?) {
-        guard let reference = artifact.references.first(where: { $0.revokedAt == nil && $0.pinnedVersion == version }),
-              let selected = artifact.versions.first(where: { $0.version == version }),
+        guard let reference = activeReference(artifact, version: version),
+              let selected = artifact.versions.first(where: { $0.version == version && $0.artifactId == artifact.artifactId }),
               reference.pinnedHash == nil || selected.contentHash == nil || reference.pinnedHash == selected.contentHash else {
             throw EntityLaunchError(message: "Artifact content requires an active Reference pinned to this exact version and hash.", code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN")
         }
