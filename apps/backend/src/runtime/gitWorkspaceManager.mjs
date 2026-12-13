@@ -1,4 +1,6 @@
 import { RepositoryWorktreeInventory } from "./repositoryWorktreeInventory.mjs";
+import { assertGitBindingCurrent, assertTaskWorktree, gitTargetError, gitWriteBinding, logicalProjectId, maintenanceBinding,
+  maintenancePath, maintenanceTree, projectGitBinding, sourceGitBinding } from "./projectGitTarget.mjs";
 import { gitWorktreeOperationState } from "../utils/gitWorktreeOperationState.mjs";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 import { availableShortWorktreePath, createGitWorktree, shortWorktreeName } from "../utils/createGitWorktree.mjs";
@@ -164,6 +166,8 @@ export class GitWorkspaceManager {
       throw new Error(`A Git worktree already exists at ${targetPath}.`);
     }
     const args = await this.resolveWorktreeCheckout(input, snapshotBefore, targetPath);
+    if (args.branch || args.newBranch) await assertTaskWorktree(this.store, logical.repositoryId,
+      { branchName: args.branch ?? args.newBranch });
     this.invalidateInspectionCache(logical.repositoryId, "create_worktree");
     try {
       await createGitWorktree(this.runGit.bind(this), logical.activeBinding.boundCwd, args);
@@ -207,6 +211,14 @@ export class GitWorkspaceManager {
   async switchWorkspace(input) {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     if (logical.repositoryId) {
+      if (input.targetWorktreeId && this.store.getWorktreeProjectId) {
+        const projectId = await logicalProjectId(this.store, logical);
+        const binding = await sourceGitBinding(this.store, logical.repositoryId,
+          [logical.activeWorkspaceId, input.targetWorktreeId], projectId);
+        if (binding && await this.store.getWorktreeProjectId(input.targetWorktreeId) !== binding.projectId) {
+          throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+        }
+      }
       this.invalidateInspectionCache(logical.repositoryId, "switch_workspace");
     }
     return this.transitions.switchWorkspace({
@@ -221,6 +233,7 @@ export class GitWorkspaceManager {
       throw new Error("The active session is not attached to a Git repository.");
     }
     return (await this.repositoryStatusForPath(logical.activeBinding.boundCwd, logical.repositoryId, {
+      projectId: await logicalProjectId(this.store, logical),
       inspectionLevel: "session",
       activeWorkspaceId: logical.activeWorkspaceId,
       reason: "session_detail"
@@ -247,7 +260,8 @@ export class GitWorkspaceManager {
     if (!logical.repositoryId || !logical.activeWorkspaceId) {
       throw new Error("The active session is not attached to a Git worktree.");
     }
-    return this.taskDeletionStatusForWorktree(logical.repositoryId, logical.activeWorkspaceId, conflictJob);
+    return this.taskDeletionStatusForWorktree(logical.repositoryId, logical.activeWorkspaceId, conflictJob,
+      await logicalProjectId(this.store, logical));
   }
 
   async taskDeletionDeliveryComparison(taskId, worktree) {
@@ -258,20 +272,23 @@ export class GitWorkspaceManager {
     if (!binding || binding.worktree_id !== worktree.worktreeId || !parentTree || parent.repository_id !== binding.repository_id) {
       throw deletionSafetyError("TASK_DELIVERY_BINDING_CHANGED", "无法确认子分支与父分支的交付关系，请先修复绑定。");
     }
+    await assertTaskWorktree(this.store, binding.repository_id, parentTree, task.project_id);
     const parentHead = (await this.gitOutput(parentTree.path, ["rev-parse", "--verify", "HEAD"])).trim();
     const delivered = await this.gitSucceeds(parentTree.path, ["merge-base", "--is-ancestor", worktree.headOid, parentHead]);
     const commitCount = delivered ? 0 : Number((await this.gitOutput(parentTree.path, ["rev-list", "--count", `${parentHead}..${worktree.headOid}`])).trim());
     return { target: "parent", parentTaskId: task.parent_task_id, parentHeadOid: parentHead, delivered, commitCount };
   }
 
-  async taskDeletionStatusForWorktree(repositoryId, worktreeId, conflictJob = null) {
+  async taskDeletionStatusForWorktree(repositoryId, worktreeId, conflictJob = null, projectId = null) {
     const startedAt = performance.now();
     const target = (await this.store.getGitWorktree(worktreeId, repositoryId));
+    if (target) await assertTaskWorktree(this.store, repositoryId, target, projectId);
+    const binding = await sourceGitBinding(this.store, repositoryId, [worktreeId], projectId, conflictJob?.details?.plan?.projectGitBinding);
     // For a conflict checkout the merge destination can itself be a task branch.
     const destination = conflictJob && conflictCleanupDestination(conflictJob, worktreeId);
     const main = destination
       ? await this.store.getGitWorktree(destination.worktreeId, repositoryId)
-      : (await this.store.listGitWorktrees(repositoryId)).find(worktree => worktree.isMain);
+      : maintenanceTree(await this.store.listGitWorktrees(repositoryId), binding);
     if (destination && (main?.repositoryId !== repositoryId || (destination.branchName && main.branchName !== destination.branchName))) {
       throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED", "原合并目标工作树或分支不可用，已保留现场。");
     }
@@ -286,6 +303,10 @@ export class GitWorkspaceManager {
       this.gitOutput(target.path, ["rev-parse", "--abbrev-ref", "HEAD"]),
       this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])
     ]);
+    if (binding && !destination && (await this.gitOutput(main.path, ["symbolic-ref", "--quiet", "HEAD"])).trim() !== `refs/heads/${binding.branchName}`) {
+      throw gitTargetError("PROJECT_GIT_BINDING_UNAVAILABLE");
+    }
+    await assertTaskWorktree(this.store, repositoryId, { worktreeId, branchName: targetBranch.trim() }, projectId);
     const counts = await this.gitOutput(main.path, [
       "rev-list", "--left-right", "--count", `${mainHead.trim()}...${targetHead.trim()}`
     ]);
@@ -300,6 +321,7 @@ export class GitWorkspaceManager {
       }));
     const worktree = {
       ...target,
+      ...(binding ? { projectGitBinding: binding } : {}),
       path: targetPath,
       canonicalPath: targetPath,
       availability: "available",
@@ -333,9 +355,12 @@ export class GitWorkspaceManager {
   }
 
   async repositoryStatusForPath(workingDirectory, expectedRepositoryId = null, options = {}) {
+    const binding = expectedRepositoryId && await sourceGitBinding(this.store, expectedRepositoryId,
+      [options.activeWorkspaceId], options.projectId, options.projectGitBinding);
+    const bindings = options.bindings ?? (expectedRepositoryId && await this.store.listProjectGitBindings?.(expectedRepositoryId)) ?? [];
     const inspectionLevel = normalizedInspectionLevel(options.inspectionLevel, options.activeWorkspaceId);
     const repositoryKey = expectedRepositoryId || `path:${absolutePath(workingDirectory)}`;
-    const cacheKey = `${repositoryKey}\0${options.readOnly ? "preview" : "live"}\0${inspectionLevel}\0${(options.worktreeIds ?? []).join(",")}`;
+    const cacheKey = `${repositoryKey}\0${options.readOnly ? "preview" : "live"}\0${inspectionLevel}\0${(options.worktreeIds ?? []).join(",")}\0${JSON.stringify([binding,bindings])}`;
     const reason = String(options.reason || "unspecified");
     this.inspectionMetrics.requests += 1;
     this.inspectionMetrics.reasons.set(reason, (this.inspectionMetrics.reasons.get(reason) ?? 0) + 1);
@@ -347,7 +372,7 @@ export class GitWorkspaceManager {
     const scan = this.#scanProjectStatus(
       workingDirectory,
       expectedRepositoryId,
-      { ...options, inspectionLevel, reason }
+      { ...options, binding, bindings, inspectionLevel, reason }
     );
     this.inspectionsInFlight.set(cacheKey, scan);
     try {
@@ -362,19 +387,39 @@ export class GitWorkspaceManager {
     const snapshotStartedAt = performance.now();
     this.inspectionMetrics.scans += 1;
     const local = String(options.inspectionLevel).startsWith("session:") || Array.isArray(options.worktreeIds);
+    const { binding, bindings } = options;
+    const owners = new Map();
+    const byProject = new Map(bindings.map(entry => [entry.projectId, entry]));
+    const ownerOf = async id => {
+      if (!bindings.length) return null;
+      if (!owners.has(id)) owners.set(id, await this.store.getWorktreeProjectId?.(id) ?? null);
+      return owners.get(id);
+    };
+    const participants = new Set(options.worktreeIds);
+    if (binding) participants.add(binding.worktreeId);
+    else if (bindings.length) {
+      for (const id of options.worktreeIds ?? []) {
+        const target = byProject.get(await ownerOf(id));
+        if (target) participants.add(target.worktreeId);
+      }
+    }
     const snapshot = local
-      ? await this.operationSnapshot(workingDirectory, { sourceWorktreeId: options.activeWorkspaceId, worktreeIds: options.worktreeIds })
+      ? await this.operationSnapshot(workingDirectory, { sourceWorktreeId: options.activeWorkspaceId, worktreeIds: [...participants] })
       : (await this.repositoryInventory(absolutePath(workingDirectory), expectedRepositoryId,
         { refresh: true, force: options.forceFresh === true })).snapshot;
     const snapshotMs = performance.now() - snapshotStartedAt;
     if (expectedRepositoryId && snapshot.repository.id !== expectedRepositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
-    const main = snapshot.worktrees.find((worktree) => worktree.isMain);
+    const main = maintenanceTree(snapshot.worktrees, binding);
     if (!main || main.availability !== "available") {
       throw new Error("The repository's main worktree is unavailable.");
     }
-    const selectedWorktrees = selectWorktreesForInspection(snapshot.worktrees, options);
+    const targets = new Map(snapshot.worktrees.map(row => [row.worktreeId, row]));
+    const scoped = selectWorktreesForInspection(snapshot.worktrees, options, main.worktreeId);
+    const selectedWorktrees = binding && !String(options.inspectionLevel).startsWith("session:")
+      ? await asyncFilter(scoped, async row => row.worktreeId === binding.worktreeId || await ownerOf(row.worktreeId) === binding.projectId)
+      : scoped;
     let managementSessions;
     if (options.inspectionLevel === "management" && this.store.listWorktreeManagementSessions) {
       managementSessions = new Map();
@@ -388,6 +433,13 @@ export class GitWorkspaceManager {
       selectedWorktrees,
       this.inspectionConcurrency,
       async (worktree) => {
+        const protectedBy = maintenanceBinding(bindings, worktree);
+        const projectId = protectedBy?.projectId ?? await ownerOf(worktree.worktreeId);
+        const comparison = binding ?? byProject.get(projectId);
+        const baseline = comparison ? targets.get(comparison.worktreeId) : main;
+        worktree = { ...worktree, ...(projectId ? { projectId } : {}),
+          ...(protectedBy ? { isProjectMaintenance: true } : {}),
+          ...(comparison ? { projectGitBinding: comparison } : {}) };
         const sessions = managementSessions ? (managementSessions.get(worktree.worktreeId) ?? [])
           : (await asyncFilter(await this.store.listLogicalSessionsByWorkspaceId(worktree.worktreeId),async (session) => Boolean((await this.store.getSession(session.legacySessionId)))))
           .map((session) => ({
@@ -416,7 +468,13 @@ export class GitWorkspaceManager {
         const diffStat = dirty && worktree.headOid && options.includeDiffStat !== false
           ? (await this.gitOutput(worktree.path, ["diff", "--stat", "HEAD"])).trim()
           : "";
-        if (worktree.isMain) {
+        if (!baseline || baseline.availability !== "available" || comparison &&
+          (comparison.status !== "ready" || comparison.branchName !== baseline.branchName || baseline.isDetached)) {
+          return { ...worktree, state: "unavailable", dirty, statusSummary: status.trimEnd(), diffStat,
+            mergedIntoMain: null, synchronizedWithMain: null, aheadOfMain: null, behindMain: null,
+            pendingIntegration: !protectedBy, sessions };
+        }
+        if (worktree.worktreeId === baseline.worktreeId) {
           return {
             ...worktree,
             state: dirty ? "mainDirty" : "main",
@@ -431,11 +489,11 @@ export class GitWorkspaceManager {
             sessions
           };
         }
-        const counts = await this.gitOutput(main.path, [
+        const counts = await this.gitOutput(baseline.path, [
           "rev-list",
           "--left-right",
           "--count",
-          `${main.headOid}...${worktree.headOid}`
+          `${baseline.headOid}...${worktree.headOid}`
         ]);
         const [behindMain, aheadOfMain] = counts.trim().split(/\s+/).map((value) => Number(value) || 0);
         const mergedIntoMain = aheadOfMain === 0;
@@ -443,7 +501,7 @@ export class GitWorkspaceManager {
         const synchronizedWithMain = !dirty
           && aheadOfMain === 0
           && behindMain === 0
-          && worktree.headOid === main.headOid;
+          && worktree.headOid === baseline.headOid;
         const state = dirty
           ? "working"
           : (mergedIntoMain ? "synced" : (behindMain > 0 ? "diverged" : "readyToMerge"));
@@ -464,12 +522,13 @@ export class GitWorkspaceManager {
     );
     const result = {
       repositoryId: snapshot.repository.id,
+      ...(binding ? { projectGitBinding: binding } : {}),
       inventoryVersion: snapshot.inventoryVersion,
       mainWorktreeId: main.worktreeId,
       mainPath: main.path,
       mainBranch: main.branchName,
       mainHeadOid: main.headOid,
-      pendingWorktreeCount: worktrees.filter((worktree) => !worktree.isMain && worktree.pendingIntegration).length,
+      pendingWorktreeCount: worktrees.filter((worktree) => !worktree.isMain && !worktree.isProjectMaintenance && worktree.pendingIntegration).length,
       worktrees
     };
     this.observePerformance({
@@ -527,6 +586,7 @@ export class GitWorkspaceManager {
   async integrationInspectionForRepository(workingDirectory, expectedRepositoryId = null, options = {}) {
     const startedAt = performance.now();
     const status = await this.repositoryStatusForPath(workingDirectory, expectedRepositoryId, {
+      projectId: options.projectId, projectGitBinding: options.projectGitBinding,
       includeDiffStat: false,
       inspectionLevel: "integration",
       reason: options.reason ?? "integration_preflight",
@@ -559,16 +619,19 @@ export class GitWorkspaceManager {
   }
 
   async managementInspectionForRepository(workingDirectory, expectedRepositoryId = null, options = {}) {
-    const key = `${expectedRepositoryId ?? ""}\0${absolutePath(workingDirectory)}\0${options.readOnly === true}`;
-    const previous = this.managementSnapshots.get(key);
+    const bindings = expectedRepositoryId ? await this.store.listProjectGitBindings?.(expectedRepositoryId) ?? [] : [];
+    const key = `${expectedRepositoryId ?? ""}\0${absolutePath(workingDirectory)}\0${options.readOnly === true}\0${options.projectId ?? ""}`;
+    const signature = JSON.stringify(bindings);
+    const cached = this.managementSnapshots.get(key);
+    const previous = cached?.signature === signature ? cached : null;
     const joinPending = previous?.pending && (!options.forceFresh || previous.forceFresh);
     const reusable = previous && !previous.pending && !options.forceFresh
       && Date.now() - previous.completedAt < (options.cacheTtlMs ?? 60_000);
     if (joinPending || reusable) {
       return previous.result;
     }
-    const result = this.#readManagementInspection(workingDirectory, expectedRepositoryId, options);
-    const entry = { result, pending: true, forceFresh: options.forceFresh === true, completedAt: 0 };
+    const result = this.#readManagementInspection(workingDirectory, expectedRepositoryId, { ...options, bindings });
+    const entry = { result, signature, pending: true, forceFresh: options.forceFresh === true, completedAt: 0 };
     this.managementSnapshots.set(key, entry);
     try {
       const snapshot = await result;
@@ -586,6 +649,7 @@ export class GitWorkspaceManager {
     const status = await this.repositoryStatusForPath(workingDirectory, expectedRepositoryId, {
       includeDiffStat: false,
       inspectionLevel: "management",
+      projectId: options.projectId, projectGitBinding: options.projectGitBinding, bindings: options.bindings,
       readOnly: options.readOnly === true,
       reason: "worktree_management",
       forceFresh: options.forceFresh === true,
@@ -657,6 +721,7 @@ export class GitWorkspaceManager {
     const command = operation === "cherry_pick" ? "cherry-pick" : operation;
     if (requestedAction === "continue") await this.ensureCommitGate?.(path);
     const repositoryId = input.repositoryId ?? (await this.#repositoryIdForPath(path));
+    await assertGitBindingCurrent(this.store, input.projectGitBinding);
     if (repositoryId) this.invalidateInspectionCache(repositoryId, `git_${operation}_${requestedAction}`);
     try {
       await this.execFile("git", ["-C", path, command, `--${requestedAction}`], {
@@ -707,6 +772,7 @@ export class GitWorkspaceManager {
     }
     try {
       if (typeof input.prepare === "function") await input.prepare();
+      await assertGitBindingCurrent(this.store, gitWriteBinding.getStore());
       await stageValidatedIntegrationTree({ cwd: input.path, execFile: this.execFile });
       await this.runGit(input.path, ["commit", "-m", input.commitMessage, "-m", marker]);
     } catch (error) {
@@ -751,6 +817,9 @@ export class GitWorkspaceManager {
   // hierarchy operation, not an escape hatch in standalone Git mutation APIs.
   async prepareChildDeliveryCommit(input) {
     const ref = (await this.gitOutput(input.path, ["rev-parse","--symbolic-full-name","HEAD"])).trim();
+    await assertTaskWorktree(this.store, input.repositoryId, {
+      worktreeId: input.worktreeId, branchName: ref.replace(/^refs\/heads\//, "")
+    });
     const owner = this.acquireDirectCommit({...input, ref:ref.startsWith("refs/") ? ref : null});
     try {
       const assertScope=async()=>{ await input.revalidate(); return (await this.store.assertChildDeliveryCommitScope({reclaiming:input.reclaiming === true,taskId:input.taskId,parentTaskId:input.parentTaskId,worktreeId:input.worktreeId,repositoryId:input.repositoryId,bindingRevision:input.bindingRevision,path:input.path,operationId:input.operationId})); };
@@ -1472,6 +1541,7 @@ export class GitWorkspaceManager {
       if (operationState === "rebase" && conflicts.length === 0) {
         try {
           const repositoryId = (await this.#repositoryIdForPath(input.path));
+          await assertGitBindingCurrent(this.store, gitWriteBinding.getStore());
           if (repositoryId) this.invalidateInspectionCache(repositoryId, "git_rebase_continue");
           await this.execFile("git", ["-C", input.path, "rebase", "--continue"], {
             encoding: "utf8",
@@ -1789,7 +1859,9 @@ export class GitWorkspaceManager {
     if (head !== input.expectedHead || status || operation) {
       throw integrationGitError("CONVERGENCE_WORKSPACE_NOT_CLEAN", "The convergence Worktree was preserved because its final state is not safely removable.");
     }
+    await assertTaskWorktree(this.store, input.repositoryId, workspace);
     await this.runGit(input.workingDirectory, ["worktree", "remove", workspace.path]);
+    await assertTaskWorktree(this.store, input.repositoryId, workspace);
     await this.runGit(input.workingDirectory, ["branch", "-d", workspace.branchName]);
     this.invalidateInspectionCache(input.repositoryId);
     return { removed: true };
@@ -1837,6 +1909,12 @@ export class GitWorkspaceManager {
     // the plan's retained workspace and targets before checking their identity
     // and verifying that its previous result has been delivered.
     const job = input.runId && (await this.store.getWorktreeIntegrationJob?.(input.runId));
+    const binding = job?.details?.plan?.projectGitBinding ?? input.projectGitBinding ?? gitWriteBinding.getStore();
+    await assertGitBindingCurrent(this.store, binding);
+    return gitWriteBinding.run(binding, () => this.#createIntegrationWorkspace(input, job, binding));
+  }
+
+  async #createIntegrationWorkspace(input, job, binding) {
     const firstWorkspace = job?.details?.audit?.find(entry => entry.event === "conflict_workspace_created");
     const workspaceId = firstWorkspace?.worktreeId ?? job?.details?.conflictAutomation?.workspaceId;
     const scope = { ...input, worktreeIds: [...new Set([
@@ -1861,6 +1939,7 @@ export class GitWorkspaceManager {
         || !workspace.branchName?.startsWith("integration/")) {
         throw integrationGitError("CONFLICT_PLAN_WORKSPACE_UNAVAILABLE", "The plan-owned conflict Worktree changed or is unavailable. Restore it before continuing.");
       }
+      await assertTaskWorktree(this.store, input.repositoryId, workspace, binding?.projectId);
       return withWorktreeOperationLock(workspace.path, async () => {
         for (const route of (await this.store.listLogicalSessionsByWorkspaceId(workspaceId))) {
           const session = (await this.store.getSession(route.legacySessionId));
@@ -1914,6 +1993,7 @@ export class GitWorkspaceManager {
         ? legacyPath : resolve(dirname(main.path), shortWorktreeName("int", input.repositoryId, input.runId, branchName));
       if (await pathExists(targetPath)) snapshot = await this.operationSnapshot(targetPath, input);
       const byPath = snapshot.worktrees.find((worktree) => resolve(worktree.path) === targetPath);
+      await assertTaskWorktree(this.store, input.repositoryId, byPath ?? { branchName }, binding?.projectId);
       if (byPath?.availability === "available" && byPath.branchName === branchName) {
         await this.#assertNoUnfinishedGitOperation(byPath.path);
         if (byPath.headOid !== main.headOid) {
@@ -2013,6 +2093,9 @@ export class GitWorkspaceManager {
         ref, operationId: operationId});
       try {
         const identity = await inspectGitWorkspace(parentPath,{execFile:this.execFile});
+        await assertTaskWorktree(this.store, binding.repository_id, {
+          worktreeId: identity.worktreeId, branchName: ref.replace(/^refs\/heads\//, "")
+        });
         if (identity.repositoryId !== binding.repository_id || identity.worktreeId !== binding.worktree_id
             || !ref.startsWith("refs/heads/") || capture?.branchName && ref !== "refs/heads/"+capture.branchName)
           throw integrationGitError("TASK_DELIVERY_BINDING_CHANGED","父工作树或分支已变化。");
@@ -2056,6 +2139,7 @@ export class GitWorkspaceManager {
     const binding = (await this.store.getTaskDeliveryBinding(task.parent_task_id))
       ?? (await hierarchy.resolveTaskDelivery(task.parent_task_id)).binding;
     const parent = (await this.store.getGitWorktree(binding.worktree_id, binding.repository_id));
+    if (parent) await assertTaskWorktree(this.store, binding.repository_id, parent, task.project_id);
     const parentPath = parent?.canonicalPath || parent?.path;
     const repository = (await this.store.getGitRepository(binding.repository_id));
     if (!parentPath || !repository?.commonGitDirCanonicalPath) {
@@ -2094,13 +2178,15 @@ export class GitWorkspaceManager {
     const timing = input.startupTiming;
     const repositoryId = requiredText(input.repositoryId, "repositoryId");
     const taskId = requiredText(input.taskId, "taskId");
-    const workingDirectory = absolutePath(input.workingDirectory);
+    const projectId = task?.project_id ?? task?.projectId ?? input.projectId;
+    const binding = await projectGitBinding(this.store, repositoryId, projectId, input.projectGitBinding);
+    const workingDirectory = absolutePath(binding ? await maintenancePath(this.store, binding) : input.workingDirectory);
     let snapshot = await measureStartup(timing, "git.inventory.before", async () => (await this.operationSnapshot(workingDirectory, input)));
     if (snapshot.repository.id !== repositoryId) {
       throw new Error("The Task project no longer belongs to the registered repository.");
     }
-    let main = snapshot.worktrees.find((worktree) => worktree.isMain && worktree.availability === "available");
-    if (!main) throw new Error("The repository's main worktree is unavailable.");
+    const main = maintenanceTree(snapshot.worktrees, binding);
+    if (!main || main.availability !== "available") throw new Error("The repository's main worktree is unavailable.");
 
     // A linked Worktree cannot contain the main checkout's untracked project
     // files before the repository has its first commit. Creating an orphan
@@ -2143,20 +2229,24 @@ export class GitWorkspaceManager {
       return byBranch ?? byPath;
     };
     let existing = resolveExisting(snapshot.worktrees);
+    await assertTaskWorktree(this.store, repositoryId, existing ?? { branchName }, projectId);
+    await assertGitBindingCurrent(this.store, binding);
     if (existing?.availability === "available") {
       return presentEnsuredTaskWorkspace(existing, true, null);
     }
 
-    if (existing) await this.removeMissingWorktreeRegistration(main.path, existing);
+    if (existing) await gitWriteBinding.run(binding, () => this.removeMissingWorktreeRegistration(main.path, existing));
 
     await assertPathMissing(targetPath);
     const branchExists = await measureStartup(timing, "git.branch-exists", async () => (await this.gitSucceeds(main.path, [
       "show-ref", "--verify", `refs/heads/${branchName}`
     ])));
     const checkout = branchExists ? { targetPath, branch: branchName } : { targetPath, newBranch: branchName, baseRef: main.headOid };
+    await assertGitBindingCurrent(this.store, binding);
     try {
       this.invalidateInspectionCache(input.repositoryId, "create_task_worktree");
-      await measureStartup(timing, "git.worktree-add", () => createGitWorktree(this.runGit.bind(this), main.path, checkout));
+      await measureStartup(timing, "git.worktree-add", () => gitWriteBinding.run(binding,
+        () => createGitWorktree(this.runGit.bind(this), main.path, checkout)));
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "Could not create the Task Worktree"));
@@ -2395,10 +2485,28 @@ export class GitWorkspaceManager {
     };
   }
 
+  async #sourceTarget(input) {
+    const { repositoryId, sourceWorktreeId, projectId } = input;
+    const binding = await sourceGitBinding(this.store, repositoryId, [sourceWorktreeId], projectId, input.projectGitBinding);
+    if (binding && input.targetWorktreeId && input.targetWorktreeId !== binding.worktreeId) throw gitTargetError();
+    const snapshot = await this.operationSnapshot(input.workingDirectory, { ...input, targetWorktreeId: binding?.worktreeId });
+    if (snapshot.repository.id !== repositoryId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+    const source = snapshot.worktrees.find(tree => tree.worktreeId === sourceWorktreeId);
+    const main = maintenanceTree(snapshot.worktrees, binding);
+    if (!main || main.availability !== "available") throw new Error("The repository's main worktree is unavailable.");
+    if (source) await assertTaskWorktree(this.store, repositoryId, source, projectId);
+    if (!binding && maintenanceBinding(await this.store.listProjectGitBindings?.(repositoryId) ?? [], main)) {
+      throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+    }
+    await assertGitBindingCurrent(this.store, binding);
+    return { source, main, binding };
+  }
+
   async mergeWorktreeIntoMain(input) {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     return (await this.mergeWorktreeIntoMainForRepository({
       ...input,
+      projectId: await logicalProjectId(this.store, logical),
       repositoryId: logical.repositoryId,
       workingDirectory: logical.activeBinding?.boundCwd,
       sourceWorktreeId: input.sourceWorktreeId || logical.activeBinding?.worktreeId
@@ -2411,18 +2519,14 @@ export class GitWorkspaceManager {
     if (!input.repositoryId || !input.workingDirectory || !sourceWorktreeId) {
       throw new Error("The Session is not attached to a mergeable Git worktree.");
     }
-    const snapshot = await this.operationSnapshot(input.workingDirectory, input);
-    if (snapshot.repository.id !== input.repositoryId) {
-      throw new Error("The active workspace no longer belongs to the registered repository.");
-    }
-    const source = snapshot.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
-    const main = snapshot.worktrees.find((worktree) => worktree.isMain);
+    const { source, main, binding } = await this.#sourceTarget(input);
     if (!source || source.availability !== "available" || source.isMain) {
       throw new Error("The selected worktree is not an available non-main worktree.");
     }
-    if (!main || main.availability !== "available") {
-      throw new Error("The repository's main worktree is unavailable.");
-    }
+    return gitWriteBinding.run(binding, () => this.#mergeWorktree(input, source, main));
+  }
+
+  async #mergeWorktree(input, source, main) {
     await this.#assertNoUnfinishedGitOperation(main.path);
     await this.#assertNoUnfinishedGitOperation(source.path);
 
@@ -2476,6 +2580,7 @@ export class GitWorkspaceManager {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     return (await this.synchronizeWorktreeWithMainForRepository({
       ...input,
+      projectId: await logicalProjectId(this.store, logical),
       repositoryId: logical.repositoryId,
       workingDirectory: logical.activeBinding?.boundCwd,
       sourceWorktreeId: input.sourceWorktreeId || logical.activeBinding?.worktreeId
@@ -2484,26 +2589,21 @@ export class GitWorkspaceManager {
 
   async synchronizeWorktreeWithMainForRepository(input) {
     const sourceWorktreeId = input.sourceWorktreeId;
+    await this.store.assertStandaloneWorktreeMutation?.({ worktreeIds: [sourceWorktreeId] });
     const registered = sourceWorktreeId && await this.store.getGitWorktree(sourceWorktreeId, input.repositoryId);
     if (!registered?.path || !input.repositoryId || !input.workingDirectory) {
       throw integrationGitError("WORKTREE_UNAVAILABLE", "Choose an available branch Worktree.");
     }
-    return withWorktreeOperationLock(registered.path, () => this.#synchronizeFromMainLocked(input));
+    const projectGitBinding = await sourceGitBinding(this.store, input.repositoryId, [sourceWorktreeId], input.projectId, input.projectGitBinding);
+    return withWorktreeOperationLock(registered.path, () => gitWriteBinding.run(projectGitBinding,
+      () => this.#synchronizeFromMainLocked({ ...input, projectGitBinding })));
   }
 
   async #synchronizeFromMainLocked(input) {
     const { sourceWorktreeId } = input;
-    const snapshot = await this.operationSnapshot(input.workingDirectory, input);
-    if (snapshot.repository.id !== input.repositoryId) {
-      throw new Error("The active workspace no longer belongs to the registered repository.");
-    }
-    const source = snapshot.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
-    const main = snapshot.worktrees.find((worktree) => worktree.isMain);
+    const { source, main } = await this.#sourceTarget(input);
     if (!source || source.availability !== "available" || source.isMain || !source.branchName) {
       throw new Error("The selected worktree is not an available branch worktree.");
-    }
-    if (!main || main.availability !== "available") {
-      throw new Error("The repository's main worktree is unavailable.");
     }
     if (input.expectedBranchName != null && input.expectedBranchName !== source.branchName) {
       throw integrationGitError("BRANCH_CHANGED", "The selected Worktree now checks out another branch.");
@@ -2537,6 +2637,7 @@ export class GitWorkspaceManager {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     return (await this.commitWorktreeChangesForRepository({
       ...input,
+      projectId: await logicalProjectId(this.store, logical),
       repositoryId: logical.repositoryId,
       workingDirectory: logical.activeBinding?.boundCwd
     }));
@@ -2554,14 +2655,17 @@ export class GitWorkspaceManager {
     if (!source || source.availability !== "available") {
       throw new Error("The selected worktree is unavailable.");
     }
+    const binding = await sourceGitBinding(this.store, input.repositoryId, [input.sourceWorktreeId], input.projectId, input.projectGitBinding);
+    if (binding?.worktreeId === source.worktreeId) maintenanceTree([source], binding);
+    else await assertTaskWorktree(this.store, input.repositoryId, source, input.projectId);
     const status = await this.gitOutput(source.path, ["status", "--porcelain=v1"]);
     if (!status.trim()) throw new Error("The selected worktree has no uncommitted changes.");
     const commitMessage = requiredCommitMessage(input.commitMessage);
     try {
       await input.beforeStage?.();
-      await this.runGit(source.path, ["add", "--all"]);
+      await gitWriteBinding.run(binding, () => this.runGit(source.path, ["add", "--all"]));
       await input.beforeCommit?.();
-      await this.runGit(source.path, ["commit", "-m", commitMessage]);
+      await gitWriteBinding.run(binding, () => this.runGit(source.path, ["commit", "-m", commitMessage]));
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if(error?.code?.startsWith("COMMIT_REVIEW_")) throw error;
@@ -2592,6 +2696,7 @@ export class GitWorkspaceManager {
     const logical = (await this.requireLogicalRoute(input.logicalSessionId));
     return (await this.removeWorktreeForRepository({
       ...input,
+      projectId: await logicalProjectId(this.store, logical),
       repositoryId: logical.repositoryId,
       workingDirectory: logical.activeBinding?.boundCwd
     }));
@@ -2601,7 +2706,9 @@ export class GitWorkspaceManager {
     const action = await staleRegistrationAction(tree);
     if (!action) return null;
     let blocker = null;
-    if ((await this.store.listLogicalSessionsByWorkspaceId(tree.worktreeId)).length
+    if (maintenanceBinding(await this.store.listProjectGitBindings?.(tree.repositoryId) ?? [], tree)) {
+      blocker = { code: "PROJECT_MAINTENANCE_WORKTREE", reason: "项目维护工作树禁止清理。" };
+    } else if ((await this.store.listLogicalSessionsByWorkspaceId(tree.worktreeId)).length
       || (await this.store.readWorktreeDeliveryOwner(tree.worktreeId))) {
       blocker = { code: "WORKTREE_IN_USE", reason: "The stale registration still has a Session or Task binding." };
     } else if (((await this.store.listWorktreeIntegrationJobsForWorktree?.(tree.repositoryId, tree.worktreeId)) ?? [])
@@ -2639,7 +2746,8 @@ export class GitWorkspaceManager {
         ["for-each-ref", `--contains=${tree.headOid}`, "--format=%(refname)"])).trim()) {
         throw deletionSafetyError("UNREFERENCED_WORKTREE_HEAD", "Preserve the Worktree commit in a branch before cleaning its registration.");
       }
-      await this.runGit(input.workingDirectory, ["worktree", "remove", tree.path]);
+      await assertTaskWorktree(this.store, input.repositoryId, tree, input.projectId);
+      await gitWriteBinding.run(input.projectGitBinding, () => this.runGit(input.workingDirectory, ["worktree", "remove", tree.path]));
       this.invalidateInspectionCache(input.repositoryId);
       return { removed: true, registrationOnly: true, branchDeleted: false };
     });
@@ -2657,10 +2765,14 @@ export class GitWorkspaceManager {
       || target.worktreeId !== input.sourceWorktreeId || target.repositoryId !== input.repositoryId)) {
       throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID", "删除作业不拥有这个 Worktree。");
     }
+    const task = target && await this.store.getTask(target.taskId);
+    const projectId = task?.project_id ?? input.projectId;
+    const binding = await sourceGitBinding(this.store, input.repositoryId, [input.sourceWorktreeId], projectId,
+      target?.projectGitBinding ?? input.projectGitBinding);
+    await assertTaskWorktree(this.store, input.repositoryId, { worktreeId: input.sourceWorktreeId, branchName: target?.branchName }, projectId);
     if (target) {
-      const task = (await this.store.getTask(target.taskId));
-      const binding = (await this.store.getTaskDeliveryBinding?.(target.taskId));
-      if (task?.deletion_status !== "deleting" || (binding && binding.worktree_id !== input.sourceWorktreeId)) {
+      const delivery = (await this.store.getTaskDeliveryBinding?.(target.taskId));
+      if (task?.deletion_status !== "deleting" || (delivery && delivery.worktree_id !== input.sourceWorktreeId)) {
         throw deletionSafetyError("TASK_DELETE_SCOPE_INVALID", "删除作业与当前 Task 的 Worktree 不符。");
       }
       for (const route of (await this.store.listLogicalSessionsByWorkspaceId(target.worktreeId))) {
@@ -2681,7 +2793,7 @@ export class GitWorkspaceManager {
         throw deletionSafetyError("TASK_BACKGROUND_WORK_RUNNING", "后台进程仍使用工作区，请等待退出后继续清理。");
       }
       const recovery = await this.inspectTaskDeletionRecovery(operation);
-      if (recovery) return resumeTaskDeletionCleanup(this, operation, recovery);
+      if (recovery) return gitWriteBinding.run(binding, () => resumeTaskDeletionCleanup(this, operation, recovery));
     }
     const sourceWorktreeId = input.sourceWorktreeId;
     const source = (await this.store.getGitWorktree(sourceWorktreeId, input.repositoryId));
@@ -2700,13 +2812,16 @@ export class GitWorkspaceManager {
     const conflictCleanup = operation?.input.actor?.type === "conflict_cleanup";
     const cleanupJob = conflictCleanup ? await this.store.getWorktreeIntegrationJob(operation.input.actor.id) : null;
     const destination = conflictCleanup && conflictCleanupDestination(cleanupJob, sourceWorktreeId);
-    const snapshot = await this.operationSnapshot(input.workingDirectory, destination ? {...input,targetWorktreeId:destination.worktreeId} : input);
-    const main = snapshot.worktrees.find((worktree) => worktree.isMain && worktree.availability === "available");
-    if (!main) throw new Error("The repository's main worktree is unavailable.");
+    if (cleanupJob?.details.plan.projectGitBinding) await assertGitBindingCurrent(this.store, cleanupJob.details.plan.projectGitBinding);
+    const snapshot = await this.operationSnapshot(input.workingDirectory, { ...input,
+      worktreeIds: [binding?.worktreeId, destination?.worktreeId].filter(Boolean) });
+    if (snapshot.repository.id !== input.repositoryId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+    const main = maintenanceTree(snapshot.worktrees, binding);
+    if (!main || main.availability !== "available") throw new Error("The repository's main worktree is unavailable.");
     const currentSource = snapshot.worktrees.find((worktree) => {
       return worktree.worktreeId === sourceWorktreeId && worktree.availability === "available";
     });
-    if (!currentSource || currentSource.isMain) {
+    if (!currentSource || currentSource.isMain || currentSource.worktreeId === main.worktreeId) {
       throw new Error("The selected worktree is no longer available.");
     }
     const status = await this.gitOutput(currentSource.path, ["status", "--porcelain=v1"]);
@@ -2753,7 +2868,7 @@ export class GitWorkspaceManager {
       throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "子工作树有新的改动需要合入父树，目录已保留。");
     }
     const requiresForceConfirmation = !merged || dirty;
-    if (input.safeOnly === true) {
+    if (input.safeOnly === true || (binding && !target && !(input.forceDeleteUnmerged && input.acknowledgeIrrecoverable))) {
       let error = null;
       if (currentSource.isLocked) error = deletionSafetyError("WORKTREE_LOCKED", currentSource.lockReason || "This Worktree is locked by another operation.");
       else if (currentSource.isPrunable) error = deletionSafetyError("WORKTREE_PRUNABLE", currentSource.pruneReason || "This Worktree has invalid or prunable Git metadata.");
@@ -2764,6 +2879,8 @@ export class GitWorkspaceManager {
       else if (currentSource.isDetached || !currentSource.branchName) error = deletionSafetyError("WORKTREE_BRANCH_AMBIGUOUS", "The branch for this Worktree cannot be determined safely.");
       if (error) throw error;
     }
+    await assertTaskWorktree(this.store, input.repositoryId, currentSource, projectId);
+    await assertGitBindingCurrent(this.store, binding);
     const directoryIdentity = operation ? await deletionDirectoryIdentity(currentSource.path) : null;
     if (operation) (await this.store.updateTaskDeletionOperation(operation.operationId, {
       stage: "worktree_cleanup", result: { ...operation.result, cleanup: { removalStarted: true,
@@ -2772,7 +2889,8 @@ export class GitWorkspaceManager {
         forced: requiresForceConfirmation, discardedCommitCount } }
     }));
     try {
-      await this.runGit(main.path, ["worktree", "remove", ...(cleanupJob || childDelivery || startupCleanup || startupAllocation ? [] : ["--force","--force"]), currentSource.path]);
+      await gitWriteBinding.run(binding, () => this.runGit(main.path, ["worktree", "remove",
+        ...(cleanupJob || childDelivery || startupCleanup || startupAllocation || binding && !requiresForceConfirmation ? [] : ["--force","--force"]), currentSource.path]));
     } catch (error) {
       if (childDelivery && !isWorkspaceOutcomeUnknown(error) && /contains modified or untracked files/i.test(error.stderr ?? error.message)) {
         throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "Git 在删除前发现新增改动，已保留子工作树。");
@@ -2788,8 +2906,9 @@ export class GitWorkspaceManager {
     if (input.deleteBranch !== false && currentSource.branchName) {
       // Parent-delivered commits need not be on main. The service has already
       // verified the exact child ref, so -D here removes only that local ref.
-      if (cleanupJob || childDelivery || startupCleanup || startupAllocation) {
-        await this.runGit(main.path,["update-ref","-d","refs/heads/"+currentSource.branchName,currentSource.headOid]);
+      await assertTaskWorktree(this.store, input.repositoryId, currentSource, projectId);
+      if (binding || cleanupJob || childDelivery || startupCleanup || startupAllocation) {
+        await gitWriteBinding.run(binding, () => this.runGit(main.path,["update-ref","-d","refs/heads/"+currentSource.branchName,currentSource.headOid]));
       } else {
         await this.runGit(main.path, ["branch", target ? "-D" : merged ? "-d" : "-D", currentSource.branchName]);
       }
@@ -2810,6 +2929,7 @@ export class GitWorkspaceManager {
 
 
   async removeMissingWorktreeRegistration(mainPath, target) {
+    await assertTaskWorktree(this.store, target.repositoryId, target);
     if (target.isMain || target.isLocked || !target.path || !target.branchName)
       throw integrationGitError("WORKTREE_RESTORE_UNSAFE", "The missing Worktree registration is protected.");
     await lstat(target.path).then(() => {
@@ -2835,19 +2955,20 @@ export class GitWorkspaceManager {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error?.code !== "ENOENT") throw error;
     }
-    const knownMain = (await this.store.listGitWorktrees(logical.repositoryId)).find((worktree) => {
-      return worktree.isMain && worktree.availability === "available";
-    });
-    if (!knownMain?.path) throw new Error("The repository's main worktree is unavailable.");
+    const binding = await sourceGitBinding(this.store, logical.repositoryId, [source.worktreeId], await logicalProjectId(this.store, logical));
+    const knownMain = maintenanceTree(await this.store.listGitWorktrees(logical.repositoryId), binding);
+    if (!knownMain?.path || knownMain.availability !== "available") throw new Error("The repository's main worktree is unavailable.");
     const branchExists = await this.gitSucceeds(knownMain.path, [
       "show-ref", "--verify", `refs/heads/${source.branchName}`
     ]);
     if (!branchExists) {
       throw new Error(`The original branch ${source.branchName} no longer exists.`);
     }
-    await this.removeMissingWorktreeRegistration(knownMain.path, source);
+    await assertGitBindingCurrent(this.store, binding);
+    await gitWriteBinding.run(binding, () => this.removeMissingWorktreeRegistration(knownMain.path, source));
     try {
-      await createGitWorktree(this.runGit.bind(this), knownMain.path, { targetPath: source.path, branch: source.branchName });
+      await gitWriteBinding.run(binding, () => createGitWorktree(this.runGit.bind(this), knownMain.path,
+        { targetPath: source.path, branch: source.branchName }));
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "Could not rebuild the missing worktree"));
@@ -2869,17 +2990,22 @@ export class GitWorkspaceManager {
       return { requiresWorktreeMerge: false };
     }
 
-    const snapshot = await this.operationSnapshot(activeCwd, { sourceWorktreeId: logical.activeWorkspaceId });
+    const binding = await sourceGitBinding(this.store, logical.repositoryId, [logical.activeWorkspaceId], await logicalProjectId(this.store, logical));
+    const snapshot = await this.operationSnapshot(activeCwd, { sourceWorktreeId: logical.activeWorkspaceId, targetWorktreeId: binding?.worktreeId });
     if (snapshot.repository.id !== logical.repositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
     const source = snapshot.worktrees.find((worktree) => {
       return worktree.worktreeId === logical.activeBinding.worktreeId;
     });
-    if (!source || source.availability !== "available" || source.isMain) {
+    if (!source || source.availability !== "available" || source.isMain || source.worktreeId === binding?.worktreeId) {
       return { requiresWorktreeMerge: false };
     }
-    const main = snapshot.worktrees.find((worktree) => worktree.isMain);
+    await assertTaskWorktree(this.store, logical.repositoryId, source);
+    const main = maintenanceTree(snapshot.worktrees, binding);
+    if (!binding && main && maintenanceBinding(await this.store.listProjectGitBindings?.(logical.repositoryId) ?? [], main)) {
+      throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+    }
     if (!main || main.availability !== "available") {
       throw new Error("The repository's main worktree is unavailable.");
     }
@@ -2887,6 +3013,7 @@ export class GitWorkspaceManager {
     const diffStat = await this.gitOutput(source.path, ["diff", "--stat", "HEAD"]);
     return {
       requiresWorktreeMerge: true,
+      ...(binding ? { projectGitBinding: binding } : {}),
       repositoryId: snapshot.repository.id,
       sourceWorktreeId: source.worktreeId,
       sourcePath: source.path,
@@ -2902,10 +3029,15 @@ export class GitWorkspaceManager {
 
   async mergeSessionWorktreeIntoMain(input) {
     const plan = await this.sessionDeletionPlan(input.logicalSessionId);
+    await assertGitBindingCurrent(this.store, input.projectGitBinding ?? gitWriteBinding.getStore());
     (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:[plan.sourceWorktreeId]}));
     if (!plan.requiresWorktreeMerge) {
       throw new Error("The Session is not bound to a non-main Git worktree.");
     }
+    return gitWriteBinding.run(plan.projectGitBinding, () => this.#mergeSessionPlan(input, plan));
+  }
+
+  async #mergeSessionPlan(input, plan) {
     await this.#assertNoUnfinishedGitOperation(plan.mainPath);
     await this.#assertNoUnfinishedGitOperation(plan.sourcePath);
 
@@ -3039,9 +3171,13 @@ export class GitWorkspaceManager {
   }
 
   async runGitLocked(cwd,arguments_,mergeJobId) {
-    if(["commit","merge","cherry-pick","rebase","am"].includes(arguments_?.[0]))await this.ensureCommitGate?.(cwd,arguments_);
+    if (this.ensureCommitGate && ["commit","merge","cherry-pick","rebase","am"].includes(arguments_?.[0])) {
+      await assertGitBindingCurrent(this.store, gitWriteBinding.getStore());
+      await this.ensureCommitGate(cwd, arguments_);
+    }
     const mutates=gitArgumentsMutateWorkspace(arguments_);
-    const repositoryId=mutates?await this.#repositoryIdForPath(cwd):null;
+    const identity = mutates ? await inspectGitWorkspace(cwd, { execFile: this.execFile }) : null;
+    const repositoryId = identity?.repositoryId;
     let branch = null;
     if (usesCurrentGitBranch(arguments_)) {
       try {
@@ -3052,6 +3188,25 @@ export class GitWorkspaceManager {
     }
     const execute = async () => {
       const directory = mutates ? await stat(cwd, { bigint: true }) : null;
+      const binding = mutates && gitWriteBinding.getStore();
+      if (binding) {
+        if (binding.repositoryId !== repositoryId) throw gitTargetError();
+        if (usesCurrentGitBranch(arguments_)) {
+          const live = await this.gitOptionalOutput(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+          if (identity.worktreeId === binding.worktreeId) {
+            if (live !== `refs/heads/${binding.branchName}`) throw gitTargetError();
+          } else {
+            if (branch !== live) throw gitTargetError();
+            await assertTaskWorktree(this.store, repositoryId, {
+              worktreeId: identity.worktreeId, branchName: live?.slice("refs/heads/".length)
+            }, binding.projectId);
+          }
+        }
+        if (arguments_[0] === "update-ref" && arguments_[1] === "-d" && arguments_[2]?.startsWith("refs/heads/")) {
+          await assertTaskWorktree(this.store, repositoryId, { branchName: arguments_[2].slice("refs/heads/".length) });
+        }
+        await assertGitBindingCurrent(this.store, binding);
+      }
       if (repositoryId) this.invalidateInspectionCache(repositoryId, "git_write");
       try {
         const result = await this.execFile("git", ["-C", cwd, ...arguments_], {
@@ -3118,10 +3273,10 @@ function normalizedInspectionLevel(level, activeWorkspaceId) {
   throw new Error(`Unsupported Git inspection level: ${level}`);
 }
 
-function selectWorktreesForInspection(worktrees, options) {
+function selectWorktreesForInspection(worktrees, options, targetId) {
   if (!String(options.inspectionLevel).startsWith("session:")) return worktrees;
   const activeWorkspaceId = options.activeWorkspaceId;
-  return worktrees.filter((worktree) => worktree.isMain || worktree.worktreeId === activeWorkspaceId);
+  return worktrees.filter((worktree) => worktree.worktreeId === targetId || worktree.worktreeId === activeWorkspaceId);
 }
 
 function gitArgumentsMutateWorkspace(arguments_) {

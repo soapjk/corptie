@@ -359,6 +359,116 @@ function memoryFixture({
   return { service, store, calls, worktrees, tasks, removalInputs, deletionFailures };
 }
 
+function releaseProjectFixture() {
+  const fixture = memoryFixture({ featureDirty: false });
+  const { worktrees, store, service, calls } = fixture;
+  const target = { ...worktrees[0], worktreeId: "wt:release", isMain: false, branchName: "release/2",
+    path: "/release", headOid: "release:1" };
+  worktrees.push(target, { ...worktrees[1], worktreeId: "wt:other", path: "/other", branchName: "other" });
+  const binding = { projectId: "work:release", repositoryId: "repository:1", worktreeId: target.worktreeId,
+    branchName: target.branchName, revision: 4, status: "ready" };
+  const main = { ...binding, projectId: "work:main", worktreeId: "wt:main", branchName: "main" };
+  Object.assign(store, {
+    getProjectGitBinding: id => [binding, main].find(row => row.projectId === id) ?? null,
+    listProjectGitBindings: () => [binding, main],
+    getWorktreeProjectId: id => ["wt:main", "wt:other"].includes(id) ? main.projectId : binding.projectId
+  });
+  service.mergeSource = async input => {
+    calls.push([input.mainPath, input.expectedMainHead, input.sourceHead]);
+    target.headOid = "release:2";
+    worktrees[1].mergedIntoMain = true;
+    return { merged: true, alreadyMerged: false, mainHead: target.headOid };
+  };
+  return { ...fixture, target, binding };
+}
+
+test("project preflight and completion use the linked maintenance tree and only its own sources", async () => {
+  const { service, binding, calls, worktrees } = releaseProjectFixture();
+  const job = await service.preflight(binding.repositoryId, { projectId: binding.projectId });
+  assert.deepEqual(job.plan.items.map(item => item.worktreeId), ["wt:release", "wt:feature"]);
+  assert.equal(job.plan.items[0].actualIsMain, false);
+  assert.deepEqual(job.plan.projectGitBinding, binding);
+  await service.confirm(job.id, { confirmed: true, planFingerprint: job.planFingerprint });
+  const completed = await waitForJob(service, job.id, "completed");
+  assert.equal(completed.completionEvidence.mainWorktreeId, "wt:release");
+  assert.deepEqual(calls, [["/release", "release:1", "feature:1"]]);
+  assert.equal(worktrees[0].headOid, "main:1");
+});
+
+test("graph preview resolves a project's implicit target and excludes the other project's inventory", async () => {
+  const { service, binding } = releaseProjectFixture();
+  const candidate = await service.createCandidate(binding.repositoryId, {
+    operationType: "integrate", projectId: binding.projectId, sourceWorktreeIds: ["wt:feature"]
+  });
+  assert.equal(candidate.targetWorktreeId, "wt:release");
+  assert.equal(candidate.plan.orchestration.mainWorktreeId, "wt:release");
+  assert.deepEqual(candidate.plan.orchestration.steps.map(step => step.targetWorktreeId), ["wt:release"]);
+  assert.deepEqual(candidate.plan.reservedWorktreeIds, ["wt:release", "wt:feature"]);
+  assert.deepEqual(candidate.plan.projectGitBinding, binding);
+});
+
+test("same branch at a newer revision invalidates draft, cached and evicted candidates", async () => {
+  const { service, binding, calls } = releaseProjectFixture();
+  const options = { operationType: "sync", sourceWorktreeIds: ["wt:feature"], targetWorktreeId: "wt:release" };
+  const candidate = await service.createCandidate(binding.repositoryId, options);
+  const job = await service.preflight(binding.repositoryId, options);
+  binding.revision += 2;
+  const changed = { code: "PROJECT_GIT_BINDING_CHANGED" };
+  await assert.rejects(service.confirm(job.id, { confirmed: true, planFingerprint: job.planFingerprint }), changed);
+  for (const idempotencyKey of ["cached", "evicted"]) {
+    await assert.rejects(service.startCandidate(binding.repositoryId, { ...options, idempotencyKey,
+      candidateId: candidate.id, candidateFingerprint: candidate.planFingerprint }), changed);
+    service.integrationCandidates.clear();
+  }
+  await service.cancel(job.id);
+  assert.deepEqual(calls, []);
+});
+
+test("rebinding after confirmation retires a queued job without Git writes", async () => {
+  const { service, binding, calls, store } = releaseProjectFixture();
+  const job = await service.preflight(binding.repositoryId, { projectId: binding.projectId });
+  store.readIntegrationBlockerId = () => { binding.revision++; return null; };
+  await service.confirm(job.id, { confirmed: true, planFingerprint: job.planFingerprint });
+  await waitForJob(service, job.id, "canceled");
+  assert.deepEqual(calls, []);
+});
+
+test("repository operations reject mixed projects, stale targets and unavailable maintenance refs", async () => {
+  const { service, binding, worktrees, removalInputs } = releaseProjectFixture();
+  const repo = binding.repositoryId;
+  await assert.rejects(service.preflight(repo), { code: "PROJECT_GIT_SCOPE_MISMATCH" });
+  await assert.rejects(service.createCandidate(repo, { operationType: "merge",
+    sourceWorktreeIds: ["wt:feature", "wt:other"], targetWorktreeId: binding.worktreeId }),
+  { code: "PROJECT_GIT_SCOPE_MISMATCH" });
+  await assert.rejects(service.preflight(repo, { operationType: "sync",
+    sourceWorktreeIds: ["wt:feature"], targetWorktreeId: "wt:main" }), { code: "PROJECT_GIT_BINDING_CHANGED" });
+  binding.status = "unavailable";
+  await assert.rejects(service.preflight(repo, { projectId: binding.projectId }), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
+  worktrees.push({ ...worktrees[2], worktreeId: "wt:recreated", path: "/another-checkout" });
+  for (const id of ["wt:release", "wt:recreated"]) {
+    await assert.rejects(service.deleteWorktree(repo, id, { force: true }), { code: "PROJECT_MAINTENANCE_WORKTREE" });
+  }
+  assert.deepEqual(removalInputs, []);
+});
+
+test("child integration stays on the parent Worktree even with a linked maintenance target", async () => {
+  const { service, binding, tasks, worktrees } = releaseProjectFixture();
+  const task = { id: "task:parent", project_id: binding.projectId, hierarchy_revision: 3 };
+  tasks.set(task.id, task);
+  worktrees.push({ ...worktrees[1], worktreeId: "wt:parent", path: "/parent", branchName: "parent" });
+  service.hierarchy.resolveScopedDelivery = async () => ({ task,
+    binding: { worktree_id: "wt:parent", repository_id: binding.repositoryId, binding_revision: 2 } });
+  service.hierarchy.deliveryChildren = async () => [{ id: "task:child", project_id: binding.projectId,
+    worktree_id: "wt:feature", binding_revision: 1 }];
+  service.hierarchy.assertIdle = async () => {};
+  const options = { operationType: "merge", sourceWorktreeIds: ["wt:feature"], targetWorktreeId: "wt:parent",
+    taskScope: { version: 1, rootTaskId: task.id, action: "merge_children", expectedHierarchyRevision: 3, expectedBindingRevision: 2 } };
+  const job = await service.preflight(binding.repositoryId, options);
+  assert.equal(job.plan.mainPath, "/parent");
+  assert.deepEqual(job.plan.writeWorktreeIds, ["wt:parent"]);
+  assert.deepEqual(job.plan.items.map(item => item.worktreeId), ["wt:parent", "wt:feature"]);
+});
+
 test("repository listing uses the lightweight summary while preflight keeps the deep inspection", async () => {
   let summaryCalls = 0;
   const pushStatusPaths = [];

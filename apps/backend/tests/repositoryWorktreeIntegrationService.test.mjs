@@ -147,6 +147,47 @@ test("status exposes completed Project Worktrees and scoped contributor Agents",
   assert.deepEqual(status.eligibleAgents.map((agent) => agent.agentId), ["agent:1"]);
 });
 
+test("one-click integration filters other owners and children, and retires an old project run after rebind", async () => {
+  const { store, state, inspection, tasks } = fixture();
+  const binding = { projectId: "work:1", repositoryId: "repository:1", worktreeId: "wt:release",
+    branchName: "release", revision: 1, status: "ready" };
+  const target = { worktreeId: binding.worktreeId, branchName: binding.branchName, path: "/release",
+    headOid: "release:1", isMain: false, availability: "available", sessions: [] };
+  state.worktrees.push(target, { ...state.worktrees[1], worktreeId: "foreign", branchName: "other" });
+  tasks[1].parent_task_id = tasks[0].id;
+  const persisted = new Map();
+  Object.assign(store, {
+    getProjectGitBinding: () => binding,
+    getWorktreeProjectId: id => id === "foreign" ? "work:other" : binding.projectId,
+    setRuntimeState: (key, value) => persisted.set(key, structuredClone(value)),
+    getRuntimeState: key => persisted.get(key),
+    getGitRepositoryForWorkspace: () => null
+  });
+  const attempts = [];
+  const service = new RepositoryWorktreeIntegrationService({
+    store: projectWorkspaceTestStore(store),
+    inspectRepository: async (_id, options) => {
+      assert.deepEqual(options.projectGitBinding, binding);
+      return { ...inspection(), mainWorktreeId: target.worktreeId, mainPath: target.path, mainHeadOid: target.headOid };
+    },
+    mergeWorktree: async input => {
+      attempts.push(input);
+      target.headOid = "release:2";
+      state.worktrees[1].mergedIntoMain = true;
+      return { mainHead: target.headOid };
+    },
+    createConflictWorkspace: async () => ({}),
+    createAndLaunchConflictTask: async () => ({})
+  });
+  const result = await service.integrateCompleted(binding.repositoryId, binding.projectId);
+  assert.deepEqual(attempts, [{ repositoryId: binding.repositoryId, mainPath: "/release",
+    worktreeId: "wt:1", projectGitBinding: binding }]);
+  assert.equal(result.latestRun.mainHeadAfter, "release:2");
+  binding.revision++;
+  const updated = await service.status(binding.repositoryId, binding.projectId);
+  assert.equal(updated.latestRun, null);
+});
+
 test("one-click integration serially merges clean Worktrees and records conflicts without stopping", async () => {
   const { store, state, inspection } = fixture();
   const attempts = [];

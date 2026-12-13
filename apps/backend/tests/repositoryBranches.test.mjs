@@ -27,8 +27,30 @@ async function setup(t) {
   const store = { resolveWorkspacePath: () => root, upsertGitWorkspaceSnapshot: () => {} };
   const gitWorkspaces = new GitWorkspaceManager({store,taskWorktreesRoot:join(directory,"trees")});
   const service = new RepositoryBranches({store,gitWorkspaces});
-  return { root, directory, remote, compare: target => service.compareToTarget(repositoryId, target), list: () => service.list(repositoryId), perform: input => service.perform(repositoryId, input) };
+  return { root, directory, remote, store, repositoryId, compare: target => service.compareToTarget(repositoryId, target), list: () => service.list(repositoryId), perform: input => service.perform(repositoryId, input) };
 }
+
+test("branch integration state uses each owning project's maintenance tip and protects unavailable refs", async t => {
+  const { root, directory, store, repositoryId, list, perform } = await setup(t);
+  const release = join(directory, "release"), feature = join(directory, "feature");
+  await git(root, "worktree", "add", "-b", "release", release);
+  await git(release, "commit", "--allow-empty", "-m", "release only");
+  await git(root, "worktree", "add", "-b", "feature", feature, "release");
+  const maintenance = await inspectGitWorkspace(release);
+  const source = await inspectGitWorkspace(feature);
+  const binding = { projectId: "work:release", repositoryId, worktreeId: maintenance.worktreeId,
+    branchName: "release", revision: 1, status: "ready" };
+  store.listProjectGitBindings = () => [binding];
+  store.listGitWorktrees = () => [{ ...maintenance, branchName: "release" }, { ...source, branchName: "feature" }];
+  store.getWorktreeProjectId = () => binding.projectId;
+  const pending = async name => (await list()).branches.find(row => row.name === name).pendingIntegration;
+  assert.equal(await pending("release"), false);
+  assert.equal(await pending("feature"), false);
+  await git(feature, "commit", "--allow-empty", "-m", "unmerged");
+  assert.equal(await pending("feature"), true);
+  binding.status = "unavailable";
+  await assert.rejects(perform({ action: "checkout", branch: "release" }), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
+});
 
 test("branch inventory and remote operations preserve a checkout-free branch through publish, divergence, retirement and upstream selection", async t => {
   const { root, directory, remote, list, perform } = await setup(t);

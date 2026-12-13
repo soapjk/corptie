@@ -87,7 +87,8 @@ export class RepositoryWorktreeInventory {
     if (!workspace?.repositoryId || !workspace.id) return session;
     const rows = await this.availableList(workspace.repositoryId);
     const tree = rows.find(row => row.worktreeId === workspace.id);
-    const main = rows.find(row => row.isMain);
+    const main = rows.find(row => workspace.maintenanceWorktreeId
+      ? row.worktreeId === workspace.maintenanceWorktreeId : row.isMain);
     const path = tree?.canonicalPath ?? tree?.path ?? workspace.path;
     return { ...session, external: { ...session.external, cwd: path, workspace: { ...workspace,
       path, projectPath: main?.path ?? workspace.projectPath, availability: tree?.availability ?? "missing",

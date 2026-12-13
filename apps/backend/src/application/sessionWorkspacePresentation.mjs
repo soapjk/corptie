@@ -6,7 +6,10 @@ export function createSessionWorkspacePresentation({ store }) {
     const worktree = logical.activeWorkspaceId
       ? store.getGitWorktree(logical.activeWorkspaceId)
       : null;
-    const mainWorktree = logical.repositoryId
+    const binding = session.projectId && store.getProjectGitBinding?.(session.projectId);
+    const mainWorktree = binding
+      ? binding.repositoryId === logical.repositoryId && store.getGitWorktree(binding.worktreeId, logical.repositoryId)
+      : logical.repositoryId
       ? store.getMainGitWorktree(logical.repositoryId)
       : null;
     const cwd = worktree?.canonicalPath || worktree?.path || logical.activeBinding?.boundCwd || session.external?.cwd;
@@ -29,6 +32,7 @@ export function createSessionWorkspacePresentation({ store }) {
         workspace: {
           id: logical.activeWorkspaceId,
           repositoryId: logical.repositoryId,
+          ...(binding ? { maintenanceWorktreeId: binding.worktreeId } : {}),
           projectPath: mainWorktree?.canonicalPath || mainWorktree?.path || null,
           path: cwd,
           availability: worktree?.availability ?? "available",

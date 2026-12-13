@@ -1,5 +1,6 @@
 import { reconcileIntegrationMergeEffect } from "../runtime/integrationMergeRecovery.mjs";
 import { RepositoryBranches } from "../runtime/repositoryBranches.mjs";
+import { assertGitBindingCurrent, gitTargetError, maintenancePath } from "../runtime/projectGitTarget.mjs";
 import { readMergeText } from "../runtime/untrackedMergeDecision.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -40,23 +41,28 @@ export function createWorktreeIntegrationServices({
   const repositoryWorktreeIntegrationService = new RepositoryWorktreeIntegrationService({
     store,
     inspectRepository: async (repositoryId, options = {}) => {
-      const repository = await repositoryApplicationService.requireRepository(repositoryId);
-      return gitWorkspaces.integrationInspectionForRepository(repository.mainPath, repository.id, {
+      const path = options.projectGitBinding ? await maintenancePath(store, options.projectGitBinding)
+        : (await repositoryApplicationService.requireRepository(repositoryId)).mainPath;
+      return gitWorkspaces.integrationInspectionForRepository(path, repositoryId, {
         reason: "integration_status",
         ...options
       });
     },
-    mergeWorktree: ({ repositoryId, mainPath, worktreeId }) => gitWorkspaces.mergeWorktreeIntoMainForRepository({
+    mergeWorktree: ({ repositoryId, mainPath, worktreeId, projectGitBinding }) => gitWorkspaces.mergeWorktreeIntoMainForRepository({
       repositoryId,
+      ...(projectGitBinding ? { projectId: projectGitBinding.projectId, projectGitBinding } : {}),
       workingDirectory: mainPath,
       sourceWorktreeId: worktreeId,
       synchronizeSource: false
     }),
-    createConflictWorkspace: async ({ repositoryId, runId }) => {
-      const repository = await repositoryApplicationService.requireRepository(repositoryId);
+    createConflictWorkspace: async ({ repositoryId, runId, projectGitBinding }) => {
+      const path = projectGitBinding ? await maintenancePath(store, projectGitBinding)
+        : (await repositoryApplicationService.requireRepository(repositoryId)).mainPath;
+      await assertGitBindingCurrent(store, projectGitBinding);
       return gitWorkspaces.createIntegrationWorktreeForRepository({
-        repositoryId: repository.id,
-        workingDirectory: repository.mainPath,
+        repositoryId,
+        workingDirectory: path,
+        ...(projectGitBinding ? { projectGitBinding, targetWorktreeId: projectGitBinding.worktreeId, targetPath: path } : {}),
         runId
       });
     },
@@ -113,7 +119,8 @@ export function createWorktreeIntegrationServices({
     inspectGitHubPushStatus: (input) => gitHubPushes.branchStatus(input),
     recoverGitOperation: (input) => gitWorkspaces.recoverGitOperation(input),
     inspectRepositorySummary: async (repositoryId, options = {}) => {
-      const path = (await store.resolveWorkspacePath(repositoryId));
+      const path = options.projectGitBinding ? await maintenancePath(store, options.projectGitBinding)
+        : await store.resolveWorkspacePath(repositoryId);
       if (!path) {
         const error = new Error("The repository main checkout is unavailable.");
         error.code = "REPOSITORY_MAIN_UNAVAILABLE";
@@ -122,7 +129,8 @@ export function createWorktreeIntegrationServices({
       return gitWorkspaces.managementInspectionForRepository(path, repositoryId, options);
     },
     inspectRepository: async (repositoryId, options = {}) => {
-      const path = (await store.resolveWorkspacePath(repositoryId));
+      const path = options.projectGitBinding ? await maintenancePath(store, options.projectGitBinding)
+        : await store.resolveWorkspacePath(repositoryId);
       if (!path) {
         const error = new Error("The repository main checkout is unavailable.");
         error.code = "REPOSITORY_MAIN_UNAVAILABLE";
@@ -285,6 +293,10 @@ export function createWorktreeIntegrationServices({
       const project = hasExistingPlanSession || recoverableStartup
         ? (await store.getProject(existingTask.project_id))
         : context.project;
+      if (job.plan.projectGitBinding && job.plan.projectGitBinding.projectId !== project.id) {
+        throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+      }
+      await assertGitBindingCurrent(store, job.plan.projectGitBinding);
       const agent = existingAgent ?? context.agent;
       const nextPlanGeneration = planTasks.reduce((latest, candidate) => Math.max(latest, planGeneration(candidate)), 0) + 1;
       const replacementSuffix = recordedPlanWasDeleted ? `:replacement-${nextPlanGeneration}` : "";
@@ -439,11 +451,13 @@ export function createWorktreeIntegrationServices({
         reused: false
       };
     },
-    removeStaleRegistration: ({ repositoryId, mainPath, worktreeId }) => gitWorkspaces.removeStaleWorktreeRegistration({
-      repositoryId, workingDirectory: mainPath, sourceWorktreeId: worktreeId
+    removeStaleRegistration: ({ repositoryId, mainPath, worktreeId, projectGitBinding }) => gitWorkspaces.removeStaleWorktreeRegistration({
+      repositoryId, workingDirectory: mainPath, sourceWorktreeId: worktreeId,
+      ...(projectGitBinding ? { projectGitBinding } : {})
     }),
-    removeWorktree: ({ repositoryId, mainPath, worktreeId, ignoreLogicalSessionIds }) => gitWorkspaces.removeWorktreeForRepository({
+    removeWorktree: ({ repositoryId, mainPath, worktreeId, ignoreLogicalSessionIds, projectGitBinding }) => gitWorkspaces.removeWorktreeForRepository({
       repositoryId,
+      ...(projectGitBinding ? { projectGitBinding } : {}),
       workingDirectory: mainPath,
       sourceWorktreeId: worktreeId,
       ignoreLogicalSessionIds,

@@ -53,6 +53,39 @@ test("Session detail preserves independent Project and repository bindings", asy
   assert.equal((await service.worktreeDetail("session")).projectId, null);
 });
 
+test("session card shows its linked target, hides stale jobs and keeps the saved route if the target is unavailable", async () => {
+  const { logical, session, tree, main } = fixture();
+  session.projectId = "work:release";
+  const binding = { projectId: session.projectId, repositoryId: logical.repositoryId, worktreeId: "release",
+    branchName: "release/2", revision: 3, status: "ready" };
+  const target = { ...main, worktreeId: binding.worktreeId, branchName: binding.branchName, isMain: false };
+  const service = createRepositoryWorktreeStatusReader({
+    store: { getLogicalSession: () => logical, getProjectGitBinding: () => binding,
+      getGitWorktree: () => tree, hasBusyWorktreeSession: () => false },
+    requireSessionReference: () => ({ sessionId: session.id, logicalSessionId: logical.logicalSessionId, metadata: { session } }),
+    readLatestJob: () => ({ id: "old", status: "running", plan: { items: [tree],
+      projectGitBinding: { ...binding, revision: 1 } } }),
+    gitWorkspaces: { sessionDetailInspection: async () => {
+      if (binding.status === "unavailable") throw Object.assign(new Error(), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
+      return { mainWorktreeId: binding.worktreeId, projectGitBinding: binding, worktrees: [main, tree, target] };
+    } }
+  });
+  const detail = await service.worktreeDetail(session.id);
+  assert.equal(detail.job, null);
+  assert.equal(detail.mainBranch, binding.branchName);
+  assert.equal(detail.mainWorktreeId, binding.worktreeId);
+  assert.equal(detail.blockedReason, null);
+  logical.activeWorkspaceId = target.worktreeId;
+  assert.equal((await service.worktreeDetail(session.id)).blockedReason, "MAIN_WORKTREE");
+  logical.activeWorkspaceId = tree.worktreeId;
+  binding.status = "unavailable";
+  const unavailable = await service.worktreeDetail(session.id);
+  assert.equal(unavailable.blockedReason, "WORKTREE_UNAVAILABLE");
+  assert.equal(unavailable.mainBranch, binding.branchName);
+  assert.equal(unavailable.worktree.path, tree.path);
+  assert.equal(unavailable.worktree.behindMain, null);
+});
+
 test("unbound Sessions never guess a tree from a provider cwd", async () => {
   const f = fixture(); f.logical.activeWorkspaceId = null;
   assert.equal((await f.service.worktreeDetail("session")).attached, false);

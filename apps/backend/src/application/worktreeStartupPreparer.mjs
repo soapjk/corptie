@@ -6,6 +6,7 @@ import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs
 import { ensureRepositoryLocalState } from "../runtime/repositoryLocalStateDirectory.mjs";
 import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
+import { assertTaskWorktree, projectGitBinding } from "../runtime/projectGitTarget.mjs";
 
 const execFile = promisify(execFileCallback);
 
@@ -22,8 +23,7 @@ export class WorktreeStartupPreparer {
 
   async prepare(input) {
     const task = input?.task ?? (await this.store.getTask(input?.taskId));
-    if (!task || task.id !== input.taskId
-      || (!task.parent_task_id && (await this.store.getTaskWorkspaceContext(task))?.repository?.id !== input.repositoryId)) {
+    if (!task || task.id !== input.taskId) {
       throw coded("START_REFERENCE_INVALID", "Task Repository binding changed before Worktree preparation.", false);
     }
     const timing = input.startupTiming;
@@ -32,6 +32,7 @@ export class WorktreeStartupPreparer {
       if (!workspace?.worktreeId || !workspace.path || !workspace.branchName) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未准备完成，尚未开始执行；可重试原派发。", true);
       }
+      await assertTaskWorktree(this.store, input.repositoryId, workspace, task.project_id);
       await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId,{includeInventory:false});
       return { repositoryId: input.repositoryId, worktreeId: workspace.worktreeId,
         canonicalWorktreePath: workspace.path, headIdentity: { kind: "branch", branch: workspace.branchName },
@@ -39,6 +40,11 @@ export class WorktreeStartupPreparer {
         repositoryInventoryVersion: workspace.inventoryVersion, workspaceResourceVersion: 1,
         createdByStartupOperationId: input.startupOperationId, reused: workspace.reused === true,
         baseContext: workspace.baseContext };
+    }
+    const context = await this.store.getTaskWorkspaceContext(task);
+    const binding = await projectGitBinding(this.store, input.repositoryId, task.project_id ?? task.projectId);
+    if ((context?.repository?.id ?? binding?.repositoryId) !== input.repositoryId) {
+      throw coded("START_REFERENCE_INVALID", "Task Repository binding changed before Worktree preparation.", false);
     }
     const baseContext = null;
     const owned = (await this.store.readWorktreeOwnedByStartup(input.repositoryId,input.startupOperationId));
@@ -58,6 +64,7 @@ export class WorktreeStartupPreparer {
     }
     let inventory = (await this.store.readStartupWorktreeRegistration(workspace.worktreeId));
     if (!inventory) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Prepared Worktree was not registered.", true);
+    await assertTaskWorktree(this.store, input.repositoryId, inventory, task.project_id);
     if (workspace.reused === true) {
       if (inventory.createdByStartupOperationId !== input.startupOperationId || !inventory.dedicated) {
         throw coded("START_WORKTREE_COLLISION", "Existing Worktree is not owned by this startup operation.", false);
@@ -123,6 +130,7 @@ export class WorktreeStartupPreparer {
       throw coded("START_BASE_DIVERGED", "Prepared child Worktree differs from its frozen parent base.", false);
     }
     const branch = detached ? null : ref;
+    await assertTaskWorktree(this.store, repositoryId, { worktreeId: inventory.worktreeId, branchName: branch });
     if (!detached && !branch) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Branch Worktree has no branch identity.", true);
     if (!workspace.localState) await measureStartup(startupTiming, "worktree.verify.local-state", () => ensureRepositoryLocalState(canonicalWorktreePath, { scope: "worktreeLocal" }));
     return {

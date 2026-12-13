@@ -2,6 +2,7 @@ import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { withWorktreeOperationLock } from "../runtime/worktreeOperationLock.mjs";
+import { assertGitBindingCurrent, sameGitBinding, gitTargetError } from "../runtime/projectGitTarget.mjs";
 
 const fail=(code,message)=>Object.assign(new Error(message),{code,statusCode:409});
 export const MARKDOWN_COMMIT_ACTIONS=Object.freeze(["ignore","delete","artifact","track"]);
@@ -73,6 +74,7 @@ export class MarkdownCommitPolicyService {
     const inspection=await this.inspect(context),owners=await this.owners(context.repository.id);
     if(inspection.violations.length) throw Object.assign(fail("INTEGRATION_STAGED_TREE_REJECTED","The commit contains paths that cannot be authorized through Markdown decisions."),{violations:inspection.violations});
     const review={id:`commit_review:${randomUUID()}`,version:1,repositoryId:context.repository.id,worktreeId:context.workspace.worktreeId,
+      projectGitBinding:context.workspace.projectGitBinding,
       branchName:context.workspace.branchName??null,path:inspection.repositoryRoot,inspection,
       authority:context.authority?.kind??"local_user",owners,files:inspection.files.map(file=>({...file,
         supportedActions:owners.length && (context.authority?.kind??"local_user")==="local_user" ? file.supportedActions : ["ignore","delete"]})),
@@ -84,6 +86,8 @@ export class MarkdownCommitPolicyService {
     return this.store.assertMarkdownCommitWritable({repository:{id:repository.id},workspace:{worktreeId:workspace.worktreeId}});
   }
   async assertReviewFresh(review,context) {
+    if (!sameGitBinding(review.projectGitBinding, context.workspace.projectGitBinding)) throw gitTargetError();
+    await assertGitBindingCurrent(this.store, review.projectGitBinding);
     const current=await this.inspect(context);
     if(current.state!==review.inspection.state || current.repositoryRoot!==review.path)
       throw fail("COMMIT_REVIEW_CHANGED","The Worktree changed after review. Review the latest files before committing.");
@@ -166,6 +170,7 @@ export class MarkdownCommitPolicyService {
       if(!dirty.trim()) review.result={committed:false,noChanges:true,policyResults:review.files};
       else {
         const result=await this.gitWorkspaces.commitWorktreeChangesForRepository({repositoryId:review.repositoryId,
+          ...(review.projectGitBinding ? {projectGitBinding:review.projectGitBinding} : {}),
           workingDirectory:context.repository.mainPath,sourceWorktreeId:review.worktreeId,commitMessage:input.commitMessage,
           beforeStage:()=>this.assertReviewFresh(review,context),beforeCommit:async()=>{
             const current=await this.inspect(context);
