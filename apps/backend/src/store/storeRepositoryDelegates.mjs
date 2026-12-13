@@ -45,14 +45,14 @@ const foundationalDelegates = Object.freeze({
     "recordSessionToolCatalogPendingReceipt", "cancelSessionToolCatalogMaterialization"
   ],
   sessionRecoveryRepository: [
-    "getSessionRecoveryAttempt", "getSessionRecoveryAttemptByIdempotency",
+    "readUnpromptedBinding", "getSessionRecoveryAttempt", "getSessionRecoveryAttemptByIdempotency",
     "listSessionRecoveryAttempts", "listResumableSessionRecoveryAttempts",
     "freezeSessionRecoveryAttempt", "claimSessionRecoveryBoundary",
     "retryUnstartedSessionRecoveryAttempt", "listSessionEventsThrough",
     "listSessionRecoveryEventSample", "saveSessionRecoveryManifest",
     "recordSessionRecoveryReplacement", "replaceSessionRecoveryReplacement",
     "requestSessionRecoveryCancellation", "cancelSessionRecoveryAttempt",
-    "failSessionRecoveryAttempt", "commitSessionRecoveryBinding",
+    "failSessionRecoveryAttempt", "commitUnpromptedBinding", "commitSessionRecoveryBinding",
     "listSessionRecoveryBindingAudit"
   ],
   workspaceTransitionRepository: [

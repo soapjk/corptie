@@ -415,7 +415,7 @@ function recoveryHandoffEntries({ attempt, visible, handoff, tailCount }) {
 }
 
 export class SessionRecoveryCoordinator {
-  constructor({ store, claimRecoveryBoundary, providerPort, resolveProviderDescriptor, compressHandoff = null, clock = () => new Date(), observe = () => {} }) {
+  constructor({ store, withRouteWrite = (_id, write) => write(), providerPort, resolveProviderDescriptor, compressHandoff = null, clock = () => new Date(), observe = () => {} }) {
     if (!store?.freezeSessionRecoveryAttempt
       || !store?.claimSessionRecoveryBoundary
       || !store?.replaceSessionRecoveryReplacement
@@ -427,7 +427,7 @@ export class SessionRecoveryCoordinator {
     }
     if (typeof resolveProviderDescriptor !== "function") throw new TypeError("resolveProviderDescriptor is required.");
     this.store = store;
-    this.claimRecoveryBoundary = claimRecoveryBoundary ?? (attempt => store.claimSessionRecoveryBoundary(attempt.attemptId));
+    this.withRouteWrite = withRouteWrite;
     this.providerPort = providerPort;
     this.resolveProviderDescriptor = resolveProviderDescriptor;
     this.compressHandoff = typeof compressHandoff === "function" ? compressHandoff : null;
@@ -464,7 +464,44 @@ export class SessionRecoveryCoordinator {
     }
   }
 
+  // A thread that never received a prompt has nothing to replay. Creation
+  // stays outside SQLite. Only committing the new identity fences dispatch.
+  async #replaceUnprompted(attempt) {
+    let replacement;
+    try {
+      replacement = await this.providerPort.createReplacement({ attempt });
+      const created = replacement.sessionProjection;
+      if (created?.external?.cwd !== attempt.boundCwd || created?.capabilities?.canSend === false) {
+        throw recoveryError("RECOVERY_REPLACEMENT_INVALID", "New thread cannot receive this message.");
+      }
+      const { materialization } = await this.providerPort.attachToolHost({ attempt, replacement });
+      const { bindingId, providerThreadId, providerSessionId } = replacement;
+      return await this.withRouteWrite(attempt.logicalSessionId, () => this.store.commitUnpromptedBinding({
+        expected: attempt, expectedSourceBindingId: attempt.sourceBindingId,
+        replacement: { bindingId, providerThreadId, providerSessionId }, toolMaterialization: materialization
+      }));
+    } catch (cause) {
+      // Losing the writer response cannot justify deleting a possibly live thread.
+      if (replacement && cause?.committed !== true && cause?.outcome !== "unknown" &&
+          cause?.code !== "STORE_UNAVAILABLE" && cause?.code !== "STORE_CLOSED") {
+        await this.providerPort.cancelReplacement({ attempt, replacement, cause }).catch(error =>
+          logError("session-recovery.compensate", error, { sessionId: attempt.sessionId, stage: "cancel-replacement" }));
+      }
+      logError("session-recovery.first-send", cause, { sessionId: attempt.sessionId, stage: "replace" });
+      const error = recoveryError("SESSION_NOT_READY", "会话初始化失败，消息尚未发送。请重试。");
+      error.dispatchState = "not_sent";
+      throw error;
+    }
+  }
+
   async #recoverWithFailureHandling(input) {
+    if (input.missingBindingId && input.triggerDeliveryId) {
+      const empty = await this.store.readUnpromptedBinding(input);
+      if (empty) {
+        if (empty.providerId !== input.providerId) throw recoveryError("RECOVERY_PROVIDER_IDENTITY_MISMATCH", "Provider changed.");
+        return this.#replaceUnprompted(empty);
+      }
+    }
     try {
       return await this.#recover(input);
     } catch (cause) {
@@ -520,7 +557,7 @@ export class SessionRecoveryCoordinator {
       throw recoveryError("RECOVERY_CAPABILITY_STALE", "Provider recovery capabilities changed after the boundary was frozen.");
     }
     attempt = normalizeSessionRecoveryAttempt(
-      await this.claimRecoveryBoundary(attempt)
+      await this.withRouteWrite(attempt.logicalSessionId, () => this.store.claimSessionRecoveryBoundary(attempt.attemptId))
     );
     const recoveryHistory = typeof this.store.listSessionRecoveryEventSample === "function"
       ? await this.store.listSessionRecoveryEventSample(attempt.sessionId, attempt.boundarySequence)

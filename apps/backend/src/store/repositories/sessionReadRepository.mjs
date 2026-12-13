@@ -51,42 +51,6 @@ export class SessionReadRepository {
     };
   }
 
-  listEmptyActiveProviderBindings(providerId) {
-    return this.selectAll(
-      `SELECT sessions.id AS session_id,
-              logical.logical_session_id,
-              binding.binding_id,
-              binding.provider_id,
-              binding.provider_session_id
-       FROM logical_sessions logical
-       JOIN sessions ON sessions.id = logical.legacy_session_id
-       JOIN provider_thread_bindings binding
-         ON binding.provider_thread_id = logical.active_thread_id
-       WHERE logical.archived = 0
-         AND sessions.deleted_at IS NULL
-         AND ${effectiveSessionArchivedSQL()} = 0
-         AND logical.transition_state IS NULL
-         AND binding.state = 'active'
-         AND binding.provider_id = ?
-         AND NOT EXISTS (
-           SELECT 1 FROM session_turns turn
-           WHERE turn.session_id = sessions.id
-             AND turn.binding_id = binding.binding_id
-         )
-       ORDER BY sessions.pinned DESC,
-                sessions.sort_order ASC,
-                sessions.updated_at DESC,
-                logical.logical_session_id ASC`,
-      [providerId]
-    ).map((row) => ({
-      sessionId: row.session_id,
-      logicalSessionId: row.logical_session_id,
-      bindingId: row.binding_id,
-      providerId: row.provider_id,
-      providerSessionId: row.provider_session_id
-    }));
-  }
-
   hasVisibleProvider(providerId) {
     return Boolean(this.selectOne(
       `SELECT 1 FROM (${sessionProjectionSelectSQL()} WHERE sessions.deleted_at IS NULL

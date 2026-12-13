@@ -18,6 +18,9 @@ export function createAutomaticSessionRecovery({ recover, resolveReference, cloc
     try {
       const result = await recover({ logicalSessionId: reference.logicalSessionId,
         providerId: reference.providerId, idempotencyKey: key, triggerDeliveryId,
+        ...(triggerDeliveryId && error.canRecreateUnprompted === true && error.dispatchState === "not_sent"
+          && !current.metadata?.session?.executionTurn
+          ? { missingBindingId: reference.bindingId } : {}),
         reason: error.code });
       if (result.state !== "committed") throw Object.assign(new Error("会话恢复尚未完成；历史记录已保留。"), {
         code: result.errorCode ?? "SESSION_RECOVERY_INCOMPLETE"

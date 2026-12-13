@@ -108,10 +108,6 @@ test("Worker archive membership follows Task completion and publishes live State
     assert.equal(store.archiveSession("session:assistant", true).archiveReason, "manual");
     assert.deepEqual(store.listSessions({ archived: false }).map((session) => session.id), ["session:worker"]);
     assert.deepEqual(
-      store.listEmptyActiveProviderBindings("codex-app-server").map((binding) => binding.sessionId),
-      ["session:worker"]
-    );
-    assert.deepEqual(
       store.listSessions({ archived: true }).map((session) => session.id),
       ["session:assistant"]
     );
@@ -152,11 +148,6 @@ test("Worker archive membership follows Task completion and publishes live State
     assert.deepEqual(completedChanges.deletes.sessions, ["session:worker"]);
     assert.deepEqual(completedChanges.deletes.tasks, ["task:one"], "completed tasks leave the resident projection");
     assert.deepEqual(store.listSessions({ archived: false }), []);
-    assert.deepEqual(
-      store.listEmptyActiveProviderBindings("codex-app-server").map((binding) => binding.sessionId),
-      [],
-      "a completed Worker Session must not enter active runtime prewarming"
-    );
     assert.deepEqual(
       store.listSessions({ archived: true })
         .filter((session) => session.sessionKind === "worker")

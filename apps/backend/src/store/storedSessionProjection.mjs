@@ -60,6 +60,7 @@ export function sessionProjectionSelectSQL() {
      WHERE logical.legacy_session_id = sessions.id
      LIMIT 1) AS projection_provider_connection_status,
     projection_task.lifecycle_state AS projection_task_status,
+    projection_task.archived AS projection_task_archived,
     (SELECT cursors.sync_health
      FROM logical_sessions logical
      JOIN provider_thread_bindings bindings

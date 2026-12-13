@@ -285,7 +285,9 @@ export class SessionToolCatalogRepository {
           JSON.stringify(input.desiredDomains), JSON.stringify(exposurePlan), now, now, now
         ]
       );
-      return this.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+      // Route commits only need the insert to succeed. Reading the newly
+      // serialized tool definitions back here needlessly holds the writer.
+      return;
     }
     const appliedVersion = requiredText(input.appliedVersion, "toolMaterialization.appliedVersion");
     if (desiredVersion !== appliedVersion) invalid("appliedVersion");

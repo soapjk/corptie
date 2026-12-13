@@ -11,19 +11,19 @@ import { desiredToolDomainIds } from "../../application/sessionToolBindingProjec
 // preserve its existing empty-thread and exact dynamic-tool proof requirements;
 // other Providers continue through registry capabilities and the shared port.
 export function createSessionRecoveryComposition({
-  claimRecoveryBoundary, store, agentProviderRegistry, runBackgroundAgent, toolHostService,
+  withRouteWrite, store, agentProviderRegistry, runBackgroundAgent, toolHostService,
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
   toolHostMaterializationCoordinator, emitEvent
 }) {
   const sessionRecoveryCoordinator = new SessionRecoveryCoordinator({
-    claimRecoveryBoundary, store,
+    withRouteWrite, store,
     resolveProviderDescriptor: (providerId) => agentProviderRegistry.get(providerId).descriptor,
     compressHandoff: ({ attempt, source }) => compressSessionRecoveryHandoff(runBackgroundAgent, {
       source, cwd: attempt.boundCwd, providerId: attempt.providerId, sessionId: attempt.sessionId
     }),
     providerPort: new ProviderSessionRecoveryPort({
       createReplacement: async ({ attempt, manifest }) => {
-        const storedSession = await store.getSession(attempt.sessionId);
+        const storedSession = attempt.session ?? await store.getSession(attempt.sessionId);
         const recoveryToolContext = {
           purpose: "session-recovery",
           actorId: storedSession?.agentId ?? null,
@@ -38,22 +38,22 @@ export function createSessionRecoveryComposition({
         const preparedToolHost = await toolHostService.prepareSession(attempt.providerId, recoveryToolContext, {
           candidateBindingId: bindingId
         });
-        const recoveryContext = renderReplayManifestForProvider(manifest);
+        const recoveryContext = manifest && renderReplayManifestForProvider(manifest);
+        const roots = !manifest && attempt.permissionSnapshot?.runtimeWorkspaceRoots;
         const created = await sessionApplicationService.createSessionForRouteTransition(attempt.providerId, {
           title: storedSession?.title ?? "Recovered Session",
           cwd: attempt.boundCwd,
           model: storedSession?.external?.currentModel ?? undefined,
           reasoningLevel: storedSession?.external?.currentReasoningLevel ?? undefined,
-          runtimeWorkspaceRoots: [attempt.boundCwd],
+          runtimeWorkspaceRoots: roots || [attempt.boundCwd],
           sessionKind: storedSession?.sessionKind ?? "legacy",
-          sandbox: attempt.permissionSnapshot?.sandbox,
-          approvalPolicy: attempt.permissionSnapshot?.approvalPolicy,
-          recoveryContext,
+          sandbox: attempt.session?.external.sandbox ?? attempt.permissionSnapshot?.sandbox,
+          approvalPolicy: attempt.session?.external.approvalPolicy ?? attempt.permissionSnapshot?.approvalPolicy,
+          ...(manifest && { recoveryContext }),
           instructionSources: attempt.instructionSources,
           metadata: {
             logicalSessionId: attempt.logicalSessionId,
-            recoveryAttemptId: attempt.attemptId,
-            replayManifestHash: stableRecoveryHash(manifest)
+            ...(manifest && { recoveryAttemptId: attempt.attemptId, replayManifestHash: stableRecoveryHash(manifest) })
           }
         }, {
           ...recoveryToolContext,
@@ -62,7 +62,8 @@ export function createSessionRecoveryComposition({
         });
         const providerThreadId = created?.external?.threadId ?? created?.external?.sessionId ?? created?.id;
         const providerSessionId = created?.external?.sessionId ?? created?.external?.threadId ?? created?.id;
-        if (!providerThreadId || !providerSessionId || created?.status === "failed") {
+        if (!providerThreadId || !providerSessionId || created?.status === "failed" ||
+            providerThreadId === attempt.sourceThreadId || providerSessionId === attempt.sourceProviderSessionId) {
           const creationError = new Error("Provider did not create a usable replacement Session.");
           creationError.code = "RECOVERY_REPLACEMENT_INVALID";
           throw creationError;
@@ -72,8 +73,7 @@ export function createSessionRecoveryComposition({
           providerSessionId,
           bindingId,
           sessionProjection: created,
-          recoveryContextHash: stableRecoveryHash(recoveryContext),
-          replayManifestHash: stableRecoveryHash(manifest)
+          ...(manifest && { recoveryContextHash: stableRecoveryHash(recoveryContext), replayManifestHash: stableRecoveryHash(manifest) })
         };
       },
       resumeReplacement: async ({ attempt, replacement, manifest, manifestHash }) => {
@@ -113,7 +113,7 @@ export function createSessionRecoveryComposition({
         }
       },
       attachToolHost: async ({ attempt, replacement }) => {
-        const storedSession = await store.getSession(attempt.sessionId);
+        const storedSession = attempt.session ?? await store.getSession(attempt.sessionId);
         const prospectiveBinding = await prospectiveToolHostBinding({
           logicalSessionId: attempt.logicalSessionId,
           binding: {
@@ -134,6 +134,7 @@ export function createSessionRecoveryComposition({
           desiredDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
         const materialization = await toolHostMaterializationCoordinator.prepareDesiredReplacement(replacementInput);
+        if (!attempt.attemptId) return { materialization };
         return {
           catalogHash: stableRecoveryHash(attempt.toolCatalog),
           catalogGeneration: attempt.toolCatalog?.appliedCatalogVersion ?? null,

@@ -1437,8 +1437,7 @@ sessionCollaborationService = createSessionCollaborationComposition({
 });
 const { setProviderRuntimeReadiness, decorateSessionForClient } = createSessionReadinessProjection({
   store: domainStore, agentProviderRegistry, scheduleStateSyncPublish,
-  readBindingProbe: () => sessionBindingReadinessProbe,
-  readFallbackBindingReadiness: (logicalSessionId) => emptyCodexBindingPreflight.readiness(logicalSessionId)
+  readBindingProbe: () => sessionBindingReadinessProbe
 });
 const providerToolMaterializationPort = new RegistryToolMaterializationPort({
   registry: agentProviderRegistry
@@ -1630,16 +1629,14 @@ sessionRuntimeReleaseService = new SessionRuntimeReleaseService({
   sessionService: sessionApplicationService
 });
 sessionRecoveryCoordinator = createSessionRecoveryComposition({
-  claimRecoveryBoundary: attempt => sessionBindingReadinessProbe.withRouteWrite(attempt.logicalSessionId,
-    () => domainStore.claimSessionRecoveryBoundary(attempt.attemptId)),
+  withRouteWrite: (id, write) => sessionBindingReadinessProbe.withRouteWrite(id, write),
   store: domainStore, agentProviderRegistry, toolHostService,
   runBackgroundAgent: (input) => backgroundAgentService.run(input),
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
   toolHostMaterializationCoordinator, emitEvent
 });
-const { toolBootstrapBindingPreflight, emptyCodexBindingPreflight } = createProviderStartupPreflights({
-  store: domainStore, toolHostMaterializationCoordinator, sessionRecoveryCoordinator,
-  requireSessionReference: requireAsyncSessionReference, sessionApplicationService
+const { toolBootstrapBindingPreflight } = createProviderStartupPreflights({
+  store: domainStore, toolHostMaterializationCoordinator
 });
 const readSessionRuntimeEpoch = reference => agentProviderRegistry.get(reference.providerId).readinessEpoch?.(reference) ?? null;
 sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
@@ -3312,7 +3309,7 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   projectSessionStartupCoordinator, projectToolsetInitializer,
   recoverSandboxTurns: () => projectSessionStartApplicationService.managedSandboxCoordinator.recoverPendingTurns(),
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
-  codexRuntime, openClackyManager, emptyCodexBindingPreflight,
+  codexRuntime, openClackyManager,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,

@@ -497,6 +497,170 @@ export class SessionRecoveryRepository {
     return result;
   }
 
+  // Called only after the adapter proved the exact thread absent. A local
+  // unsent echo is not conversation history. A fork or a prior binding can
+  // carry history even when the current binding has no Turn rows.
+  readUnpromptedBinding({ logicalSessionId, missingBindingId, triggerDeliveryId }) {
+    const logical = this.getLogicalSession(logicalSessionId);
+    const binding = logical?.activeBinding;
+    if (!binding || binding.bindingId !== missingBindingId || logical.archived || logical.transitionState) {
+      throw Object.assign(new Error("Session route changed before first send."), { code: "SESSION_BINDING_CHANGED" });
+    }
+    if (binding.parentThreadId || binding.parentBindingId || binding.forkedAtTurnId ||
+        binding.providerMetadata?.historyHandoff || binding.providerMetadata?.historySeenThrough ||
+        logical.parentLogicalSessionId) return null;
+    const id = logical.legacySessionId;
+    const session = this.getSession(id);
+    if (!session || session.archived || session.deletedAt || session.status === "deleted" ||
+        ["canceled", "done"].includes(logical.lifecycleState)) {
+      throw Object.assign(new Error("Session is no longer available."), { code: "SESSION_NOT_AVAILABLE" });
+    }
+    const raw = session.rawStatus;
+    // The session projection already selects the active or last historical Turn.
+    if (session.sessionPurpose !== "ordinary" || session.executionTurn || raw?.source !== "corptie" ||
+        raw.initialPrompt || raw.canResume || raw.activeTurnId || raw.lastSettledTurnId ||
+        raw.lastInputAt || raw.lastOutputAt) return null;
+
+    // Stronger than the replay boundary: no dispatch may have started, even
+    // for this Delivery. The queue can already be preparing it.
+    const unsent = this.selectOne(
+      `SELECT 1 FROM message_deliveries d
+       WHERE d.delivery_id=? AND d.session_id=? AND d.binding_id=? AND d.routing_version=? AND d.status='queued'
+       AND d.provider_id=? AND d.provider_session_id=?
+       AND EXISTS (SELECT 1 FROM session_events e WHERE e.session_id=d.session_id
+         AND e.event_id='user-message:'||d.message_id AND e.type='SessionUserMessageCreated')
+       AND NOT EXISTS (SELECT 1 FROM message_deliveries m WHERE m.session_id=d.session_id
+         AND (m.attempt_count<>0 OR m.last_attempt_at IS NOT NULL OR m.provider_acknowledged_at IS NOT NULL
+           OR m.provider_turn_id IS NOT NULL OR m.pending_provider_turn_id IS NOT NULL
+           OR m.status NOT IN ('queued','failed','cancelled')))
+       AND NOT EXISTS (SELECT 1 FROM agent_operations a WHERE a.session_id=d.session_id
+         AND (a.target_turn_id IS NOT NULL OR (a.status='running'
+           AND COALESCE(a.delivery_id,json_extract(a.source_json,'$.deliveryId')) IS NOT d.delivery_id)))
+       AND NOT EXISTS (SELECT 1 FROM session_recovery_attempts WHERE logical_session_id=?
+         AND state IN ('frozen','replaying','replacement_created','validated'))`,
+      [triggerDeliveryId, id, missingBindingId, logical.routingVersion,
+        binding.providerId, binding.providerSessionId, logicalSessionId]
+    );
+    if (!unsent) throw Object.assign(new Error("无法确认投递状态，未重新发送。"), { code: "PROVIDER_RESUME_OUTCOME_UNKNOWN" });
+    const clean = this.selectOne(
+      `SELECT 1 FROM sessions d WHERE d.id=?
+       AND NOT EXISTS (SELECT 1 FROM session_fork_operations WHERE target_session_id IN (d.id, ?))
+       AND NOT EXISTS (SELECT 1 FROM session_items i WHERE i.session_id=d.id AND
+         (i.type<>'userMessage' OR NOT EXISTS (SELECT 1 FROM message_deliveries m
+           WHERE m.message_id=i.id AND m.session_id=i.session_id)))
+       AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.session_id=d.id AND
+         e.type NOT IN ('SessionStarted','ToolHostMaterializationObserved','AgentWorkQueued','AgentWorkPreparing',
+                        'AgentWorkDispatchReady','AgentWorkFailed','AgentWorkCancelled')
+         AND (e.type<>'SessionUserMessageCreated' OR NOT EXISTS (SELECT 1 FROM message_deliveries m
+           WHERE m.message_id=substr(e.event_id, length('user-message:')+1)
+             AND e.event_id='user-message:'||m.message_id AND m.session_id=e.session_id)))
+       AND NOT EXISTS (SELECT 1 FROM session_context_references WHERE owner_session_id=d.id)
+       AND NOT EXISTS (SELECT 1 FROM artifact_references WHERE session_id=d.id)`, [id, logicalSessionId]
+    );
+    if (!clean) return null;
+    const catalog = this.getSessionToolCatalogMaterialization(logicalSessionId, missingBindingId);
+    return {
+      logicalSessionId, sessionId: id, triggerDeliveryId, providerId: binding.providerId,
+      sourceBindingId: missingBindingId, sourceProviderSessionId: binding.providerSessionId,
+      sourceThreadId: binding.providerThreadId, sourceRoutingVersion: logical.routingVersion,
+      repositoryId: logical.repositoryId, ownershipRevision: logical.ownershipRevision,
+      targetBindingGeneration: binding.bindingGeneration + 1,
+      capabilityRevision: binding.capabilityRevision, worktreeId: binding.worktreeId, boundCwd: binding.boundCwd,
+      projectId: session.projectId, taskId: session.taskId,
+      instructionSources: binding.instructionSources, permissionSnapshot: binding.permissionSnapshot,
+      session: { id, title: session.title, agentId: session.agentId, sessionKind: session.sessionKind,
+        projectId: session.projectId, taskId: session.taskId,
+        external: { currentModel: session.external.currentModel, currentReasoningLevel: session.external.currentReasoningLevel,
+          sandbox: session.external.sandbox ?? binding.permissionSnapshot?.sandboxPolicy?.type ?? null,
+          approvalPolicy: session.external.approvalPolicy } },
+      toolCatalog: catalog && { resourceVersion: catalog.resourceVersion, desiredDomains: catalog.desiredDomains,
+        appliedDomains: catalog.appliedDomains, exposurePlan: { canonicalIntentMigrated: !!catalog.exposurePlan?.canonicalIntentMigrated } }
+    };
+  }
+
+  commitUnpromptedBinding(input) {
+    const { expected, expectedSourceBindingId, replacement } = input;
+    return this.runInTransaction(() => {
+      const current = this.readUnpromptedBinding({ logicalSessionId: expected.logicalSessionId,
+        missingBindingId: expectedSourceBindingId, triggerDeliveryId: expected.triggerDeliveryId });
+      if (!current || recoveryStableJson(current) !== recoveryStableJson(expected)) {
+        throw Object.assign(new Error("Session changed during first send."), { code: "RECOVERY_CAS_CONFLICT" });
+      }
+      this.#installBinding(current, input, current.sourceThreadId, current.toolCatalog, createdAtFromOrNow());
+      this.assertLogicalSessionRoute(current.logicalSessionId);
+      this.assertLogicalProjectSessionBinding(current.logicalSessionId);
+      this.scheduleSave();
+      return { state: "committed", sessionId: current.sessionId, bindingId: replacement.bindingId };
+    });
+  }
+
+  #installBinding(attempt, input, sourceThreadId, currentCatalog, timestamp) {
+    const { replacement } = input;
+    const { providerThreadId, providerSessionId, bindingId } = replacement;
+    this.db.run(
+      "UPDATE provider_thread_bindings SET state='superseded', updated_at=? WHERE binding_id=? AND state='active'",
+      [timestamp, attempt.sourceBindingId]
+    );
+    this.db.run(
+      `INSERT INTO provider_thread_bindings (
+        provider_thread_id, binding_id, provider_id, provider_session_id, logical_session_id,
+        worktree_id, bound_cwd, parent_thread_id, parent_binding_id, forked_at_turn_id,
+        instruction_sources_json, permission_snapshot_json, provider_metadata_json,
+        routing_version, binding_generation, capability_revision, state, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+      [providerThreadId, bindingId, attempt.providerId, providerSessionId, attempt.logicalSessionId,
+        attempt.worktreeId, attempt.boundCwd, attempt.attemptId ? sourceThreadId : null, attempt.attemptId ? attempt.sourceBindingId : null,
+        attempt.boundaryTurnId ?? null, JSON.stringify(attempt.instructionSources), JSON.stringify(attempt.permissionSnapshot),
+        JSON.stringify({ recoveryAttemptId: attempt.attemptId, replayManifestHash: input.manifestHash }),
+        attempt.sourceRoutingVersion + 1, attempt.targetBindingGeneration, input.capabilityRevision ?? attempt.capabilityRevision, timestamp, timestamp]
+    );
+    this.insertAppliedSessionToolCatalogMaterialization(input.toolMaterialization, {
+      required: attempt.providerId === "codex-app-server" || Boolean(currentCatalog),
+      logicalSessionId: attempt.logicalSessionId,
+      providerBindingId: bindingId,
+      providerId: attempt.providerId,
+      providerSessionId,
+      providerConfirmation: replacement.toolConfirmation ?? null,
+      sourceDesiredDomains: currentCatalog?.desiredDomains ?? [],
+      sourceAppliedDomains: currentCatalog?.appliedDomains ?? [],
+      createdAt: timestamp
+    });
+    this.db.run(
+      `UPDATE logical_sessions SET active_thread_id=?, routing_version=routing_version+1,
+         transition_state=NULL, updated_at=?
+       WHERE logical_session_id=? AND active_thread_id=? AND routing_version=?
+         AND transition_state IS ?`,
+      [providerThreadId, timestamp, attempt.logicalSessionId, sourceThreadId, attempt.sourceRoutingVersion,
+        attempt.attemptId ? "sessionRecovery" : null]
+    );
+    if (this.db.getRowsModified() !== 1) {
+      const error = new Error("The logical Session route lost its compare-and-swap race.");
+      error.code = "RECOVERY_CAS_CONFLICT";
+      throw error;
+    }
+    // Queued user messages remain durable while the physical binding changes.
+    // Never reroute a delivery that has already been acknowledged or dispatched.
+    this.db.run(`UPDATE message_deliveries SET binding_id=?,routing_version=?,provider_id=?,provider_session_id=?,updated_at=?
+      WHERE session_id=? AND binding_id=? AND status='queued'
+        AND provider_turn_id IS NULL AND pending_provider_turn_id IS NULL AND provider_acknowledged_at IS NULL`,
+      [bindingId, attempt.sourceRoutingVersion + 1, attempt.providerId, providerSessionId,
+        timestamp, attempt.sessionId, attempt.sourceBindingId]);
+    // Patch only the route fields. Keep session settings and avoid fetching
+    // and serializing the full Provider projection again under the write lock.
+    this.db.run(
+      `UPDATE sessions SET raw_json=json_patch(COALESCE(raw_json, '{}'), ?), updated_at=? WHERE id=?`,
+      [JSON.stringify({
+        provider: attempt.providerId,
+        threadId: providerThreadId,
+        sessionId: providerSessionId,
+        logicalSessionId: attempt.logicalSessionId,
+        routingVersion: attempt.sourceRoutingVersion + 1,
+        bindingGeneration: attempt.targetBindingGeneration,
+        recoveryAttemptId: attempt.attemptId ?? null
+      }), timestamp, attempt.sessionId]
+    );
+  }
+
   commitSessionRecoveryBinding(input) {
     const attempt = this.getSessionRecoveryAttempt(input.attemptId);
     if (!attempt) {
@@ -516,7 +680,7 @@ export class SessionRecoveryRepository {
       throw error;
     }
     const replacement = input.replacement ?? {};
-    const providerThreadId = requiredText(replacement.providerThreadId, "replacement.providerThreadId");
+    requiredText(replacement.providerThreadId, "replacement.providerThreadId");
     const providerSessionId = requiredText(replacement.providerSessionId, "replacement.providerSessionId");
     const bindingId = requiredText(replacement.bindingId, "replacement.bindingId");
     const timestamp = input.committedAt ?? createdAtFromOrNow();
@@ -581,68 +745,7 @@ export class SessionRecoveryRepository {
         error.code = "RECOVERY_CATALOG_STALE";
         throw error;
       }
-      this.db.run(
-        "UPDATE provider_thread_bindings SET state='superseded', updated_at=? WHERE binding_id=? AND state='active'",
-        [timestamp, attempt.sourceBindingId]
-      );
-      this.db.run(
-        `INSERT INTO provider_thread_bindings (
-          provider_thread_id, binding_id, provider_id, provider_session_id, logical_session_id,
-          worktree_id, bound_cwd, parent_thread_id, parent_binding_id, forked_at_turn_id,
-          instruction_sources_json, permission_snapshot_json, provider_metadata_json,
-          routing_version, binding_generation, capability_revision, state, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-        [providerThreadId, bindingId, attempt.providerId, providerSessionId, attempt.logicalSessionId,
-          attempt.worktreeId, attempt.boundCwd, oldBinding.provider_thread_id, attempt.sourceBindingId,
-          attempt.boundaryTurnId, JSON.stringify(attempt.instructionSources), JSON.stringify(attempt.permissionSnapshot),
-          JSON.stringify({ recoveryAttemptId: attempt.attemptId, replayManifestHash: input.manifestHash }),
-          attempt.sourceRoutingVersion + 1, attempt.targetBindingGeneration, input.capabilityRevision, timestamp, timestamp]
-      );
-      this.insertAppliedSessionToolCatalogMaterialization(input.toolMaterialization, {
-        required: attempt.providerId === "codex-app-server" || Boolean(currentCatalog),
-        logicalSessionId: attempt.logicalSessionId,
-        providerBindingId: bindingId,
-        providerId: attempt.providerId,
-        providerSessionId,
-        providerConfirmation: replacement.toolConfirmation ?? null,
-        sourceDesiredDomains: currentCatalog?.desiredDomains ?? [],
-        sourceAppliedDomains: currentCatalog?.appliedDomains ?? [],
-        createdAt: timestamp
-      });
-      this.db.run(
-        `UPDATE logical_sessions SET active_thread_id=?, routing_version=routing_version+1,
-           transition_state=NULL, updated_at=?
-         WHERE logical_session_id=? AND active_thread_id=? AND routing_version=?
-           AND transition_state='sessionRecovery'`,
-        [providerThreadId, timestamp, attempt.logicalSessionId, oldBinding.provider_thread_id, attempt.sourceRoutingVersion]
-      );
-      if (this.db.getRowsModified() !== 1) {
-        const error = new Error("The logical Session route lost its compare-and-swap race.");
-        error.code = "RECOVERY_CAS_CONFLICT";
-        throw error;
-      }
-      // Queued user messages remain durable while the physical binding changes.
-      // Never reroute a delivery that has already been acknowledged or dispatched.
-      this.db.run(`UPDATE message_deliveries SET binding_id=?,routing_version=?,provider_id=?,provider_session_id=?,updated_at=?
-        WHERE session_id=? AND binding_id=? AND status='queued'
-          AND provider_turn_id IS NULL AND provider_acknowledged_at IS NULL`,
-        [bindingId, attempt.sourceRoutingVersion + 1, attempt.providerId, providerSessionId,
-          timestamp, attempt.sessionId, attempt.sourceBindingId]);
-      const storedSessionRow = this.selectOne("SELECT raw_json FROM sessions WHERE id=?", [attempt.sessionId]);
-      const storedRaw = parseJson(storedSessionRow?.raw_json, {});
-      this.db.run(
-        `UPDATE sessions SET raw_json=?, updated_at=? WHERE id=?`,
-        [JSON.stringify({
-          ...storedRaw,
-          provider: attempt.providerId,
-          threadId: providerThreadId,
-          sessionId: providerSessionId,
-          logicalSessionId: attempt.logicalSessionId,
-          routingVersion: attempt.sourceRoutingVersion + 1,
-          bindingGeneration: attempt.targetBindingGeneration,
-          recoveryAttemptId: attempt.attemptId
-        }), timestamp, attempt.sessionId]
-      );
+      this.#installBinding(attempt, input, oldBinding.provider_thread_id, currentCatalog, timestamp);
       this.db.run(
         `INSERT INTO session_recovery_binding_audit (
           audit_id, attempt_id, logical_session_id, old_binding_id, new_binding_id,

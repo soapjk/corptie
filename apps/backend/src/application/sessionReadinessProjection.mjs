@@ -5,7 +5,7 @@ import { withSessionReadiness } from "./sessionReadiness.mjs";
 // Worker snapshot, including mailbox, route, Tool schema and execution barriers.
 export function createSessionReadinessProjection({
   store, agentProviderRegistry, scheduleStateSyncPublish,
-  readBindingProbe, readFallbackBindingReadiness = () => null
+  readBindingProbe
 }) {
   const providerRuntimeReadiness = new Map(agentProviderRegistry.descriptors().map(provider => [provider.id, {
     state: "not_ready", reasonCode: "PROVIDER_INITIALIZING",
@@ -72,10 +72,9 @@ export function createSessionReadinessProjection({
       decorated.activityStatus = decorated.executionWait.message;
     }
     const logical = facts.logicalSession ?? null, binding = logical?.activeBinding ?? null;
-    const probed = logical?.logicalSessionId ? readBindingProbe?.()?.readiness(
+    const bindingRuntime = logical?.logicalSessionId ? readBindingProbe?.()?.readiness(
       logical.logicalSessionId, binding?.bindingId ?? binding?.providerThreadId ?? null
     ) : null;
-    const bindingRuntime = probed === undefined ? readFallbackBindingReadiness(logical.logicalSessionId) : probed;
     return withSessionReadiness(decorated, {
       logicalSession: logical, requireActiveBinding: options.requireActiveBinding !== false,
       providerRuntime: providerId ? providerRuntimeReadiness.get(providerId) : null,

@@ -35,8 +35,6 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     "await sessionProviderSwitchCoordinator.completeProviderSwitch",
     "await runtime.manager.recoverWorkspaceTransition",
     "await reconcileMovedWorkspaceRoutes",
-    "emptyCodexBindingPreflight.prepare()",
-    "emptyCodexBindingPreflight.run()",
     "tickAgentWorkQueue().catch",
     "scheduledSessionTaskService.start()"
   ];
@@ -64,9 +62,7 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     "resumeSessionRecoveryAttemptsAtStartup",
     "recoverPendingWorkspaceTransitions",
     "reconcileMovedWorkspaceRoutes",
-    "toolBootstrapBindingPreflight.run",
-    "emptyCodexBindingPreflight.prepare",
-    "emptyCodexBindingPreflight.run"
+    "toolBootstrapBindingPreflight.run"
   ]) {
     assert.ok(maintenance.includes(operation), `${operation} must remain scheduled as background maintenance`);
   }
@@ -83,16 +79,8 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     "startup task tracking must not create an unhandled rejected finally Promise"
   );
   const preflights = await readFile(new URL("../src/agent-provider/bootstrap/providerStartupPreflightComposition.mjs", import.meta.url), "utf8");
-  assert.match(
-    preflights,
-    /idempotencyKey: `startup-empty-binding-recovery:\$\{candidate\.bindingId\}`/,
-    "a proven unavailable zero-Turn binding must use an idempotent recovery attempt"
-  );
-  assert.doesNotMatch(
-    source,
-    /PROVIDER_BINDING_RECOVERY_REQUIRED/,
-    "a proven unavailable zero-Turn binding must not require manual recovery"
-  );
+  assert.doesNotMatch(maintenance + preflights, /emptyCodexBindingPreflight|startup-empty-binding-recovery|listEmptyActiveProviderBindings/,
+    "startup must not scan or recreate unprompted threads");
   // A retired Tool Domain id is rewritten in the stored intent at startup. It is
   // never translated on the read path: the persisted materialization row is
   // unioned back into the desired set on every Turn, so a read-time alias would
@@ -295,7 +283,7 @@ test("post-ready maintenance starts only after the first snapshot is delivered",
 
 test("runtime-event followups stay behind the first-screen gate and drain serially", async () => {
   const server = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
-  const loop = server.indexOf("for (const service of [verificationBudgetService, checklistContinuationService,");
+  const loop = server.indexOf("for (const service of services)", server.indexOf("onCommittedEvent:"));
   assert.ok(loop > 0, "runtime followup fan-out not found");
   const block = server.slice(loop, loop + 900);
   assert.match(

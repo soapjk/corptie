@@ -5,8 +5,7 @@ function fixture(store={}){
  const calls=[];const projection=createSessionReadinessProjection({store:{touchClientProviderReadiness:async ids=>calls.push(['touch',ids]),...store},
   agentProviderRegistry:{descriptors:()=>[{id:'provider',aliases:['alias'],displayName:'Provider'}],resolveId:id=>id==='alias'?'provider':id,
    decorateSession:(_id,session)=>({...session,actions:{send:{available:true}}}),get:()=>({}),supports:()=>false},
-  scheduleStateSyncPublish:()=>calls.push(['publish']),readBindingProbe:()=>({invalidateProvider:id=>calls.push(['invalidate',id]),readiness:()=>null}),
-  readFallbackBindingReadiness:()=>null});return {...projection,calls};
+  scheduleStateSyncPublish:()=>calls.push(['publish']),readBindingProbe:()=>({invalidateProvider:id=>calls.push(['invalidate',id]),readiness:()=>null})});return {...projection,calls};
 }
 test('readiness touches canonical and alias identities before publishing and ignores unchanged observations',async()=>{
  const f=fixture();await f.setProviderRuntimeReadiness('alias',{state:'ready'});
