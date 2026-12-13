@@ -1,3 +1,15 @@
+"中止处理" = "Cancel resolution";
+"继续预览" = "Continue preview";
+"来源分支" = "Source branch";
+"请选择每个冲突文件要保留的完整版本。继续预览后仍需确认交付。" = "Choose which complete version to keep for each conflict. Review the result before confirming delivery.";
+"待选择" = "Choose";
+"来源（删除）" = "Source (delete)";
+"来源版本" = "Source";
+"目标（删除）" = "Target (delete)";
+"目标版本" = "Target";
+"获取远端分支" = "Fetch branches";
+"将撤销 %lld 个待确认的合并计划。" = "Pending integration plans to cancel: %lld";
+"将更新 %lld 个自动跟随目标。" = "Automatic follow targets to update: %lld";
 "维护分支" = "Maintenance branch";
 "维护分支与跨版本交付" = "Maintenance branch and cross-version delivery";
 "重新读取分支" = "Reload branches";

@@ -961,8 +961,8 @@ struct WorktreeManagementView: View {
             }
             .map(\.worktreeId)
         guard !selected.isEmpty else { return }
-        let mainId = inventory.worktrees.first(where: \.isMain)?.worktreeId
-        let target = kind == .synchronize && selected.count > 1 ? selected[0] : (mainId ?? selected[0])
+        let mainId = inventory.mainWorktreeId
+        let target = kind == .synchronize && selected.count > 1 ? selected[0] : mainId
         batchOperationDraft = WorktreeBatchOperationDraft(kind: kind, sourceWorktreeIds: selected, targetWorktreeId: target)
     }
 
@@ -1018,7 +1018,7 @@ struct WorktreeManagementView: View {
             } else if let worktree = client.selectedWorktree {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top) {
-                        Label(worktree.branchName ?? L10n("Detached HEAD"), systemImage: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
+                        Label(worktree.branchName ?? L10n("Detached HEAD"), systemImage: worktree.isMaintenanceRoot ? "house.fill" : "arrow.triangle.branch")
                             .font(WorkbenchTypography.font(for: .pageTitle)).lineLimit(2)
                         Spacer(minLength: 8)
                         worktreeStateControl(worktree)
@@ -1149,7 +1149,7 @@ struct WorktreeManagementView: View {
                     .disabled(client.isMutating)
                     .accessibilityIdentifier("worktree.git-operation.abort.\(worktree.worktreeId)")
                 }
-                if worktree.hierarchy == nil, !worktree.isMain, !worktree.isDetached {
+                if worktree.hierarchy == nil, !worktree.isMaintenanceRoot, !worktree.isDetached {
                     Button {
                         operationChoice = .sync
                         pendingOperation = worktree
@@ -1172,7 +1172,7 @@ struct WorktreeManagementView: View {
                     )
                     .accessibilityIdentifier("worktree.commit.\(worktree.worktreeId)")
                 }
-                if worktree.hierarchy == nil, !worktree.isMain {
+                if worktree.hierarchy == nil, !worktree.isMaintenanceRoot {
                     Button {
                         operationChoice = .merge
                         pendingOperation = worktree
@@ -1826,7 +1826,7 @@ struct WorktreeManagementView: View {
                     } label: { Image(systemName:expandedHierarchyWorktrees.contains(worktree.worktreeId) ? "chevron.down" : "chevron.right") }
                     .buttonStyle(.plain).accessibilityLabel(L10n("展开子分支"))
                 }
-                Image(systemName: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
+                Image(systemName: worktree.isMaintenanceRoot ? "house.fill" : "arrow.triangle.branch")
                 Text(worktree.branchName ?? L10n("Detached HEAD")).font(WorkbenchTypography.font(for: .conversationTitle)).lineLimit(1)
                 Spacer()
                 let state = WorktreePresentationPolicy.localState(worktree)
@@ -1851,14 +1851,14 @@ struct WorktreeManagementView: View {
     @ViewBuilder
     private func worktreeStatusLabels(_ worktree: ManagedWorktree) -> some View {
         Text(String((worktree.headOid ?? "—").prefix(8))).font(WorkbenchTypography.font(for: .technical))
-        if worktree.isMain { statusBadge(worktree.branchName ?? "—", color: .blue) }
+        if worktree.isMaintenanceRoot { statusBadge(worktree.branchName ?? "—", color: .blue) }
         worktreeStateControl(worktree)
-        if worktree.dirty == true, worktree.mergedIntoMain == true, !worktree.isMain {
+        if worktree.dirty == true, worktree.mergedIntoMain == true, !worktree.isMaintenanceRoot {
             statusBadge(L10n("Merged"), color: .purple)
         }
         if let h=worktree.hierarchy {
             Text("↑\(h.comparison.ahead.map(String.init) ?? "—") ↓\(h.comparison.behind.map(String.init) ?? "—") · \(h.comparison.branchName ?? "—")").font(WorkbenchTypography.font(for: .conversationMetadata))
-        } else if !worktree.isMain {
+        } else if !worktree.isMaintenanceRoot {
             let synchronized = worktree.synchronizedWithMain == true
             if synchronized {
                 statusBadge(L10n("Synchronized"), color: .green)
@@ -1951,7 +1951,7 @@ struct WorktreeManagementView: View {
     @ViewBuilder
     private func worktreeStateControl(_ worktree: ManagedWorktree) -> some View {
         let state = worktreeState(worktree)
-        if worktree.isDetached || (worktree.isMain && worktree.dirty != true) {
+        if worktree.isDetached || (worktree.isMaintenanceRoot && worktree.dirty != true) {
             statusBadge(state.label, color: state.color)
         } else {
             Button { operationChoice = nil; pendingOperation = worktree } label: {
@@ -1976,7 +1976,7 @@ struct WorktreeManagementView: View {
         if worktree.isLocked { return (L10n("Locked"), .orange) }
         if worktree.dirty == nil { return (L10n("Unknown"), .secondary) }
         if worktree.dirty == true { return (L10n("Working"), .orange) }
-        if worktree.isMain { return (L10n("Clean"), .green) }
+        if worktree.isMaintenanceRoot { return (L10n("Clean"), .green) }
         if worktree.pendingIntegration { return (L10n("Pending merge"), .blue) }
         if worktree.mergedIntoMain == true { return (L10n("Merged"), .purple) }
         return (L10n("Pending merge"), .secondary)
@@ -2147,13 +2147,13 @@ private struct IndividualWorktreeOperationView: View {
         self.client = client
         self.onClose = onClose
         self.reviewHierarchySync = reviewHierarchySync
-        _action = State(initialValue: initialAction ?? (worktree.dirty == true || worktree.isMain ? .commit : .sync))
+        _action = State(initialValue: initialAction ?? (worktree.dirty == true || worktree.isMaintenanceRoot ? .commit : .sync))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n(worktree.isMain ? "Commit Changes" : "Worktree Operations"))
+                Text(L10n(worktree.isMaintenanceRoot ? "Commit Changes" : "Worktree Operations"))
                     .font(.title3.weight(.semibold))
                 Text(worktree.branchName ?? L10n("Detached HEAD"))
                     .font(.caption.monospaced())
@@ -2161,7 +2161,7 @@ private struct IndividualWorktreeOperationView: View {
                 Text(worktree.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
 
-            if !worktree.isMain {
+            if !worktree.isMaintenanceRoot {
                 Picker(L10n("Action"), selection: $action) {
                     if worktree.dirty == true { Text(L10n("Commit Changes")).tag(IndividualWorktreeAction.commit) }
                     if let hierarchy = worktree.hierarchy {

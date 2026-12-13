@@ -87,8 +87,46 @@ struct ClientProjectGitTests {
         #expect(selection.maintenance?.branch == "local/v4")
     }
 
+    @Test func refreshIsExplicitAndKeepsTheHostAndRemoteTip() async throws {
+        let refs = repository.replacingOccurrences(of: #""git":true"#,
+            with: #""git":true,"taskBranches":["staging"],"remoteTips":{"origin/feature/v3":"fixed"}"#)
+        let host = GitHost([(200, refs)])
+        let api = ClientProjectGitAPI(transport: try host.transport())
+        var selection = try await api.maintenanceDraft(.directory("/repo"), refreshRemote: "origin")
+        #expect(selection.portSources == ["release/2", "staging"])
+        #expect(selection.trackingBranches == ["origin/feature/v3"])
+        selection.mode = .remote
+        selection.trackingRef = "origin/feature/v3"
+        #expect(selection.maintenance?.expectedHead == "fixed")
+        let requests = await host.requests
+        #expect(requests.first?.url?.path == "/client/v1/projects/git/refresh")
+        let body = try fields(requests.first?.httpBody)
+        #expect(body["directoryPath"] as? String == "/repo")
+        #expect(body["remote"] as? String == "origin")
+    }
+
+    @Test func conflictChoicesCannotAuthorizeAPortUntilRepreviewed() async throws {
+        let conflicts = #"{"schemaVersion":1,"previewId":"choice","commits":[{"oid":"a","subject":"A"}],"files":[],"conflicts":[{"key":"k","file":"a","step":"a","sourceDeleted":false,"targetDeleted":false}]}"#
+        let page = #"{"schemaVersion":1,"previewId":"final","commits":[{"oid":"a","subject":"A"}],"files":["a"],"patch":"+edit"}"#
+        let host = GitHost([(200, conflicts), (200, page), (200, success)])
+        let api = ClientProjectGitAPI(transport: try host.transport())
+        let first = try await api.previewPort(.init(projectId: "p", targetBranch: "main", sourceBranch: "release/2", mode: .merge))
+        #expect(!first.canExecute)
+        await #expect(throws: ClientConnectionError.self) { try await api.execute(first) }
+        let review = try await api.previewPort(.init(projectId: "p", targetBranch: "main", sourceBranch: "release/2", mode: .merge,
+            resolutions: [.init(key: "k", side: .source)]))
+        #expect(review.canExecute)
+        guard case let .port(_, result) = review.preview else { Issue.record("Missing port review"); return }
+        #expect(result.patch == "+edit")
+        try await api.execute(review)
+        let requests = await host.requests
+        #expect(requests.count == 3)
+        let body = try fields(requests.last?.httpBody)
+        #expect(body["resolutions"] as? [[String:String]] == [["key":"k","side":"source"]])
+    }
+
     @Test func branchNamesAndOldProjectRecords() throws {
-        for name in ["", ".bad", "feature/../main", "refs/heads/main", "x.lock", "a//b", "a b", "-bad", "HEAD", "a:b"] {
+        for name in ["", ".bad", "task/x", "integration/x", "feature/../main", "refs/heads/main", "x.lock", "a//b", "a b", "-bad", "HEAD", "a:b"] {
             #expect(!ClientProjectMaintenanceDraft.isShortName(name))
         }
         #expect(ClientProjectMaintenanceDraft.isShortName("release/版本-2.1"))

@@ -20,6 +20,13 @@ private actor ProjectGitResponses {
         var status = 200
         switch url.lastPathComponent {
         case "port-preview":
+            if payload["mode"] as? String == "merge" {
+                let resolution = (payload["resolutions"] as? [[String:String]])?.first
+                raw = resolution?["side"] == "source"
+                    ? #"{"schemaVersion":1,"previewId":"resolved","commits":[{"oid":"1","subject":"One"}],"files":["a"]}"#
+                    : #"{"schemaVersion":1,"previewId":"choice","commits":[{"oid":"1","subject":"One"}],"files":[],"conflicts":[{"key":"k","file":"a","step":"1","sourceDeleted":false,"targetDeleted":false}]}"#
+                break
+            }
             raw = payload["commits"] == nil
                 ? #"{"schemaVersion":1,"previewId":"list","commits":[{"oid":"1","subject":"One"},{"oid":"2","subject":"Two"}],"files":[]}"#
                 : #"{"schemaVersion":1,"previewId":"final","commits":[{"oid":"2","subject":"Two"},{"oid":"1","subject":"One"}],"files":["test.swift"]}"#
@@ -138,6 +145,28 @@ final class ProjectGitEditorTests: XCTestCase {
         let requests = await host.requests
         XCTAssertEqual(requests.compactMap(\.url?.lastPathComponent), ["port-preview", "port-preview", "port-preview", "port", "port"])
         XCTAssertEqual(requests.last?.httpBody, requests.dropLast().last?.httpBody)
+    }
+
+    func testConflictRequiresEveryChoiceAndCanBeCanceledBeforeContinuing() async throws {
+        let host = ProjectGitResponses()
+        let editor = ProjectGitEditor(projectID: "p", draft: try draft())
+        editor.operation = .port
+        editor.target = "release/1"
+        await editor.preview(api: { try host.api() })
+        XCTAssertFalse(editor.canPreview)
+        XCTAssertNil(editor.review)
+        XCTAssertEqual(editor.conflicts.first?.key, "k")
+        editor.cancelResolutions()
+        XCTAssertTrue(editor.conflicts.isEmpty)
+        await editor.preview(api: { try host.api() })
+        editor.choices["k"] = .source
+        XCTAssertTrue(editor.canPreview)
+        await editor.preview(api: { try host.api() })
+        XCTAssertTrue(editor.review?.canExecute == true)
+        editor.edit()
+        XCTAssertTrue(editor.conflicts.isEmpty)
+        let requests = await host.requests
+        XCTAssertEqual(requests.compactMap(\.url?.lastPathComponent), Array(repeating: "port-preview", count: 3))
     }
 
     func testStalePreviewRequiresNewReviewAndEditingDiscardsIt() async throws {

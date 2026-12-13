@@ -14,6 +14,10 @@ final class ProjectGitEditor {
     var operation: Operation = .change { didSet { clearCandidates() } }
     var portMode: ClientProjectPort.Mode = .merge { didSet { clearCandidates() } }
     var target = "" { didSet { clearCandidates() } }
+    var source: String { didSet { clearCandidates() } }
+    private(set) var conflicts: [ClientProjectPortPreview.Conflict] = []
+    private var resolutions: [ClientProjectPort.Resolution] = []
+    var choices: [String: ClientProjectPort.Resolution.Side] = [:]
     private(set) var candidates: [ClientProjectPortPreview.Commit]?
     @ObservationIgnored private var candidateIDs: Set<String> = []
     private(set) var selected: [String] = []
@@ -25,6 +29,7 @@ final class ProjectGitEditor {
 
     init(projectID: String, draft: ClientProjectMaintenanceDraft) {
         self.projectID = projectID
+        self.source = draft.options.maintenanceBranch ?? ""
         self.draft = draft
         self.draft.local = ""
     }
@@ -35,13 +40,15 @@ final class ProjectGitEditor {
         switch operation {
         case .change: return draft.maintenance != nil
         case .port:
-            guard draft.options.maintenanceBranch?.isEmpty == false, draft.canPort(to: target) else { return false }
+            guard draft.portSources.contains(source), draft.canPort(to: target),
+                  conflicts.allSatisfy({ choices[$0.key] != nil }) else { return false }
             return portMode == .merge || needsCandidates || !selected.isEmpty
         }
     }
 
     func toggle(_ oid: String) {
         guard !busy, review == nil, candidateIDs.contains(oid) else { return }
+        cancelResolutions()
         if let index = selected.firstIndex(of: oid) {
             selected.remove(at: index)
         } else {
@@ -49,9 +56,18 @@ final class ProjectGitEditor {
         }
     }
 
+    func cancelResolutions() {
+        guard !uncertain && !busy && !completed else { return }
+        conflicts = []
+        resolutions = []
+        choices = [:]
+        failure = nil
+    }
+
     private func clearCandidates() {
         guard !uncertain, !completed else { return }
         review = nil
+        cancelResolutions()
         candidates = nil
         candidateIDs = []
         selected = []
@@ -60,7 +76,7 @@ final class ProjectGitEditor {
 
     func edit() {
         guard !busy, !uncertain, !completed else { return }
-        failure = nil
+        cancelResolutions()
         review = nil
     }
 
@@ -82,13 +98,22 @@ final class ProjectGitEditor {
                     throw ClientServiceFailure(statusCode: 409, code: "PROJECT_MAINTENANCE_CHANGED")
                 }
             case .port:
-                guard let source = draft.options.maintenanceBranch else { return }
+                let decisions = conflicts.compactMap { item -> ClientProjectPort.Resolution? in
+                    guard let side = choices[item.key] else { return nil }
+                    return .init(key: item.key, side: side)
+                }
                 let commits = portMode == .cherryPick && !needsCandidates ? selected : nil
                 let input = ClientProjectPort(projectId: projectID, targetBranch: target,
-                    sourceBranch: source, mode: portMode, commits: commits)
+                    sourceBranch: source, mode: portMode, commits: commits, resolutions: resolutions + decisions)
                 result = try await client.previewPort(input)
-                guard operation == .port, target == input.targetBranch, portMode == input.mode,
+                guard operation == .port, source == input.sourceBranch, target == input.targetBranch, portMode == input.mode,
                       commits == nil || commits == selected else { return }
+                if case let .port(_, page) = result.preview, let unresolved = page.conflicts, !unresolved.isEmpty {
+                    resolutions = input.resolutions
+                    choices = [:]
+                    conflicts = unresolved
+                    return
+                }
                 if needsCandidates, case let .port(_, page) = result.preview {
                     candidates = page.commits
                     candidateIDs = Set(page.commits.map(\.oid))
@@ -118,7 +143,8 @@ final class ProjectGitEditor {
         } catch {
             // Only an explicit rejection allows replacing the request. A lost
             // response keeps the same review for a user-initiated retry.
-            if let service = error as? ClientServiceFailure, (400..<500).contains(service.statusCode) {
+            if let service = error as? ClientServiceFailure, (400..<500).contains(service.statusCode),
+               !["PORT_RECEIPT_PENDING", "PORT_UPDATE_FAILED", "PROJECT_RECOVERY_PENDING"].contains(service.code) {
                 uncertain = false
             } else {
                 uncertain = true

@@ -127,7 +127,16 @@ export class ProjectBranchService {
       throw fail("PROJECT_CHAT_BUSY","项目讨论正在执行或目录已发生变化，请先处理后再试。");
     if (target.path!==context.path && !this.transitionRuntime)
       throw fail("PROVIDER_WORKSPACE_TRANSITION_UNSUPPORTED","当前 Provider 无法安全更换项目目录。");
-    const runtime = target.path===context.path ? null : await this.transitionRuntime(logical);
+    let runtime = null;
+    if (target.path!==context.path) {
+      try { runtime = await this.transitionRuntime(logical); }
+      catch (error) {
+        if (error.code!=="PROVIDER_WORKSPACE_TRANSITION_UNSUPPORTED") throw error;
+        throw fail(error.code,"当前项目讨论使用的 Provider 不支持安全更换工作目录，请先切换讨论的 Provider。");
+      }
+      if (typeof runtime?.manager?.switchWorkspace!=="function")
+        throw fail("PROVIDER_WORKSPACE_TRANSITION_UNSUPPORTED","当前 Provider 无法安全更换项目目录。");
+    }
     const impact = await this.store.projectBranchImpact(input.projectId);
     const signature = projectBranchDigest([binding,context.current.branchRef,context.current.headOid,
       logical.logicalSessionId,logical.routingVersion,impact.signature,target]);

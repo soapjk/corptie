@@ -60,6 +60,7 @@ enum WorktreePresentationPolicy {
     }
 
     static func batchBlocker(_ tree: ManagedWorktree) -> String? {
+        if tree.isProjectMaintenance == true { return "请在项目设置中发起跨版本交付。" }
         if tree.hierarchy != nil { return L10n("Use the parent-child integration actions for this Worktree.") }
         if tree.availability != "available" { return L10n("This Worktree is unavailable.") }
         if tree.isDetached || tree.branchName == nil { return L10n("This Worktree has no named branch.") }

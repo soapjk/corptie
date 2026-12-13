@@ -315,9 +315,9 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
 @Test func directorySuggestionFollowsSelectionWithoutOverwritingCustomTitle() {
     var draft = PadProjectNameDraft()
     draft.selectDirectory("/home/dev/one")
-    #expect(draft.value == "one")
+    #expect(draft.value.isEmpty && draft.suggestion == "one")
     draft.selectDirectory("/home/dev/two")
-    #expect(draft.value == "two")
+    #expect(draft.value.isEmpty && draft.suggestion == "two")
     draft.selectDirectory(nil)
     #expect(draft.value.isEmpty)
     draft.value = "手填项目"
@@ -335,6 +335,11 @@ private final class EntityProtocol: URLProtocol, @unchecked Sendable {
     draft.value = ""
     #expect(draft.canSubmit)
     #expect(draft.submittedName == "Repository")
+    draft.value = "   "
+    draft.selectDirectory("/dev/worktree", defaultName: "123.app")
+    #expect(draft.canSubmit && draft.submittedName == "123.app")
+    #expect(draft.creationName(legacy: false) == "")
+    #expect(draft.creationName(legacy: true) == "_123_app")
     draft.value = "not valid"
     #expect(!draft.canSubmit)
     draft.value = "Custom"

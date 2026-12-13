@@ -73,7 +73,7 @@ const reads=[
   "readWorktreeIntegrationAncestors",
   "assertChildDeliveryCommitScope",
   "readProjectForWorkspace",
-  "getProjectGitBinding", "listProjectGitBindings", "getWorktreeProjectId", "otherProjectWorktrees", "listUnboundGitProjects",
+  "getProjectGitBinding", "listProjectGitBindings", "getWorktreeProjectId", "projectTaskCheckoutPaths", "otherProjectWorktrees", "listUnboundGitProjects",
   "listProjectBranchChanges", "projectBranchImpact",
   "readTaskIntegrationGroupOrder",
   "assertTaskIntegrationGraphFresh",

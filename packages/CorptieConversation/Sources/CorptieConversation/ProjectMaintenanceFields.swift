@@ -30,6 +30,10 @@ public struct ProjectGitCreationState {
         return draft?.options.defaultName
     }
 
+    public func usesLegacyCreation(for source: Source?) -> Bool {
+        source != nil && source == self.source && legacy
+    }
+
     public func isReady(for source: Source?) -> Bool {
         guard let source else { return true } // Server-managed project folder.
         guard self.source == source else { return false }
@@ -85,7 +89,7 @@ public struct ProjectGitCreationFields: View {
                 if draft.wrappedValue.usesInitialBranch {
                     Text("空仓库将使用初始分支。", bundle: .module).font(.caption)
                 } else {
-                    ProjectMaintenanceFields(draft: draft)
+                    ProjectMaintenanceFields(draft: draft, location: source.location, api: api)
                 }
             }
         }
@@ -123,6 +127,10 @@ public struct ProjectGitCreationFields: View {
 
 struct ProjectMaintenanceFields: View {
     @Binding var draft: ClientProjectMaintenanceDraft
+    let location: ClientProjectGitLocation
+    let api: @MainActor () async throws -> ClientProjectGitAPI
+    @State private var refreshing: String?
+    @State private var refreshError: String?
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -151,11 +159,12 @@ struct ProjectMaintenanceFields: View {
                     Text("请选择未绑定的本地分支，或从已有分支新建。", bundle: .module).font(.caption)
                 }
             case .remote:
-                if draft.options.remoteBranches.isEmpty {
+                if !draft.options.remotes.isEmpty { refreshControl }
+                if draft.trackingBranches.isEmpty {
                     Text("没有可跟踪的远端分支。", bundle: .module).font(.caption)
                 } else {
                     WorktreeTargetPicker(title: String(localized: "远端分支", bundle: .module, locale: locale),
-                        choices: draft.options.remoteBranches, id: \.self, selection: $draft.trackingRef)
+                        choices: draft.trackingBranches, id: \.self, selection: $draft.trackingRef)
                     branchField($draft.trackingName)
                 }
             case .create, .publish:
@@ -163,6 +172,41 @@ struct ProjectMaintenanceFields: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .disabled(refreshing != nil)
+        .task(id: refreshing) {
+            guard let remote = refreshing else { return }
+            defer { refreshing = nil }
+            do {
+                var next = try await api().maintenanceDraft(location, refreshRemote: remote)
+                try Task.checkCancellation()
+                guard draft.remote == remote, next.options.remotes.contains(remote) else { return }
+                next.mode = .remote
+                next.remote = remote
+                draft = next
+            } catch {
+                if !Task.isCancelled { refreshError = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder private var refreshControl: some View {
+        HStack {
+            WorktreeTargetPicker(title: String(localized: "远端", bundle: .module, locale: locale),
+                choices: draft.options.remotes, id: \.self, selection: $draft.remote)
+            Spacer()
+            if refreshing == nil {
+                Button {
+                    refreshError = nil
+                    draft.trackingRef = ""
+                    refreshing = draft.remote
+                } label: { Text("获取远端分支", bundle: .module) }
+                    .accessibilityIdentifier("project.maintenance.fetch")
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .onChange(of: draft.remote) { _, _ in draft.trackingRef = "" }
+        if let refreshError { Text(refreshError).font(.caption).foregroundStyle(.red) }
     }
 
     @ViewBuilder private var newBranch: some View {
@@ -170,7 +214,9 @@ struct ProjectMaintenanceFields: View {
             Text("没有可用的本地起点。", bundle: .module).font(.caption)
         } else {
             WorktreeTargetPicker(title: String(localized: "本地起点", bundle: .module, locale: locale),
-                choices: draft.options.branches, id: \.name, selection: $draft.base)
+                choices: draft.options.branches, id: \.name, selection: $draft.base) { branch in
+                branch.owner == nil ? branch.disabledReason : nil
+            }
             branchField($draft.newBranch)
             if draft.mode == .publish {
                 if draft.options.remotes.isEmpty {

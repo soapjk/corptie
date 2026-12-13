@@ -127,12 +127,14 @@ private struct ProjectGitSettings: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if let review = editor.review {
                         preview(review)
+                    } else if !editor.conflicts.isEmpty {
+                        conflictChoices(editor)
                     } else {
                         inputs(editor)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .id(editor.review?.requestId)
+            .id(editor.review?.requestId ?? editor.conflicts.first?.key)
             if let failure = editor.failure {
                 Text(failure).font(.callout).foregroundStyle(.red).textSelection(.enabled).lineLimit(4)
                 if editor.uncertain {
@@ -143,6 +145,8 @@ private struct ProjectGitSettings: View {
             HStack {
                 if editor.busy {
                     ProgressView().controlSize(.small)
+                } else if !editor.conflicts.isEmpty && editor.review == nil {
+                    Button { editor.cancelResolutions() } label: { Text("中止处理", bundle: .module) }
                 } else if editor.review == nil {
                     Button { attempt += 1 } label: { Text("重新读取分支", bundle: .module) }
                 }
@@ -164,7 +168,11 @@ private struct ProjectGitSettings: View {
                     }
                 } else {
                     Button { Task { await editor.preview(api: api) } } label: {
-                        Text(editor.needsCandidates ? "读取可选提交" : "预览", bundle: .module)
+                        if !editor.conflicts.isEmpty {
+                            Text("继续预览", bundle: .module)
+                        } else {
+                            Text(editor.needsCandidates ? "读取可选提交" : "预览", bundle: .module)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!editor.canPreview)
@@ -188,7 +196,7 @@ private struct ProjectGitSettings: View {
         }
         switch editor.operation {
         case .change:
-            ProjectMaintenanceFields(draft: $editor.draft)
+            ProjectMaintenanceFields(draft: $editor.draft, location: .project(projectID), api: api)
         case .port:
             if editor.draft.options.maintenanceBranch == nil {
                 Text("请先设置当前项目的维护分支。", bundle: .module)
@@ -197,6 +205,10 @@ private struct ProjectGitSettings: View {
             } else {
                 Text("仅向所选项目的维护分支交付本次修改。", bundle: .module)
                     .font(.callout).foregroundStyle(.secondary)
+                if editor.draft.portSources.count > 1 {
+                    WorktreeTargetPicker(title: String(localized: "来源分支", bundle: .module, locale: locale),
+                        choices: editor.draft.portSources, id: \.self, selection: $editor.source)
+                }
                 WorktreeTargetPicker(title: String(localized: "目标分支", bundle: .module, locale: locale),
                     choices: editor.draft.portTargets, id: \.name, selection: $editor.target)
                 Picker(selection: $editor.portMode) {
@@ -208,6 +220,26 @@ private struct ProjectGitSettings: View {
                 if let commits = editor.candidates {
                     candidates(commits, editor: editor)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private func conflictChoices(_ editor: ProjectGitEditor) -> some View {
+        Text(verbatim: "\(editor.source) → \(editor.target)").font(.headline).textSelection(.enabled)
+        Text("请选择每个冲突文件要保留的完整版本。继续预览后仍需确认交付。", bundle: .module)
+        ForEach(editor.conflicts) { item in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: item.file).textSelection(.enabled)
+                Text(verbatim: String(item.step.prefix(12))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Picker(selection: Binding<ClientProjectPort.Resolution.Side?>(
+                    get: { editor.choices[item.key] }, set: { editor.choices[item.key] = $0 })) {
+                    Text("待选择", bundle: .module).tag(nil as ClientProjectPort.Resolution.Side?)
+                    Text(item.sourceDeleted ? "来源（删除）" : "来源版本", bundle: .module)
+                        .tag(Optional(ClientProjectPort.Resolution.Side.source))
+                    Text(item.targetDeleted ? "目标（删除）" : "目标版本", bundle: .module)
+                        .tag(Optional(ClientProjectPort.Resolution.Side.target))
+                } label: { Text(verbatim: item.file) }
+                .labelsHidden().pickerStyle(.segmented)
             }
         }
     }
@@ -260,6 +292,12 @@ private struct ProjectGitSettings: View {
         case .change(_, let change):
             Text("本项目全部 \(change.sessionCount) 个已有会话将改用新的维护目标。", bundle: .module)
             Text("原工作树、代码和未提交修改均保留。子任务仍向父任务交付。", bundle: .module)
+            if let count = change.planCount, count > 0 {
+                Text("将撤销 \(count) 个待确认的合并计划。", bundle: .module)
+            }
+            if let count = change.followCount, count > 0 {
+                Text("将更新 \(count) 个自动跟随目标。", bundle: .module)
+            }
         case .port(let input, let result):
             Text(input.mode == .merge ? "合并分支" : "按以下顺序挑选提交", bundle: .module)
             if result.commits.isEmpty {
@@ -271,6 +309,10 @@ private struct ProjectGitSettings: View {
             Text("涉及文件 · \(result.files.count)", bundle: .module).font(.subheadline.bold())
             ForEach(result.files.indices, id: \.self) { index in
                 Text(verbatim: result.files[index]).font(.caption.monospaced()).textSelection(.enabled)
+            }
+            if let patch = result.patch, !patch.isEmpty {
+                Text(verbatim: patch).font(.caption.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         if case let .change(maintenance, _) = review.preview {

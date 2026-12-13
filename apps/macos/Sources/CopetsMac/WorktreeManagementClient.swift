@@ -395,7 +395,7 @@ final class WorktreeManagementClient: ObservableObject {
         let confirmedIds = Set(worktrees.map(\.worktreeId))
         var removed: [WorktreeDeletionResult] = []
         var skipped = inventory.worktrees.compactMap { worktree -> WorktreeDeletionResult? in
-            guard !worktree.isMain,
+            guard !worktree.isMaintenanceRoot,
                   !confirmedIds.contains(worktree.worktreeId),
                   let blocker = ManagedWorktreeDeletionPolicy.blocker(for: worktree) else { return nil }
             return WorktreeDeletionResult(
@@ -726,7 +726,7 @@ final class WorktreeManagementClient: ObservableObject {
 
     func prepareFreshPlan() async {
         guard let inventory = detail?.inventory else { await prepareCandidate(body: [:]); return }
-        let sources = inventory.worktrees.filter { !$0.isMain && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
+        let sources = inventory.worktrees.filter { !$0.isMaintenanceRoot && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
         guard !sources.isEmpty else { await prepareCandidate(body: [:]); return }
         await prepareMainIntegration(sourceWorktreeIds: sources)
     }

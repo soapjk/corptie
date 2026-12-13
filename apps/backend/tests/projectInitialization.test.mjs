@@ -521,6 +521,19 @@ test("switch previews are read-only, principal-bound and invalidate stale plans 
   assert.deepEqual(await f.port.listProjectBranchChanges(),[]);
 });
 
+test("unsupported discussion providers reject the preview before creating any branch or moving the project", async t => {
+  const f = await maintenanceFixture(t);
+  const project = await f.create("work:develop",{mode:"local",branch:"develop"});
+  const binding = await f.port.getProjectGitBinding(project.id);
+  f.initialization.git.transitionRuntime = async () => {
+    throw Object.assign(new Error("unsupported"),{code:"PROVIDER_WORKSPACE_TRANSITION_UNSUPPORTED"});
+  };
+  await assert.rejects(f.api("switch-preview",{projectId:project.id,maintenance:{mode:"create",branch:"next",base:"develop"}}),
+    {code:"PROVIDER_WORKSPACE_TRANSITION_UNSUPPORTED",statusCode:409});
+  assert.deepEqual(await f.port.getProjectGitBinding(project.id),binding);
+  assert.equal(await f.git("branch","--list","next"),"");
+});
+
 test("provider transition failure restores the previous project and keeps the original working copy", async t => {
   const f = await maintenanceFixture(t);
   const project = await f.create("work:develop",{mode:"local",branch:"develop"});
@@ -622,6 +635,9 @@ test("new remote refs require an explicit refresh and cannot be replaced by crea
   assert.deepEqual((await f.api("options",input,sshOwner)).remoteBranches,[]);
   const updated = await f.api("refresh",{...input,remote:"origin"},sshOwner);
   assert.ok(updated.remoteBranches.includes("origin/develop"));
+  assert.equal(updated.remoteTips["origin/develop"],f.head);
+  await assert.rejects(f.create("work:wrong-tip",{mode:"remote",remote:"origin",remoteBranch:"develop",branch:"tracked",
+    expectedHead:"0".repeat(f.head.length)}),{code:"BRANCH_CHANGED"});
   await run("git",["-C",remote,"branch","taken","main"]);
   await assert.rejects(f.create("work:taken",{mode:"publish",remote:"origin",branch:"taken",base:"main",confirmPublish:true}),
     {code:"BRANCH_COLLISION"});

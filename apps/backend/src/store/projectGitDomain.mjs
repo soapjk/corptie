@@ -136,13 +136,14 @@ function finishProjectBranchChange(store, operationId, commit) {
       }
       const key = "worktree:auto-follow:v1";
       const entries = store.getRuntimeState(key) ?? {};
+      const nextBinding = getProjectGitBinding(store,projectId);
       let updated = false;
       for (const entry of Object.values(entries)) {
         if (entry.mainWorktreeId !== previous.worktreeId) continue;
         const sessionId = store.getLogicalSession(entry.sessionId)?.legacySessionId ?? entry.sessionId;
         const session = store.getSession(sessionId);
         if (session?.projectId !== projectId) continue;
-        Object.assign(entry, { mainWorktreeId:worktreeId, targetBranch:branchName, jobId:null, revision:entry.revision + 1,
+        Object.assign(entry, { projectId,projectGitBinding:nextBinding,mainWorktreeId:worktreeId, targetBranch:branchName, jobId:null, revision:entry.revision + 1,
           status:entry.enabled ? "waiting" : "off", reason:null });
         updated = true;
       }
@@ -169,6 +170,12 @@ export const projectGitHandlers = {
           AND NOT EXISTS (SELECT 1 FROM git_repositories WHERE workspace_id=?)`,[workspaceId,path,workspaceId,workspaceId]);
       return true;
     });
+  },
+  projectTaskCheckoutPaths(store,projectId,repositoryId) {
+    return store.selectAll(`SELECT DISTINCT COALESCE(w.canonical_path,w.path) AS path
+      FROM task_delivery_worktrees d JOIN tasks t ON t.id=d.task_id JOIN git_worktrees w ON w.worktree_id=d.worktree_id
+      WHERE t.project_id=? AND d.repository_id=? AND w.availability='available'
+        AND COALESCE(t.deletion_status,'')='' AND t.parent_task_id IS NULL`,[projectId,repositoryId]).map(row=>row.path);
   },
   listProjectGitBindings: (store,id) => store.selectAll(`SELECT ${columns} FROM project_git_bindings WHERE repository_id=?`,[id]),
   listProjectBranchChanges: store => store.selectAll("SELECT payload_json FROM project_branch_changes").map(row=>JSON.parse(row.payload_json)),

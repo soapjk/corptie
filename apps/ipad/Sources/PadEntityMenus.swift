@@ -199,7 +199,7 @@ struct PadCreateProjectSheet: View {
                     .disabled(journal.isBusy || submitted)
                 }
                 Section("项目") {
-                    TextField("名称（可选）", text: $name.value)
+                    TextField("名称（可选）", text: $name.value, prompt: name.suggestion.isEmpty ? Text("名称（可选）") : Text(verbatim: name.suggestion))
                     Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
                     TextField("描述（可选）", text: $description, axis: .vertical)
                 }
@@ -297,7 +297,7 @@ struct PadCreateProjectSheet: View {
     private func create() {
         guard canCreate else { return }
         let device = host, state = journal
-        let title = name.submittedName
+        let title = name.creationName(legacy: gitState.usesLegacyCreation(for: gitSource))
         let maintenance = gitState.maintenance(for: gitSource)
         let path = directory, detail = description, roles = selectedRoles.sorted()
         let previous = state.outcome

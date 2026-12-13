@@ -8,7 +8,7 @@ struct IntegrationBranchChoice: Identifiable {
     let pendingIntegration: Bool
 
     func shouldOffer(asSourceFor target: String, comparison: IntegrationBranchComparison?) -> Bool {
-        guard name != target, let comparison, comparison.name == name else { return false }
+        guard worktree?.isProjectMaintenance != true, name != target, let comparison, comparison.name == name else { return false }
         return comparison.ahead > 0 || worktree?.dirty == true
     }
 

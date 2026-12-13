@@ -5,8 +5,11 @@ import Foundation
 public struct ClientProjectMaintenanceDraft: Sendable {
     public let options: ClientProjectGitOptions
     public let portTargets: [ClientProjectGitOptions.Branch]
+    public let portSources: [String]
     private let byName: [String: ClientProjectGitOptions.Branch]
     private let remoteRefs: Set<String>
+    private let byRemote: [String: [String]]
+    public var trackingBranches: [String] { byRemote[remote] ?? [] }
 
     public var mode: ClientProjectMaintenance.Mode = .local { didSet { confirmPublish = false } }
     public var local: String
@@ -24,7 +27,16 @@ public struct ClientProjectMaintenanceDraft: Sendable {
         let localBranches = Dictionary(options.branches.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         byName = localBranches
         remoteRefs = Set(options.remoteBranches)
+        let remotes = options.remotes.sorted { $0.count > $1.count }
+        byRemote = Dictionary(grouping: options.remoteBranches) { ref in
+            remotes.first { ref.hasPrefix($0 + "/") } ?? ""
+        }
         portTargets = options.branches.filter { $0.owner?.isEmpty == false && $0.name != options.maintenanceBranch }
+        var sources = [String]()
+        if let maintenance = options.maintenanceBranch { sources.append(maintenance) }
+        let tasks = Set(options.taskBranches ?? [])
+        sources += options.branches.compactMap { tasks.contains($0.name) && $0.name != options.maintenanceBranch ? $0.name : nil }
+        portSources = sources
         let current = options.currentBranch ?? ""
         local = localBranches[current]?.available == true && current != options.maintenanceBranch ? current : ""
         base = options.maintenanceBranch ?? options.currentBranch ?? options.branches.first?.name ?? ""
@@ -49,6 +61,7 @@ public struct ClientProjectMaintenanceDraft: Sendable {
 
     public static func isShortName(_ name: String) -> Bool {
         guard !name.isEmpty, name != "HEAD", !name.hasPrefix("refs/"), !name.hasPrefix("-"),
+              !name.hasPrefix("task/"), !name.hasPrefix("integration/"),
               !name.hasSuffix("."), !name.contains(".."), !name.contains("@{"),
               name.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)
                 .union(CharacterSet(charactersIn: "~^:?*[\\"))) == nil else { return false }
@@ -65,9 +78,10 @@ public struct ClientProjectMaintenanceDraft: Sendable {
             return .init(mode: .local, branch: local, expectedHead: start.headOid)
         case .remote:
             guard let source = trackingSource, Self.isShortName(trackingName), !isExisting(trackingName) else { return nil }
-            return .init(mode: .remote, branch: trackingName, remote: source.remote, remoteBranch: source.branch)
+            return .init(mode: .remote, branch: trackingName, remote: source.remote, remoteBranch: source.branch,
+                         expectedHead: options.remoteTips?[trackingRef])
         case .create, .publish:
-            guard let start = byName[base], !start.headOid.isEmpty,
+            guard let start = byName[base], !start.headOid.isEmpty, !base.hasPrefix("task/"), !base.hasPrefix("integration/"),
                   Self.isShortName(newBranch), !isExisting(newBranch) else { return nil }
             if mode == .publish {
                 guard confirmPublish, options.remotes.contains(remote), !publishDestinationExists else { return nil }

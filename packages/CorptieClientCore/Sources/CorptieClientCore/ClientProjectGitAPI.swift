@@ -6,13 +6,17 @@ public enum ClientProjectGitLocation: Encodable, Hashable, Sendable {
     case directory(String)
     case project(String)
 
+    fileprivate var fields: [String: String] {
+        switch self {
+        case .workspace(let id): ["workspaceId": id]
+        case .directory(let path): ["directoryPath": path]
+        case .project(let id): ["projectId": id]
+        }
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        switch self {
-        case .workspace(let id): try container.encode(["workspaceId": id])
-        case .directory(let path): try container.encode(["directoryPath": path])
-        case .project(let id): try container.encode(["projectId": id])
-        }
+        try container.encode(fields)
     }
 }
 
@@ -36,6 +40,8 @@ public struct ClientProjectGitOptions: Decodable, Sendable {
     public let branches: [Branch]
     public let remoteBranches: [String]
     public let remotes: [String]
+    public let remoteTips: [String: String]?
+    public let taskBranches: [String]?
 }
 
 public struct ClientProjectMaintenance: Encodable, Sendable, Equatable {
@@ -61,8 +67,20 @@ public struct ClientProjectPort: Encodable, Equatable, Sendable {
     public let sourceBranch: String
     public let mode: Mode
     public let commits: [String]?
+    public struct Resolution: Encodable, Equatable, Sendable {
+        public enum Side: String, Encodable, Sendable { case source, target }
+        public let key: String
+        public let side: Side
+        public init(key: String, side: Side) {
+            self.key = key
+            self.side = side
+        }
+    }
+    public let resolutions: [Resolution]
 
-    public init(projectId: String, targetBranch: String, sourceBranch: String, mode: Mode, commits: [String]? = nil) {
+    public init(projectId: String, targetBranch: String, sourceBranch: String, mode: Mode,
+                commits: [String]? = nil, resolutions: [Resolution] = []) {
+        self.resolutions = resolutions
         self.projectId = projectId
         self.targetBranch = targetBranch
         self.sourceBranch = sourceBranch
@@ -77,6 +95,8 @@ public struct ClientProjectSwitchPreview: Decodable, Sendable {
     public let from: String
     public let to: String
     public let sessionCount: Int
+    public let followCount: Int?
+    public let planCount: Int?
     public let revision: Int
 }
 
@@ -90,6 +110,16 @@ public struct ClientProjectPortPreview: Decodable, Sendable {
     public let previewId: String
     public let commits: [Commit]
     public let files: [String]
+    public let patch: String?
+    public struct Conflict: Decodable, Sendable, Identifiable {
+        public let key: String
+        public let file: String
+        public let step: String
+        public let sourceDeleted: Bool
+        public let targetDeleted: Bool
+        public var id: String { key }
+    }
+    public let conflicts: [Conflict]?
 }
 
 /// The write and every retry reuse the exact reviewed inputs and a single request ID.
@@ -112,7 +142,7 @@ public struct ClientProjectGitReview: Sendable {
         switch preview {
         case .change: true
         case let .port(input, result):
-            !result.commits.isEmpty && (input.mode == .merge || input.commits != nil)
+            result.conflicts?.isEmpty != false && !result.commits.isEmpty && (input.mode == .merge || input.commits != nil)
         }
     }
 }
@@ -166,8 +196,10 @@ public struct ClientProjectGitAPI: Sendable {
         return try ClientDecodingDiagnostics.decode(Value.self, from: data, context: "projects/git/" + action)
     }
 
-    public func options(_ location: ClientProjectGitLocation) async throws -> ClientProjectGitOptions {
-        let value: ClientProjectGitOptions = try await post("options", location)
+    public func options(_ location: ClientProjectGitLocation, refreshRemote: String? = nil) async throws -> ClientProjectGitOptions {
+        var fields = location.fields
+        fields["remote"] = refreshRemote
+        let value: ClientProjectGitOptions = try await post(refreshRemote == nil ? "options" : "refresh", fields)
         guard value.schemaVersion == 1,
               Set(value.branches.map(\.name)).count == value.branches.count,
               Set(value.remoteBranches).count == value.remoteBranches.count,
@@ -175,8 +207,8 @@ public struct ClientProjectGitAPI: Sendable {
         return value
     }
 
-    public func maintenanceDraft(_ location: ClientProjectGitLocation) async throws -> ClientProjectMaintenanceDraft {
-        ClientProjectMaintenanceDraft(options: try await options(location))
+    public func maintenanceDraft(_ location: ClientProjectGitLocation, refreshRemote: String? = nil) async throws -> ClientProjectMaintenanceDraft {
+        ClientProjectMaintenanceDraft(options: try await options(location, refreshRemote: refreshRemote))
     }
 
     /// A missing endpoint on an older host allows legacy creation. Never downgrade
@@ -213,6 +245,12 @@ public struct ClientProjectGitAPI: Sendable {
               !value.commits.contains(where: { $0.oid.isEmpty }),
               input.commits == nil || input.commits == value.commits.map(\.oid) else {
             throw ClientConnectionError.invalidResponse
+        }
+        if let conflicts = value.conflicts {
+            guard Set(conflicts.map(\.key)).count == conflicts.count,
+                  !conflicts.contains(where: { $0.file.isEmpty || $0.key.isEmpty }) else {
+                throw ClientConnectionError.invalidResponse
+            }
         }
         return .init(projectId: input.projectId, preview: .port(input, value))
     }

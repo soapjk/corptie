@@ -125,8 +125,7 @@ final class PadWorktreeStore {
             async let loadedService = try? api.developmentService(repositoryID)
             guard token == generation, !Task.isCancelled else { return }
             if selectedWorktreeID == nil || !next.inventory.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID }) {
-                selectedWorktreeID = next.inventory.worktrees.first(where: \.isMain)?.worktreeId
-                    ?? next.inventory.worktrees.first?.worktreeId
+                selectedWorktreeID = next.inventory.mainWorktreeId
             }
             detail = next
             job = next.latestJob
@@ -283,7 +282,7 @@ final class PadWorktreeStore {
         for worktree in worktrees where !Task.isCancelled {
             guard scope == operationScope else { return }
             guard let current = detail?.inventory.worktrees.first(where: { $0.worktreeId == worktree.worktreeId }),
-                  !current.isMain, current.isStaleRegistration == worktree.isStaleRegistration,
+                  !current.isMaintenanceRoot, current.isStaleRegistration == worktree.isStaleRegistration,
                   current.isStaleRegistration ? current.cleanupAction?.available == true
                     : (current.availability == "available" && !current.isLocked && current.operationState == nil
                        && current.conflictFiles.isEmpty && current.dirty == false && current.mergedIntoMain == true

@@ -50,12 +50,18 @@ struct ProjectCreateView: View {
         return workspaceId.map { .init(device: "local", location: .workspace($0)) }
     }
 
-    private var name: String { editedName ?? suggestedName }
-    private var submittedName: String { name.isEmpty ? suggestedName : name }
+    private var name: String { editedName ?? "" }
+    private var usesDefaultName: Bool { name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var submittedName: String {
+        if !usesDefaultName { return name }
+        // Only older hosts need a client-generated, validated title.
+        return gitState.usesLegacyCreation(for: gitSource)
+            ? EntityTitlePolicy.generatedDefault(suggestedName, fallback: "Project") : ""
+    }
 
     private var suggestedName: String {
         if let value = gitState.defaultName(for: gitSource), !value.isEmpty {
-            return EntityTitlePolicy.generatedDefault(value, fallback: "Project")
+            return value
         }
         if remoteHost != nil {
             guard let remotePath else { return "" }
@@ -210,7 +216,7 @@ struct ProjectCreateView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             TextField(suggestedName.isEmpty ? L10n("项目名称") : suggestedName,
                                       text: Binding(get: { name }, set: { editedName = $0 }))
-                            EntityNameValidationMessage(value: name)
+                            if !usesDefaultName { EntityNameValidationMessage(value: name) }
                         }
                     }
                     field(L10n("描述")) {
@@ -280,7 +286,7 @@ struct ProjectCreateView: View {
     }
 
     private var canCreate: Bool {
-        !isCreating && (name.isEmpty || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty
+        !isCreating && (usesDefaultName || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty
             && workspaceSupportsExecution && gitState.isReady(for: gitSource)
     }
 
@@ -316,7 +322,7 @@ struct ProjectCreateView: View {
         let input = localInput()
         return BackgroundTaskCenter.shared.start(
             id: input.id,
-            title: L10nFormat("创建项目：%@", input.name)
+            title: L10nFormat("创建项目：%@", input.name.isEmpty ? suggestedName : input.name)
         ) {
             if let project = await client.createProject(input) {
                 return .success(L10nFormat("项目“%@”已创建。", project.displayName))

@@ -62,9 +62,10 @@ export class ProjectMaintenanceBranches {
     if (authorizePath && !anchor.isMain) await resolveProjectDirectory(dirname(anchor.commonGitDirCanonicalPath),this.store,identity);
     const id = anchor.repositoryId;
     const directory = directoryName(path,anchor);
-    const [inventory, bindings, head] = await Promise.all([
+    const [inventory, bindings, head, paths] = await Promise.all([
       this.branches.projectInventory(anchor), this.store.listProjectGitBindings(id),
-      createScopedGitWorkspaceSnapshot(path,{anchor})
+      createScopedGitWorkspaceSnapshot(path,{anchor}),
+      projectId ? this.store.projectTaskCheckoutPaths(projectId,id) : []
     ]);
     const current = head.worktrees[0];
     if (!current || current.availability!=="available" || reserved(current.branchName) || (await this.store.readStartupWorktreeRegistration(anchor.worktreeId))?.dedicated)
@@ -76,7 +77,10 @@ export class ProjectMaintenanceBranches {
       name, headOid, ...(taken.has(name) ? {owner:taken.get(name).projectId, disabledReason:"已绑定其他项目"} :
         reserved(name) ? {disabledReason:"任务或集成专用分支"} : {})
     }));
+    const owned = new Set(paths);
+    const taskBranches = inventory.branches.filter(row=>row.worktreePath && owned.has(row.worktreePath)).map(row=>row.name);
     const options = { schemaVersion:1, git:true, repositoryName:directory, defaultName:directory,
+      taskBranches,remoteTips:inventory.remoteTips,
       currentBranch:current.branchName, maintenanceBranch:binding?.branchName, revision:binding?.revision,
       branches, remoteBranches:inventory.remoteBranches, remotes:inventory.remotes };
     return {path,anchor,current,options,inventory,bindings,binding,identity,authorizePath};
@@ -132,6 +136,7 @@ export class ProjectMaintenanceBranches {
       head = inventory.branches.find(row=>row.name===base)?.headOid;
     }
     if (!head || (expectedHead && expectedHead !== head)) throw fail("BRANCH_CHANGED","起点不存在或提交已改变，请刷新。");
+    if (mode!=="local" && mode!=="remote" && reserved(base)) throw fail("INVALID_BRANCH","不能从任务或集成专用分支创建维护方向。");
     if (entry?.worktreePath) {
       const checked = await realpath(entry.worktreePath);
       if (context.authorizePath && checked!==context.path && !this.isManaged(checked,anchor.repositoryId)) {
