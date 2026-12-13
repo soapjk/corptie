@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { inspectGitWorkspace, listGitWorktrees } from "../utils/gitWorktreeInventory.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { withGitWriteResources, withWorktreeOperationLock } from "./worktreeOperationLock.mjs";
+import { assertGitBindingCurrent, gitTargetError, maintenanceBinding, sameGitBinding } from "./projectGitTarget.mjs";
 
 const branchError = (code, message, statusCode = 409) => Object.assign(new Error(message), { code, statusCode });
 const localPrefix = "refs/heads/";
@@ -85,7 +86,34 @@ export class RepositoryBranches {
   }
 
   async list(repositoryId) {
-    return this.#inventory(await this.#root(repositoryId));
+    const root = await this.#root(repositoryId);
+    const inventory = await this.#inventory(root);
+    const bindings = await this.store.listProjectGitBindings?.(repositoryId) ?? [];
+    if (!bindings.length) return inventory;
+    const trees = await this.store.listGitWorktrees(repositoryId);
+    const owners = new Map();
+    for (const tree of trees) {
+      if (!tree.branchName) continue;
+      const binding = maintenanceBinding(bindings, tree);
+      owners.set(tree.branchName, binding?.projectId ?? await this.store.getWorktreeProjectId(tree.worktreeId));
+    }
+    // One reachability walk per maintenance tip, independent of task count.
+    const pendingByProject = new Map();
+    for (const binding of bindings) {
+      const target = inventory.branches.find(row => row.name === binding.branchName);
+      const tree = trees.find(row => row.worktreeId === binding.worktreeId);
+      if (binding.status !== "ready" || !target?.headOid || tree?.branchName !== binding.branchName) continue;
+      const refs = await this.#command(root.path, ["for-each-ref", "--no-merged=" + target.headOid, "--format=%(refname)", "refs/heads"]);
+      pendingByProject.set(binding.projectId, new Set(refs.trimEnd().split("\n")));
+    }
+    for (const branch of inventory.branches) {
+      const owner = owners.get(branch.name);
+      if (bindings.some(row => row.branchName === branch.name)) branch.pendingIntegration = false;
+      else if (bindings.some(row => row.projectId === owner)) {
+        branch.pendingIntegration = pendingByProject.get(owner)?.has(localPrefix + branch.name) ?? true;
+      }
+    }
+    return inventory;
   }
 
   async compareToTarget(repositoryId, target) {
@@ -135,10 +163,20 @@ export class RepositoryBranches {
     const initial = await this.#inventory(root);
     const first = initial.branches.find(branch => branch.name === input.branch);
     if (!first) throw branchError("BRANCH_NOT_FOUND", "The local branch is unavailable.", 404);
+    const reviewed = maintenanceBinding(await this.store.listProjectGitBindings?.(repositoryId) ?? [], { branchName: first.name });
     const path = first.worktreePath ?? root.path;
     return withWorktreeOperationLock(path, () => withGitWriteResources(repositoryId, path, null, async () => {
       const inventory = await this.#inventory(await this.#root(repositoryId));
       const branch = inventory.branches.find(branch => branch.name === input.branch);
+      const bindings = await this.store.listProjectGitBindings?.(repositoryId) ?? [];
+      const binding = maintenanceBinding(bindings, { branchName: input.branch });
+      if (input.projectId && binding && binding.projectId !== input.projectId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+      if (input.action !== "fetch" && (binding || reviewed)) {
+        if (!sameGitBinding(binding, reviewed)) throw gitTargetError();
+        if (binding.status !== "ready" || !branch?.worktreePath) throw gitTargetError("PROJECT_GIT_BINDING_UNAVAILABLE");
+        const tree = await inspectGitWorkspace(branch.worktreePath, { execFile: this.git.execFile });
+        if (tree.repositoryId !== repositoryId || tree.worktreeId !== binding.worktreeId) throw gitTargetError();
+      }
       if (!branch || branch.worktreePath !== first.worktreePath) {
         if (input.action === "checkout" && branch?.worktreePath) return this.#checkout(root, branch);
         throw branchError("BRANCH_CHANGED", "The local branch checkout changed. Refresh and retry.");
@@ -166,6 +204,17 @@ export class RepositoryBranches {
           }
           case "pull": {
             if (!branch.upstreamRef) throw branchError("UPSTREAM_REQUIRED", "Set an upstream before pulling.");
+            if (branch.remote === "." && bindings.length) {
+              const trees = await this.store.listGitWorktrees(repositoryId);
+              const owner = async ref => {
+                const maintenance = bindings.find(row => localPrefix + row.branchName === ref);
+                const tree = trees.find(row => row.branchName && localPrefix + row.branchName === ref);
+                return maintenance?.projectId ?? (tree && await this.store.getWorktreeProjectId(tree.worktreeId));
+              };
+              const current = await owner(localPrefix + branch.name);
+              const upstream = await owner(branch.upstreamRef);
+              if (current !== upstream && (current || upstream)) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+            }
             if (branch.remote !== ".") {
               await this.#command(root.path, ["fetch", "--prune", "--no-recurse-submodules", "--", this.#requireRemote(inventory, branch.remote)]);
             }
@@ -178,6 +227,7 @@ export class RepositoryBranches {
               if (await this.git.integrationOperationState(path)) {
                 throw branchError("WORKTREE_BUSY", "Finish the Git operation before pulling.");
               }
+              await assertGitBindingCurrent(this.store, binding);
               await this.#command(path, ["merge", "--ff-only", "--no-autostash", upstream]);
             } else {
               // Git fetch refuses non-fast-forwards and destinations checked out

@@ -3,6 +3,7 @@
 // idempotent Worktree ensure operation. Existing Sessions still require a full
 // inventory because their previous logical route may be reusable or repairable.
 import { measureStartup } from "../utils/startupTiming.mjs";
+import { assertTaskWorktree, maintenancePath, projectGitBinding } from "../runtime/projectGitTarget.mjs";
 
 export class TaskWorkspaceService {
   constructor(options = {}) {
@@ -28,20 +29,26 @@ export class TaskWorkspaceService {
     }
     const context = (await this.store.getTaskWorkspaceContext(task));
     if (!context?.workspace) throw workspaceRequiredError();
-    const repositoryId = context.repository?.id ?? "";
+    const projectId = task.project_id ?? task.projectId ?? context.project?.id;
+    // A linked maintenance directory can have a different workspace ID
+    // from the repository's original registration.
+    const linked = !context.repository && projectId ? await this.store.getProjectGitBinding?.(projectId) : undefined;
+    const repositoryId = context.repository?.id ?? linked?.repositoryId;
     if (!repositoryId) throw workspaceCapabilityUnavailableError(context.workspace.workspaceId);
-
-    let project;
+    const binding = await projectGitBinding(this.store, repositoryId, projectId, linked);
+    const scope = binding ? { projectId, projectGitBinding: binding } : {};
+    let mainPath;
     try {
-      project = await measureStartup(startupTiming, "workspace.require-project", () => this.requireRepository(repositoryId));
+      mainPath = await measureStartup(startupTiming, "workspace.require-project", async () => binding
+        ? maintenancePath(this.store, binding) : (await this.requireRepository(repositoryId)).mainPath);
     } catch (error) {
       if (error?.code !== "REPOSITORY_NOT_FOUND") throw error;
       throw workspaceBindingInvalidError(repositoryId);
     }
     try {
-      await measureStartup(startupTiming, "workspace.access-main", () => this.accessWorkspace(project.mainPath));
+      await measureStartup(startupTiming, "workspace.access-main", () => this.accessWorkspace(mainPath));
     } catch (error) {
-      throw workspaceUnavailableError(project.mainPath, error);
+      throw workspaceUnavailableError(mainPath, error);
     }
 
     // The ensure operation independently validates repository identity, main
@@ -52,7 +59,7 @@ export class TaskWorkspaceService {
       return {
         ...(await measureStartup(startupTiming, "workspace.ensure-task-worktree", span => this.ensureWorktree({
           repositoryId,
-          workingDirectory: project.mainPath,
+          workingDirectory: mainPath, ...scope,
           taskId: task.id, ...(span ? { startupTiming: span } : {}),
           ...(baseContext ? { baseContext } : {})
         }))),
@@ -61,13 +68,16 @@ export class TaskWorkspaceService {
     }
 
     const route = (await this.store.getLogicalSessionByLegacySessionId(session.id));
-    const inspection = await this.inspectRepository(project.mainPath, repositoryId, {
+    const inspection = await this.inspectRepository(mainPath, repositoryId, {
+      ...scope,
       inspectionLevel: "session", activeWorkspaceId: route?.activeWorkspaceId
     });
     const previous = route?.activeWorkspaceId
       ? inspection.worktrees.find((candidate) => candidate.worktreeId === route.activeWorkspaceId)
       : null;
-    if (previous?.availability === "available" && previous.isMain !== true) {
+    const dedicated = previous && !previous.isMain && previous.worktreeId !== binding?.worktreeId;
+    if (dedicated) await assertTaskWorktree(this.store, repositoryId, previous, projectId);
+    if (dedicated && previous.availability === "available") {
       return {
         worktreeId: previous.worktreeId,
         path: previous.canonicalPath || previous.path,
@@ -77,7 +87,7 @@ export class TaskWorkspaceService {
         requiresSessionTransition: false
       };
     }
-    if (previous && previous.isMain !== true && route?.logicalSessionId) {
+    if (dedicated && route?.logicalSessionId) {
       try {
         const rebuilt = await this.restoreMissingWorktree({ logicalSessionId: route.logicalSessionId });
         return {
@@ -97,7 +107,7 @@ export class TaskWorkspaceService {
       return {
         ...(await this.ensureWorktree({
           repositoryId,
-          workingDirectory: project.mainPath,
+          workingDirectory: mainPath, ...scope,
           taskId: task.id,
           ...(baseContext ? { baseContext } : {})
         })),
