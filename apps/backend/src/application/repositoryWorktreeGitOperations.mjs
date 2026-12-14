@@ -28,7 +28,7 @@ export function createRepositoryWorktreeGitOperations({
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.repositoryStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
-    if (!source || source.isMain) throw new Error("The selected repository worktree is not mergeable.");
+    if (!source || source.isMain || source.isProjectMaintenance || source.worktreeId === before.mainWorktreeId) throw new Error("The selected repository worktree is not mergeable.");
     if (input.restartService === true) {
       const toolset = await projectToolsets.inspect(logical.activeBinding.boundCwd);
       if (!toolset.configured) {
@@ -39,13 +39,16 @@ export function createRepositoryWorktreeGitOperations({
     const commitMessage = await commitMessageForRepositoryWorktree(source, input.commitMessage, sessionId);
     const merge = await gitWorkspaces.mergeWorktreeIntoMain({
       logicalSessionId: logical.logicalSessionId,
+      ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
       sourceWorktreeId,
       commitMessage,
       synchronizeSource: true
     });
     let restart = null;
     if (input.restartService === true) {
-      restart = await rebuildAndRestartRepositoryService(logical.activeBinding.boundCwd);
+      restart = before.projectGitBinding
+        ? await rebuildAndRestartRepositoryService(before.mainPath, before.mainPath)
+        : await rebuildAndRestartRepositoryService(logical.activeBinding.boundCwd);
     }
     const current = await repositoryWorktreeStatus(sessionId);
     return { merge, restart, ...current };
@@ -81,6 +84,7 @@ export function createRepositoryWorktreeGitOperations({
     const commitMessage = await commitMessageForRepositoryWorktree(source, input.commitMessage, sessionId);
     const commit = await gitWorkspaces.commitWorktreeChanges({
       logicalSessionId: logical.logicalSessionId,
+      ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
       sourceWorktreeId,
       commitMessage
     });

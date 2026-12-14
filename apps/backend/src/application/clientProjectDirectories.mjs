@@ -71,6 +71,7 @@ async function projectGitRestriction(path, store, identity) {
     await access(main.path, constants.R_OK | constants.X_OK);
     const verified = anchor.isMain ? anchor : await inspectGitWorkspace(main.path, options);
     if (verified.isMain && verified.canonicalPath === main.path && verified.repositoryId === anchor.repositoryId) {
+      if (!anchor.isMain && anchor.canonicalPath === path) return null;
       return { kind, mainPath: main.path };
     }
   } catch {

@@ -749,7 +749,7 @@ struct MemoryCreationSheet: View {
             guard $0.logicalSessionId != nil else { return nil }
             return MemoryOwnerOption(id: $0.id, label: $0.title)
         }
-        case "project": options = client.projects.map { MemoryOwnerOption(id: $0.id, label: $0.name) }
+        case "project": options = client.projects.map { MemoryOwnerOption(id: $0.id, label: $0.displayName) }
         default: options = client.roles.map { MemoryOwnerOption(id: $0.roleId, label: $0.name) }
         }
         return options.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }

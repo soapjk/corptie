@@ -200,7 +200,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 if outline.isItemExpanded(node) != expanded {
                     // Limit disclosure animation to small branches to keep large lists responsive.
                     if expanded { synchronizeChildren(node) }
-                    let animateGroup = (node.group != nil || node.children.count <= 20) && !initial && !rootIDsChanged && !parent.reduceMotion
+                    let animateGroup = node.children.count <= 20 && !initial && !rootIDsChanged && !parent.reduceMotion
                     let target = animateGroup ? outline.animator() : outline
                     if expanded { target.expandItem(node) } else { target.collapseItem(node) }
                 }

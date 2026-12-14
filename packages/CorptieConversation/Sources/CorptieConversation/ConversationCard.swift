@@ -120,7 +120,8 @@ public final class ConversationCardPanel: NSPanel {
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated),
             name: NSWindow.willCloseNotification, object: owner)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self, weak owner] event in
-            guard let self else { return event }
+            // A project settings sheet owns Escape and pointer events until it closes.
+            guard let self, self.attachedSheet == nil else { return event }
             if event.type == .keyDown {
                 // Key-window promotion can lag behind delivery to the hosted search field.
                 if event.keyCode == 53, event.window === self || self.isKeyWindow
@@ -135,7 +136,10 @@ public final class ConversationCardPanel: NSPanel {
         }
     }
 
-    @objc private func deactivated(_ notification: Notification) { close() }
+    @objc private func deactivated(_ notification: Notification) {
+        if notification.name == NSApplication.didResignActiveNotification, attachedSheet != nil { return }
+        close()
+    }
 
     public override func close() {
         if let monitor { NSEvent.removeMonitor(monitor) }

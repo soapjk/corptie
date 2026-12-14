@@ -22,11 +22,16 @@ export class SessionWorkspaceOperationService {
 
   async listWorkspaces(metadata, actorId) {
     const scope = (await this.#scope(metadata, actorId));
-    const result = await this.inventory(scope.logical);
+    const [result,foreignIds] = await Promise.all([
+      this.inventory(scope.logical),
+      this.store.otherProjectWorktrees(scope.session.projectId,scope.logical.repositoryId)
+    ]);
+    const hidden = new Set(foreignIds);
     return {
       ...result,
       sourceContext: context(scope),
-      workspaces: (result.workspaces ?? []).filter((item) => item.repositoryId === scope.logical.repositoryId)
+      workspaces: (result.workspaces ?? []).filter((item) => item.repositoryId === scope.logical.repositoryId
+        && !hidden.has(item.worktreeId ?? item.id))
     };
   }
 
@@ -87,7 +92,8 @@ export class SessionWorkspaceOperationService {
     const scope = (await this.#scope(metadata, actorId, { mutation: true }));
     const targetWorktreeId = required(input.target_worktree_id, "target_worktree_id", "WORKSPACE_TARGET_REQUIRED");
     const target = (await this.store.getGitWorktree(targetWorktreeId, scope.logical.repositoryId));
-    if (!target || target.repositoryId !== scope.logical.repositoryId) {
+    if (!target || target.repositoryId !== scope.logical.repositoryId ||
+      (await this.store.otherProjectWorktrees(scope.session.projectId,scope.logical.repositoryId)).includes(targetWorktreeId)) {
       throw coded(
         "WORKSPACE_OUTSIDE_PROJECT",
         `Worktree ${targetWorktreeId} is not in the repository authorized for Project ${scope.session.projectId}.`,

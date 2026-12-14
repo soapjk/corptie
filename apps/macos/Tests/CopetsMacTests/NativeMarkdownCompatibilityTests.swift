@@ -242,7 +242,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     }
 
     @MainActor
-    func testCollaborationCardPrioritizesSessionProjectAndMessageWithoutAgentNames() throws {
+    func testCollaborationQuestionShowsSessionRouteAndMessageWithoutAgentNames() throws {
         var collaboration = item(
             id: "collaboration",
             type: "userMessage",
@@ -268,7 +268,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         collaboration.collaborationTargetProjectName = "macOS"
         collaboration.collaborationTargetProjectId = "project:macos"
         collaboration.collaborationTaskTitle = "Review collaboration card"
-        collaboration.collaborationMessageKind = "change_request"
+        collaboration.collaborationMessageKind = "question"
         collaboration.collaborationProcessingStatus = "running"
 
         let presentation = try XCTUnwrap(nativeCollaborationCardPresentation(
@@ -277,8 +277,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         ))
         let route = try XCTUnwrap(presentation.route)
 
-        XCTAssertTrue(presentation.title.contains(L10n("跨会话协作")))
-        XCTAssertTrue(presentation.title.contains(L10n("修改请求")))
+        XCTAssertEqual(presentation.title, "\(L10n("跨会话协作")) · \(L10n("请求"))")
         XCTAssertTrue(presentation.metadata.contains(L10n("处理中")))
         XCTAssertEqual(route.destinationKind, .existingSession)
         XCTAssertEqual(route.routeLabel, L10n("发送到现有会话"))

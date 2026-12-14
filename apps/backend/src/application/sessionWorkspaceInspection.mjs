@@ -1,4 +1,6 @@
 import { recoverableAgentWorkDir } from "../runtime/agentWorkDir.mjs";
+import { maintenanceBinding } from "../runtime/projectGitTarget.mjs";
+import { asyncFilter } from "../utils/asyncCollections.mjs";
 
 // Inspects recovery choices without changing Session bindings. Inventory refresh
 // may update known worktrees, but failure retains the last known candidates.
@@ -69,8 +71,12 @@ export function createSessionWorkspaceInspection({
     }
     const original = logical.activeWorkspaceId ? await store.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId) : null;
     const inventory = await store.listGitWorktrees(logical.repositoryId);
+    const bindings = await store.listProjectGitBindings?.(logical.repositoryId) ?? [];
+    const projectId = session.projectId ?? logical.projectId ?? (original && await store.getWorktreeProjectId?.(original.worktreeId));
+    const binding = bindings.find(entry => entry.projectId === projectId);
     const knownMain = inventory.find((worktree) => {
-      return worktree.isMain && worktree.availability === "available";
+      return (binding ? worktree.worktreeId === binding.worktreeId : worktree.isMain)
+        && worktree.availability === "available";
     });
     let available = inventory.filter((worktree) => {
       return worktree.availability === "available" && worktree.worktreeId !== logical.activeWorkspaceId;
@@ -85,12 +91,20 @@ export function createSessionWorkspaceInspection({
         // Preserve the last known inventory; route validation still prevents unsafe use.
       }
     }
+    if (bindings.length) available = await asyncFilter(available, async tree => {
+      const protectedBy = maintenanceBinding(bindings, tree);
+      if (protectedBy) return protectedBy.projectId === projectId && protectedBy.status === "ready"
+        && protectedBy.worktreeId === tree.worktreeId && protectedBy.branchName === tree.branchName;
+      const owner = await store.getWorktreeProjectId(tree.worktreeId);
+      return binding ? owner === projectId : !bindings.some(entry => entry.projectId === owner);
+    });
     return {
       orphaned: true,
       recoveryKind: "gitWorktree",
       originalPath: logical.activeBinding.boundCwd,
       originalBranchName: original?.branchName ?? null,
-      canRebuild: Boolean(original?.branchName && !original?.isMain),
+      canRebuild: Boolean(original?.branchName && !original.isMain && !maintenanceBinding(bindings, original)
+        && (!binding || binding.status === "ready")),
       worktrees: available.map((worktree) => ({
         worktreeId: worktree.worktreeId,
         path: worktree.canonicalPath || worktree.path,

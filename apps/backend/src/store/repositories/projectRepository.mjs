@@ -20,8 +20,8 @@ export class ProjectRepository {
     return this.getDatabase();
   }
 
-  createProject(input = {}) {
-    const normalized = validateProjectInput(input, "create");
+  createProject(input = {}, options = {}) {
+    const normalized = validateProjectInput(input, "create", options);
     const id = normalized.id ?? `project:${randomUUID()}`;
     for (const [index, agentId] of normalized.contributorAgentIds.entries()) {
       this.assertAssignableAgent(agentId, `contributorAgentIds[${index}]`);
@@ -69,13 +69,15 @@ export class ProjectRepository {
   }
 
   listProjects() {
-    return this.selectAll(`SELECT * FROM projects ORDER BY created_at DESC`)
+    return this.selectAll(`SELECT p.*, substr(b.maintenance_ref,12) AS maintenanceBranch FROM projects p LEFT JOIN project_git_bindings b ON p.id=b.project_id ORDER BY p.created_at DESC`)
       .map((row) => projectFromRow(row, this.listProjectContributors(row.id)));
   }
 
   listClientProjectPage({ limit, cursor }) {
     const rows = this.selectAll(
-      `SELECT id, name, status, avatar_path, updated_at FROM projects WHERE status = 'active'
+      `SELECT id, name, status, avatar_path, updated_at,
+        (SELECT substr(maintenance_ref,12) FROM project_git_bindings WHERE project_id=projects.id) AS maintenanceBranch
+       FROM projects WHERE status = 'active'
        ${cursor ? "AND (updated_at < ? OR (updated_at = ? AND id < ?))" : ""}
        ORDER BY updated_at DESC, id DESC LIMIT ?`,
       [...(cursor ? [cursor.updatedAt, cursor.updatedAt, cursor.id] : []), limit + 1]);
@@ -84,7 +86,7 @@ export class ProjectRepository {
   }
 
   getProject(id) {
-    const row = this.selectOne(`SELECT * FROM projects WHERE id = ?`, [id]);
+    const row = this.selectOne(`SELECT p.*, substr(b.maintenance_ref,12) AS maintenanceBranch FROM projects p LEFT JOIN project_git_bindings b ON p.id=b.project_id WHERE p.id = ?`, [id]);
     return row ? projectFromRow(row, this.listProjectContributors(id)) : null;
   }
 
@@ -147,6 +149,10 @@ export class ProjectRepository {
     this.runInTransaction(() => {
       this.assertProjectAssociations(prospective, { projectId: id, validateTaskScope: true });
       if (prospective.workspaceId !== current.workspaceId) {
+        if (this.selectOne("SELECT 1 FROM project_git_bindings WHERE project_id=?", [id])) {
+          throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "maintenance branch change", id,
+            "请使用长期维护分支设置更换目标，不能直接替换 Git 项目的目录。");
+        }
         const target = this.getWorkspace(prospective.workspaceId);
         if (target.status !== "ready" || !target.canonicalRootPath || target.location?.transport === "ssh") {
           throw associationError("PROJECT_DIRECTORY_REQUIRED", "workspaceId", "ready local Workspace",
@@ -198,8 +204,9 @@ export class ProjectRepository {
     if (!project) return false;
     const workspace = this.getWorkspace(project.workspaceId);
     this.runInTransaction(() => {
+      if (this.selectOne("SELECT 1 FROM project_branch_changes WHERE project_id=?", [id])) throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "idle", id, "维护分支正在更换。");
       this.db.run(`DELETE FROM projects WHERE id = ?`, [id]);
-      if (workspace?.ownership === "corptieManaged") {
+      if (workspace?.ownership === "corptieManaged" && !this.selectOne("SELECT 1 FROM git_repositories WHERE workspace_id=?", [workspace.workspaceId])) {
         this.db.run("DELETE FROM workspaces WHERE workspace_id = ?", [workspace.workspaceId]);
       }
     });
@@ -256,6 +263,7 @@ function projectFromRow(row, contributors = []) {
   return {
     id: row.id,
     workspaceId: row.workspace_id,
+    ...(row.maintenanceBranch && { maintenanceBranch: row.maintenanceBranch }),
     name: row.name,
     description: row.description ?? "",
     avatarPath: row.avatar_path ?? null,

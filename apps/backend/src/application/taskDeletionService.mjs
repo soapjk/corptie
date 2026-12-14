@@ -4,9 +4,10 @@ import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
+import { assertGitBindingCurrent, assertTaskWorktree, gitTargetError, sameGitBinding } from "../runtime/projectGitTarget.mjs";
 
 const FORCEABLE_RISKS = new Set(["UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT"]);
-const WORKTREE_ONLY_BLOCKERS = new Set(["MAIN_WORKTREE", "SHARED_WITH_ACTIVE_TASK", "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"]);
+const WORKTREE_ONLY_BLOCKERS = new Set(["MAIN_WORKTREE", "PROJECT_MAINTENANCE_WORKTREE", "SHARED_WITH_ACTIVE_TASK", "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"]);
 const ARTIFACT_DISPOSITIONS = new Set(["delete", "project", "retain"]);
 
 export class TaskDeletionService {
@@ -282,7 +283,7 @@ export class TaskDeletionService {
         stage: error?.code === "TASK_DELETE_USER_CONFIRMATION_REQUIRED" ? "awaiting_user_confirmation" : error?.stage ?? (await this.getOperation(operationId)).stage ?? "cleanup",
         errorCode: error?.code ?? "TASK_DELETE_FAILED",
         errorMessage: actionableFailure(error),
-        retryable: true,
+        retryable: error.code !== "PROJECT_GIT_BINDING_CHANGED",
         completedAt: new Date().toISOString()
       }));
     }
@@ -338,9 +339,13 @@ export class TaskDeletionService {
     if (!item.deletion_worktree_removed_at && pending?.worktreeRemoved) {
       const target = (currentOperation ?? previous).input.target;
       if (target) {
-      return deletionPlan(item, { status: "available", repositoryId: target.repositoryId, pendingCleanup: pending,
-        worktree: { worktreeId: target.worktreeId, path: target.path, branchName: target.branchName,
-          headOid: target.headOid, dirty: false, mergedIntoMain: true, sessions: [] } }, [], blockers, associatedSessionCount, artifacts);
+        try {
+          await assertTaskWorktree(this.store, target.repositoryId, target, item.project_id);
+          await assertGitBindingCurrent(this.store, target.projectGitBinding);
+        } catch (error) { blockers.push({ code: error.code, message: error.message }); }
+        return deletionPlan(item, { status: "available", repositoryId: target.repositoryId, pendingCleanup: pending, recoveryTarget: target,
+          worktree: { worktreeId: target.worktreeId, path: target.path, branchName: target.branchName,
+            headOid: target.headOid, dirty: false, mergedIntoMain: true, sessions: [] } }, [], blockers, associatedSessionCount, artifacts);
       }
     }
     if (item.deletion_worktree_removed_at) {
@@ -420,12 +425,15 @@ export class TaskDeletionService {
       branchName: plan.worktree?.branchName ?? null, headOid: plan.inspection?.worktree?.headOid ?? null,
       statusSummary: plan.inspection?.worktree?.statusSummary ?? "",
       bindingRevision: binding?.binding_revision ?? null,
+      ...(plan.inspection?.worktree?.projectGitBinding ? { projectGitBinding: plan.inspection.worktree.projectGitBinding } : {}),
       sessionIds: (await this.store.listSessionsByTask(taskId)).map(s => s.id).sort(),
       artifactIds: plan.artifacts.map(a => a.artifactId).sort() };
   }
 
   async delete(taskId, input = {}, actor = null, operationId = null) {
+    if (input.deleteWorktree !== false) await assertGitBindingCurrent(this.store, input.target?.projectGitBinding);
     let plan = await this.inspect(taskId, actor, operationId);
+    const reviewedTarget = input.target ?? plan.inspection?.recoveryTarget ?? plan.inspection?.worktree;
     if (actor?.type === "parent_session" && (await this.inspectParentDiscard(taskId, input, actor)).requiresConfirmation) throw coded("TASK_DELETE_USER_CONFIRMATION_REQUIRED", "子任务有未合并修改，需要用户确认丢弃。", 409);
     this.#assertDeletionAllowed(plan, input, true);
     // Freeze scheduling before asking a Provider/startup operation to stop.
@@ -482,6 +490,10 @@ export class TaskDeletionService {
     // Resolve the same Task's live resource binding; code/version changes do
     // not require a second confirmation. Never accept a caller-provided path.
     const target = (await this.#target(taskId, plan));
+    if (input.deleteWorktree !== false && reviewedTarget?.worktreeId && target.worktreeId) {
+      if (!sameGitBinding(reviewedTarget.projectGitBinding, target.projectGitBinding)) throw gitTargetError();
+      await assertGitBindingCurrent(this.store, target.projectGitBinding);
+    }
     input = { ...input, target };
     if(operationId) await this.store.recordTaskDeletionTarget(operationId,taskId,input);
     const deleteWorktree = input.deleteWorktree !== false;
@@ -615,6 +627,7 @@ function hardBlockers(inspection) {
   if (!code || FORCEABLE_RISKS.has(code) || code === "INTEGRATION_PENDING" || code === "TASK_NOT_COMPLETED") return [];
   const messages = {
     MAIN_WORKTREE: "关联目录是目标主 Worktree，禁止删除共享主目录或主分支。",
+    PROJECT_MAINTENANCE_WORKTREE: "关联目录或分支由项目长期维护，禁止作为任务工作树删除。",
     SESSION_BUSY: "关联 Session 仍在运行。请先等待或终止执行。",
     SHARED_WITH_ACTIVE_TASK: "该 Worktree 仍被其他 Task 使用，禁止删除共享资源。",
     WORKTREE_UNAVAILABLE: "关联 Worktree 当前不可访问。请恢复磁盘或修复 Git Worktree 后重试。",

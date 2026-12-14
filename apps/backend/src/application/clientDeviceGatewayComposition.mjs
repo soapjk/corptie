@@ -202,6 +202,7 @@ export function startClientDeviceGateway({
       // Same services the desktop entity routes call; the device layer adds permission, DTO and receipt boundaries.
       entityCommands: {
         childDelivery: { service:()=>projectService.childTaskDeliveryService, completion:()=>projectService.taskCompletionService },
+        projectGit: (...args) => projectInitializationService.git.handle(...args),
         createProject: (input, options) => projectInitializationService.createForClient(input, options),
         inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
         repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),

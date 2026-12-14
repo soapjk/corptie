@@ -222,8 +222,9 @@ export class WorkspaceRepository {
 
   getGitRepositoryForWorkspace(workspaceId) {
     const row = this.selectOne(
-      "SELECT repository_id FROM git_repositories WHERE workspace_id = ?",
-      [workspaceId]
+      `SELECT b.repository_id FROM projects p JOIN project_git_bindings b ON b.project_id=p.id WHERE p.workspace_id=?
+       UNION ALL SELECT repository_id FROM git_repositories WHERE workspace_id=? LIMIT 1`,
+      [workspaceId, workspaceId]
     );
     return row ? this.getGitRepository(row.repository_id) : null;
   }

@@ -331,7 +331,7 @@ struct UnifiedConsoleView: View {
         } message: {
             Text(L10nFormat(
                 "Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.",
-                projectPendingDeletion?.name ?? ""
+                projectPendingDeletion?.displayName ?? ""
             ))
         }
         .alert(L10n("操作失败"), isPresented: Binding(

@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
+import { sameGitBinding } from "../runtime/projectGitTarget.mjs";
 
 export function createRepositoryWorktreeStatusReader({
   store, requireSessionReference, ensureLogicalRouteForProviderSession,
@@ -53,7 +54,25 @@ export function createRepositoryWorktreeStatusReader({
     if (!logical?.repositoryId || !logical.activeWorkspaceId || !logical.activeBinding?.boundCwd) {
       return { attached: false, worktree: null, mainBranch: null };
     }
-    let repository = await (gitWorkspaces.sessionDetailInspection ?? gitWorkspaces.repositoryStatus).call(gitWorkspaces, logical.logicalSessionId);
+    let repository;
+    try {
+      repository = await (gitWorkspaces.sessionDetailInspection ?? gitWorkspaces.repositoryStatus).call(gitWorkspaces, logical.logicalSessionId);
+    } catch (error) {
+      if (error.code !== "PROJECT_GIT_BINDING_UNAVAILABLE") throw error;
+      const projectId = reference.metadata.session.projectId ?? logical.projectId
+        ?? await store.getWorktreeProjectId?.(logical.activeWorkspaceId);
+      const binding = projectId && await store.getProjectGitBinding?.(projectId);
+      if (!binding || binding.repositoryId !== logical.repositoryId) throw error;
+      const tree = await store.getGitWorktree(logical.activeWorkspaceId, logical.repositoryId);
+      if (!tree) throw error;
+      // Show the saved route without presenting cached Git counts as fresh.
+      return { attached: true, projectId, repositoryId: logical.repositoryId, projectGitBinding: binding,
+        mainWorktreeId: binding.worktreeId, mainBranch: binding.branchName, blockedReason: "WORKTREE_UNAVAILABLE",
+        job: null, autoFollow: await readAutoFollow(tree.worktreeId),
+        worktree: { worktreeId: tree.worktreeId, path: tree.canonicalPath || tree.path, branchName: tree.branchName,
+          isMain: tree.isMain, availability: "unavailable", hierarchy: null, dirty: null, changedFiles: [],
+          changedFileCount: 0, aheadOfMain: null, behindMain: null, operationState: null, conflictFiles: [] } };
+    }
     if (store.readParentDeliveryWorktree) {
       const parent = await store.readParentDeliveryWorktree(logical.activeWorkspaceId);
       if (parent && !repository.worktrees.some(row => row.worktreeId === parent.worktreeId)) {
@@ -71,7 +90,7 @@ export function createRepositoryWorktreeStatusReader({
     if (!worktree) throw Object.assign(new Error("The current Worktree binding is unavailable."), { code: "WORKTREE_NOT_FOUND", statusCode: 409 });
     const busy = sessionHasActiveRun(reference.metadata.session)
       || await store.hasBusyWorktreeSession(worktree.worktreeId, baseline?.worktreeId);
-    const blockedReason = worktree.isMain ? "MAIN_WORKTREE"
+    const blockedReason = worktree.isMain || worktree.isProjectMaintenance || worktree.worktreeId === repository.mainWorktreeId ? "MAIN_WORKTREE"
       : worktree.availability !== "available" || !baseline || baseline.availability !== "available" ? "WORKTREE_UNAVAILABLE"
       : worktree.operationState || baseline.operationState || worktree.conflictFiles?.length || baseline.conflictFiles?.length ? "GIT_OPERATION_IN_PROGRESS"
       : worktree.isDetached || !worktree.branchName || !baseline.branchName ? "DETACHED_HEAD"
@@ -79,9 +98,11 @@ export function createRepositoryWorktreeStatusReader({
       : null;
     const latest = await readLatestJob(logical.repositoryId);
     const job = ["awaiting_confirmation", "queued", "running", "paused", "failed", "cancellation_requested", "replanning"].includes(latest?.status)
+      && sameGitBinding(latest?.plan?.projectGitBinding, repository.projectGitBinding)
       && latest?.plan?.items?.some(item => item.worktreeId === worktree.worktreeId) ? latest : null;
     const session = reference.metadata.session;
-    return { attached: true, projectId: session.projectId ?? null,
+    return { attached: true, projectId: session.projectId ?? repository.projectGitBinding?.projectId ?? null,
+      ...(repository.projectGitBinding ? { projectGitBinding: repository.projectGitBinding } : {}),
       repositoryId: logical.repositoryId, mainWorktreeId: repository.mainWorktreeId, job,
       autoFollow: await readAutoFollow(worktree.worktreeId),
       mainBranch: main?.branchName ?? repository.mainBranch ?? null, blockedReason,

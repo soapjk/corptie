@@ -70,6 +70,66 @@ test("default off performs no Git work and a persisted opt-in survives service r
   assert.equal((await restored.state("tree")).status, "running");
 });
 
+test("auto-follow invalidates cached tips and follows a verified rebind within the same project only", async () => {
+  const f = fixture();
+  const binding = { projectId: "work:one", repositoryId: "repo", worktreeId: "main",
+    branchName: "develop", status: "ready", revision: 1 };
+  f.session.projectId = f.detail.projectId = binding.projectId;
+  f.store.getProjectGitBinding = () => binding;
+  f.store.getWorktreeProjectId = () => binding.projectId;
+  f.source.behindMain = 0;
+  await f.enable();
+  await f.service.tick();
+  assert.equal((await f.service.state("tree")).status, "aligned");
+  const release = { ...f.main, worktreeId: "release", branchName: "release/2", isMain: false };
+  Object.assign(binding, { worktreeId: release.worktreeId, branchName: release.branchName, revision: 2 });
+  f.store.getGitWorktree = id => id === "release" ? release : id === "tree" ? f.source : null;
+  Object.assign(f.detail, { mainWorktreeId: release.worktreeId, mainBranch: release.branchName });
+  f.source.behindMain = 2;
+  await f.service.tick();
+  assert.deepEqual(f.calls[0], ["preflight", "repo", { operationType: "one_way_sync", sourceWorktreeIds: ["tree"],
+    projectId: "work:one", projectGitBinding: binding, targetWorktreeId: "release",
+    automaticFollow: { worktreeId: "tree", revision: 2 } }]);
+  f.jobs.get("job-1").status = "completed";
+  f.session.projectId = "work:other";
+  await f.service.tick();
+  assert.equal((await f.service.state("tree")).reason, "WORKTREE_BINDING_CHANGED");
+  assert.equal(f.calls.length, 2);
+});
+
+test("a sync canceled by a project rebind can resume without treating a manual cancellation as consent", async () => {
+  const f = fixture();
+  f.session.projectId = f.detail.projectId = "work:one";
+  const binding = { projectId: "work:one", repositoryId: "repo", worktreeId: "main",
+    branchName: "develop", revision: 1, status: "ready" };
+  f.store.getProjectGitBinding = () => binding;
+  await f.enable();
+  await f.service.tick();
+  Object.assign(f.jobs.get("job-1"), { status: "canceled", audit: [{ event: "project_binding_changed" }] });
+  binding.revision++;
+  await f.service.tick();
+  assert.equal(f.calls[2][2].projectGitBinding.revision, 2);
+  assert.equal(f.calls[2][2].automaticFollow.revision, 2);
+  f.jobs.get("job-2").status = "canceled";
+  await f.service.tick();
+  assert.equal((await f.service.state("tree")).status, "paused");
+  assert.equal(f.calls.length, 4);
+});
+
+test("unavailable maintenance binding does not fall back to the physical checkout", async () => {
+  const f = fixture();
+  f.session.projectId = f.detail.projectId = "work:one";
+  const binding = { projectId: "work:one", repositoryId: "repo", worktreeId: "main",
+    branchName: "develop", revision: 1, status: "ready" };
+  f.store.getProjectGitBinding = () => binding;
+  await f.enable();
+  binding.status = "unavailable";
+  await f.service.tick();
+  assert.equal((await f.service.state("tree")).reason, "PROJECT_GIT_BINDING_UNAVAILABLE");
+  assert.equal(f.heads(), 0);
+  assert.deepEqual(f.calls, []);
+});
+
 test("SQLite persists opt-in through Store close and reopen", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

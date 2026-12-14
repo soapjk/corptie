@@ -1,6 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { loadNativeSafeDeletion } from '../runIsolation/nativeSafeDeletion.mjs';
+import { assertGitBindingCurrent, assertTaskWorktree, maintenancePath } from './projectGitTarget.mjs';
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code, statusCode: 409, stage: 'worktree_recovery' }); };
 const identityKeys = ['rootDeviceId', 'rootInode', 'targetDeviceId', 'targetInode'];
@@ -20,12 +21,15 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
   if (!target?.path || !target.worktreeId || !['running', 'failed', 'queued'].includes(operation.state)) return null;
   if(operation.taskId!==target.taskId)fail('TASK_DELETE_SCOPE_INVALID','Deletion receipt targets another Task.');
   const {source,main,sessions}=await manager.store.readTaskDeletionRecoveryScope(target);
+  await assertTaskWorktree(manager.store, target.repositoryId, target);
+  await assertGitBindingCurrent(manager.store, target.projectGitBinding);
+  const mainPath = target.projectGitBinding ? await maintenancePath(manager.store, target.projectGitBinding) : main.path;
   const identity = await deletionDirectoryIdentity(target.path);
   const checkpoint = operation.result?.cleanup ?? operation.input?.resumeCleanup ?? {};
   if (identity && checkpoint.directoryIdentity && !identityKeys.every(key => identity[key] === checkpoint.directoryIdentity[key])) {
     fail('TASK_DELETE_SCOPE_INVALID', '原目录已被替换，禁止清理新目录。');
   }
-  const inventory = await manager.gitOutput(main.path, ['worktree', 'list', '--porcelain', '-z']);
+  const inventory = await manager.gitOutput(mainPath, ['worktree', 'list', '--porcelain', '-z']);
   const records = inventory.split('\0\0').filter(Boolean).map(record => record.split('\0'));
   const registered = records.find(fields => fields.includes(`worktree ${target.path}`));
   const hasGit = await lstat(`${target.path}/.git`).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
@@ -40,7 +44,8 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
   const head = checkpoint.sourceHead ?? target.headOid;
   if (!branch || !head) fail('TASK_DELETE_IDENTITY_UNPROVEN', '缺少原分支身份，需核对后再恢复删除。');
   if (records.some(fields => !fields.includes(`worktree ${target.path}`) && fields.includes(`branch refs/heads/${branch}`))) fail('WORKTREE_IN_USE', '原分支已被其他工作区使用。');
-  const currentHead = await manager.gitOptionalOutput(main.path, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+  await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: branch });
+  const currentHead = await manager.gitOptionalOutput(mainPath, ['rev-parse', '--verify', `refs/heads/${branch}`]);
   if (currentHead?.trim() && currentHead.trim() !== head) fail('TASK_DELETE_SCOPE_INVALID', '原分支已发生变化，不能继续删除。');
   // Legacy receipts have no inode checkpoint. Require the original DB binding,
   // unchanged branch, and a directory demonstrably older than the deletion.
@@ -54,7 +59,7 @@ export async function inspectTaskDeletionRecovery(manager, operation) {
     recoveryTarget: target,
     worktree: { worktreeId: target.worktreeId, path: target.path, branchName: branch, headOid: head,
       dirty: false, mergedIntoMain: true, sessions },
-    registrationPresent: Boolean(registered), mainPath: main.path };
+    registrationPresent: Boolean(registered), mainPath };
 }
 
 export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
@@ -62,6 +67,8 @@ export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
   const cleanup = recovery.pendingCleanup;
   await manager.store.updateTaskDeletionOperation(operation.operationId, { stage: 'worktree_recovery', result: { ...operation.result, cleanup } });
   await manager.store.readTaskDeletionRecoveryScope(target);
+  await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: cleanup.sourceBranch });
+  await assertGitBindingCurrent(manager.store, target.projectGitBinding);
   const current = await deletionDirectoryIdentity(target.path);
   if (current) {
     if (!cleanup.directoryIdentity || !identityKeys.every(key => current[key] === cleanup.directoryIdentity[key])) fail('TASK_DELETE_SCOPE_INVALID', '清理前目录身份发生变化。');
@@ -75,6 +82,7 @@ export async function resumeTaskDeletionCleanup(manager, operation, recovery) {
   const removed = { ...cleanup, worktreeRemoved: true };
   await manager.store.updateTaskDeletionOperation(operation.operationId, { stage: 'branch_cleanup', result: { ...operation.result, cleanup: removed } });
   if (await manager.gitOptionalOutput(recovery.mainPath, ['rev-parse', '--verify', `refs/heads/${cleanup.sourceBranch}`])) {
+    await assertTaskWorktree(manager.store, target.repositoryId, { ...target, branchName: cleanup.sourceBranch });
     await manager.runGit(recovery.mainPath, ['update-ref', '-d', `refs/heads/${cleanup.sourceBranch}`, cleanup.sourceHead]);
   }
   manager.invalidateInspectionCache(target.repositoryId);

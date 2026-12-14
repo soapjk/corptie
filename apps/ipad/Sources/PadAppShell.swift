@@ -474,7 +474,7 @@ private struct PadResidentTabPage: View {
             PadControlView(tab: page, connection: connection, store: controls, openSession: openSession)
         case .resources:
             ResourceBrowser(focus: $navigation.resourceFocus, active: active,
-                connected: connection.connected, projects: workspace.projects.map { ($0.id, $0.name) },
+                connected: connection.connected, projects: workspace.projects.map { ($0.id, $0.displayName) },
                 currentProjectId: workspace.selection.flatMap { workspace.detailSession($0)?.projectId },
                 api: { ClientResourceAPI(transport: try await connection.transport(), route: .pairedDevice) },
                 openSession: openSession)

@@ -299,6 +299,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         table.scrollRowToVisible(message)
         table.layoutSubtreeIfNeeded()
         await settleMainQueue()
+        let mounted = try XCTUnwrap(table.view(atColumn: 0, row: message, makeIfNecessary: false))
         let original = table.rect(ofRow: message)
         XCTAssertGreaterThan(original.height, 1)
         resize(NSSize(width: 800, height: 520))
@@ -307,10 +308,19 @@ final class AppKitChatTimelineControlTests: XCTestCase {
 
         resize(NSSize(width: 380, height: 520))
         await settleMainQueue()
-        XCTAssertGreaterThan(table.rect(ofRow: message).height, original.height)
+        let narrow = table.rect(ofRow: message)
+        XCTAssertGreaterThan(narrow.height, original.height)
+        XCTAssertTrue(table.view(atColumn: 0, row: message, makeIfNecessary: false) === mounted)
         resize(NSSize(width: 800, height: 520))
         await settleMainQueue()
+        let restored = table.rect(ofRow: message)
+        XCTAssertEqual(restored.height, original.height, accuracy: 1,
+                       "Narrow \(narrow), restored \(restored), cell \(mounted.frame), fitting size \(mounted.fittingSize)")
+        // The next display pass must also leave the same message at its original height.
+        window.layoutIfNeeded()
+        await settleMainQueue()
         XCTAssertEqual(table.rect(ofRow: message).height, original.height, accuracy: 1)
+        XCTAssertTrue(table.view(atColumn: 0, row: message, makeIfNecessary: false) === mounted)
         XCTAssertEqual(table.numberOfRows, rows.count + 1)
 
     }

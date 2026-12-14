@@ -184,6 +184,7 @@ test("Worker Session context includes its bound Task and Project details", () =>
     project: {
       id: "work:quality",
       name: "Improve reliability",
+      maintenanceBranch: "release/2.0",
       idealState: "Every provider path remains neutral as the system evolves."
     }
   });
@@ -194,7 +195,9 @@ test("Worker Session context includes its bound Task and Project details", () =>
   assert.match(context.prompt, /Switching a branch, Worktree, or Provider thread never changes this binding/);
   assert.match(context.prompt, /corptie_artifact_create/);
   assert.match(context.prompt, /scope=task/);
-  assert.match(context.prompt, /full-text search/);
+  assert.match(context.prompt, /Discover accessible fixed versions by title, summary, tags, and other metadata/);
+  assert.match(context.prompt, /"release\/2\.0" is the current top-level delivery target/);
+  assert.match(context.prompt, /Child tasks still deliver to their parent\. This grants no push permission/);
 });
 
 test("Worker Session context prefers applied project-code tools with bounded fallback", () => {

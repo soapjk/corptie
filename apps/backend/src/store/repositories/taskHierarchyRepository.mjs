@@ -148,6 +148,11 @@ export class TaskHierarchyRepository {
       ...(ids.length ? [`w.worktree_id IN (${ids.map(()=>"?").join(",")})`] : []),
       ...(locations.length ? [`(w.path IN (${locations.map(()=>"?").join(",")}) OR w.canonical_path IN (${locations.map(()=>"?").join(",")}))`] : [])
     ];
+    const switching = this.selectOne(`SELECT 1 FROM project_branch_changes c
+      JOIN project_git_bindings b ON c.project_id=b.project_id JOIN git_worktrees w ON
+        (w.worktree_id=b.worktree_id OR w.worktree_id=json_extract(c.payload_json,'$.worktreeId'))
+      WHERE (${predicates.join(" OR ")}) LIMIT 1`,[...ids,...locations,...locations]);
+    if (switching) throw taskHierarchyError("PROJECT_BUSY","维护分支正在更换，请稍后重试。");
     const members = this.selectAll(`SELECT t.id,t.parent_task_id FROM task_delivery_worktrees d
       JOIN task_presentation t ON t.id=d.task_id JOIN git_worktrees w ON w.worktree_id=d.worktree_id
       WHERE (${predicates.join(" OR ")}) AND (t.parent_task_id IS NOT NULL

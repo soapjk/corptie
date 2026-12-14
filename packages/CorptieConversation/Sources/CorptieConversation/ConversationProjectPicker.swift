@@ -26,6 +26,7 @@ struct ProjectPickerRow: Identifiable {
     var icon: String?
     var selected = false
     var perform: (() -> Void)?
+    var gitSettings: (@MainActor () -> ProjectGitSettingsButton)?
 
     var action: ProjectPickerAction? {
         if case .action(let value) = id { return value }
@@ -55,11 +56,37 @@ final class ProjectPickerInventory<Route> {
         if !Task.isCancelled && page === pages[device.id] { requests.remove(device.id) }
     }
 
+    @discardableResult
+    private func ensurePage(for device: DeviceProjectGroup<Route>) -> DeviceProjectPages<Route> {
+        if let page = pages[device.id] { return page }
+        let page = DeviceProjectPages(route: device.route, items: device.items, cursor: device.cursor)
+        pages[device.id] = page
+        return page
+    }
+
     func request(_ device: DeviceProjectGroup<Route>) {
-        if pages[device.id] == nil {
-            pages[device.id] = DeviceProjectPages(route: device.route, items: device.items, cursor: device.cursor)
-        }
+        ensurePage(for: device)
         requests.insert(device.id)
+    }
+
+    func gitSettings(for project: ProjectPickerItem, on device: DeviceProjectGroup<Route>,
+                     route: Route?) -> (@MainActor () -> ProjectGitSettingsButton)? {
+        guard let gitAPI = device.gitAPI, let route else { return nil }
+        let page = pages[device.id]
+        return {
+            ProjectGitSettingsButton(projectID: project.id, name: device.name + " / " + project.name,
+                branch: project.maintenanceBranch, compact: true, api: {
+                    guard self.pages[device.id] === page else { throw CancellationError() }
+                    return gitAPI(route)
+                }) { event, next in
+                    // A late result must not repopulate a removed or reconnected host.
+                    var updated: ProjectPickerItem?
+                    if let next, self.pages[device.id] === page {
+                        updated = self.ensurePage(for: device).updateBranch(projectID: project.id, branch: next)
+                    }
+                    device.onGitResult(event, updated)
+                }
+        }
     }
 
     func toggle(_ device: DeviceProjectGroup<Route>) {
@@ -153,20 +180,21 @@ public struct ConversationProjectPicker<Route>: View {
             let route = page?.route ?? device.route
             for project in projects.prefix(device.local == nil ? projects.count : inventory.localLimit) {
                 let action = ProjectPickerAction.project(id, project.id)
-                rows.append(.init(id: .action(action), title: project.name, icon: "folder",
-                                  selected: selected == action, perform: { device.choose(route, project) }))
+                rows.append(.init(id: .action(action), title: project.displayName, icon: "folder",
+                                  selected: selected == action, perform: { device.choose(route, project) },
+                                  gitSettings: inventory.gitSettings(for: project, on: device, route: route)))
             }
             if loading {
                 rows.append(.init(id: .notice(id), title: localize("正在读取项目…")))
             } else if let failure {
                 rows.append(.init(id: .notice(id), title: failure))
-                rows.append(.init(id: .action(.retry(id)), title: localize("重试"), icon: "arrow.clockwise") {
+                rows.append(.init(id: .action(.retry(id)), title: localize("重试"), icon: "arrow.clockwise", perform: {
                     if device.local != nil { retryLocal() } else { inventory.request(device) }
-                })
+                }))
             } else if more {
-                rows.append(.init(id: .action(.more(id)), title: localize("加载更多"), icon: "ellipsis") {
+                rows.append(.init(id: .action(.more(id)), title: localize("加载更多"), icon: "ellipsis", perform: {
                     if device.local != nil { inventory.localLimit += 50 } else { inventory.request(device) }
-                })
+                }))
             } else if projects.isEmpty {
                 rows.append(.init(id: .notice(id), title: localize("暂无项目")))
             }

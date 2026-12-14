@@ -297,8 +297,8 @@ struct PadWorktreeManagementView: View {
                     }.buttonStyle(.plain).accessibilityLabel("展开子 Worktree")
                 }
                 if worktree.hierarchy?.role == "child" { Image(systemName:"arrow.turn.down.right").font(.caption) }
-                Image(systemName: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
-                    .foregroundStyle(worktree.isMain ? Color.accentColor : Color.secondary)
+                Image(systemName: worktree.isMaintenanceRoot ? "house.fill" : "arrow.triangle.branch")
+                    .foregroundStyle(worktree.isMaintenanceRoot ? Color.accentColor : Color.secondary)
                 Text(worktree.branchName ?? "游离 HEAD").lineLimit(1)
                 Spacer()
                 if manager.busyWorktreeIDs.contains(worktree.worktreeId) { ProgressView().controlSize(.mini) }
@@ -402,7 +402,9 @@ struct PadWorktreeManagementView: View {
             infoRow("分支", worktree.branchName ?? "游离 HEAD", monospaced: true)
             infoRow("路径", worktree.path, monospaced: true)
             if let oid = worktree.headOid { infoRow("HEAD", String(oid.prefix(12)), monospaced: true) }
-            infoRow(worktree.hierarchy?.role == "child" ? "与父分支" : "与主分支",
+            let target = worktree.hierarchy.map { $0.comparison.branchName ?? "—" } ?? manager.detail?.inventory.mainBranch ?? "—"
+            infoRow("比较目标", target, monospaced: true)
+            infoRow("分支关系",
                     "领先 \(worktree.hierarchy?.comparison.ahead ?? worktree.aheadOfMain ?? 0) · 落后 \(worktree.hierarchy?.comparison.behind ?? worktree.behindMain ?? 0)")
             if let summary = worktree.statusSummary, !summary.isEmpty { Text(summary).font(.footnote).foregroundStyle(.secondary) }
             if let operation = worktree.operationState { Label("正在进行 Git 操作：\(operation)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
@@ -475,10 +477,10 @@ struct PadWorktreeManagementView: View {
                     if manager.visibleJob?.status == "awaiting_confirmation" { showingJobReview=true }
                 },openParent:openSession)
             }
-            if worktree.isMain {
+            if worktree.isMaintenanceRoot {
                 Button("提交主 Worktree 修改", systemImage: "checkmark.circle") { prepare(worktree) }
                     .disabled(busy || worktree.dirty != true)
-            } else {
+            } else if worktree.hierarchy == nil {
                 Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.disabled(busy)
                 Button("从本地主分支同步", systemImage: "arrow.triangle.2.circlepath") {
                     pendingSync = worktree
@@ -496,7 +498,7 @@ struct PadWorktreeManagementView: View {
             Button(worktree.isStaleRegistration ? "清理失效登记" : "删除 Worktree 与本地分支", systemImage: "trash", role: .destructive) {
                 if deletionBlocker(worktree) == nil { pendingDelete = worktree }
                 else { manager.errorMessage = deletionBlocker(worktree) }
-            }.disabled(busy || worktree.isMain)
+            }.disabled(busy || worktree.isMaintenanceRoot)
         }
     }
 
@@ -551,7 +553,7 @@ struct PadWorktreeManagementView: View {
             }
             if job.status == "completed" {
                 if let evidence = job.completionEvidence {
-                    Text("\(evidence.branchName ?? "main") @ \(evidence.mainHead)\n\(evidence.verifiedAt)")
+                    Text("\(evidence.branchName ?? job.plan.targetBranchName ?? "—") @ \(evidence.mainHead)\n\(evidence.verifiedAt)")
                         .font(.caption.monospaced()).textSelection(.enabled)
                 } else {
                     Text("后端报告完成，未提供核验证据。")
@@ -569,7 +571,7 @@ struct PadWorktreeManagementView: View {
                 ConversationIntegrationAcceptance(taskID:taskID,api:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },openParent:openSession) { status in
-                    Button("继续合并到主分支") { Task { await manager.jobAction("retry",connection:connection) } }
+                    Button("继续合并到 \(job.plan.targetBranchName ?? "—")") { Task { await manager.jobAction("retry",connection:connection) } }
                         .disabled(status?.mayPromote != true || manager.jobBusy)
                 }
             }
@@ -658,13 +660,13 @@ struct PadWorktreeManagementView: View {
     }
 
     private var cleanupTargets: [ClientManagedWorktree]? {
-        manager.detail?.inventory.worktrees.filter { !$0.isMain && !$0.isStaleRegistration && deletionBlocker($0) == nil }
+        manager.detail?.inventory.worktrees.filter { !$0.isMaintenanceRoot && !$0.isStaleRegistration && deletionBlocker($0) == nil }
     }
 
     private func deletionBlocker(_ worktree: ClientManagedWorktree) -> String? {
         if worktree.hierarchy != nil { return "父子 Worktree 仍有集成依赖，暂不能通过独立清理入口删除。" }
         if let blocker = worktree.deletionBlocker { return blocker.reason }
-        if worktree.isMain { return "主 Worktree 不能删除。" }
+        if worktree.isMaintenanceRoot { return "主工作树和项目维护工作树不能删除。" }
         if worktree.isStaleRegistration, worktree.cleanupAction?.available == true { return nil }
         if worktree.availability != "available" { return "Worktree 当前不可用。" }
         if worktree.isLocked { return worktree.lockReason ?? "Worktree 已锁定。" }
@@ -681,7 +683,7 @@ struct PadWorktreeManagementView: View {
         if worktree.availability != "available" { return "不可用" }
         if worktree.operationState != nil { return "操作中" }
         if worktree.dirty == true { return "未提交" }
-        if worktree.isMain { return "干净" }
+        if worktree.isMaintenanceRoot { return "干净" }
         if worktree.pendingIntegration { return "待合并" }
         if worktree.mergedIntoMain == true { return "已合并" }
         return "待合并"
@@ -689,7 +691,7 @@ struct PadWorktreeManagementView: View {
     private func worktreeColor(_ worktree: ClientManagedWorktree) -> Color {
         if worktree.availability != "available" { return .red }
         if worktree.operationState != nil || worktree.dirty == true { return .orange }
-        if worktree.isMain { return .green }
+        if worktree.isMaintenanceRoot { return .green }
         if worktree.pendingIntegration { return .blue }
         if worktree.mergedIntoMain == true { return .purple }
         return .secondary
@@ -703,14 +705,14 @@ struct PadWorktreeManagementView: View {
                     Text("↑ \(ahead) · ↓ \(behind)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             } else {
-            if worktree.isMain { statusPill("main", color: .blue) }
-            if worktree.isMain && worktree.dirty != true {
+            if worktree.isMaintenanceRoot { statusPill(worktree.branchName ?? "主工作树", color: .blue) }
+            if worktree.isMaintenanceRoot && worktree.dirty != true {
                 statusPill(worktreeLabel(worktree), color: worktreeColor(worktree))
             } else {
                 operationStatus(worktreeLabel(worktree), color: worktreeColor(worktree), worktree: worktree)
                     .accessibilityIdentifier("worktree.operation.\(worktree.worktreeId)")
             }
-            if !worktree.isMain {
+            if !worktree.isMaintenanceRoot {
                 if worktree.synchronizedWithMain == true {
                     statusPill("已同步", color: .green)
                 } else {
@@ -782,7 +784,7 @@ private struct PadWorktreeOperationSheet: View {
                     LabeledContent("分支", value: draft.worktree.branchName ?? "游离 HEAD")
                     Text(draft.worktree.path).font(.caption.monospaced()).textSelection(.enabled)
                 }
-                if !draft.worktree.isMain {
+                if !draft.worktree.isMaintenanceRoot {
                     Picker("分支操作", selection: $draft.operation) {
                         Text("请选择").tag(PadWorktreeOperationDraft.Operation.none)
                         if draft.worktree.dirty == true {
@@ -823,13 +825,13 @@ private struct PadWorktreeOperationSheet: View {
                         }
                     }
                 }
-                if !draft.worktree.isMain {
+                if !draft.worktree.isMaintenanceRoot {
                     Section("执行") {
                         Toggle("完成后重启开发服务", isOn: $draft.restartService)
                     }
                 }
             }
-            .navigationTitle(draft.worktree.isMain ? "提交修改" : "Worktree 操作")
+            .navigationTitle(draft.worktree.isMaintenanceRoot ? "提交修改" : "Worktree 操作")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -843,7 +845,7 @@ private struct PadWorktreeOperationSheet: View {
 
 enum PadWorktreePlanDefaults {
     static func eligible(_ tree: ClientManagedWorktree) -> Bool {
-        tree.hierarchy == nil && !tree.isMain && tree.availability == "available" && tree.branchName != nil
+        tree.hierarchy == nil && !tree.isMaintenanceRoot && tree.availability == "available" && tree.branchName != nil
             && !tree.isDetached && tree.operationState == nil && tree.conflictFiles.isEmpty
     }
     static func sources(in inventory: ClientManagedGitRepository) -> [String] {
@@ -856,7 +858,7 @@ enum PadWorktreePlanScope: String, Identifiable {
     var id: Self { self }
 
     func candidates(in inventory: ClientManagedGitRepository) -> [ClientManagedWorktree] {
-        inventory.worktrees.filter { self == .main ? !$0.isMain && $0.availability == "available" && !$0.isDetached && $0.branchName != nil : PadWorktreePlanDefaults.eligible($0) }
+        inventory.worktrees.filter { self == .main ? !$0.isMaintenanceRoot && $0.availability == "available" && !$0.isDetached && $0.branchName != nil : PadWorktreePlanDefaults.eligible($0) }
     }
 }
 
@@ -955,7 +957,7 @@ private struct PadWorktreeJobReview: View {
             List {
                 Section("计划") {
                     LabeledContent("操作", value: job.plan.operationType ?? "merge")
-                    LabeledContent("目标", value: job.plan.targetBranchName ?? "main")
+                    LabeledContent("目标", value: job.plan.targetBranchName ?? "—")
                     if job.plan.taskScope != nil {
                         let sources=job.plan.items.filter { job.plan.sourceWorktreeIds?.contains($0.worktreeId) == true }
                             .compactMap(\.branchName).joined(separator:", ")

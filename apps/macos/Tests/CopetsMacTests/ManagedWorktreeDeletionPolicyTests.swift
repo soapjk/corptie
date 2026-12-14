@@ -25,6 +25,14 @@ struct ManagedWorktreeDeletionPolicyTests {
         #expect(ManagedWorktreeDeletionPolicy.blocker(for: worktrees[5])?.reason.contains("Complete or move it") == true)
     }
 
+    @Test func linkedMaintenanceCheckoutCannotBeCleanedEvenWhenMergedAndIdle() {
+        var linked = worktree(id: "develop")
+        linked.isProjectMaintenance = true
+        #expect(!linked.isMain)
+        #expect(ManagedWorktreeDeletionPolicy.blocker(for: linked)?.code == "PROJECT_MAINTENANCE_WORKTREE")
+        #expect(ManagedWorktreeDeletionPolicy.eligibleWorktrees(from: [linked]).isEmpty)
+    }
+
     @Test func cleanupProgressShowsExactOrdinalAndQuotedGitCommands() {
         let progress = WorktreeCleanupProgress.deleting(
             worktree(id: "feature's worktree"),

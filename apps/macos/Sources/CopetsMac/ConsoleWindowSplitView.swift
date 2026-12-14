@@ -853,8 +853,12 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         projectColumnAnimationGeneration += 1
         let generation = projectColumnAnimationGeneration
         let reduceMotion = reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // AppKit can leave an ordered window visible while its display is
+        // asleep. There may be no frames to finish an animated split change.
+        let screen = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         guard !reduceMotion, view.window?.isVisible == true,
-              !view.isHiddenOrHasHiddenAncestor, !ConsoleNativeSplitView.isResizing(view) else {
+              !view.isHiddenOrHasHiddenAncestor, !ConsoleNativeSplitView.isResizing(view),
+              CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0 else {
             projectColumnAnimationTarget = nil
             item.isCollapsed = collapsed
             if !collapsed { restoreWidth() }

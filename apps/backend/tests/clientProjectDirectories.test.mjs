@@ -25,7 +25,7 @@ test("project selection reveals only a verified main checkout allowed by the sam
   for (const [path, kind] of [[linked, "linkedWorktree"], [nested, "subdirectory"]]) {
     const listing = await browseProjectDirectory(path, store, ssh, picker);
     assert.equal(listing.path, path, "suggestion must not change the selected directory");
-    assert.deepEqual(listing.gitRestriction, { kind, mainPath: main });
+    assert.deepEqual(listing.gitRestriction, path === linked ? undefined : { kind, mainPath: main });
     assert.deepEqual((await browseProjectDirectory(path, store, {}, picker)).gitRestriction, { kind });
   }
   await assert.rejects(browseProjectDirectory(main, store, {}, picker), { code: "DIRECTORY_OUTSIDE_ROOT" });

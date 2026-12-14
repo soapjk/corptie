@@ -401,7 +401,7 @@ struct UnifiedConversationCreateView: View {
 
     private var creationDestination: some View {
         HStack(spacing: 18) {
-            DesktopProjectPicker(draft: draftState, projectName: project?.name)
+            DesktopProjectPicker(draft: draftState, projectName: project?.displayName)
             if draftState.remote != nil {
                 if let options = draftState.remoteOptions {
                     Picker(L10n("角色"), selection: $draftState.remoteAgent) {

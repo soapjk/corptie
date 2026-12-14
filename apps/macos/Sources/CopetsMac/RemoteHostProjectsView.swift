@@ -53,7 +53,7 @@ struct RemoteProjectTarget {
     let host: ProjectDevice
     let transport: BackendTransport
     let id: String
-    let name: String
+    fileprivate(set) var name: String
 
     @MainActor static func create(host: ProjectDevice, route: BackendTransport, input: ClientProjectCreation) async throws -> Self {
         let receipt: ClientCommandReceipt
@@ -70,7 +70,9 @@ struct RemoteProjectTarget {
             throw BackendError.coded(code: code, message: code == "PROJECT_REPOSITORY_ROOT_REQUIRED"
                 ? L10n(ClientProjectDirectory.rootRequiredMessage) : code)
         }
-        return .init(host: host, transport: route, id: id, name: receipt.entityResult?.name ?? input.name)
+        let title = ClientProjectTitle.display(receipt.entityResult?.name ?? input.name,
+                                               maintenanceBranch: input.maintenance?.branch)
+        return .init(host: host, transport: route, id: id, name: title)
     }
 }
 
@@ -187,6 +189,16 @@ struct RemoteDirectoryPicker: View {
     }
 }
 
+extension UnifiedCreationDraft {
+    func updateRemoteTitle(hostID: String, project: ProjectPickerItem) {
+        guard let remote, remote.target.host.id == hostID, remote.target.id == project.id,
+              remote.target.name != project.displayName else { return }
+        // Keep the active conversation, its transport and any pending retry intact.
+        objectWillChange.send()
+        remote.target.name = project.displayName
+    }
+}
+
 struct DesktopProjectPicker: View {
     @ObservedObject var draft: UnifiedCreationDraft
     let projectName: String?
@@ -198,19 +210,26 @@ struct DesktopProjectPicker: View {
 
     private var devices: [DeviceProjectGroup<BackendTransport>] {
         let local = DeviceProjectGroup<BackendTransport>(id: "local", name: L10n("本机"),
-            local: client.projects.map { .init(id: $0.id, name: $0.name) }) { id in
+            local: client.projects.map {
+                .init(id: $0.id, name: $0.name, maintenanceBranch: $0.maintenanceBranch)
+            }) { id in
             presented = false
             draft.selectProject(id)
         }
         return [local] + hosts.map { host in
-            DeviceProjectGroup(id: host.id, name: host.label) { previous, cursor in
+            DeviceProjectGroup<BackendTransport>(id: host.id, name: host.label,
+                gitAPI: { ClientProjectGitAPI(transport: $0) },
+                onGitResult: { event, updated in
+                    if let updated { draft.updateRemoteTitle(hostID: host.id, project: updated) }
+                    OperationNotificationManager.shared.complete(event)
+                }) { previous, cursor in
                 let route: BackendTransport
                 if let previous { route = previous } else { route = try await host.connect() }
                 try Task.checkCancellation()
                 return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
             } choose: { route, item in
                 presented = false
-                draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.name))
+                draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.displayName))
             }
         }
     }
@@ -253,12 +272,13 @@ struct DesktopProjectPicker: View {
 }
 
 extension ClientProjectCreation {
-    static func retrying(_ previous: Self?, name: String, detail: String, roles: Set<String>, path: String) -> Self {
+    static func retrying(_ previous: Self?, name: String, detail: String, roles: Set<String>, path: String,
+                         maintenance: ClientProjectMaintenance? = nil) -> Self {
         let ids = roles.sorted()
         if let previous, previous.name == name, previous.description == detail,
-           previous.contributorRoleIds == ids, previous.directoryPath == path { return previous }
+           previous.contributorRoleIds == ids, previous.directoryPath == path, previous.maintenance == maintenance { return previous }
         return .init(requestId: UUID().uuidString, name: name, description: detail,
-                     contributorRoleIds: ids, directoryPath: path)
+                     contributorRoleIds: ids, directoryPath: path, maintenance: maintenance)
     }
 }
 
@@ -278,7 +298,7 @@ struct RemoteDiscussionOptions: Decodable, Sendable {
 
 @MainActor
 final class RemoteConversation {
-    let target: RemoteProjectTarget
+    fileprivate(set) var target: RemoteProjectTarget
     private var discussionID = UUID().uuidString
     private var taskID = UUID().uuidString
     private var requestedRole: String?

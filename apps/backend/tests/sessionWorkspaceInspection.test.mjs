@@ -41,6 +41,31 @@ test("failed inventory refresh retains known recovery choices", async () => {
   assert.deepEqual(result.worktrees.map((tree) => tree.worktreeId), ["main"]);
 });
 
+test("recovery refreshes from the linked project checkout and hides other projects", async () => {
+  const logical = { logicalSessionId: "logical", repositoryId: "repository", activeWorkspaceId: "missing",
+    activeBinding: { boundCwd: "/missing" } };
+  const bindings = ["main", "release"].map(name => ({ projectId: "project:" + name,
+    repositoryId: "repository", worktreeId: name, branchName: name, status: "ready", revision: 1 }));
+  const trees = ["main", "release", "other", "missing"].map(name => ({
+    worktreeId: name, branchName: name, isMain: name === "main", path: "/" + name,
+    availability: name === "missing" ? "missing" : "available" }));
+  const paths = [];
+  const service = createSessionWorkspaceInspection({
+    store: { getSession: () => ({ id: "session", projectId: "project:release" }),
+      getLogicalSessionByLegacySessionId: () => logical,
+      getGitWorktree: id => trees.find(row => row.worktreeId === id),
+      listGitWorktrees: () => trees, listProjectGitBindings: () => bindings,
+      getWorktreeProjectId: id => id === "other" ? "project:main" : "project:release" },
+    assertWorkspaceRouteUsable: async () => { throw Object.assign(new Error(), { code: "WORKSPACE_UNAVAILABLE" }); },
+    createGitWorkspaceSnapshot: async path => { paths.push(path); return { worktrees: trees }; }
+  });
+  const result = await service.sessionWorkspaceRecoveryStatus("session");
+  assert.deepEqual(paths, ["/release"]);
+  assert.deepEqual(result.worktrees.map(tree => tree.worktreeId), ["release"]);
+  assert.equal(result.worktrees[0].isMain, false);
+  assert.equal(result.canRebuild, true);
+});
+
 test("unavailable workspace deletion returns its identity instead of proposing a merge", async () => {
   const f = fixture();
   f.fail("WORKSPACE_IDENTITY_CHANGED");

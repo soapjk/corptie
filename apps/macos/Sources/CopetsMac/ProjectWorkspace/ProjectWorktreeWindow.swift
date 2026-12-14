@@ -141,7 +141,7 @@ struct PendingWorktreeDeletion: Identifiable {
 enum RepositoryWorktreeCleanupPolicy {
     static func eligibleWorktrees(from worktrees: [RepositoryWorktreeStatus]) -> [RepositoryWorktreeStatus] {
         worktrees.filter { worktree in
-            !worktree.isMain
+            !worktree.isMaintenanceRoot
                 && worktree.availability == "available"
                 && worktree.mergedIntoMain == true
                 && worktree.dirty == false

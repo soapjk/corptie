@@ -73,6 +73,8 @@ public struct ClientManagedWorktree: Identifiable, Decodable, Equatable, Sendabl
     public let worktreeId: String
     public let path: String
     public let isMain: Bool
+    public var isProjectMaintenance: Bool? = nil
+    public var isMaintenanceRoot: Bool { isMain || isProjectMaintenance == true }
     public let availability: String
     public let headOid: String?
     public let branchName: String?

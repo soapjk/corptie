@@ -321,7 +321,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         let local = ["localFile", "webURL"].contains(type)
         let choices: [(String, String)]
         switch type {
-        case "project": choices = workspace.projects.map { ($0.id, $0.name) }
+        case "project": choices = workspace.projects.map { ($0.id, $0.displayName) }
         case "task": choices = workspace.tasks.map { ($0.id, $0.title) }
         case "session": choices = workspace.sessions.filter { $0.id != sessionID }.map { ($0.id, $0.title) }
         case "agent": choices = (workspace.controlPages[.roles]?.items ?? workspace.directControlSnapshot?.roles)?.map { ($0.id, $0.name) } ?? []

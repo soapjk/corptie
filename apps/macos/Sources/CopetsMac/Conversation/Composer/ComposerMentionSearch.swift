@@ -62,7 +62,7 @@ final class ComposerMentionSearch {
             let index: ComposerMentionCatalog.Index
             if let retainedDirectory { index = retainedDirectory }
             else {
-                let sourceProjects = projects.map { ComposerMentionCatalog.Project(id: $0.id, name: $0.name) }
+                let sourceProjects = projects.map { ComposerMentionCatalog.Project(id: $0.id, name: $0.displayName) }
                 let sourceSessions = sessions.filter { $0.archived != true }.map {
                     ComposerMentionCatalog.Session(id: $0.id, title: $0.title, projectId: $0.projectId)
                 }

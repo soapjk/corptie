@@ -1,4 +1,23 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
+export const projectGitBindingSchemaSql = `
+      CREATE TABLE IF NOT EXISTS project_git_bindings (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        repository_id TEXT NOT NULL REFERENCES git_repositories(repository_id) ON DELETE RESTRICT,
+        worktree_id TEXT UNIQUE REFERENCES git_worktrees(worktree_id) ON DELETE RESTRICT,
+        maintenance_ref TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL CHECK (state IN ('ready','unavailable','switching')),
+        CHECK (state != 'ready' OR (worktree_id IS NOT NULL AND maintenance_ref IS NOT NULL)),
+        UNIQUE(repository_id, maintenance_ref)
+      );
+
+      CREATE TABLE IF NOT EXISTS project_branch_changes (
+        operation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL,
+        repository_id TEXT NOT NULL, branch_name TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        UNIQUE(project_id), UNIQUE(repository_id,branch_name)
+      );`;
+
 export const projectTaskSchemaSql = `
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY,
@@ -14,6 +33,7 @@ export const projectTaskSchemaSql = `
         FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE RESTRICT
       );
 
+      ${projectGitBindingSchemaSql}
       CREATE TABLE IF NOT EXISTS project_contributors (
         project_id TEXT NOT NULL,
         agent_id TEXT NOT NULL,

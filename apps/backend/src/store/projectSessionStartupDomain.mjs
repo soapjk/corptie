@@ -349,6 +349,9 @@ class ProjectSessionStartupDatabase {
         });
       }
       const now = this.clock();
+      const maintenance = this.store.selectOne("SELECT state FROM project_git_bindings WHERE project_id=?", [projectId]);
+      if (maintenance && maintenance.state !== "ready")
+        throw coded("PROJECT_BUSY", "项目维护分支尚不可用，请检查分支或等待更换完成。", 409, true);
       const correlationId = `startup-correlation:${randomUUID()}`;
       this.store.db.run(
         `INSERT INTO project_session_startup_operations (

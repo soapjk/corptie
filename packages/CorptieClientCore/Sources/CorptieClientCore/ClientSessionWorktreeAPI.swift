@@ -28,6 +28,14 @@ public struct ClientSessionWorktreeDetail: Decodable, Equatable, Sendable {
     public let repositoryId: String?
     public let mainWorktreeId: String?
     public let mainBranch: String?
+    public var maintenanceBranch: String? = nil
+    public var targetBranch: String? {
+        if let hierarchy = worktree?.hierarchy {
+            if hierarchy.role == "child" { return hierarchy.comparison.branchName }
+            return hierarchy.comparison.branchName ?? maintenanceBranch ?? mainBranch
+        }
+        return maintenanceBranch ?? mainBranch
+    }
     public let blockedReason: String?
     public let worktree: Worktree?
     public let job: ClientWorktreeJob?
@@ -98,15 +106,20 @@ public struct ClientSessionWorktreeAPI: Sendable {
     public func prepareHierarchy(sessionID: String, action: String, receiptId: String? = nil) async throws -> ClientWorktreeJob {
         let current=try await detail(sessionID:sessionID)
         guard let h=current.worktree?.hierarchy,let source=current.worktree?.worktreeId,let repository=current.repositoryId,
-              let main=current.mainWorktreeId, let projectID=current.projectId, current.blockedReason == nil else {
+              let target = h.integrationTarget(for: action, worktreeID: source),
+              let projectID=current.projectId, current.blockedReason == nil else {
             throw ClientServiceFailure(statusCode:409,code:current.blockedReason ?? "WORKTREE_BINDING_CHANGED")
         }
+        var scope = h.scope(action, receiptId: receiptId)
+        let rootSessionID = try ClientSessionOwnershipContract.requireLogicalID(scope.rootLogicalSessionId)
+        scope.rootLogicalSessionId = rootSessionID
         var sources=[source]
-        if h.role == "parent" && ["merge_children","sync_children"].contains(action) {
+        let own = action == "merge_own_children" || action == "sync_own_children"
+        if own || (h.role == "parent" && ["merge_children","sync_children"].contains(action)) {
             sources=[]
             var cursor:String?
             repeat {
-                let page=try await hierarchyAPI.page(projectID:projectID,parentLogicalSessionID:try ClientSessionOwnershipContract.requireLogicalID(h.rootLogicalSessionId),cursor:cursor,includeArchived:true)
+                let page=try await hierarchyAPI.page(projectID:projectID,parentLogicalSessionID:rootSessionID,cursor:cursor,includeArchived:true)
                 for task in page.tasks {
                     guard let id=task.hierarchy?.deliveryWorktreeId else { throw ClientServiceFailure(statusCode:409,code:"PARENT_WORKTREE_REQUIRED") }
                     sources.append(id)
@@ -115,10 +128,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
                 if sources.count>100 { throw ClientServiceFailure(statusCode:409,code:"TASK_SCOPE_TOO_LARGE") }
             } while cursor != nil
         }
-        let target=["merge_children","sync_children"].contains(action) ? (h.parentWorktreeId ?? source) : main
-        let operation:ClientWorktreePlanOperation=["sync_children","sync_main"].contains(action) ? .synchronize : .merge
-        var scope = h.scope(action, receiptId: receiptId)
-        scope.rootLogicalSessionId = try ClientSessionOwnershipContract.requireLogicalID(h.rootLogicalSessionId)
+        let operation:ClientWorktreePlanOperation=["sync_children","sync_main","sync_own_children"].contains(action) ? .synchronize : .merge
         let body=try ClientWorktreePlanRequest(operation:operation,sources:sources,target:target,taskScope:scope,syncStrategy:action == "sync_main" ? "merge" : nil)
         let result:Envelope=try await request(root+["repositories",repository,"integration-plans"],body:JSONEncoder().encode(body))
         return result.job
@@ -323,7 +333,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
 
 extension ClientSessionWorktreeDetail {
     private enum CodingKeys: String, CodingKey {
-        case attached, projectId, repositoryId, mainWorktreeId, mainBranch, blockedReason
+        case attached, projectId, repositoryId, mainWorktreeId, mainBranch, maintenanceBranch, blockedReason
         case worktree, job, autoFollow
     }
 
@@ -334,6 +344,7 @@ extension ClientSessionWorktreeDetail {
         repositoryId = try values.decodeIfPresent(String.self, forKey: .repositoryId)
         mainWorktreeId = try values.decodeIfPresent(String.self, forKey: .mainWorktreeId)
         mainBranch = try values.decodeIfPresent(String.self, forKey: .mainBranch)
+        maintenanceBranch = try values.decodeIfPresent(String.self, forKey: .maintenanceBranch)
         blockedReason = try values.decodeIfPresent(String.self, forKey: .blockedReason)
         worktree = try values.decodeIfPresent(Worktree.self, forKey: .worktree)
         job = try values.decodeIfPresent(ClientWorktreeJob.self, forKey: .job)

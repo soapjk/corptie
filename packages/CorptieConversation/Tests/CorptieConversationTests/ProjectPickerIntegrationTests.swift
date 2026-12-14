@@ -18,6 +18,15 @@ private actor PickerHost {
             if let cursor { XCTAssertEqual(cursor, "next") } else { response["nextCursor"] = "next" }
             response["hasMore"] = cursor == nil
             response["items"] = [["id": cursor == nil ? "first" : "p", "name": "Same", "status": "active", "updatedAt": "now"]]
+        case "/client/v1/projects/git/options":
+            XCTAssertEqual(request.httpMethod, "POST")
+            let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body, ["projectId": "first"])
+            response["git"] = false
+            response["defaultName"] = "Same"
+            response["branches"] = []
+            response["remoteBranches"] = []
+            response["remotes"] = []
         case "/client/v1/projects/create":
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
@@ -379,6 +388,49 @@ extension ProjectPickerIntegrationTests {
         }
     }
 
+    func testRemoteSettingsOpenFromCardWithoutSelectingProject() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        let owner = NSWindow(contentRect: CGRect(x: 180, y: 150, width: 120, height: 28),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        owner.makeKeyAndOrderFront(nil)
+        let panel = ConversationCardPanel()
+        defer {
+            if let sheet = panel.attachedSheet { panel.endSheet(sheet) }
+            panel.close()
+            owner.close()
+        }
+        let host = PickerHost()
+        let remote = DeviceProjectGroup<BackendTransport>(id: "mac", name: "Mac mini",
+            gitAPI: { ClientProjectGitAPI(transport: $0) }) { _, cursor in
+            let route = try host.route()
+            return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
+        } choose: { _, _ in XCTFail("Settings must not replace the draft selection") }
+        panel.show(ConversationProjectPicker(devices: [remote], selectedDevice: "local", selectedProject: nil,
+            create: {}, chat: {}), at: try XCTUnwrap(owner.contentView))
+        try await Task.sleep(for: .milliseconds(150))
+        try press("Mac mini", in: panel)
+        try await Task.sleep(for: .milliseconds(150))
+        let before = await host.paths
+        XCTAssertEqual(before, ["/client/v1/projects"])
+        let settings = try XCTUnwrap(buttons(panel).first {
+            attribute($0, "accessibilityIdentifier") as? String == "project.git.settings.first"
+        })
+        try activate(settings)
+        for _ in 0..<50 {
+            if await host.paths.count > 1 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let paths = await host.paths
+        XCTAssertEqual(paths, ["/client/v1/projects", "/client/v1/projects/git/options"])
+        let sheet = try XCTUnwrap(panel.attachedSheet)
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertTrue(panel.attachedSheet === sheet)
+        XCTAssertTrue(panel.parent === owner)
+    }
+
     func testPickerAccessibleActionsAndWheel() async throws {
         _ = NSApplication.shared
         let restore = enableAccessibility()
@@ -405,19 +457,36 @@ extension ProjectPickerIntegrationTests {
             XCTAssertEqual(state.refreshed, 1)
             let scroll = try XCTUnwrap(scrolls(content).first { ($0.documentView?.frame.height ?? 0) > 1000 })
             let start = scroll.contentView.bounds.minY
-            var samples = [Double]()
-            for _ in 0..<20 {
+            // Deliver a complete precise gesture inside the list, independent of the
+            // real cursor. Direct dispatch keeps these events local to the test.
+            let center = scroll.convert(CGPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+            let point = panel.convertPoint(toScreen: center)
+            let screenTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
+            func wheel(_ phase: CGScrollPhase, delta: Int32) throws -> NSEvent {
                 let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                               wheel1: -45, wheel2: 0, wheel3: 0))
-                let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+                                               wheel1: delta, wheel2: 0, wheel3: 0))
+                cg.location = CGPoint(x: point.x, y: screenTop - point.y)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+                return try XCTUnwrap(NSEvent(cgEvent: cg))
+            }
+            var samples = [Double]()
+            for step in 0..<20 {
+                let event = try wheel(step == 0 ? .began : .changed, delta: -45)
+                if step == 0 {
+                    XCTAssertEqual(event.phase, .began)
+                    XCTAssertLessThan(event.scrollingDeltaY, 0)
+                }
                 let t = CACurrentMediaTime()
                 scroll.scrollWheel(with: event)
                 content.layoutSubtreeIfNeeded()
                 samples.append((CACurrentMediaTime() - t) * 1000)
                 try await Task.sleep(for: .milliseconds(16))
             }
+            scroll.scrollWheel(with: try wheel(.ended, delta: 0))
+            content.layoutSubtreeIfNeeded()
             let delta = scroll.contentView.bounds.minY - start
-            XCTAssertGreaterThan(delta, 100)
+            XCTAssertGreaterThan(delta, 100,
+                "List \(type(of: scroll)), start \(start), bounds \(scroll.contentView.bounds), document \(scroll.documentVisibleRect), size \(scroll.documentView?.frame.size ?? .zero)")
             print("Picker width=\(width) wheel delta=\(delta) dispatch+layout p95=\(samples.sorted()[18])ms")
             let visible = buttons(panel).first { item in
                 guard name(item).hasPrefix("Model "), item.responds(to: NSSelectorFromString("accessibilityFrame")),

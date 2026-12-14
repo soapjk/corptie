@@ -1,3 +1,4 @@
+import { validateProjectDraft } from "./projectInitializationService.mjs";
 import { resolveCreationParent } from "./clientTaskCreation.mjs";
 import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
@@ -104,6 +105,7 @@ export function handleEntityHttpRequest({
   projectService, repositoryApplicationService,
   readSettings = () => ({}),
   createProject,
+  projectGit,
   projectLocalState,
   hubService,
   router,
@@ -751,13 +753,20 @@ export function handleEntityHttpRequest({
         });
         return sendJson(response, 201, { repository });
       }
+      if (request.method === "POST" && path.startsWith("/projects/git/")) {
+        const actor = desktopUserIdentity(request);
+        return sendJson(response,200,await projectGit(path.slice("/projects/git/".length),await readJson(request),actor,()=>desktopUserIdentity(request)));
+      }
       if (request.method === "GET" && path === "/projects") {
         return sendJson(response, 200, { projects: await projectService.listProjects() });
       }
       if (request.method === "POST" && path === "/projects") {
         const input = await readJson(request);
-        validateEntityName(input.name, "name", "Project");
-        const normalized = validateProjectInput(input, "create");
+        const {maintenance,...draft} = input;
+        if (maintenance != null) desktopUserIdentity(request);
+        const {normalized,useDefaultName} = validateProjectDraft(draft);
+        if (useDefaultName) delete normalized.name;
+        if (maintenance != null) normalized.maintenance = maintenance;
         if (!normalized.contributorAgentIds?.length) {
           throw apiError(
             "PROJECT_CONTRIBUTOR_REQUIRED",
@@ -835,8 +844,9 @@ export function handleEntityHttpRequest({
           return sendJson(response, 200, await projectService.getProject(id));
         }
         if (request.method === "PATCH") {
-          await projectService.getProject(id);
+          const current = await projectService.getProject(id);
           const input = await readJson(request);
+          if (input.name === current.name) delete input.name;
           if (Object.prototype.hasOwnProperty.call(input, "name")) {
             validateEntityName(input.name, "name", "Project");
           }

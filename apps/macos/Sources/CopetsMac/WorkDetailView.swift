@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import CorptieClientCore
+import CorptieConversation
 
 // Project 详情/编辑页。
 
@@ -77,6 +78,13 @@ struct ProjectDetailView: View {
                         Text(L10n("保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。"))
                             .font(.callout)
                     } else {
+                        ProjectGitSettingsButton(projectID: project.id, name: project.name,
+                            branch: client.projects.first(where: { $0.id == project.id })?.maintenanceBranch ?? project.maintenanceBranch,
+                            api: { ClientProjectGitAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) }) { event, next in
+                            OperationNotificationManager.shared.complete(event)
+                            if next != nil { Task { await client.refreshProjects() } }
+                        }
+                        .disabled(isSaving)
                         HStack {
                             Text(L10n(localState?.titleKey ?? (localStateUnavailable ? "本地目录需要检查" : "正在检查本地目录…")))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -162,7 +170,7 @@ struct ProjectDetailView: View {
             }
             Button(L10n("取消"), role: .cancel) {}
         } message: {
-            Text(L10nFormat("Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.", project.name))
+            Text(L10nFormat("Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.", project.displayName))
         }
     }
 

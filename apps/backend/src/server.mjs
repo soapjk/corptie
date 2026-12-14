@@ -1689,6 +1689,7 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
 });
 
 const projectInitializationService = createProjectInitializationComposition({
+  worktreesRoot: gitWorkspaces.taskWorktreesRoot, transitionRuntime: workspaceTransitionRuntimeForLogicalSession,
   store: domainStore, projectService, sessionApplicationService, projectDiscussionService, agentProviderRegistry,
   getDefaultProviderId: () => agentProviderRegistry.defaultProviderId
 });
@@ -3060,6 +3061,7 @@ startupStage("migrated");
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 startupStage("domainWorkersReady");
+if (!developmentPreview) await projectInitializationService.git.initialize();
 await sessionChannelService.initializePendingRequests();
 await domainStore.initializeReliableMessageSchema();
 startupStage("reliableMessageSchema");
@@ -3316,7 +3318,11 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
-  recoverPendingWorkspaceTransitions, reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
+  recoverPendingWorkspaceTransitions: async () => {
+    await recoverPendingWorkspaceTransitions();
+    await projectInitializationService.serialize(() => projectInitializationService.git.recoverPending());
+  },
+  reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
 });
 
 // Keep message admission closed until the single recovery transaction commits.

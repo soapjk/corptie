@@ -596,7 +596,7 @@ struct RepositoryWorktreeManagerView: View {
     private func worktreeRow(_ worktree: RepositoryWorktreeStatus) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
+                Image(systemName: worktree.isMaintenanceRoot ? "house.fill" : "arrow.triangle.branch")
                     .foregroundStyle(worktreeStateColor(worktree))
                 Text(worktree.branchName ?? L10n("detached HEAD"))
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
@@ -604,7 +604,7 @@ struct RepositoryWorktreeManagerView: View {
                     .truncationMode(.middle)
                     .layoutPriority(1)
                 Spacer()
-                if !worktree.isMain {
+                if !worktree.isMaintenanceRoot {
                     if backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId) {
                         ProgressView().controlSize(.small)
                     } else {
@@ -629,7 +629,7 @@ struct RepositoryWorktreeManagerView: View {
                 .help(worktree.path)
             HStack(spacing: 8) {
                 worktreeStateBadge(worktree)
-                if !worktree.isMain {
+                if !worktree.isMaintenanceRoot {
                     worktreeSyncBadge(worktree)
                 }
                 if let ahead = worktree.aheadOfMain, ahead > 0 {
@@ -751,11 +751,11 @@ struct RepositoryWorktreeManagerView: View {
 
     @ViewBuilder
     private func worktreeStateBadge(_ worktree: RepositoryWorktreeStatus) -> some View {
-        if worktree.isMain && worktree.dirty != true {
+        if worktree.isMaintenanceRoot && worktree.dirty != true {
             worktreeStatusBadge(worktreeStateLabel(worktree), color: worktreeStateColor(worktree))
         } else {
             Button {
-                if worktree.isMain {
+                if worktree.isMaintenanceRoot {
                     backendClient.commitRepositoryWorktreeChanges(worktree)
                 } else {
                     pendingOperation = worktree
@@ -764,7 +764,7 @@ struct RepositoryWorktreeManagerView: View {
                 worktreeStatusBadge(worktreeStateLabel(worktree), color: worktreeStateColor(worktree))
             }
             .buttonStyle(.plain)
-            .help(worktree.isMain ? L10n("Commit uncommitted changes") : L10n("Open Worktree operations"))
+            .help(worktree.isMaintenanceRoot ? L10n("Commit uncommitted changes") : L10n("Open Worktree operations"))
         }
     }
 

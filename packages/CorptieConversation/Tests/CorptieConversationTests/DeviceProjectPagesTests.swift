@@ -98,6 +98,79 @@ final class DeviceProjectPagesTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    func testSwitchUpdatesOnlyTheOwningHostAndKeepsPaging() throws {
+        let records = try page(["same", "other"], next: "next")
+        let local = DeviceProjectPages(route: "local", items: records.items)
+        let remote = DeviceProjectPages(route: "remote", items: records.items, cursor: records.nextCursor)
+        remote.updateBranch(projectID: "same", branch: "release/2")
+        XCTAssertEqual(remote.cursor, "next")
+        XCTAssertEqual(remote.items.first?.maintenanceBranch, "release/2")
+        XCTAssertNil(remote.items.last?.maintenanceBranch)
+        XCTAssertNil(local.items.first?.maintenanceBranch)
+    }
+
+    func testBranchSearchAndSettingsStayWithTheLoadedDevice() async throws {
+        var selected: [String] = []
+        var apiRoutes: [String] = []
+        var results: [OperationNotificationEvent] = []
+        var updated: ProjectPickerItem?
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw ClientConnectionError.invalidResponse },
+            bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let local = DeviceProjectGroup<String>(id: "local", name: "Local",
+            local: [.init(id: "p", name: "Demo", maintenanceBranch: "main")]) { _ in XCTFail() }
+        let remote = DeviceProjectGroup<String>(id: "mac", name: "Mac mini", gitAPI: { route in
+            apiRoutes.append(route)
+            return ClientProjectGitAPI(transport: transport)
+        }, onGitResult: { event, item in
+            results.append(event)
+            updated = item
+        }) { _, _ in
+            ("paired", try self.page(["p"], next: "next"))
+        } choose: { route, item in selected = [route, item.id, item.displayName] }
+        let picker = ConversationProjectPicker(devices: [local, remote], selectedDevice: "mac",
+            selectedProject: "p", create: {}, chat: {})
+        let inventory = ProjectPickerInventory<String>()
+        let localRow = try XCTUnwrap(picker.rows(matching: "MAIN", in: inventory).last)
+        XCTAssertEqual(localRow.title, "Demo · main")
+        XCTAssertNil(localRow.gitSettings)
+        XCTAssertTrue(inventory.pages.isEmpty)
+        inventory.toggle(remote)
+        await inventory.load(remote)
+        let row = try XCTUnwrap(picker.rows(matching: "", in: inventory).first { $0.action == .project("mac", "p") })
+        let button = try XCTUnwrap(row.gitSettings?())
+        XCTAssertTrue(apiRoutes.isEmpty)
+        XCTAssertEqual(button.name, "Mac mini / " + row.title)
+        _ = try await button.api()
+        XCTAssertEqual(apiRoutes, ["paired"])
+        let failure = OperationNotificationEvent(category: .worktree, outcome: .failed, name: "Switch")
+        button.completion(failure, nil)
+        XCTAssertNil(updated)
+        let success = OperationNotificationEvent(category: .worktree, outcome: .succeeded, name: "Switch")
+        button.completion(success, "release/2")
+        XCTAssertEqual(results, [failure, success])
+        XCTAssertTrue(selected.isEmpty)
+        XCTAssertEqual(inventory.pages["mac"]?.cursor, "next")
+        let match = try XCTUnwrap(picker.rows(matching: "RELEASE", in: inventory).first { $0.selected })
+        XCTAssertEqual(match.title, row.title + " · release/2")
+        XCTAssertEqual(updated?.name, row.title)
+        XCTAssertEqual(updated?.displayName, match.title)
+        XCTAssertEqual(match.gitSettings?().branch, "release/2")
+        match.perform?()
+        XCTAssertEqual(selected, ["paired", "p", match.title])
+        inventory.retainDevices(["local"])
+        inventory.toggle(remote)
+        await inventory.load(remote)
+        do {
+            _ = try await button.api()
+            XCTFail("A stale settings button must not reuse the old route")
+        } catch is CancellationError {}
+        XCTAssertEqual(apiRoutes, ["paired"])
+        button.completion(success, "stale")
+        XCTAssertNil(updated)
+        XCTAssertNil(inventory.pages["mac"]?.items.first?.maintenanceBranch)
+    }
+
     func testOnlyRequestedPagesAndDistinctDeviceRoutes() async throws {
         let local = DeviceProjectPages(route: "local", items: try page(["p"]).items)
         let remote = DeviceProjectPages<String>()

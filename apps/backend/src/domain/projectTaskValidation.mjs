@@ -36,7 +36,7 @@ export class EntityValidationError extends TypeError {
   }
 }
 
-export function validateProjectInput(input, operation = "create") {
+export function validateProjectInput(input, operation = "create", { generatedName } = {}) {
   const allowed = operation === "update"
     ? ENTITY_FIELD_ALLOWLISTS.projectUpdate
     : ENTITY_FIELD_ALLOWLISTS.projectCreate;
@@ -45,7 +45,12 @@ export function validateProjectInput(input, operation = "create") {
 
   const normalized = { ...input };
   if (has(input, "id")) normalized.id = string(input.id, "id", { nonEmpty: true });
-  if (has(input, "name")) normalized.name = validateEntityName(input.name, "name", "Project");
+  if (has(input, "name")) {
+    // Only the host can supply this separately resolved directory name.
+    normalized.name = operation === "create" && typeof generatedName === "string" && generatedName === input.name
+      && /^[^/\\\x00-\x1f\x7f]{1,255}$/u.test(generatedName) && generatedName.trim()
+      ? generatedName : validateEntityName(input.name, "name", "Project");
+  }
   if (has(input, "description")) normalized.description = string(input.description, "description");
   if (has(input, "avatarPath")) normalized.avatarPath = optionalString(input.avatarPath, "avatarPath");
   if (has(input, "status")) normalized.status = string(input.status, "status", { nonEmpty: true, trim: true });

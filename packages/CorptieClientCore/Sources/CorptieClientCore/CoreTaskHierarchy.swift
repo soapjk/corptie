@@ -223,6 +223,24 @@ public struct WorktreeHierarchy: Codable, Sendable, Hashable {
     public let childCount: Int
     public let integratedChildCount: Int?
     public let actions: Actions
+
+    /// The repository's primary checkout need not be the project baseline.
+    /// A child delivers only to its parent, including when it has children itself.
+    public func integrationTarget(for action: String, worktreeID: String) -> String? {
+        switch action {
+        case "sync_own_children", "merge_own_children": return worktreeID
+        case "sync_children", "merge_children":
+            if role == "parent" { return worktreeID }
+            guard role == "child", let parentWorktreeId, !parentWorktreeId.isEmpty,
+                  comparison.worktreeId == parentWorktreeId else { return nil }
+            return parentWorktreeId
+        case "sync_main", "promote_parent":
+            guard role == "parent", !comparison.worktreeId.isEmpty else { return nil }
+            return comparison.worktreeId
+        default: return nil
+        }
+    }
+
     public func scope(_ action: String, receiptId: String? = nil) -> TaskHierarchyScope {
         let own = action == "merge_own_children" || action == "sync_own_children"
         var scope = TaskHierarchyScope(rootTaskId: own ? taskId : rootTaskId,

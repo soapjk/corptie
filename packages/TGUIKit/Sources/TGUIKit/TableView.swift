@@ -3688,6 +3688,11 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     private var automaticCell: ((TableRowItem, NSTableView) -> NSView)?
     private var automaticColumn: NSTableColumn?
     private var pendingAutomaticHeightUpdate = false
+    private var cellsDuringRemeasurement: [ObjectIdentifier: (view: NSView, identifier: NSUserInterfaceItemIdentifier?)] = [:]
+
+    /// A width change can move a cell's content without changing its height.
+    /// Self-sizing tables can skip the fitting-size pass for those cells.
+    open func shouldRemeasureAfterResize(_ cell: NSView) -> Bool { true }
 
     fileprivate func scheduleAutomaticHeightUpdate() {
         guard !pendingAutomaticHeightUpdate, !tableView.inLiveResize else { return }
@@ -3700,17 +3705,33 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
             table.layoutSubtreeIfNeeded()
             let visible = table.rows(in: table.visibleRect)
             guard visible.length > 0 else { return }
-            // Discard the width-dependent AppKit row cache after the gesture.
-            // Keep scroll-time row reuse and the model order intact.
-            let rows = IndexSet(integersIn: visible.location..<NSMaxRange(visible))
+            // AppKit can retain a taller row after text unwraps. Reset only
+            // stale containers, keeping their mounted content and selection.
+            var stale = IndexSet()
+            for index in visible.location..<NSMaxRange(visible) {
+                guard let item = self.optionalItem(at: index),
+                      let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false),
+                      self.shouldRemeasureAfterResize(cell),
+                      abs(cell.fittingSize.height - cell.frame.height) > 1 else { continue }
+                stale.insert(index)
+                self.cellsDuringRemeasurement[ObjectIdentifier(item)] = (cell, cell.identifier)
+                // Don't let AppKit dequeue this cell for a different message.
+                cell.identifier = nil
+            }
+            guard !stale.isEmpty else { return }
+            defer {
+                for (cell, identifier) in self.cellsDuringRemeasurement.values { cell.identifier = identifier }
+                self.cellsDuringRemeasurement.removeAll(keepingCapacity: true)
+            }
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 context.allowsImplicitAnimation = false
                 table.beginUpdates()
-                table.removeRows(at: rows, withAnimation: [])
-                table.insertRows(at: rows, withAnimation: [])
+                table.removeRows(at: stale, withAnimation: [])
+                table.insertRows(at: stale, withAnimation: [])
                 table.endUpdates()
-                table.noteHeightOfRows(withIndexesChanged: rows)
+                table.noteHeightOfRows(withIndexesChanged: stale)
+                table.layoutSubtreeIfNeeded()
             }
         }
     }
@@ -3750,6 +3771,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let automaticCell, let item = optionalItem(at: row) else { return nil }
+        if let mounted = cellsDuringRemeasurement[ObjectIdentifier(item)] { return mounted.view }
         return automaticCell(item, tableView)
     }
     

@@ -63,7 +63,12 @@ export const platformDynamicTools = Object.freeze([
     {
       action: { type: "string", enum: ["list", "get", "create", "update", "delete"] },
       project_id: id("Project id for get, update, or delete."),
-      name: { type: "string", minLength: 1 },
+      name: { type: "string", description:"Optional. Defaults to the repository or directory name." },
+      maintenance: {
+        type:"object", additionalProperties:false, required:["mode","branch"],
+        properties:{ mode:{ type:"string", enum:["local","create","remote"] }, branch:{type:"string",minLength:1},
+          base:{type:"string"},remote:{type:"string"},remoteBranch:{type:"string"},expectedHead:{type:"string"} }
+      },
       patch: projectPatch,
       directory: {
         type: "object", additionalProperties: false,
@@ -83,7 +88,7 @@ export const platformDynamicTools = Object.freeze([
     },
     ["action"],
     { allOf: [{ if: { properties: { action: { const: "create" } }, required: ["action"] },
-      then: { required: ["name", "patch", "directory", "idempotency_key"], properties: { patch: { required: ["contributorAgentIds"], properties: { contributorAgentIds: { minItems: 1 } } } } } }] }
+      then: { required: ["patch", "directory", "idempotency_key"], properties: { patch: { required: ["contributorAgentIds"], properties: { contributorAgentIds: { minItems: 1 } } } } } }] }
   ),
   tool(
     "corptie_platform_tasks_manage",

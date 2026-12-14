@@ -340,7 +340,9 @@ final class NativeTimelineLayoutCache {
         } else {
             let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography, prepared: metrics)
             let resolved = row.messageHandlers?.isEmpty == false ? max(natural, min(280, max(120, width - 8))) : natural
-            return row.nativeStyle == .user ? min(resolved, max(0, width * (2.0 / 3.0) - 4)) : resolved
+            guard row.nativeStyle == .user else { return resolved }
+            // A split view can propose zero width before the first layout.
+            return min(resolved, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: width * (2.0 / 3.0)))
         }
     }
 

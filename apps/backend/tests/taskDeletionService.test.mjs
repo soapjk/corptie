@@ -49,6 +49,18 @@ test("parent delivery classification retains risk information without blocking d
   }
 });
 
+test("force deletion cannot replay a cleanup reviewed before the maintenance branch changed", async () => {
+  const binding = { projectId: "project", repositoryId: "repo", worktreeId: "wt:release",
+    branchName: "release", revision: 2, status: "ready" };
+  const f = fixture({ task: { project_id: "project" }, inspection: { status: "available", repositoryId: "repo",
+    worktree: { worktreeId: "wt:task", mergedIntoMain: true, projectGitBinding: binding } } });
+  f.service.store.getProjectGitBinding = () => binding;
+  await assert.rejects(f.service.delete("task:one", { mode: "force", acknowledgeDataLoss: true,
+    target: { worktreeId: "wt:task", projectGitBinding: { ...binding, revision: 1 } } }),
+  { code: "PROJECT_GIT_BINDING_CHANGED" });
+  assert.deepEqual(f.calls, []);
+});
+
 test("a Worktree cleanup rejection preserves Sessions and Artifacts", async () => {
   const f = fixture({ sessions: [{ id: "session:one" }], associations: { artifacts: [{ artifactId: "a" }] },
     inspection: { status: "available", worktree: { worktreeId: "w", mergedIntoMain: true } },

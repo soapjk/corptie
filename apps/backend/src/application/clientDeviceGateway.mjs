@@ -613,6 +613,15 @@ export class ClientDeviceGateway {
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
+      if (request.method==="POST" && path.startsWith("/client/v1/projects/git/") && this.sessionAPI?.entityCommands?.projectGit) {
+        if (!this.resourceWritesAllowed && path !== "/client/v1/projects/git/options")
+          throw deviceError("CAPABILITY_UNAVAILABLE",403);
+        const input = await body(request,64*1024);
+        const result = await this.sessionAPI.entityCommands.projectGit(path.slice("/client/v1/projects/git/".length),
+          input,this.authenticateRequest(request),()=>this.authenticateRequest(request));
+        this.authenticateRequest(request);
+        return reply(response,200,result);
+      }
       if (path === "/client/v1/projects/create" && this.sessionAPI) {
         if (request.method === "GET") {
           const result = await this.sessionAPI.projectCreationOptions(identity);
@@ -621,6 +630,7 @@ export class ClientDeviceGateway {
         }
         if (request.method === "POST") {
           const input = await body(request, 64 * 1024);
+          if (input.maintenance && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE",403);
           return reply(response, 202, await this.sessionAPI.createProject(this.authenticateRequest(request),
             input, () => this.authenticateRequest(request)));
         }
