@@ -14,7 +14,6 @@ struct AgentProviderBadge: View {
             Circle()
                 .fill(color)
                 .frame(width: 14, height: 14)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
         }
     }
 
@@ -42,7 +41,6 @@ struct AgentOrbBadge: View {
             .padding(.horizontal, 6)
             .frame(minWidth: 18, minHeight: 18)
             .background(Capsule().fill(.red))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5))
     }
 }
 

@@ -197,10 +197,6 @@ final class CompactWindowButton: NSButton {
         let colors: [NSColor] = [.systemRed, .systemYellow, .systemGreen]
         (active ? colors[kind] : .tertiaryLabelColor).setFill()
         let circle = NSBezierPath(ovalIn: dotRect); circle.fill()
-        NSColor.black.withAlphaComponent(active ? 0.18 : 0.08).setStroke()
-        let rim = NSBezierPath(ovalIn: dotRect.insetBy(dx: 0.25, dy: 0.25))
-        rim.lineWidth = 0.5
-        rim.stroke()
         if isHighlighted { NSColor.black.withAlphaComponent(0.2).setFill(); circle.fill() }
         guard hovered && isEnabled else { return }
         NSColor.black.withAlphaComponent(0.65).setStroke()

@@ -8,6 +8,7 @@ public struct CorptieButtonStyle: ButtonStyle {
 
     @Environment(\.controlSize) private var size
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
 
@@ -19,22 +20,36 @@ public struct CorptieButtonStyle: ButtonStyle {
         let compact = size == .small || size == .mini
         let inset: CGFloat = kind == .embedded ? 0 : (compact ? 5 : (kind == .attribute ? 6 : 8))
         let vertical: CGFloat = kind == .embedded ? 0 : (compact ? 2 : 3)
-        let ink: Color = scheme == .dark ? .white : .black
-        let outline = RoundedRectangle(cornerRadius: compact ? 5 : 6, style: .continuous)
-        let tone = destructive ? Color.red : ink
-        let resting = kind == .attribute || kind == .embedded ? 0.075 : 0.045
-        let intensity = configuration.isPressed ? 0.22 : (focused ? 0.15 : resting)
-        let fill = prominent && !destructive
-            ? ink.opacity(configuration.isPressed ? 0.68 : (focused ? 0.81 : 0.94))
-            : tone.opacity(intensity)
+        let dark = scheme == .dark
+        let pressed = configuration.isPressed
+        let strong = contrast == .increased
+        let ink: Color
+        let fill: Color
+        if destructive {
+            ink = dark ? Color(red: 1, green: 0.69, blue: 0.68) : Color(red: 0.64, green: 0.11, blue: 0.12)
+            let tint = pressed ? 0.74 : (focused ? 0.82 : 0.92)
+            fill = dark ? Color(red: 1.2 - tint, green: 0.13, blue: 0.15)
+                        : Color(red: 1, green: tint, blue: tint)
+        } else if prominent {
+            ink = dark ? .black : .white
+            let level = pressed ? 0.30 : (focused ? 0.22 : 0.10)
+            fill = Color(white: dark ? 1 - level : level)
+        } else {
+            ink = .primary
+            let rest = dark ? (strong ? 0.28 : 0.21) : (strong ? 0.88 : 0.94)
+            let active = dark ? (pressed ? 0.37 : 0.32) : (pressed ? 0.76 : 0.83)
+            fill = Color(white: pressed || focused ? active : rest)
+        }
 
-        configuration.label
-            .foregroundStyle(prominent && !destructive ? (scheme == .dark ? Color.black : .white) : tone)
+        return configuration.label
+            .foregroundStyle(ink)
             .padding(.horizontal, inset)
             .padding(.vertical, vertical)
             .background {
-                outline.fill(fill)
-                    .strokeBorder(tone.opacity(0.13), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: compact ? 6 : 7, style: .continuous)
+                    .fill(fill)
+                    .shadow(color: .black.opacity(enabled && !pressed ? (dark ? 0.24 : 0.10) : 0),
+                            radius: 1.5, y: 1)
             }
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.45)
@@ -47,7 +62,7 @@ public extension ButtonStyle where Self == CorptieButtonStyle {
     static var corptieAction: Self { Self(.action) }
     static var corptieDestructive: Self { Self(.destructive) }
     static var corptieAttribute: Self { Self(.attribute) }
-    /// The composer already budgets the label's width and hit area.
+    /// For labels with existing hit areas, such as square save and folder buttons.
     static var corptieEmbedded: Self { Self(.embedded) }
 }
 
@@ -118,7 +133,54 @@ public extension ButtonStyle where Self == CorptieInlineButtonStyle {
     static var corptieLink: Self { Self(.link) }
 }
 
+/// The shadow belongs to the shape alone. Text and nested controls stay crisp.
+private struct FormSurface: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    let radius: CGFloat
+    let isField: Bool
+
+    var body: some View {
+        let dark = scheme == .dark
+        let strong = contrast == .increased
+        let panel = dark ? (strong ? 0.26 : 0.17) : (strong ? 0.87 : 0.97)
+        let field = dark ? (strong ? 0.31 : 0.22) : (strong ? 0.81 : 0.93)
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(Color(white: isField ? field : panel))
+            .shadow(color: .black.opacity(dark ? 0.20 : 0.08), radius: isField ? 1 : 3, y: 1)
+    }
+}
+
+public struct CorptieGroupBoxStyle: GroupBoxStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            configuration.label.font(.headline)
+            configuration.content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .corptieFormPanel()
+    }
+}
+
 public extension View {
+    func corptieFormPanel(cornerRadius: CGFloat = 10) -> some View {
+        background(FormSurface(radius: cornerRadius, isField: false))
+    }
+
+    func corptieFieldBackground(cornerRadius: CGFloat = 6) -> some View {
+        background(FormSurface(radius: cornerRadius, isField: true))
+    }
+
+    func corptieTextField() -> some View {
+        textFieldStyle(.plain)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .corptieFieldBackground()
+    }
+
     /// Style the trigger. The system still owns menu commands, checkmarks,
     /// keyboard navigation, cancellation and accessibility.
     func corptieMenuStyle() -> some View {

@@ -95,7 +95,7 @@ public struct ConversationInputFields: View {
                             }
                         } else {
                             TextField(question.options == nil ? "输入答案" : "其他答案", text: binding(question), axis: .vertical)
-                                .lineLimit(1...4).textFieldStyle(.roundedBorder)
+                                .lineLimit(1...4).corptieTextField()
                                 .accessibilityLabel(question.question)
                         }
                     }
@@ -128,12 +128,8 @@ public struct ConversationInputFields: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.025),
+        .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.055),
                     in: RoundedRectangle(cornerRadius: 9))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9)
-                .strokeBorder(selected ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.10), lineWidth: 1)
-        }
         .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 

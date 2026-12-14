@@ -37,8 +37,8 @@ struct ConversationCardGlassSurfaceTests {
         #expect(ConversationContentSurfacePolicy.backgroundOpacity(dark: true, reduceTransparency: false, increasedContrast: false) == 0.28)
         #expect(ConversationContentSurfacePolicy.backgroundOpacity(dark: false, reduceTransparency: true, increasedContrast: false) == 1)
         #expect(ConversationContentSurfacePolicy.backgroundOpacity(dark: true, reduceTransparency: false, increasedContrast: true) == 0.85)
-        #expect(ConversationContentSurfacePolicy.borderWidth(increasedContrast: true) == 1)
-        #expect(ConversationContentSurfacePolicy.borderWidth(increasedContrast: false) == 0.5)
+        #expect(ConversationContentSurfacePolicy.neutralFillOpacity(increasedContrast: false) == 0.06)
+        #expect(ConversationContentSurfacePolicy.neutralFillOpacity(increasedContrast: true) > 0.06)
     }
 
     @Test func messageMaterialIsSeparateAndAccessibilityCanDisableIt() {

@@ -372,7 +372,7 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
 
 
 /// An isolated, paint-only overlay: never changes button geometry or hit testing.
-public struct ConsoleDiscussionActivityBorder: View {
+public struct ConsoleDiscussionActivityIndicator: View {
     public init(isRunning: Bool, isActive: Bool = true) {
         self.isRunning = isRunning
         self.isActive = isActive
@@ -390,12 +390,14 @@ public struct ConsoleDiscussionActivityBorder: View {
                     paused: !isVisible || !isActive || reduceMotion
                 )) { context in
                     let progress = reduceMotion ? 0 : ConsoleProjectFlowingGradientPolicy.progress(at: context.date)
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(AngularGradient(
+                    Circle()
+                        .fill(AngularGradient(
                             colors: [.cyan, .blue, .purple, .pink, .orange, .cyan],
                             center: .center,
                             angle: .degrees(Double(progress) * 360)
-                        ), lineWidth: 1.5)
+                        ))
+                        .frame(width: 7, height: 7)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
             }
         }

@@ -63,7 +63,7 @@ struct ContextReferenceAddSheet: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 TextField("https://example.com/document", text: $urlText)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                     .onSubmit { addWebURL() }
                 Spacer()
                 HStack {
@@ -74,7 +74,7 @@ struct ContextReferenceAddSheet: View {
                 }
             } else {
                 TextField("搜索", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                 if candidates.isEmpty {
                     ContentUnavailableView("没有可引用的对象", systemImage: mode.referenceType.systemImage)
                 } else {

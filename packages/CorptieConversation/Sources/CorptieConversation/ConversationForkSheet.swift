@@ -66,7 +66,7 @@ public struct ConversationForkSheet: View {
                                 .frame(maxWidth: 220, alignment: .leading)
                             }
                         }
-                        .textFieldStyle(.roundedBorder)
+                        .corptieTextField()
                         Label(preview.hasWorktree
                               ? localize("History through this turn and the current workspace, including uncommitted changes, will be copied. No instruction will run automatically.")
                               : localize("History through this turn will be copied. No instruction will run automatically."),

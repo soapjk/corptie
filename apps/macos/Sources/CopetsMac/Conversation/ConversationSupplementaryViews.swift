@@ -82,10 +82,6 @@ struct OrphanedWorkspaceRecoveryView: View {
         }
         .padding(12)
         .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.red.opacity(0.22), lineWidth: 0.75)
-        )
     }
 }
 

@@ -158,10 +158,14 @@ struct ComposerShellMetricsTests {
                     Spacer(minLength: 0)
                 }.background(EditorProbe(mounts: mounts, identifier: "usage"))
                 HStack(spacing: 6) {
-                    Image(systemName: "cpu").frame(width: 14, height: 14)
-                    ComposerModelMenuLabel(modelLabel: "GPT-6.1", reasoningShortLabel: "中",
-                        isBusy: false, maxWidth: 176, showsSurface: false, presentation: .regular,
-                        showsDisclosureIndicator: true)
+                    HStack(spacing: 3) {
+                        Image(systemName: "cpu").frame(width: 18, height: 18)
+                        ComposerModelMenuLabel(modelLabel: "GPT-6.1", reasoningShortLabel: "中",
+                            isBusy: false, maxWidth: 176, showsSurface: false, presentation: .regular)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(maxWidth: 176)
+                    .fixedSize(horizontal: true, vertical: false)
                     if stopping { Color.red.frame(width: 32, height: 32) }
                     Image(systemName: "arrow.up").frame(width: 28, height: 28)
                 }.background(EditorProbe(mounts: mounts, identifier: "controls"))

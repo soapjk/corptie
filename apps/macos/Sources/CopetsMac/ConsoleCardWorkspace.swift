@@ -577,7 +577,7 @@ private struct CompactProjectCard<Content: View>: View {
                     .buttonStyle(SessionSelectionPressStyle())
                     .consoleHoverFeedback()
                     .fixedSize()
-                    .overlay { ConsoleDiscussionActivityBorder(isRunning: isChatRunning, isActive: isActive) }
+                    .overlay { ConsoleDiscussionActivityIndicator(isRunning: isChatRunning, isActive: isActive) }
                     .accessibilityValue(isChatSelected ? L10n("Selected") : "")
                     .help("打开项目讨论")
                 Spacer(minLength: 8)
@@ -617,7 +617,7 @@ struct CanvasGroupCardModifier: ViewModifier {
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(ConversationSkinSurface(role: .project, radius: 12,
-            legacyFill: CorptiePalette.projectCardSurface, legacyBorder: Color.accentColor.opacity(0.30)))
+            legacyFill: CorptiePalette.projectCardSurface))
         .contentShape(Rectangle())
         // Apply to the whole card, including Task buttons. The nonzero distance
         // leaves ordinary clicks intact; a recognized drag takes precedence.

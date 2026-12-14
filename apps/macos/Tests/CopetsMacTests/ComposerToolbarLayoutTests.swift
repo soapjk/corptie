@@ -66,6 +66,103 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(image.bounds.size, NSSize(width: 14, height: 14))
     }
 
+    func testModelTriggerKeepsLogoAndNameTogetherInBothAppearances() throws {
+        let model = ComposerModelPickerButton(currentProvider: "codex", providers: [],
+            currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) { EmptyView() }
+        for scheme in [ColorScheme.light, .dark] {
+            func render(_ highlighted: Bool) throws -> NSBitmapImageRep {
+                let renderer = ImageRenderer(content: model.trigger(highlighted: highlighted)
+                    .environment(\.colorScheme, scheme))
+                renderer.scale = 2
+                return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            }
+            let idle = try render(false), active = try render(true)
+            XCTAssertEqual(idle.pixelsHigh, 60)
+            XCTAssertEqual(idle.pixelsWide, active.pixelsWide)
+            XCTAssertEqual(idle.pixelsHigh, active.pixelsHigh)
+            func hasInk(_ x: Int) -> Bool {
+                (0..<idle.pixelsHigh).contains { (idle.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.5 }
+            }
+            // At 2x the 18pt mark ends at x=50. Check visible pixels, including asset insets.
+            let logoEdge = try XCTUnwrap((0..<50).last(where: hasInk))
+            let firstLetter = try XCTUnwrap((50..<idle.pixelsWide).first(where: hasInk))
+            let gap = CGFloat(firstLetter - logoEdge - 1) / 2
+            XCTAssertGreaterThanOrEqual(gap, 2)
+            XCTAssertLessThanOrEqual(gap, 6)
+            for x in [8, 52, idle.pixelsWide - 8] {
+                let mid = idle.pixelsHigh / 2
+                XCTAssertEqual(try XCTUnwrap(idle.colorAt(x: x, y: mid)).alphaComponent, 0)
+                XCTAssertGreaterThan(try XCTUnwrap(active.colorAt(x: x, y: mid)).alphaComponent, 0)
+            }
+
+            if let path = ProcessInfo.processInfo.environment["CORPTIE_CONTROL_PREVIEW_DIR"] {
+                func row(_ title: String, highlighted: Bool) -> some View {
+                    HStack(spacing: 6) {
+                        Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Spacer()
+                        model.trigger(highlighted: highlighted)
+                        ComposerStopControl(disabled: false, stopping: false) {}
+                        ComposerSendControl(disabled: true, busy: false) {}
+                    }
+                }
+                let sample = VStack(spacing: 14) {
+                    row("常态", highlighted: false)
+                    row("悬停", highlighted: true)
+                }
+                .padding(20).frame(width: 316)
+                .background(scheme == .dark ? Color(white: 0.1) : .white)
+                .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: sample)
+                renderer.scale = 2
+                let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                let bytes = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try bytes.write(to: URL(fileURLWithPath: path)
+                    .appendingPathComponent(scheme == .light ? "model-light.png" : "model-dark.png"))
+            }
+        }
+    }
+
+    func testModelTriggerFitsItsWholeBudgetAndHasNoTrailingAccessory() throws {
+        func size(_ name: String, provider: String = "codex", fast: Bool = false, busy: Bool = false,
+                  compact: Bool = false, limit: CGFloat = 176) -> CGSize {
+            NSHostingView(rootView: ComposerModelPickerButton(currentProvider: provider, providers: [],
+                currentModelLabel: name, reasoning: fast ? "Extra High" : "", serviceTier: fast ? "fast" : nil,
+                busy: busy, maxWidth: limit, compact: compact) { EmptyView() }).fittingSize
+        }
+        let text = NSHostingView(rootView: Text("6.3 Astra")
+            .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize
+        let short = size("6.3 Astra")
+        XCTAssertEqual(short.width, 7 + 18 + 3 + text.width + 7, accuracy: 1)
+        XCTAssertEqual(short.height, 30)
+        XCTAssertEqual(size("6.3 Astra", limit: 240), short)
+        let long = String(repeating: "Long model ", count: 8)
+        for provider in ["codex", "claude-sdk", "openclacky", "unknown"] {
+            for limit: CGFloat in [144, 176, 194] {
+                let full = size(long, provider: provider, fast: true, busy: true, limit: limit)
+                XCTAssertLessThanOrEqual(full.width, limit + 1)
+                XCTAssertEqual(full.height, short.height)
+            }
+            XCTAssertEqual(size(long, provider: provider, compact: true), CGSize(width: 14, height: 30))
+        }
+    }
+
+    func testModelHighlightKeepsTheSameLayout() {
+        let model = ComposerModelPickerButton(currentProvider: "codex", providers: [],
+            currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) { EmptyView() }
+        let host = NSHostingView(rootView: model.trigger(highlighted: false))
+        let size = host.fittingSize
+        host.setFrameSize(size)
+        var samples: [Double] = []
+        for index in 0..<60 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            host.rootView = model.trigger(highlighted: index.isMultiple(of: 2))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.fittingSize, size)
+            samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+        print("[perf] model trigger layout p95_ms=\(samples.sorted()[56]) samples=\(samples.count)")
+    }
+
     func testInlineUsageAndStatusKeepOneToolbarRowForDataMissingAndFailure() throws {
         let data = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
             #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":25}}},"context":{"usedTokens":80,"contextWindow":100}}"#.utf8))
@@ -121,6 +218,80 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             XCTAssertNil(ComposerToolbarDensity.compactPreference(for: width))
         }
         XCTAssertEqual(ComposerToolbarDensity.compactPreference(for: 600.5), false)
+    }
+
+    func testComposerAndSettingsControlsInBothAppearances() async throws {
+        _ = NSApplication.shared
+        let panel = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 520, height: 216),
+                             styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.contentView = nil; panel.close() }
+        for scheme in [ColorScheme.light, .dark] {
+            let permission = NSView(), model = NSView(), send = NSView()
+            let controls = HStack(spacing: 8) {
+                ComposerSuperModeControl(ownerID: nil, enabled: false, compact: false,
+                    available: true, isActive: true) { _, _ in nil }
+                ComposerPermissionMenu(selection: .init(sandbox: "danger-full-access", approval: "never"),
+                                       disabled: false) { _ in }
+                    .background(BoundsProbe(view: permission))
+                ComposerActionSurface(showsModel: true, showsStop: true) {
+                    ComposerModelPickerButton(currentProvider: "codex", providers: [],
+                        currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) {
+                        EmptyView()
+                    }.background(BoundsProbe(view: model))
+                } stop: {
+                    ComposerStopControl(disabled: false, stopping: false) {}
+                } send: {
+                    ComposerSendControl(disabled: true, busy: false) {}
+                        .background(BoundsProbe(view: send))
+                }
+            }
+            let sample = VStack(alignment: .leading, spacing: 26) {
+                controls.frame(maxWidth: .infinity, alignment: .trailing)
+                VStack(spacing: 16) {
+                    HStack {
+                        Text("设置").font(.headline)
+                        Spacer()
+                        ProviderSelectionDropdown(title: "执行引擎", value: "Codex", compact: true,
+                            isPresented: .constant(false)) { EmptyView() }
+                        CorptiePicker("模型", selection: .constant("astra")) {
+                            Text("6.3 Astra").tag("astra")
+                        }.labelsHidden()
+                    }
+                    HStack {
+                        Button("移除", role: .destructive) {}.buttonStyle(.corptieDestructive)
+                        Spacer()
+                        Button("取消") {}.buttonStyle(.corptieAction)
+                        Button("保存设置") {}.buttonStyle(.corptiePrimary)
+                    }
+                }
+                .padding(16).corptieFormPanel()
+            }
+            .padding(24).frame(width: 520, height: 216)
+            .background(scheme == .dark ? Color(white: 0.1) : .white)
+            .environment(\.colorScheme, scheme)
+            let host = NSHostingView(rootView: sample)
+            panel.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            panel.contentView = host
+            panel.orderBack(nil)
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            let left = permission.convert(permission.bounds, to: host)
+            let right = model.convert(model.bounds, to: host)
+            XCTAssertGreaterThan(left.width, 0)
+            XCTAssertGreaterThan(right.width, 0)
+            XCTAssertEqual(right.minX - left.maxX, 8, accuracy: 1)
+            XCTAssertLessThanOrEqual(right.height, 32)
+            XCTAssertEqual(send.bounds.size, NSSize(width: 28, height: 28))
+            if let path = ProcessInfo.processInfo.environment["CORPTIE_CONTROL_PREVIEW_DIR"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let bytes = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try bytes.write(to: URL(fileURLWithPath: path)
+                    .appendingPathComponent(scheme == .light ? "controls-light.png" : "controls-dark.png"))
+            }
+            panel.contentView = nil
+        }
     }
 
     private struct BoundsProbe: NSViewRepresentable {

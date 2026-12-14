@@ -41,10 +41,6 @@ struct FloatingCreationButtonGlassModifier: ViewModifier {
         } else {
             content
                 .background(.ultraThinMaterial, in: Circle())
-                .overlay {
-                    Circle()
-                        .stroke(Color(nsColor: .separatorColor).opacity(0.38), lineWidth: 1)
-                }
                 .shadow(color: Color.black.opacity(0.12), radius: 7, x: 0, y: 3)
         }
     }

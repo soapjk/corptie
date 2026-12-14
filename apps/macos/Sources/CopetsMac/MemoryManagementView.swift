@@ -278,7 +278,7 @@ struct MemoryManagementView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                TextField(L10n("Search memories"), text: $query).textFieldStyle(.roundedBorder)
+                TextField(L10n("Search memories"), text: $query).corptieTextField()
                 Button { isAddingMemory = true } label: { Label(L10n("Add Memory"), systemImage: "plus") }
                     .buttonStyle(.corptiePrimary)
                 Button { Task {
@@ -520,7 +520,6 @@ struct MemoryManagementView: View {
         .padding(14)
         .frame(maxWidth: 1040, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(0.08)))
     }
 
     private func metadata(_ label: String, _ value: String) -> some View {

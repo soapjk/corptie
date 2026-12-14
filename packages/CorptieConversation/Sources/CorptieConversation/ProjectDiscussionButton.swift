@@ -107,7 +107,7 @@ public struct ProjectDiscussionLabel: View {
                 Circle().fill(Color.red).frame(width: 6, height: 6).offset(x: 1, y: -1)
             }
         }
-        .overlay { ConsoleDiscussionActivityBorder(isRunning: isRunning, isActive: isActive) }
+        .overlay { ConsoleDiscussionActivityIndicator(isRunning: isRunning, isActive: isActive) }
         .frame(minWidth: minimumHitHeight >= 44 ? 44 : nil, minHeight: minimumHitHeight)
         .contentShape(Rectangle())
     }

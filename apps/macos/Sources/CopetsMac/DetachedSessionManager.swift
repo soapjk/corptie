@@ -1193,10 +1193,6 @@ private struct DetachedCollaborationConfirmationCard: View {
         .padding(11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(CorptiePalette.collaborationSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(CorptiePalette.collaborationBorder.opacity(0.62), lineWidth: 1)
-        )
     }
 
     private func confirmationField(_ label: String, value: String, monospaced: Bool = false) -> some View {
@@ -1275,10 +1271,6 @@ private struct DetachedReplyPreviewBubble: View {
                 .padding(.bottom, 7)
         }
         .background(replyBackground, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.38), lineWidth: 1)
-        )
         .shadow(color: Color.black.opacity(0.12), radius: 7, y: 3)
         .onHover { hovering in
             isHovering = hovering
@@ -1370,19 +1362,12 @@ private struct DetachedReplyComposerCard: View {
             .padding(.trailing, 7)
             .padding(.vertical, 5)
             .frame(height: 38)
-            .background(inputBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(CorptiePalette.softBlue.opacity(isFocused ? 0.46 : 0.20), lineWidth: 1)
-            )
+            .background(isFocused ? Color(nsColor: .selectedContentBackgroundColor).opacity(0.14) : inputBackground,
+                       in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .padding(10)
         .frame(width: 304, height: 174, alignment: .topLeading)
         .background(cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.38), lineWidth: 1)
-        )
         .shadow(color: Color.black.opacity(0.10), radius: 5, y: 2)
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -1446,11 +1431,8 @@ private struct DetachedQuickReplyInput: View {
         .padding(.trailing, 8)
         .padding(.vertical, 6)
         .frame(width: 300, height: 42)
-        .background(inputBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CorptiePalette.softBlue.opacity(isFocused ? 0.46 : 0.22), lineWidth: 1)
-        )
+        .background(isFocused ? Color(nsColor: .selectedContentBackgroundColor).opacity(0.14) : inputBackground,
+                       in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 isFocused = true
@@ -1489,10 +1471,6 @@ private struct DetachedOptionButton: View {
         }
         .buttonStyle(.corptieInline)
         .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(CorptiePalette.amber.opacity(0.26), lineWidth: 1)
-        )
         .onHover { hovering in
             isHovering = hovering
             hoverChanged(hovering)
@@ -1514,10 +1492,6 @@ private struct DetachedOptionTooltip: View {
             .padding(.vertical, 8)
             .frame(width: 240, alignment: .leading)
             .background(Color.white, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.08), lineWidth: 1)
-            )
             .shadow(color: Color.black.opacity(0.16), radius: 14, y: 6)
             .allowsHitTesting(false)
     }

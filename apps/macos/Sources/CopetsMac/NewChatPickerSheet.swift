@@ -213,7 +213,7 @@ struct NewSessionCreationSheet: View {
                     titleWasEdited = true
                 }
             ))
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
             if titleWasEdited { EntityNameValidationMessage(value: sessionTitle) }
         }
     }

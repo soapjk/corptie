@@ -290,13 +290,11 @@ struct BackgroundTaskStatusBar: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
+        .background {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                .allowsHitTesting(false)
+                .fill(.background)
+                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
         }
-        .shadow(color: .black.opacity(0.14), radius: 6, x: 0, y: 2)
         .help("\(record.title)\n\(record.detail)")
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("background-task.\(record.id)")

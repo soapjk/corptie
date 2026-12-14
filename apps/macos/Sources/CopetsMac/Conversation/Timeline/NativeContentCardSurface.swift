@@ -4,7 +4,7 @@ import CorptieConversation
 /// Plain translucent color; no per-card backdrop or blur compositor.
 @MainActor
 final class NativeContentCardSurface: NSView {
-    private let tintView = NSView()
+    private var tintView: NSView?
     private var skin = ConversationSkin.codexFlat
     private var role = ConversationSurfaceRole.structured
     private var tint: NSColor = .clear
@@ -23,10 +23,6 @@ final class NativeContentCardSurface: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        tintView.frame = bounds
-        tintView.autoresizingMask = [.width, .height]
-        tintView.wantsLayer = true
-        addSubview(tintView)
         Self.surfaces.add(self)
         _ = Self.accessibilityObserver
         refreshAppearance()
@@ -57,39 +53,54 @@ final class NativeContentCardSurface: NSView {
     }
 
     func refreshAppearance(reduceTransparency: Bool? = nil, increasedContrast: Bool? = nil) {
-        let opaque = reduceTransparency ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let style = skin.surface(for: role)
+        layer?.cornerRadius = radius
+        if style == .plain {
+            tintView?.isHidden = true
+            layer?.backgroundColor = NSColor.clear.cgColor
+            return
+        }
         let contrast = increasedContrast ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let style = skin.surface(for: role)
             if style != .legacy {
-                tintView.isHidden = true
-                layer?.backgroundColor = style == .plain ? NSColor.clear.cgColor
-                    : NSColor.labelColor.withAlphaComponent(0.06).cgColor
-                layer?.borderColor = NSColor.separatorColor.cgColor
-                layer?.borderWidth = style == .neutral || (style == .bubble && contrast) ? (contrast ? 1 : 0.5) : 0
-                layer?.shadowOpacity = 0
-                layer?.cornerRadius = radius
+                tintView?.isHidden = true
+                let alpha = ConversationContentSurfacePolicy.neutralFillOpacity(increasedContrast: contrast)
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(CGFloat(alpha)).cgColor
                 return
             }
+            let opaque = reduceTransparency ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let opacity = ConversationContentSurfacePolicy.backgroundOpacity(dark: dark,
                 reduceTransparency: opaque, increasedContrast: contrast, isMessage: isMessage)
             let semantic = tintOpacity == CGFloat(ConversationContentSurfacePolicy.tintOpacity)
             let base = semantic ? tint : NSColor.textBackgroundColor
             layer?.backgroundColor = base.withAlphaComponent(isMessage && role == .user ? 1 : opacity).cgColor
-            tintView.isHidden = semantic
-            tintView.layer?.backgroundColor = tint.withAlphaComponent(tintOpacity).cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
-            layer?.borderWidth = contrast ? 1 : 0.5
-            layer?.shadowOpacity = 0
-            tintView.layer?.cornerRadius = radius
-            tintView.layer?.masksToBounds = true
-            layer?.cornerRadius = radius
+            if semantic {
+                tintView?.isHidden = true
+                return
+            }
+            let overlay = tintBackground()
+            overlay.isHidden = false
+            overlay.layer?.backgroundColor = tint.withAlphaComponent(tintOpacity).cgColor
+            overlay.layer?.cornerRadius = radius
         }
+    }
+
+    // Only two-tone cards need a second layer. A reused cell may already contain text.
+    private func tintBackground() -> NSView {
+        if let tintView { return tintView }
+        let view = NSView(frame: bounds)
+        view.autoresizingMask = [.width, .height]
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        tintView = view
+        addSubview(view, positioned: .below, relativeTo: nil)
+        return view
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === tintView ? self : hit
+        if let tintView, hit === tintView { return self }
+        return hit
     }
 }

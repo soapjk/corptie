@@ -295,7 +295,7 @@ struct MemoryCenterView: View {
             HStack {
                 if !MemoryCenterLayout.showsSidebar(width) { scopeMenu }
                 TextField(L10n("Search content, tags and keywords"), text: $search)
-                    .textFieldStyle(.roundedBorder).focused($searchFocused)
+                    .corptieTextField().focused($searchFocused)
                     .onSubmit { query.text = search.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .accessibilityIdentifier("memory.search")
                 Button { showFilters.toggle() } label: { Label("\(L10n("Filters")) (\(filterCount))", systemImage: "line.3.horizontal.decrease") }

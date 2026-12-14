@@ -116,10 +116,6 @@ struct CopyTextButton: View {
         }
         .buttonStyle(.corptieInline)
         .background(copyButtonBackground, in: Circle())
-        .overlay(
-            Circle()
-                .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
-        )
         .shadow(color: Color.black.opacity(0.10), radius: 4, y: 2)
         .opacity(isVisible ? 1 : 0)
         .scaleEffect(isVisible ? 1 : 0.88)

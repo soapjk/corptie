@@ -256,6 +256,40 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(models.contains("This branch is already up to date with GitHub"))
     }
 
+    @MainActor
+    func testMergeEntryUsesASubtleFillInBothAppearances() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let canvas = scheme == .light ? Color.white : Color(white: 0.1)
+            let row = HStack(spacing: 8) {
+                WorktreeManagementView.mergeButton("一键合并至目标分支") {}
+                Image(systemName: "ellipsis")
+            }
+            .padding(12)
+            .frame(width: 390)
+            .background(canvas)
+            .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            // Sample the solid fill on both sides of the title, away from the shadow.
+            func brightness(_ x: Int) throws -> CGFloat {
+                try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)).redComponent
+            }
+            let background = try brightness(4)
+            for x in [60, bitmap.pixelsWide - 100] {
+                let fill = try brightness(x)
+                let difference = scheme == .light ? background - fill : fill - background
+                XCTAssertGreaterThan(difference, 0.02)
+                XCTAssertLessThan(difference, 0.25)
+            }
+            if let directory = ProcessInfo.processInfo.environment["CORPTIE_UI_EVIDENCE_DIR"] {
+                let file = scheme == .light ? "merge-light.png" : "merge-dark.png"
+                let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(file))
+            }
+        }
+    }
+
     func testWorktreeBatchOperationsExposeSelectionOrderingAndAllThreeSemantics() throws {
         let macRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

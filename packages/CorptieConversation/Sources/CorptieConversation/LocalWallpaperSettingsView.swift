@@ -119,10 +119,6 @@ public struct LocalWallpaperSettingsView: View {
         }
         .frame(height: 190)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-        }
         // A scaled image can have hit bounds beyond its visible clipped frame.
         // The preview is informational; only the controls below it are interactive.
         .allowsHitTesting(false)

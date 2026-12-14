@@ -56,18 +56,14 @@ struct ApprovalCard: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(riskBorderColor, lineWidth: 1)
-        )
+        .background(riskFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private var riskBorderColor: Color {
+    private var riskFill: Color {
         switch request.riskLevel {
-        case .high: .orange.opacity(0.5)
-        case .dangerous: .red.opacity(0.6)
-        default: Color.primary.opacity(0.12)
+        case .high: .orange.opacity(0.12)
+        case .dangerous: .red.opacity(0.11)
+        default: Color.primary.opacity(0.05)
         }
     }
 
@@ -123,7 +119,7 @@ struct ApprovalCard: View {
     private var editField: some View {
         if isEditing {
             TextField("补充约束或修改参数", text: $editFeedback)
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
         }
     }
 
@@ -154,7 +150,7 @@ struct ApprovalCard: View {
         if request.requiresSecondaryConfirm {
             VStack(alignment: .trailing, spacing: 6) {
                 TextField("输入「\(request.confirmPhrase ?? "")」以确认", text: $typedPhrase)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                     .frame(width: 220)
                 Button {
                     onApprove()

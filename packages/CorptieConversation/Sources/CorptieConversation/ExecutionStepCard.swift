@@ -60,11 +60,7 @@ public struct ExecutionStepCard<TextContent: View>: View {
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(tint.opacity(0.16), lineWidth: 1)
-        }
+        .background(tint.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
         .sheet(isPresented: $showsFull) {
             ExecutionFullDetails(step: step)
         }

@@ -135,8 +135,7 @@ struct FormAssistPanel: View {
                     .frame(height: 76)
                     .scrollContentBackground(.hidden)
                     .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                    .corptieFieldBackground()
                     .overlay(alignment: .topLeading) {
                         if intent.isEmpty {
                             Text(promptHint)
@@ -207,7 +206,6 @@ struct FormAssistPanel: View {
         }
         .padding(12)
         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1))
         .sheet(isPresented: $showAgentPicker) {
             RoleSinglePickerView(selectedId: $selectedRoleId)
         }

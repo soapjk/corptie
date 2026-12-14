@@ -15,7 +15,7 @@ final class NativeContentCardSurfaceTests: XCTestCase {
                 for contrast in [false, true] {
                     card.updateSkin(skin, role: .user)
                     card.refreshAppearance(reduceTransparency: false, increasedContrast: contrast)
-                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, 0.06)
+                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, contrast ? 0.17 : 0.06)
                     XCTAssertEqual(card.alphaValue, 1)
                     let background = card.layer?.backgroundColor
                     let border = card.layer?.borderColor
@@ -23,13 +23,13 @@ final class NativeContentCardSurfaceTests: XCTestCase {
                     let otherSkin: ConversationSkin = .codexFlat
                     card.updateSkin(otherSkin, role: .user)
                     card.refreshAppearance(reduceTransparency: false, increasedContrast: contrast)
-                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, 0.06)
+                    XCTAssertEqual(card.layer?.backgroundColor?.alpha, contrast ? 0.17 : 0.06)
                     card.updateSkin(skin, role: .user)
                     card.refreshAppearance(reduceTransparency: false, increasedContrast: contrast)
                     XCTAssertEqual(card.layer?.backgroundColor, background)
                     XCTAssertEqual(card.layer?.borderColor, border)
                     XCTAssertEqual(card.frame, frame)
-                    XCTAssertEqual(card.layer?.borderWidth, contrast ? 1 : 0)
+                    XCTAssertEqual(card.layer?.borderWidth, 0)
                 }
             }
         }
@@ -37,14 +37,39 @@ final class NativeContentCardSurfaceTests: XCTestCase {
 
     func testTranslucentColorWithoutBlurOrSubviewGrowth() throws {
         let card = NativeContentCardSurface(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
-        let background = try XCTUnwrap(card.subviews.first)
         for _ in 0..<100 {
             card.configure(tint: .systemBlue)
             card.layoutSubtreeIfNeeded()
         }
+        XCTAssertTrue(card.subviews.isEmpty)
+        XCTAssertEqual(card.layer?.shadowOpacity, 0)
+    }
+
+    func testOnlyCustomTintsCreateOneBackgroundBelowExistingContent() throws {
+        let card = NativeContentCardSurface(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+        let text = NSTextField(labelWithString: "Message")
+        card.addSubview(text)
+        card.updateSkin(.codexFlat, role: .assistant)
+        card.configure(tint: .systemOrange, opacity: 0.065)
         XCTAssertEqual(card.subviews.count, 1)
-        XCTAssertTrue(card.subviews.first === background)
+        card.updateSkin(.codexFlat, role: .interaction)
+        let background = try XCTUnwrap(card.subviews.first)
         XCTAssertFalse(background is NSVisualEffectView)
+        XCTAssertTrue(card.subviews.last === text)
+        XCTAssertEqual(background.frame, card.bounds)
+        XCTAssertEqual(try XCTUnwrap(background.layer?.backgroundColor).alpha, 0.065, accuracy: 0.001)
+        for _ in 0..<20 {
+            card.updateSkin(.codexFlat, role: .assistant)
+            XCTAssertTrue(background.isHidden)
+            card.updateSkin(.codexFlat, role: .interaction)
+            XCTAssertFalse(background.isHidden)
+            card.configure(tint: .systemBlue)
+            XCTAssertTrue(background.isHidden)
+            card.configure(tint: .systemOrange, opacity: 0.065)
+        }
+        XCTAssertEqual(card.subviews.count, 2)
+        XCTAssertTrue(card.subviews.first === background)
+        XCTAssertFalse(background.isHidden)
         XCTAssertEqual(card.layer?.shadowOpacity, 0)
     }
 
@@ -53,10 +78,10 @@ final class NativeContentCardSurfaceTests: XCTestCase {
         card.configure(tint: .systemBlue)
         card.refreshAppearance(reduceTransparency: true, increasedContrast: true)
         XCTAssertEqual(card.layer?.backgroundColor?.alpha, 1)
-        XCTAssertEqual(card.layer?.borderWidth, 1)
+        XCTAssertEqual(card.layer?.borderWidth, 0)
         card.refreshAppearance(reduceTransparency: false, increasedContrast: false)
         XCTAssertLessThan(try XCTUnwrap(card.layer?.backgroundColor).alpha, 1)
-        XCTAssertEqual(card.layer?.borderWidth, 0.5)
+        XCTAssertEqual(card.layer?.borderWidth, 0)
     }
 
     func testBackgroundAlphaTracksAppearanceWithoutDimmingContent() throws {
@@ -78,7 +103,6 @@ final class NativeContentCardSurfaceTests: XCTestCase {
         card.configure(tint: .systemBlue)
         card.refreshAppearance(reduceTransparency: false, increasedContrast: false)
         let original = try XCTUnwrap(card.layer?.backgroundColor)
-        let background = try XCTUnwrap(card.subviews.first)
         let frame = card.frame
         for _ in 0..<20 {
             card.updateSkin(.codexFlat, role: .assistant)
@@ -89,12 +113,11 @@ final class NativeContentCardSurfaceTests: XCTestCase {
             XCTAssertEqual(card.layer?.backgroundColor, original)
         }
         XCTAssertEqual(card.frame, frame)
-        XCTAssertEqual(card.subviews.count, 1)
-        XCTAssertTrue(card.subviews.first === background)
+        XCTAssertTrue(card.subviews.isEmpty)
         card.updateSkin(.codexFlat, role: .user)
         card.refreshAppearance(reduceTransparency: true, increasedContrast: true)
         XCTAssertGreaterThan(try XCTUnwrap(card.layer?.backgroundColor).alpha, 0)
-        XCTAssertEqual(card.layer?.borderWidth, 1)
+        XCTAssertEqual(card.layer?.borderWidth, 0)
     }
 
 }

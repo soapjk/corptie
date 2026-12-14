@@ -48,7 +48,7 @@ struct SkillRegisterView: View {
                         .foregroundStyle(.secondary)
                     HStack {
                         TextField(L10n("选择项目目录"), text: $localPath)
-                            .textFieldStyle(.roundedBorder)
+                            .corptieTextField()
                             .disabled(isBusy)
                         Button(L10n("浏览…")) { chooseDirectory() }.buttonStyle(.corptieAction)
                             .disabled(isBusy)
@@ -60,7 +60,7 @@ struct SkillRegisterView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     TextField(sourceType == "url" ? "https://example.com/skill.zip" : "https://github.com/user/skill-repo.git", text: $gitURL)
-                        .textFieldStyle(.roundedBorder)
+                        .corptieTextField()
                         .disabled(isBusy)
                 }
             }

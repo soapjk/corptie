@@ -345,7 +345,7 @@ public struct ConversationWorktreeCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(localize("提交修改")).font(.headline)
                 Text(localize("仅提交当前 Worktree，不合并、同步或推送。" )).font(.caption).foregroundStyle(.secondary)
-                TextField(localize("提交信息"), text: $commitMessage, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder)
+                TextField(localize("提交信息"), text: $commitMessage, axis: .vertical).lineLimit(3...6).corptieTextField()
                 if draft.protection.requiresDecision {
                     CorptiePicker(localize("私密文件"), selection: $privateFilesDecision) {
                         Text(localize("请选择处理方式")).tag("")

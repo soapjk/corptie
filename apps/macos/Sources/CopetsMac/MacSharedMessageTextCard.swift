@@ -629,11 +629,7 @@ private struct MacUserInputCard: View {
         .padding(14)
         .frame(width: cardWidth, alignment: .topLeading)
         .modifier(ConversationContentSurface(cornerRadius: 14, tint: .orange,
-            tintOpacity: status == "pending" ? 0.06 : 0.025, isMessage: true, role: .interaction))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.orange.opacity(status == "pending" ? 0.38 : 0.16), lineWidth: 1)
-        }
+            tintOpacity: status == "pending" ? 0.10 : 0.045, isMessage: true, role: .interaction))
     }
 }
 
@@ -665,7 +661,7 @@ private struct MacExecutionPlanCard: View {
             .padding(14)
             .frame(width: cardWidth, alignment: .topLeading)
             .modifier(ConversationSkinSurface(role: .plan, radius: 14,
-                legacyFill: Color.secondary.opacity(0.06), legacyBorder: Color.secondary.opacity(0.2)))
+                legacyFill: Color.secondary.opacity(0.06)))
     }
 }
 

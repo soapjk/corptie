@@ -42,12 +42,9 @@ public struct ConversationFunctionalGlassSurface: ViewModifier {
                     shape.fill(flat ? WorkbenchCanvasSurface.defaultColor : (fallback ?? WorkbenchCanvasSurface.defaultColor))
                     if !flat, fallback == nil, let tint { shape.fill(tint) }
                 }
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                        .allowsHitTesting(false))
             }
         }
         .background { if flat { shape.fill(WorkbenchCanvasSurface.defaultColor) } }
-        .overlay { if flat { shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5).allowsHitTesting(false) } }
         .shadow(color: .black.opacity(flat ? 0.02 : 0.06), radius: 4, y: 1.5)
     }
 }
@@ -81,7 +78,6 @@ private struct PlatformControlSurface<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if solid {
             content.background(.background, in: shape)
-                .overlay(shape.stroke(Color.secondary.opacity(0.16), lineWidth: 1).allowsHitTesting(false))
         } else if #available(iOS 26.0, macOS 26.0, *) {
             let glass: Glass = enabled ? (variant == .clear ? .clear : .regular) : .identity
             if let tint {
@@ -94,17 +90,9 @@ private struct PlatformControlSurface<S: Shape>: ViewModifier {
                 shape.fill(.ultraThinMaterial)
                 if let tint { shape.fill(tint.opacity(0.12)) }
             }
-            .overlay {
-                shape.stroke(Color.primary.opacity(0.10), lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            }
         } else {
             content.background {
                 shape.fill((tint ?? Color.primary).opacity(tint == nil ? 0.08 : 0.14))
-            }
-            .overlay {
-                shape.stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    .allowsHitTesting(false)
             }
         }
     }

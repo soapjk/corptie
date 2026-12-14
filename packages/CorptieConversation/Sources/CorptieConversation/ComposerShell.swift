@@ -251,10 +251,6 @@ public struct ConversationGlassControlSurface: ViewModifier {
                     Circle().fill(.ultraThinMaterial)
                     if let tint { Circle().fill(tint.opacity(0.10)) }
                 }
-                .overlay {
-                    Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6)
-                        .allowsHitTesting(false)
-                }
         }
     }
 }
@@ -265,21 +261,17 @@ public extension View {
     }
 }
 
-/// Rounded composer surface: white / text background, 13pt corners, focus-aware
-/// hairline, soft drop shadow.
+/// Paint the focus state on the composer background without changing the editor bounds.
 public struct ComposerShellSurface: ViewModifier {
     private let isFocused: Bool
     public init(isFocused: Bool) { self.isFocused = isFocused }
 
     public func body(content: Content) -> some View {
-        content
-            .background(ComposerPalette.surface,
-                        in: RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isFocused ? 0.16 : 0.08), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.04), radius: 8, y: 3)
+        content.background {
+            RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous)
+                .fill(isFocused ? WorkbenchCanvasSurface.defaultColor : ComposerPalette.surface)
+                .shadow(color: .black.opacity(0.08), radius: 4, y: 1)
+        }
     }
 }
 
@@ -406,11 +398,7 @@ public struct ConversationComposerEditorRow<Attachments: View, Editor: View, Sen
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .overlay {
-                RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
+            .corptieFieldBackground(cornerRadius: ComposerShellMetrics.cornerRadius)
             if showsModel { model.fixedSize(horizontal: true, vertical: false) }
     }
 }
@@ -508,18 +496,15 @@ public struct ComposerModelMenuLabel: View {
     private let maxWidth: CGFloat
     private let showsSurface: Bool
     private let presentation: ComposerModelMenuPresentation
-    private let showsDisclosureIndicator: Bool
 
     public init(modelLabel: String, reasoningShortLabel: String, isBusy: Bool, maxWidth: CGFloat,
-                showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact,
-                showsDisclosureIndicator: Bool = false) {
+                showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact) {
         self.presentation = presentation
         self.modelLabel = modelLabel
         self.reasoningShortLabel = reasoningShortLabel
         self.isBusy = isBusy
         self.maxWidth = maxWidth
         self.showsSurface = showsSurface
-        self.showsDisclosureIndicator = showsDisclosureIndicator
     }
 
     public var body: some View {
@@ -532,7 +517,6 @@ public struct ComposerModelMenuLabel: View {
             } else {
                 labelContent
                     .background(.ultraThinMaterial, in: shape)
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6))
             }
         } else {
             labelContent
@@ -542,10 +526,10 @@ public struct ComposerModelMenuLabel: View {
     private var labelContent: some View {
         Group {
             if presentation == .regular {
+                // Inline desktop buttons inset the entire logo and text group.
                 menuText
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: maxWidth)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, showsSurface ? 8 : 0)
+                    .frame(maxWidth: maxWidth, alignment: .leading)
             } else {
                 menuText
                     .frame(maxWidth: maxWidth)
@@ -558,28 +542,26 @@ public struct ComposerModelMenuLabel: View {
 
     private var menuText: some View {
         HStack(spacing: 4) {
-            if isBusy {
-                ProgressView().controlSize(.small).frame(width: 16, height: 16)
-            }
+            if isBusy && presentation == .compact { activity }
             Text(presentation == .regular ? modelLabel : ComposerModelLabel.compact(modelLabel))
-                .font(presentation == .regular ? WorkbenchTypography.font(for: .help) : .system(size: 10, weight: .semibold, design: .rounded))
+                .font(.system(size: presentation == .regular ? 13.5 : 10, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if !reasoningShortLabel.isEmpty {
                 Text(reasoningShortLabel)
-                    .font(presentation == .regular ? WorkbenchTypography.font(for: .help).weight(.medium) : .system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(ComposerPalette.secondaryText)
+                    .font(presentation == .regular ? .system(size: 13.5, weight: .medium, design: .rounded)
+                                                  : .system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(presentation == .regular ? Color.secondary : ComposerPalette.secondaryText)
                     .lineLimit(1)
                     .layoutPriority(1)
             }
-            if showsDisclosureIndicator {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(ComposerPalette.secondaryText)
-                    .accessibilityHidden(true)
-            }
+            if isBusy && presentation == .regular { activity }
         }
         .foregroundStyle(ComposerPalette.primaryText)
+    }
+
+    private var activity: some View {
+        ProgressView().controlSize(.small).frame(width: 16, height: 16)
     }
 }
 

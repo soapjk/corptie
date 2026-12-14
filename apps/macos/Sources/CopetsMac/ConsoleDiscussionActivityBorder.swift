@@ -1,3 +1,0 @@
-import CorptieConversation
-
-typealias ConsoleDiscussionActivityBorder = CorptieConversation.ConsoleDiscussionActivityBorder

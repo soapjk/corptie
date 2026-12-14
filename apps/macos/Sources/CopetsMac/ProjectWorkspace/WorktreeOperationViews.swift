@@ -92,7 +92,7 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
                     Text(L10n("CorptieTask title"))
                         .foregroundStyle(CorptiePalette.secondaryText)
                     TextField(L10n("Resolve completed Worktree merge conflicts"), text: $title)
-                        .textFieldStyle(.roundedBorder)
+                        .corptieTextField()
                 }
             }
             .font(.system(size: 11.5, weight: .medium))
@@ -336,10 +336,6 @@ struct PrivateAgentFilesDecisionView: View {
         }
         .padding(12)
         .background(CorptiePalette.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(CorptiePalette.amber.opacity(0.24), lineWidth: 0.75)
-        )
     }
 }
 
@@ -472,16 +468,9 @@ struct GitBranchStamp: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
             .background(
-                headState.isWarning ? CorptiePalette.amber.opacity(0.12) : Color.black.opacity(0.34),
+                headState.isWarning ? CorptiePalette.amber.opacity(0.18) : Color.black.opacity(0.56),
                 in: RoundedRectangle(cornerRadius: 3, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .strokeBorder(
-                        headState.isWarning ? CorptiePalette.amber.opacity(0.8) : Color.white.opacity(0.78),
-                        lineWidth: 0.75
-                    )
-            }
             .help(headState.helpText ?? "")
             .accessibilityLabel(headState.helpText ?? "")
     }

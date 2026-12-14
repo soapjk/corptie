@@ -891,7 +891,7 @@ struct McpManagementView: View {
     private var diagnostics: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(L10n("Session name or logical ID"), text: $diagnosticSessionName)
-                .textFieldStyle(.roundedBorder).accessibilityLabel(
+                .corptieTextField().accessibilityLabel(
                     L10n("Session name or logical ID"))
             HStack {
                 Button(L10n("Check Session tools")) {
@@ -1028,12 +1028,7 @@ struct McpManagementView: View {
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary, lineWidth: 1)
-                .allowsHitTesting(
-                    false)
-        }
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func serverStatus(_ server: ManagedMcpServer) -> some View {

@@ -413,8 +413,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(MainWindowPageLayoutMetrics.outerPadding == 6)
         #expect(MainWindowPageLayoutMetrics.columnSpacing == 6)
         #expect(MainWindowPageLayoutMetrics.cardCornerRadius == 10)
-        #expect(MainWindowPageLayoutMetrics.cardBorderOpacity == 0.10)
-        #expect(MainWindowPageLayoutMetrics.cardBorderWidth == 0.5)
+        #expect(MainWindowPageLayoutMetrics.cardShadowOpacity == 0.09)
+        #expect(MainWindowPageLayoutMetrics.cardShadowRadius == 4)
 
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(!source.contains(".padding(.leading, MainWindowPageLayoutMetrics.outerPadding)"))
