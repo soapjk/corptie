@@ -4,7 +4,9 @@ import AppKit
 /// Only immutable attributed values cross isolation. The actor never receives
 /// the displayed NSTextStorage, a text view, or a live attachment.
 public actor ConversationTextMeasurement {
-    public static let shared = ConversationTextMeasurement()
+    /// Each mounted timeline owns its workspaces. Independent windows can
+    /// measure concurrently without sharing a TextKit object graph.
+    public init() {}
 
     public final class Source: Sendable {
         fileprivate let value: AttributedString

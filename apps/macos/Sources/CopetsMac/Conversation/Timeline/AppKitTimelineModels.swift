@@ -148,7 +148,8 @@ struct AppKitChatTimelineRow: Identifiable {
     let showsCollaborationSentStatus: Bool
     let messageStatus: UserMessageStatusPresentation?
     var images: [ChatTimelineImage]
-    @MainActor var imageGeometries: [MessageImageGeometry?] { images.map(\.resolvedGeometry) }
+    // Only the first four thumbnails participate in the gallery's geometry.
+    @MainActor var imageGeometries: [MessageImageGeometry?] { images.prefix(4).map(\.resolvedGeometry) }
 
     var showsMessageStatusBar: Bool {
         !showsHeader
@@ -422,7 +423,9 @@ enum ChatBubbleWidthPolicy {
             availableWidth: availableWidth, widthCeiling: widthCeiling)
     }
 
-    static func cardWidth(for row: AppKitChatTimelineRow, availableWidth: CGFloat, typography: ConversationTypography = .classic, prepared: NaturalWidthMetrics? = nil) -> CGFloat {
+    static func cardWidth(for row: AppKitChatTimelineRow, availableWidth: CGFloat, typography: ConversationTypography = .classic,
+                          prepared: NaturalWidthMetrics? = nil, imageGeometries: [MessageImageGeometry?]? = nil,
+                          previousCardWidth: CGFloat? = nil) -> CGFloat {
         if row.isCoordinationCard { return min(780, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableWidth)) }
         if row.isWorkspaceCard {
             return WorkspaceMessageCardLayout.cardWidth(in: availableWidth)
@@ -437,6 +440,11 @@ enum ChatBubbleWidthPolicy {
             if row.isExpanded || row.phaseButtonTitle != nil {
                 return MessageBubbleWidthPolicy.processCardWidth(summaryWidth: 0, expanded: true,
                     laneWidth: availableWidth - ReplyLeadingLayout.processLeadingAdjustment)
+            }
+            // On width-only updates the completed heading has no lane-dependent
+            // inputs. Rebuilding its progress label would also walk the plan.
+            if row.processState != .running, row.messageHandlers?.isEmpty != false, let previousCardWidth {
+                return previousCardWidth
             }
             let summaryWidth = ceil((row.processPrimarySummary as NSString).size(withAttributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -470,7 +478,7 @@ enum ChatBubbleWidthPolicy {
             prepared: prepared
         )
         return row.images.isEmpty ? preferred : max(preferred, MessageImageGalleryLayout.cardWidth(
-            bodyWidth: max(0, preferred - horizontalPadding), geometries: row.imageGeometries, laneWidth: contentLaneWidth))
+            bodyWidth: max(0, preferred - horizontalPadding), geometries: imageGeometries ?? row.imageGeometries, laneWidth: contentLaneWidth))
     }
 }
 
