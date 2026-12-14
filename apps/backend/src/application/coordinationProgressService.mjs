@@ -59,7 +59,7 @@ export class CoordinationProgressService {
         : row.error_code==='SHADOW_REVIEW_PENDING'||(!row.operation_id&&row.mailbox_purpose==='shadow_requirement')||(row.runtime_json&&JSON.parse(row.runtime_json).managementExecutorSessionId&&!row.operation_id) ? 'shadow'
         : !row.target_task_id ? 'preparation' : !row.operation_id ? 'dispatch' : 'execution',
       previousExecutionStatus:row.latest_execution_status??null,
-      deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
+      deliveryOperationId:row.delivery_id,deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
       dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
       executionState:row.adopted_status??row.session_status,operationStatus:row.adopted_status??row.operation_status,waitingInput:Boolean(row.pending_input),
       continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
@@ -143,8 +143,17 @@ export class CoordinationProgressService {
       }
     }
     let preparedChanged=false;
-    for(const fact of facts){const data=JSON.stringify(projectCoordinationAssignment(fact));if(data!==fact.preparedState){
-      this.store.records.coordinationProgress.updateAssignment(data, fact.failedCreationTaskId ? null : fact.taskId, batchId, fact.assignmentId);preparedChanged=true;}}
+    for (const fact of facts) {
+      const prepared = projectCoordinationAssignment(fact);
+      // Keep the receipt identity private to the cached assignment. A child can
+      // be used again while its previous delivery is still in the inventory.
+      if (prepared.phase === 'delivery' && fact.deliveryOperationId && !fact.deliveryVerified)
+        prepared.deliveryOperationId = fact.deliveryOperationId;
+      const data = JSON.stringify(prepared);
+      if (data === fact.preparedState) continue;
+      this.store.records.coordinationProgress.updateAssignment(data, fact.failedCreationTaskId ? null : fact.taskId, batchId, fact.assignmentId);
+      preparedChanged = true;
+    }
     for(const id of groups)this.refreshGroup(id);
     const requestId = /^coordination:(request:[^:]+):\d+$/.exec(batch.source_turn_id)?.[1];
     const reply = !grouped && this.replyAnchor(session.id,batch.source_session_id,requestId,batch.source_turn_id);

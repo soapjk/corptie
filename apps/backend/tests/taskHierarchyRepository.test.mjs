@@ -191,6 +191,48 @@ test("Worktree inventory finds active and paused jobs despite a newer unrelated 
  assert.deepEqual(store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").map(job=>job.id),[older.id]);
 });
 
+test("completed receipts override stale delivery rows in the existing batched outline read", async t => {
+  const {store, root, child, project} = await fixture(t);
+  const layout = child("Layout"), logo = child("Logo");
+  store.db.run(`INSERT INTO coordination_progress_batches(batch_id,parent_task_id,source_session_id,source_turn_id,created_at)
+    VALUES ('batch',?,'owner','turn','01')`, [root.id]);
+  const cache = (task, state) => store.db.run(`INSERT INTO coordination_progress_assignments
+    (batch_id,assignment_id,task_id,created_at,state_json) VALUES ('batch',?,?,'01',?)
+    ON CONFLICT(batch_id,assignment_id) DO UPDATE SET state_json=excluded.state_json`,
+    [task.id,task.id,JSON.stringify({phase:"delivery",reason:"old wait",updatedAt:"03",...state})]);
+  for (const [id, task, created] of [["layout-1",layout,"01"],["layout-2",layout,"02"],["logo",logo,"02"]]) {
+    store.db.run(`INSERT INTO child_task_delivery_operations
+      (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,phase,created_at,updated_at)
+      VALUES (?,?,?,?,?,'{}','{}','completed','completed',?,'04')`, [id,task.id,root.id,project.id,id,created]);
+  }
+  cache(layout,{state:"waiting_dependency"}); // Existing progress without an operation ID.
+  cache(logo,{state:"running",deliveryOperationId:"logo"});
+  const revision = store.stateRevision();
+  let queries = 0;
+  const outline = readChildOutlineActivity((sql,args) => {
+    queries++;
+    return store.selectAll(sql,args);
+  },[root.id,layout.id,logo.id]);
+  assert.equal(queries,2);
+  for (const task of [layout,logo])
+    assert.deepEqual(outline.byTask.get(task.id),{phase:"delivery",state:"delivered",reason:""});
+  const summary = id => store.hierarchySummaries([id]).get(id);
+  assert.equal(summary(root.id).runningChildCount,0);
+  assert.equal(store.stateRevision(),revision);
+
+  cache(layout,{state:"running",deliveryOperationId:"another-operation"});
+  assert.equal(summary(layout.id).activity.state,"running");
+  assert.equal(summary(root.id).runningChildCount,1);
+  cache(layout,{state:"waiting_dependency",updatedAt:"05"});
+  assert.equal(summary(layout.id).activity.state,"waiting_dependency");
+  cache(layout,{state:"blocked",reason:"real error"});
+  assert.equal(summary(layout.id).activity.reason,"real error");
+  cache(layout,{state:"running",phase:"verification"});
+  assert.equal(summary(layout.id).activity.phase,"verification");
+  cache(layout,{state:"running",reclamationRequested:true});
+  assert.equal(summary(layout.id).activity.state,"running");
+});
+
 test("sidebar follows creation before allocation, blocked recovery and purge through task deltas",async t=>{
   const store=new CorptieStore({dbPath:":memory:",configPath:"/unused-outline",manageProcessEnvironment:false});
   await store.initialize({resolveDataPath:false});
