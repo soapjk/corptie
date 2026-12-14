@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv from 'ajv';
 import {CorptieStore} from '../src/store/corptieStore.mjs';
+import {ChildTaskDeliveryRepository} from '../src/store/repositories/childTaskDeliveryRepository.mjs';
 import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
 import {AsyncSessionMailboxService as SessionMailboxService} from '../src/application/asyncCoordinationServices.mjs';
 import {AsyncExecutionChecklistService as ExecutionChecklistService} from '../src/application/asyncCoordinationServices.mjs';
@@ -358,6 +359,117 @@ test('a missing operation releases a stale wait without completing the item or c
   await f.continuation.reconcile(plan.planId);
   assert.deepEqual(await f.repository.waits(plan.planId),[]);
   assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).steps[0].status,'blocked');
+});
+
+async function claimRetainedDelivery(f,child) {
+  const operation=new ChildTaskDeliveryRepository(f.store).createFromApproval({operationId:'approval:'+child.id},
+    {version:2,taskId:child.id,parentTaskId:f.task.id,projectId:f.project.id,title:child.title,
+      taskRevision:child.revision,sessionIds:[],git:null,artifacts:[]},
+    {type:'parent_session',id:f.logicalId},'deliver_only');
+  return f.namedStore.command('childDeliveryClaimOperation',[operation]);
+}
+const finishDelivery=(f,claim)=>f.namedStore.command('childDeliveryAdvance',[claim,{state:'completed',phase:'completed'}]);
+
+test('retained delivery corrects the first parent and child delta and wakes only its current batch and plan once',async t=>{
+  const f=await fixture(t);
+  decisionService(f);
+  const child=f.store.createTask({projectId:f.project.id,title:'Reused',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const records=f.store.records.coordinationProgress;
+  for(const [id,time] of [['previous','2025-01-01'],['current','2025-01-02']]) {
+    records.createBatch('batch:'+id,f.task.id,f.logicalId,'turn:'+id,time);
+    f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
+      idempotency_key,request_json,runtime_json,mode_at_admission,status,target_task_id,progress_batch_id,created_at,updated_at)
+      VALUES(?,?,?,?,?,'{"action":"send"}','{}',1,'completed',?,?,?,?)`,
+      [id,f.logicalId,f.task.id,f.agent.agentId,id,child.id,'batch:'+id,time,time]);
+    records.insertAssignment('batch:'+id,id,id,child.id,time);
+  }
+  const prior=await f.create([{text:'Earlier request'}],{turnId:'earlier',instructionId:'instruction:earlier'});
+  await f.change(prior,{action:'assign',itemId:prior.steps[0].stepId,dispatchId:'previous'});
+  const plan=await f.create([{text:'Layout'},{text:'Logo'},{text:'Review',phase:'verification'}]);
+  await f.change(plan,{action:'assign',itemIds:plan.steps.slice(0,2).map(s=>s.stepId),dispatchId:'current'});
+  const claim=await claimRetainedDelivery(f,child);
+  const progress=new CoordinationProgressService({store:f.namedStore});
+  const snapshot=await progress.refresh('batch:current');
+  assert.equal(Object.hasOwn(snapshot.items[0],'deliveryOperationId'),false);
+  await f.flush();
+  const cached=()=>JSON.parse(f.store.selectOne("SELECT state_json FROM coordination_progress_assignments WHERE dispatch_id='current'").state_json);
+  assert.equal(cached().deliveryOperationId,claim.operationId);
+  assert.equal(f.store.hierarchySummaries([f.task.id]).get(f.task.id).runningChildCount,1);
+  const before=f.store.stateRevision();
+  await finishDelivery(f,claim);
+  const delta=await f.namedStore.readClientControlPlaneChanges(before,{});
+  const hierarchy=id=>delta.upserts.tasks.find(task=>task.id===id).hierarchy;
+  assert.equal(hierarchy(f.task.id).runningChildCount,0);
+  assert.equal(hierarchy(child.id).activity.state,'delivered');
+  assert.equal(cached().state,'running');
+  const after=f.store.stateRevision();
+  await finishDelivery(f,claim);
+  assert.equal(f.store.stateRevision(),after);
+  const pending=kind=>f.namedStore.readPendingCoordinationEffects({kinds:[kind]});
+  assert.deepEqual((await pending('progress.refresh')).map(e=>e.input.batchId),['batch:current']);
+  assert.deepEqual((await pending('checklist.reconcile')).map(e=>e.input.planId),[plan.planId]);
+  await drainCoordinationTestEffects(f.namedStore,{'progress.refresh':input=>progress.refresh(input.batchId)});
+  await f.flush();
+  assert.equal(cached().state,'delivered');
+  assert.equal((await f.checklists.read(f.task.id,{planId:prior.planId})).completedCount,0);
+  const stored=await f.checklists.read(f.task.id,{planId:plan.planId});
+  assert.deepEqual(stored.steps.map(s=>s.status),['completed','completed','pending']);
+  for(const step of stored.steps.slice(0,2))assert.deepEqual(step.completionEvidence,{deliveryOperationId:claim.operationId,dispatchId:'current'});
+  const tasks=f.store.listAgentTasksForSession('provider:shadow');
+  assert.equal(tasks.length,1);
+  assert.deepEqual(tasks[0].source.checklistContinuation.stepIds,[plan.steps[2].stepId]);
+});
+
+for(const status of ['completed','failed'])test(`retained delivery after a ${status} turn only releases a no-progress stop`,async t=>{
+  const f=await fixture(t);
+  decisionService(f);
+  const child=f.store.createTask({projectId:f.project.id,title:'Assigned',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const plan=await f.create([{text:'Implement'},{text:'Verify',phase:'verification'}]);
+  await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id});
+  await f.flush();
+  const op=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
+  f.store.updateAgentTask(op.taskId,{status,targetTurnId:'auto:turn'});
+  await f.continuation.onRuntimeEvent('SessionCoordinationCompleted',{sessionId:op.sessionId,turnId:'auto:turn'});
+  await f.flush();
+  const stopped=await f.repository.runtime(plan.planId);
+  assert.equal(stopped.state,'needs_attention');
+  assert.match(stopped.reason,status==='failed'?/执行失败/:/未推进/);
+  const other=f.store.createTask({projectId:f.project.id,title:'Unrelated',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  await finishDelivery(f,await claimRetainedDelivery(f,other));
+  assert.deepEqual(await f.namedStore.readPendingCoordinationEffects({kinds:['checklist.reconcile']}),[]);
+  await finishDelivery(f,await claimRetainedDelivery(f,child));
+  await f.flush();
+  const next=f.store.getAgentTask((await f.repository.runtime(plan.planId)).operationId);
+  if(status==='failed'){
+    assert.equal(next.taskId,op.taskId);
+    assert.equal((await f.repository.runtime(plan.planId)).reason,stopped.reason);
+    assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).completedCount,0);
+    return;
+  }
+  assert.notEqual(next.taskId,op.taskId);
+  assert.deepEqual(next.source.checklistContinuation.stepIds,[plan.steps[1].stepId]);
+});
+
+test('a manual child refreshes its cached card while the parent checklist remains paused',async t=>{
+  const f=await fixture(t);
+  decisionService(f);
+  const child=f.store.createTask({projectId:f.project.id,title:'Paused',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const plan=await f.create();
+  const assigned=await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id});
+  await f.checklists.control(f.task.id,{planId:plan.planId,action:'pause',expectedRevision:assigned.revision},{authenticated:true});
+  await f.flush();
+  const records=f.store.records.coordinationProgress;
+  records.createBatch('manual',f.task.id,f.logicalId,'manual:turn',child.created_at);
+  records.attachTask('manual',child.id,child.id,child.created_at);
+  const claim=await claimRetainedDelivery(f,child);
+  const progress=new CoordinationProgressService({store:f.namedStore});
+  await progress.refresh('manual');
+  await finishDelivery(f,claim);
+  assert.deepEqual((await f.namedStore.readPendingCoordinationEffects({kinds:['progress.refresh']})).map(e=>e.input.batchId),['manual']);
+  assert.deepEqual(await f.namedStore.readPendingCoordinationEffects({kinds:['checklist.reconcile']}),[]);
+  assert.equal((await f.repository.runtime(plan.planId)).state,'paused_user');
+  assert.equal((await f.checklists.read(f.task.id,{planId:plan.planId})).completedCount,0);
+  assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,0);
 });
 
 test('a delivery receipt survives reclamation but cannot certify verification or a later delivery phase',async t=>{

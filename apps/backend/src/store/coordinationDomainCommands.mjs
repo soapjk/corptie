@@ -151,7 +151,12 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         AND error_code IN ('REPOSITORY_BUSY','REPOSITORY_COMMIT_IN_PROGRESS')`))
       dispatch.resumeWorkspace(row,{repositoryId,worktreeId});
   };
-  childDelivery.onDelivered = (parentId, childId) => dispatch.resumeAfterDelivery(parentId, childId);
+  childDelivery.onDelivered = operation => {
+    dispatch.resumeAfterDelivery(operation.parentTaskId, operation.taskId);
+    // Reclamation records its receipt before purge. A retained child has no
+    // purge callback, so queue the dependent work with its completion commit.
+    if (operation.progress.purpose === "deliver_only") continuations.scheduleDeliveredChild(operation);
+  };
   childReclamation.onPurged = taskId => progress.scheduleTask(taskId);
   mailbox.onDispatchFailure = operation => {
     const id = operation.source?.coordinationDispatchId;

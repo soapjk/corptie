@@ -2,13 +2,15 @@ export class ExecutionChecklistRepository {
   constructor(store) { this.store = store; }
   // A batch is a display group. A dispatch can cover several steps, even
   // when the displayed batch has no single plan.
-  assignments(taskId, dispatchIds, { ownerId = null, childId = null, activeOnly = true } = {}) {
+  assignments(taskId, dispatchIds, { ownerId = null, childId = null, activeOnly = true, pendingOnly = false } = {}) {
     if (!dispatchIds.length && !childId) return [];
     return this.store.selectAll(`SELECT p.plan_id, s.value AS step_json
       FROM execution_checklist_plans p JOIN execution_checklist_runtime r USING(plan_id)
       JOIN json_each(p.body_json,'$.steps') s
       WHERE p.task_id=? AND (? IS NULL OR p.owner_session_id=?)
         AND r.state<>'cancelled' AND (?=0 OR (r.enabled=1 AND r.state<>'completed'))
+        ${pendingOnly ? `AND r.state NOT IN ('paused_user','paused_budget','waiting_user')
+          AND json_extract(s.value,'$.status') IN ('pending','inProgress')` : ''}
         AND (json_extract(s.value,'$.assignment.dispatchId') IN (SELECT value FROM json_each(?))
           OR (? IS NOT NULL AND json_extract(s.value,'$.assignment.taskId')=?))
         AND COALESCE(json_extract(s.value,'$.assignment.executionRevision'),0)=COALESCE(json_extract(s.value,'$.executionRevision'),0)`,

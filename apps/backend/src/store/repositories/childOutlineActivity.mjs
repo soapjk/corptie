@@ -19,6 +19,10 @@ export function readChildOutlineActivity(selectAll, ids) {
       json_extract(op.progress_json,'$.preserveStartup.startupId') retained_startup,op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
       charge.status AS verification_status,charge.created_at AS verification_at,json_extract(a.state_json,'$.verificationAt') AS assignment_verification_at,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
+      CASE WHEN op.state='completed' AND a.created_at<=op.created_at THEN
+        COALESCE(json_extract(a.state_json,'$.deliveryOperationId')=op.operation_id,
+          COALESCE(json_extract(a.state_json,'$.updatedAt'),a.created_at)<=op.updated_at)
+      END AS assignment_delivered,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
     FROM task_presentation t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
     LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
@@ -60,6 +64,15 @@ export function readChildOutlineActivity(selectAll, ids) {
       } else if (row.delivery_state === "waiting" && !row.deletion_error) state = "waiting_dependency";
       else if (reason || ["blocked","failed"].includes(row.delivery_state) || row.deletion_status === "delete_failed") state = "blocked";
       else state = row.delivery_state === "queued" ? "queued" : "running";
+    } else if (row.assignment_delivered && !row.reclaim_requested && row.assignment_phase === "delivery" &&
+               ["queued","running","waiting_dependency"].includes(row.assignment_state)) {
+      // Completion and the parent/child deltas commit together, before the
+      // asynchronous progress card. Older cards only have a timestamp.
+      if (row.session_status === "running") {
+        phase = "execution"; state = "running";
+      } else {
+        phase = "delivery"; state = row.lifecycle_state === "done" ? "accepted" : "delivered";
+      }
     } else if (row.session_status === "running" && !row.reclaim_requested &&
                (!row.assignment_phase || row.assignment_phase === "execution" || row.assignment_phase === "verification") &&
                !(row.assignment_phase === "verification" && row.assignment_state === "running")) {
