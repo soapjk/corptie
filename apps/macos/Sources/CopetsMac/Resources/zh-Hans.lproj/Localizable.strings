@@ -2580,7 +2580,13 @@
 "Automatically check for updates" = "自动检查更新";
 "Takes effect immediately. This setting does not enable automatic installation." = "更改立即生效。此开关仅控制检查更新，不会开启自动安装。";
 "Development builds do not check for production updates." = "开发版不检查正式版更新。";
-"This build has no update feed or verification key." = "此版本未配置更新地址和验签公钥，无法检查更新。";
+"Cannot check for updates because the installed version is unknown." = "无法识别本机版本，无法检查更新。";
+"Check GitHub for the latest official release." = "可在此检查 GitHub 上的最新正式版。";
+"Version %@ is available. Download it from GitHub." = "发现新版本 %@，请前往 GitHub 下载。";
+"You have the latest official release." = "已是最新正式版。";
+"Your version is newer than the latest official release (%@)." = "本机版本高于最新正式版 %@，无需更新。";
+"Could not check GitHub for updates. Try again or visit the releases page." = "无法获取 GitHub 正式版信息，请重试或前往发布页查看。";
+"This build supports manual checks only. Download and install updates from GitHub." = "此版本仅支持手动检查，发现新版后可从 GitHub 下载安装。";
 "The update feed or verification key is invalid." = "更新地址或验签公钥无效，无法检查更新。";
 "The software updater could not start." = "软件更新服务启动失败，无法检查更新。";
 "Ready to check for updates." = "可以检查更新。";

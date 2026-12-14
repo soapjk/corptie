@@ -63,7 +63,10 @@ function configure(plist, env) {
   }
   const { feedURL, publicEDKey, missing } = updateConfiguration(env);
   const enabled = missing.length === 0;
-  if (!enabled) console.warn(`Warning: this build cannot check for updates (disabled, missing ${missing.join(' and ')}).`);
+  if (!enabled) {
+    const mode = missing.length === 2 ? 'manual GitHub release checks only' : 'incomplete configuration, updates unavailable';
+    console.warn(`Warning: ${mode} (Sparkle disabled, missing ${missing.join(' and ')}).`);
+  }
   const settings = {
     SUFeedURL: feedURL,
     SUPublicEDKey: publicEDKey,

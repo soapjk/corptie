@@ -2231,7 +2231,13 @@
 "Automatically check for updates" = "Automatically check for updates";
 "Takes effect immediately. This setting does not enable automatic installation." = "Takes effect immediately. This setting does not enable automatic installation.";
 "Development builds do not check for production updates." = "Development builds do not check for production updates.";
-"This build has no update feed or verification key." = "This build has no update feed or verification key.";
+"Cannot check for updates because the installed version is unknown." = "Cannot check for updates because the installed version is unknown.";
+"Check GitHub for the latest official release." = "Check GitHub for the latest official release.";
+"Version %@ is available. Download it from GitHub." = "Version %@ is available. Download it from GitHub.";
+"You have the latest official release." = "You have the latest official release.";
+"Your version is newer than the latest official release (%@)." = "Your version is newer than the latest official release (%@).";
+"Could not check GitHub for updates. Try again or visit the releases page." = "Could not check GitHub for updates. Try again or visit the releases page.";
+"This build supports manual checks only. Download and install updates from GitHub." = "This build supports manual checks only. Download and install updates from GitHub.";
 "The update feed or verification key is invalid." = "The update feed or verification key is invalid.";
 "The software updater could not start." = "The software updater could not start.";
 "Ready to check for updates." = "Ready to check for updates.";

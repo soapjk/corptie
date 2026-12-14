@@ -12,13 +12,21 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     static let releasesURL = URL(string: "https://github.com/soapjk/corptie/releases/latest")!
 
     enum State: Equatable {
-        case development, unconfigured, invalidConfiguration, startFailed
+        case development, unknownVersion, invalidConfiguration, startFailed
+        case manualOnly, newRelease(MacReleaseVersion), currentRelease, aheadOfRelease(MacReleaseVersion)
+        case releaseCheckFailed
         case ready, checking, updateAvailable, noUpdate, cancelled, failed
 
         @MainActor var message: String {
             switch self {
             case .development: L10n("Development builds do not check for production updates.")
-            case .unconfigured: L10n("This build has no update feed or verification key.")
+            case .unknownVersion: L10n("Cannot check for updates because the installed version is unknown.")
+            case .manualOnly: L10n("Check GitHub for the latest official release.")
+            case .newRelease(let latest): L10nFormat("Version %@ is available. Download it from GitHub.", latest.string)
+            case .currentRelease: L10n("You have the latest official release.")
+            case .aheadOfRelease(let latest):
+                L10nFormat("Your version is newer than the latest official release (%@).", latest.string)
+            case .releaseCheckFailed: L10n("Could not check GitHub for updates. Try again or visit the releases page.")
             case .invalidConfiguration: L10n("The update feed or verification key is invalid.")
             case .startFailed: L10n("The software updater could not start.")
             case .ready: L10n("Ready to check for updates.")
@@ -30,11 +38,11 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             }
         }
 
-        static func initial(_ configuration: SoftwareUpdateConfiguration) -> Self {
+        static func initial(_ configuration: SoftwareUpdateConfiguration, manualVersion: MacReleaseVersion?) -> Self {
             switch configuration {
             case .configured: .ready
             case .development, .unsupportedBundle: .development
-            case .notConfigured: .unconfigured
+            case .notConfigured: manualVersion == nil ? .unknownVersion : .manualOnly
             case .missingFeedURL, .invalidFeedURL, .missingPublicKey, .invalidPublicKey: .invalidConfiguration
             }
         }
@@ -85,13 +93,16 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     private let feed: String?
     private let version: String
     private let build: String
+    private let manualVersion: MacReleaseVersion?
+    private let fetchRelease: MacReleaseCheck.Fetch
     let configurationStatus: SoftwareUpdateConfiguration
     @Published private(set) var state: State
-    @Published private(set) var canCheckForUpdates = false
+    @Published private var sparkleCanCheck = false
     @Published private(set) var automaticallyChecksForUpdates = false
     @Published private var sessionInProgress = false
 
-    init(info: [String: Any], isDevelopment: Bool) {
+    init(info: [String: Any], isDevelopment: Bool, fetchRelease: @escaping MacReleaseCheck.Fetch = MacReleaseCheck.fetch) {
+        self.fetchRelease = fetchRelease
         feed = info["SUFeedURL"] as? String
         version = (info["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         build = (info["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -99,7 +110,10 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             isDevelopment: isDevelopment, bundleIdentifier: info["CFBundleIdentifier"] as? String,
             feedURL: info["SUFeedURL"], publicKey: info["SUPublicEDKey"]
         )
-        state = .initial(configurationStatus)
+        // Only ordinary production packages without either Sparkle setting
+        // can use the public check. Never mask a broken or partial channel.
+        manualVersion = configurationStatus == .notConfigured ? MacReleaseVersion(version) : nil
+        state = .initial(configurationStatus, manualVersion: manualVersion)
     }
 
     var versionLabel: String {
@@ -112,9 +126,24 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     // Sparkle can bring an existing prompt forward during an active session.
     // Keep action availability separate from progress and the last check result.
-    var isAvailable: Bool { session != nil }
+    var hasSparkleSession: Bool { session != nil }
+    var isAvailable: Bool { hasSparkleSession || manualVersion != nil }
+    var canCheckForUpdates: Bool { manualVersion != nil ? state != .checking : sparkleCanCheck }
     var menuEnabled: Bool { !isAvailable || canCheckForUpdates }
-    var canChangeAutomaticChecks: Bool { isAvailable && (canCheckForUpdates || sessionInProgress) }
+    var canChangeAutomaticChecks: Bool { hasSparkleSession && (sparkleCanCheck || sessionInProgress) }
+
+    var releasePage: URL? {
+        if case .newRelease(let latest) = state { return latest.releasePage }
+        if !isAvailable || state == .failed || state == .releaseCheckFailed { return Self.releasesURL }
+        return nil
+    }
+
+    var automaticChecksExplanation: String {
+        if manualVersion != nil {
+            return L10n("This build supports manual checks only. Download and install updates from GitHub.")
+        }
+        return L10n("Takes effect immediately. This setting does not enable automatic installation.")
+    }
 
     var statusMessage: String {
         if state == .ready {
@@ -129,7 +158,7 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         do {
             let session = try connect(self)
             self.session = session
-            session.canCheck.removeDuplicates().assign(to: &$canCheckForUpdates)
+            session.canCheck.removeDuplicates().assign(to: &$sparkleCanCheck)
             session.inProgress.removeDuplicates().assign(to: &$sessionInProgress)
             session.automaticChecks.removeDuplicates().assign(to: &$automaticallyChecksForUpdates)
         } catch {
@@ -139,7 +168,24 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func checkForUpdates() {
         guard canCheckForUpdates else { return }
-        session?.check()
+        guard let installed = manualVersion else {
+            session?.check()
+            return
+        }
+        state = .checking
+        Task { [weak self, fetchRelease] in
+            do {
+                let latest = try await MacReleaseCheck.latest(using: fetchRelease)
+                if latest > installed {
+                    self?.state = .newRelease(latest)
+                } else {
+                    self?.state = latest == installed ? .currentRelease : .aheadOfRelease(latest)
+                }
+            } catch {
+                let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+                self?.state = cancelled ? .cancelled : .releaseCheckFailed
+            }
+        }
     }
 
     func setAutomaticChecks(_ enabled: Bool) {
