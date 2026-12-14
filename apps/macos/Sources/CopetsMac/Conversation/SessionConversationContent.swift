@@ -616,8 +616,8 @@ struct SessionConversationSurface: View {
             conversationTopChrome.overlay(alignment: .bottom) {
                 if showsHeader { Divider().allowsHitTesting(false).accessibilityHidden(true) }
             }
-        } timeline: {
-            messageViewportBody
+        } timeline: { actionsHeight in
+            messageViewportBody(bottomClearance: actionsHeight)
         } jump: {
             if viewportState.showsJumpToLatest && (!usesComposerJumpToLatest || !showsWelcome) {
                 ConversationJumpToLatestButton(label: L10n("Jump to latest message"),
@@ -628,10 +628,11 @@ struct SessionConversationSurface: View {
             floatingDock
         } editor: {
             inputDock.padding(.bottom, editorBottomInset)
+                .background(WorkbenchCanvasSurface.defaultColor)
         }
     }
 
-    private var messageViewportBody: some View {
+    private func messageViewportBody(bottomClearance: CGFloat) -> some View {
             Group {
                 switch contentPhase {
                 case .live:
@@ -648,7 +649,7 @@ struct SessionConversationSurface: View {
                                 .padding(.vertical, WorkbenchStyle.readingInset)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             } else if shouldRenderDetailMessages {
-                                appKitCachedDetailMessages()
+                                appKitDetailMessages(bottomClearance: bottomClearance)
                             } else {
                                 DetailMessagesPlaceholder()
                             }
@@ -660,7 +661,7 @@ struct SessionConversationSurface: View {
                 case .cached:
                     // Preserve cached messages during SSE reconnects.
                     if shouldRenderDetailMessages {
-                        appKitCachedDetailMessages()
+                        appKitDetailMessages(bottomClearance: bottomClearance)
                     } else {
                         DetailMessagesPlaceholder()
                     }
@@ -692,10 +693,7 @@ struct SessionConversationSurface: View {
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-            .clipped()
             .background {
-                // The reading canvas stops at the viewport. The shared
-                // quick-message/editor dock exposes the window backdrop.
                 if !compactComposer { WorkbenchStyle.canvas }
             }
 //             .overlay(alignment: .leading) {
@@ -804,10 +802,6 @@ struct SessionConversationSurface: View {
         }
     }
 
-    private func appKitCachedDetailMessages() -> some View {
-        appKitDetailMessages(displayEntries: currentSessionDisplayEntries)
-    }
-
     @ViewBuilder private var conversationHeader: some View {
         if let renderInputs {
             SessionConversationHeaderSurface(inputs: renderInputs, backendClient: backendClient)
@@ -823,9 +817,8 @@ struct SessionConversationSurface: View {
         return cachedDisplayEntries
     }
 
-    private func appKitDetailMessages(
-        displayEntries: [ChatDisplayEntry]
-    ) -> some View {
+    private func appKitDetailMessages(bottomClearance: CGFloat) -> some View {
+        let displayEntries = currentSessionDisplayEntries
         let sourceRows = cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count
             ? cachedChecklistDock.timelineRows
             : ConversationChecklistDockProjection(rows: preparedAppKitRows(displayEntries, cache: cachedDisplayProjection)).timelineRows
@@ -874,7 +867,7 @@ struct SessionConversationSurface: View {
                 scrollToTurnRevision: scrollTargetTurnRevision,
                 historyRequestEpoch: historyRequestEpoch,
                 topClearance: topChromeClearance,
-                bottomClearance: 0,
+                bottomClearance: bottomClearance,
                 reservesVerticalScrollerGutter: !compactComposer,
                 trailingScrollerExtension: 0,
                 centersReadingLane: !compactComposer,

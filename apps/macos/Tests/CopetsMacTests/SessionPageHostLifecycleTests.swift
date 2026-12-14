@@ -86,13 +86,27 @@ import class TGUIKit.TableView
         return subviews.flatMap { $0.dockViews(type) }
     }
 
-    func dockStrip(above chrome: NSView) -> NSScrollView? {
-        let frame = chrome.dockFrame
-        return dockViews(NSScrollView.self).filter {
-            let candidate = $0.dockFrame
-            return !$0.isHiddenOrHasHiddenAncestor && !($0.documentView is NSTableView)
-                && candidate.minY >= frame.maxY - 0.5 && abs(candidate.midX - frame.midX) < 1
-        }.min { $0.dockFrame.minY < $1.dockFrame.minY }
+    // A fitting row has no NSScrollView. Measure the same accessibility group
+    // in both layouts without materializing the transcript's accessibility tree.
+    func dockStrip() -> NSRect? {
+        guard let window else { return nil }
+        func find(_ node: NSObject) -> NSRect? {
+            guard !(node is NSTableView), !(node is NSTextView) else { return nil }
+            let identifier = #selector(NSAccessibilityProtocol.accessibilityIdentifier)
+            if node.responds(to: identifier),
+               node.perform(identifier)?.takeUnretainedValue() as? String == "conversation-shortcut-strip",
+               let frame = (node as AnyObject).accessibilityFrame?() {
+                return window.convertFromScreen(frame)
+            }
+            let children = #selector(NSAccessibilityProtocol.accessibilityChildren)
+            guard node.responds(to: children),
+                  let items = node.perform(children)?.takeUnretainedValue() as? [NSObject] else { return nil }
+            for item in items.reversed() {
+                if let frame = find(item) { return frame }
+            }
+            return nil
+        }
+        return find(self)
     }
 }
 
@@ -489,7 +503,7 @@ import class TGUIKit.TableView
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
-            renderInputs: inputs, quickMessageCache: cache))
+            renderInputs: inputs, quickMessageCache: cache).environment(\.accessibilityEnabled, true))
         // Start at the first measured width so initial row measurement and resizing are separate.
         let narrow = NSSize(width: 340, height: 700)
         let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: narrow),
@@ -516,6 +530,8 @@ import class TGUIKit.TableView
                     "updatedAt": "2026-11-12", "steps": [["stepId": "one", "ordinal": 0, "text": "Completed", "status": "completed"]]]
                 let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
                 NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
+                // Accessibility reports presentation frames during the membership transition.
+                if checklist { try await Task.sleep(for: .milliseconds(240)) }
                 for notice in [nil, "   ", "Send failed", "Unavailable"] as [String?] {
                     let unavailable = notice == "Unavailable"
                     var session = inputs.session
@@ -532,7 +548,7 @@ import class TGUIKit.TableView
                         await settle(); host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
                         let ef = try XCTUnwrap(editor.enclosingScrollView).dockFrame
                         let chrome = probe.chrome.dockFrame
-                        let strip = try probe.shortcutStrip().dockFrame
+                        let strip = try probe.shortcutStrip()
                         let lane = WorkbenchStyle.lane(viewportWidth: width)
                         XCTAssertEqual(chrome.width, lane.width, accuracy: 1)
                         XCTAssertEqual(chrome.midX, host.dockFrame.midX, accuracy: 0.5)
@@ -546,7 +562,8 @@ import class TGUIKit.TableView
                         XCTAssertEqual(inputs.sendFailure, unavailable ? nil : notice)
                         if unavailable { XCTAssertGreaterThan(noticeHeight, 6) }
                         else { XCTAssertEqual(noticeHeight, 0, accuracy: 0.5, "No empty notice row") }
-                        XCTAssertEqual(probe.viewport.minY, strip.maxY, accuracy: 0.5)
+                        XCTAssertEqual(probe.viewport.minY, strip.minY - 4, accuracy: 0.5)
+                        XCTAssertEqual(probe.latestFrame.minY, strip.maxY + 4, accuracy: 1)
                         XCTAssertGreaterThan(probe.viewport.height, 0)
                         XCTAssertGreaterThan(ef.height, 0)
                         probe.assertBottom()
@@ -582,8 +599,7 @@ import class TGUIKit.TableView
         XCTAssertTrue(findEditor(host) === editor)
     }
 
-    // SessionConversationPage lays out siblings in a VStack. Measure the AppKit
-    // views installed by those siblings in one (positive Y up) window space.
+    // Measure the transcript, overlay and editor in one (positive Y up) window space.
     @MainActor private struct TranscriptProbe {
         let root: NSView
         let table: NSTableView
@@ -607,6 +623,7 @@ import class TGUIKit.TableView
 
         var viewport: NSRect { scroll.contentView.dockFrame }
         var bottom: CGFloat { scroll.contentView.bounds.minY }
+        var latestFrame: NSRect { table.convert(table.rect(ofRow: 1), to: nil) }
 
         func move(to offset: CGFloat) {
             let clip = scroll.contentView
@@ -626,10 +643,13 @@ import class TGUIKit.TableView
             scroll.optionalItem(at: index)?.stableId.base as? String
         }
 
-        func shortcutStrip() throws -> NSScrollView {
-            let strip = try XCTUnwrap(root.dockStrip(above: chrome))
-            XCTAssertEqual(strip.dockFrame.width, chrome.dockFrame.width, accuracy: 1)
-            XCTAssertGreaterThanOrEqual(strip.dockFrame.height, 26 - 0.5)
+        func shortcutStrip() throws -> NSRect {
+            let strip = try XCTUnwrap(root.dockStrip())
+            // The accessibility group bounds the pills, leaving the rest of the lane free.
+            XCTAssertEqual(strip.minX, chrome.dockFrame.minX, accuracy: 1)
+            XCTAssertLessThanOrEqual(strip.maxX, chrome.dockFrame.maxX + 1)
+            XCTAssertGreaterThan(strip.width, 0)
+            XCTAssertEqual(strip.height, 26, accuracy: 0.5)
             return strip
         }
 
@@ -678,7 +698,7 @@ import class TGUIKit.TableView
             childProgress: nil, plan: nil, hasDeliveries: true, showsQuickMessages: true, delivery: nil) { _ in EmptyView() }
         let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: "en")))
         // Keep both translations wider than the viewport so the document measures the actual labels.
-        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 100, height: 30),
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 100, height: 34),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.contentView = nil; window.close() }
@@ -706,7 +726,7 @@ import class TGUIKit.TableView
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
-            renderInputs: inputs).background(WorkbenchCanvasSurface.defaultColor))
+            renderInputs: inputs).environment(\.accessibilityEnabled, true).background(Color(nsColor: .magenta)))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
@@ -718,7 +738,9 @@ import class TGUIKit.TableView
         let probe = try transcript(in: host)
         func assertDockBoundary() throws {
             let strip = try probe.shortcutStrip()
-            XCTAssertGreaterThanOrEqual(probe.viewport.minY, strip.dockFrame.maxY - 0.5)
+            XCTAssertEqual(probe.viewport.minY, probe.chrome.dockFrame.maxY, accuracy: 0.5)
+            XCTAssertEqual(strip.minY - probe.viewport.minY, 4, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(probe.latestFrame.minY - strip.maxY, 3.5)
             XCTAssertEqual(probe.chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)
             XCTAssertTrue(findEditor(host) === probe.editor)
             try probe.assertLatestGlyphBoundary()
@@ -746,13 +768,28 @@ import class TGUIKit.TableView
             "steps": (0..<20).map { ["stepId": "step-\($0)", "ordinal": $0, "text": "Pending item \($0)", "status": "pending"] as [String: Any] }]
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
         NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
+        try await Task.sleep(for: .milliseconds(240))
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         try assertDockBoundary()
         let closedHeight = probe.viewport.height
+        func capture(_ state: String) throws {
+            let strip = try probe.shortcutStrip()
+            let lane = probe.chrome.dockFrame
+            let band = NSRect(x: lane.minX, y: strip.minY, width: lane.width, height: strip.height)
+            let region = host.convert(band.insetBy(dx: -20, dy: -68), from: nil).intersection(host.bounds)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: region))
+            host.cacheDisplay(in: region, to: bitmap)
+            let code = AppLanguageController.shared.languageCode
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("shortcuts-\(state)-\(code)-\(UUID().uuidString).png")
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+            print("Shortcut bar snapshot: \(file.path)")
+        }
+        let captures = ProcessInfo.processInfo.environment["CORPTIE_CAPTURE_SHORTCUT_BAR"] == "1"
         for open in [true, false] {
             // With no queue, the checklist is the leading shortcut. Dispatch
             // only into this offscreen test window, never through NSApp.
-            let rect = try probe.shortcutStrip().dockFrame
+            let rect = try probe.shortcutStrip()
             let point = NSPoint(x: rect.minX + 20, y: rect.midY)
             for (number, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -764,10 +801,12 @@ import class TGUIKit.TableView
                 try await Task.sleep(for: .milliseconds(35))
                 host.layoutSubtreeIfNeeded(); try assertDockBoundary()
             }
-            if open { XCTAssertLessThan(probe.viewport.height, closedHeight - 26) }
-            else { XCTAssertEqual(probe.viewport.height, closedHeight, accuracy: 1) }
+            XCTAssertEqual(probe.viewport.height, closedHeight, accuracy: 1)
+            let clearance = probe.latestFrame.minY - probe.viewport.minY
+            if open { XCTAssertGreaterThan(clearance, 34 + 26) }
+            else { XCTAssertEqual(clearance, 34, accuracy: 1) }
             // Include the neighboring surfaces so a clipped shadow is visible at either seam.
-            if ProcessInfo.processInfo.environment["CORPTIE_CAPTURE_SHORTCUT_BAR"] == "1" {
+            if captures {
                 let language = AppLanguageController.shared
                 let original = language.selection
                 defer { language.selection = original }
@@ -775,17 +814,42 @@ import class TGUIKit.TableView
                     language.selection = selection
                     await settle(); host.layoutSubtreeIfNeeded()
                     try assertDockBoundary()
-                    let strip = try probe.shortcutStrip().dockFrame
-                    let region = host.convert(strip.insetBy(dx: -16, dy: -24), from: nil).intersection(host.bounds)
-                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: region))
-                    host.cacheDisplay(in: region, to: bitmap)
-                    let file = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("shortcuts-\(open ? "open" : "closed")-\(language.languageCode)-\(UUID().uuidString).png")
-                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
-                    print("Shortcut bar snapshot: \(file.path)")
+                    try capture(open ? "open" : "closed")
                 }
             }
         }
+
+        // Scroll a real row through the free part of the strip. Only the editor clips it.
+        let strip = try probe.shortcutStrip()
+        let row = try probe.mountedRow(1)
+        let editorTop = probe.chrome.dockFrame.maxY
+        let offset = probe.latestFrame.minY - editorTop + min(44, probe.latestFrame.height / 3)
+        probe.move(to: offset)
+        await settle()
+        XCTAssertFalse(probe.scroll.isAtBottom)
+        XCTAssertEqual(try probe.shortcutStrip(), strip)
+        let visible = row.convert(row.visibleRect, to: nil)
+        XCTAssertEqual(visible.minY, editorTop, accuracy: 1)
+        XCTAssertGreaterThan(visible.maxY, strip.maxY)
+        let lane = probe.chrome.dockFrame
+        let freePoint = NSPoint(x: lane.maxX - 32, y: strip.midY)
+        XCTAssertGreaterThan(freePoint.x, strip.maxX)
+        let hit = try XCTUnwrap(host.hitTest(host.superview?.convert(freePoint, from: nil) ?? freePoint))
+        XCTAssertTrue(hit === probe.scroll || hit.isDescendant(of: probe.scroll),
+                      "The empty area beside the shortcuts must pass input to the transcript")
+        // A contrasting host makes a transparent gutter outside the rounded editor visible.
+        for x in [lane.minX - 12, lane.maxX + 12] {
+            let patch = host.convert(NSRect(x: x, y: editorTop - 10, width: 4, height: 4), from: nil)
+            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: patch))
+            host.cacheDisplay(in: patch, to: image)
+            let color = try XCTUnwrap(image.colorAt(x: 1, y: 1)?.usingColorSpace(.deviceRGB))
+            XCTAssertEqual(color.alphaComponent, 1, accuracy: 0.01)
+            XCTAssertEqual(color.redComponent, color.greenComponent, accuracy: 0.08)
+        }
+        if captures { try capture("scrolling") }
+        probe.move(to: 0)
+        await settle()
+        try assertDockBoundary()
     }
 
     func testQueueStripVisibilityPreservesTheNativeEditorAndReadingLane() async throws {
@@ -801,7 +865,7 @@ import class TGUIKit.TableView
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: id,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
-            renderInputs: inputs))
+            renderInputs: inputs).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
@@ -829,24 +893,27 @@ import class TGUIKit.TableView
                 ] as [String: Any])
                 queue.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: data))
                 await settle(); host.layoutSubtreeIfNeeded(); await settle()
+                if !welcome { try await Task.sleep(for: .milliseconds(200)) }
                 XCTAssertEqual(queue.summary?.isVisible, visible)
-                let strip = host.dockStrip(above: chrome)
+                let strip = host.dockStrip()
                 XCTAssertEqual(strip != nil, !welcome || visible)
                 if let strip {
-                    XCTAssertGreaterThanOrEqual(strip.dockFrame.height, 26 - 0.5)
-                    XCTAssertEqual(strip.dockFrame.width, fixed.width, accuracy: 1)
-                    XCTAssertEqual(strip.dockFrame.minY - fixed.maxY, 4, accuracy: 0.5)
+                    XCTAssertEqual(strip.height, 26, accuracy: 0.5)
+                    XCTAssertEqual(strip.minX, fixed.minX, accuracy: 1)
+                    XCTAssertLessThanOrEqual(strip.maxX, fixed.maxX + 1)
+                    XCTAssertEqual(strip.minY - fixed.maxY, 4, accuracy: 0.5)
                 }
                 if let probe, let height {
                     try probe.assertLatestGlyphBoundary()
                     XCTAssertEqual(probe.viewport.height, height, accuracy: 0.5)
-                    XCTAssertEqual(probe.viewport.minY, try XCTUnwrap(strip).dockFrame.maxY, accuracy: 0.5)
+                    XCTAssertEqual(probe.viewport.minY, fixed.maxY, accuracy: 0.5)
+                    XCTAssertEqual(probe.latestFrame.minY, try XCTUnwrap(strip).maxY + 4, accuracy: 1)
                 }
                 XCTAssertEqual(chrome.dockFrame, fixed)
                 XCTAssertEqual(chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)
                 XCTAssertTrue(findEditor(host) === editor)
                 XCTAssertEqual(editor.string, "保留草稿")
-                print("QUEUE_DOCK welcome=\(welcome) count=\(count) paused=\(paused) strip=\(String(describing: strip?.dockFrame)) chrome=\(chrome.dockFrame)")
+                print("QUEUE_DOCK welcome=\(welcome) count=\(count) paused=\(paused) strip=\(String(describing: strip)) chrome=\(chrome.dockFrame)")
             }
         }
     }
@@ -1078,7 +1145,8 @@ import class TGUIKit.TableView
             text: "A quick message with overflow \($0)", scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
-            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache))
+            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache)
+            .environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 760),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
@@ -1102,8 +1170,9 @@ import class TGUIKit.TableView
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded(); await settle()
             let document = try XCTUnwrap(scroll.documentView)
             XCTAssertGreaterThanOrEqual(document.frame.height + 0.5, scroll.contentView.bounds.height)
-            let opaqueTop = try probe.shortcutStrip().dockFrame.maxY
-            XCTAssertEqual(probe.viewport.minY, opaqueTop, accuracy: 0.5)
+            let opaqueTop = try probe.shortcutStrip().maxY
+            XCTAssertEqual(probe.viewport.minY, probe.chrome.dockFrame.maxY, accuracy: 0.5)
+            XCTAssertEqual(probe.latestFrame.minY, opaqueTop + 4, accuracy: 1)
             let text = try XCTUnwrap(table.dockViews(NSTextView.self)
                 .first { $0.string.contains("新建页直接复用") })
             let manager = try XCTUnwrap(text.layoutManager), container = try XCTUnwrap(text.textContainer)
@@ -1158,7 +1227,8 @@ import class TGUIKit.TableView
             scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
-            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache))
+            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache)
+            .environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
@@ -1190,7 +1260,7 @@ import class TGUIKit.TableView
         try toggleProcess()
         for _ in 0..<24 {
             try await Task.sleep(for: .milliseconds(12))
-            let opaqueTop = try probe.shortcutStrip().dockFrame.maxY
+            let opaqueTop = try probe.shortcutStrip().maxY
             let cell = try probe.mountedRow(1)
             let text = try XCTUnwrap(cell.dockViews(NSTextView.self)
                 .first { $0.string.contains("完整正文必须") })
@@ -1239,7 +1309,8 @@ import class TGUIKit.TableView
         cache.remember((0..<3).map { .init(id: "gap-chip-\($0)", text: "开始开发 \($0)", scope: "task", count: 1) }, for: scope)
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
-            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache))
+            backendClient: client, showsHeader: false, renderInputs: inputs, quickMessageCache: cache)
+            .environment(\.accessibilityEnabled, true))
         let window = TrackingResizeWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
@@ -1262,7 +1333,7 @@ import class TGUIKit.TableView
         XCTAssertEqual(table.numberOfRows - 1, history.count + 2, "Exclude only the native bottom spacer")
         XCTAssertTrue(probe.rowID(last)?.hasPrefix("process:") == true, "Expected the zero-step process row")
         func assertGap(presentation: Bool = false) throws {
-            let dockTop = try probe.shortcutStrip().dockFrame.maxY
+            let dockTop = try probe.shortcutStrip().maxY
             let processFrame = table.convert(table.rect(ofRow: last), to: nil)
             // A shared process card has exactly one exterior row inset below its painted surface.
             var processBottom = processFrame.minY + MessageCardMetrics.rowInset
@@ -1274,7 +1345,7 @@ import class TGUIKit.TableView
                 processBottom = rect.minY + MessageCardMetrics.rowInset
                 XCTAssertFalse((layer.animationKeys() ?? []).contains("position"))
             }
-            XCTAssertGreaterThanOrEqual(processBottom - dockTop, -1,
+            XCTAssertGreaterThanOrEqual(processBottom - dockTop, 3.5,
                 "The process must clear the actual checklist frame before another queue turn")
             probe.assertBottom()
         }

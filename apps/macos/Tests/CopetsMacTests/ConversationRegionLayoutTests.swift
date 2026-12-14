@@ -15,7 +15,7 @@ import XCTest
         func page(live: Bool) -> some View {
             SessionConversationPage {
                 Text("Header")
-            } timeline: {
+            } timeline: { _ in
                 if live { Text("First reply") } else { ConversationWelcomeContent(title: "Welcome") }
             } jump: {
                 EmptyView()

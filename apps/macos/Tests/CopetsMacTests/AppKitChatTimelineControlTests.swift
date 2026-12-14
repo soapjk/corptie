@@ -17,15 +17,22 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
         state.accept(summaries[0])
         let rows = (0..<500).map { row(id: "history-\($0)", text: "历史消息 \($0)", nativeStyle: .user) }
-        let host = NSHostingView(rootView: VStack(spacing: 0) {
+        let host = NSHostingView(rootView: SessionConversationPage {
+            EmptyView()
+        } timeline: { actionsHeight in
             AppKitChatTimelineView(sessionID: state.sessionID, rows: rows,
                 scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in },
-                navigationRowID: rows.first?.id, navigationRevision: 1)
+                navigationRowID: rows.first?.id, navigationRevision: 1, bottomClearance: actionsHeight)
+        } jump: {
+            EmptyView()
+        } actions: {
             ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
                 noticeCount: 0, showsQuickMessages: false, messageQueue: ConversationMessageQueue(state: state) {
                     XCTFail("A collapsed queue fetched previews")
                     throw CancellationError()
                 }, quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        } editor: {
+            EmptyView()
         }.frame(width: 320, height: 460))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 460),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -3312,36 +3319,49 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     func testNormalFlowEditorBoundsViewportAndOnlyQuickActionsReserveDocumentSpace() async throws {
         let rows = (0..<30).map { row(id: "flow-\($0)", text: "Message \($0)") }
         for (width, editorHeight) in [(CGFloat(420), CGFloat(96)), (680, 180), (1000, 96)] {
-            let host = NSHostingView(rootView: NormalFlowComposerFixture(rows: rows, editorHeight: editorHeight)
-                .frame(width: width, height: 600))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+            func page(target: String?) -> some View {
+                NormalFlowComposerFixture(rows: rows, editorHeight: editorHeight, navigationRowID: target)
+                    .frame(width: width, height: 600)
+            }
+            let host = NSHostingView(rootView: page(target: nil))
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: width, height: 600),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = host
+            window.orderBack(nil)
+            defer { window.orderOut(nil); window.contentView = nil }
             window.layoutIfNeeded()
             await settleMainQueue()
             window.layoutIfNeeded()
             await settleMainQueue()
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-            let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? FirstLayoutRestoringScrollView }.first)
-            let document = try XCTUnwrap(scroll.documentView)
-            let table = try XCTUnwrap(document.subviews.compactMap { $0 as? NSTableView }.first)
+            let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? TableView }.first)
+            let table = try XCTUnwrap(scroll.documentView as? NSTableView)
             let editor = try XCTUnwrap(view(in: host, identifier: "test.flow.editor"))
             let actions = try XCTUnwrap(view(in: host, identifier: "test.flow.actions"))
-            let editorFrame = editor.convert(editor.bounds, to: host)
-            let viewportFrame = scroll.convert(scroll.bounds, to: host)
-            let actionsFrame = actions.convert(actions.bounds, to: host)
-            XCTAssertEqual(viewportFrame.maxY, editorFrame.minY, accuracy: 1)
+            let editorFrame = editor.convert(editor.bounds, to: nil)
+            let viewportFrame = scroll.contentView.convert(scroll.contentView.bounds, to: nil)
+            let actionsFrame = actions.convert(actions.bounds, to: nil)
+            XCTAssertEqual(viewportFrame.minY, editorFrame.maxY, accuracy: 1)
             XCTAssertEqual(viewportFrame.height, 600 - 48 - editorHeight, accuracy: 1)
-            XCTAssertEqual(document.frame.height - table.frame.maxY, 40, accuracy: 1)
-            let bottomY = max(0, document.frame.height - scroll.contentView.bounds.height)
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottomY))
-            scroll.reflectScrolledClipView(scroll.contentView)
-            let lastRow = table.convert(table.rect(ofRow: rows.count - 1), to: host)
-            XCTAssertLessThanOrEqual(lastRow.maxY, actionsFrame.minY - 5)
+            // In the reverse table row zero reserves the measured overlay, followed by the latest message.
+            XCTAssertFalse(table.isFlipped)
+            XCTAssertEqual(scroll.optionalItem(at: 1)?.stableId.base as? String, rows.last?.id)
+            XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
+            XCTAssertEqual(table.rect(ofRow: 0).height, 40, accuracy: 1)
+            let lastRow = table.convert(table.rect(ofRow: 1), to: nil)
+            XCTAssertEqual(lastRow.minY, actionsFrame.maxY + 6, accuracy: 1)
+            // Opening at the tail loads one page. Navigate only after measuring it
+            // so the offscreen window can load history without display-link ticks.
+            host.rootView = page(target: rows.first?.id)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            XCTAssertEqual(table.numberOfRows, rows.count + 1)
             // History uses the full viewport, including the space behind the chips.
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottomY / 2))
+            let range = table.frame.height - scroll.contentView.bounds.height
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: range / 2))
             scroll.reflectScrolledClipView(scroll.contentView)
-            XCTAssertTrue(table.convert(table.bounds, to: host).intersects(actionsFrame))
+            let point = NSPoint(x: actionsFrame.midX, y: actionsFrame.midY)
+            XCTAssertGreaterThan(table.row(at: table.convert(point, from: nil)), 1)
         }
     }
 
@@ -5282,16 +5302,21 @@ private struct ChromeMarker: NSViewRepresentable {
 private struct NormalFlowComposerFixture: View {
     let rows: [AppKitChatTimelineRow]
     let editorHeight: CGFloat
+    let navigationRowID: String?
     var body: some View {
-        VStack(spacing: 0) {
+        SessionConversationPage {
             Color.clear.frame(height: 48)
+        } timeline: { actionsHeight in
             AppKitChatTimelineView(sessionID: "normal-flow", rows: rows, scrollToBottomRevision: 0,
-                followsLatest: .constant(true), onToggleExpansion: { _ in }, bottomClearance: 40)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                .overlay(alignment: .bottom) {
-                    ChromeMarker(identifier: "test.flow.actions").frame(height: 30).padding(.bottom, 4)
-                }
+                followsLatest: .constant(true), onToggleExpansion: { _ in },
+                navigationRowID: navigationRowID, navigationRevision: navigationRowID == nil ? 0 : 1,
+                bottomClearance: actionsHeight)
+        } jump: {
+            EmptyView()
+        } actions: {
+            ChromeMarker(identifier: "test.flow.actions").frame(height: 30)
+                .padding(.top, 6).padding(.bottom, 4)
+        } editor: {
             ChromeMarker(identifier: "test.flow.editor").frame(height: editorHeight)
         }
     }
