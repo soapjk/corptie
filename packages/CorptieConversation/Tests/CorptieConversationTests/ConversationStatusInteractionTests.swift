@@ -167,6 +167,59 @@ struct ConversationStatusInteractionTests {
         #expect(ConversationShortcut.changeAnimation(reduceMotion: true) == nil)
     }
 
+    @Test func subtaskShortcutKeepsProgressReachableWithAndWithoutTheTaskIndex() async throws {
+        let json = """
+        {"version":1,"batchId":"b","parentSessionId":"parent","revision":1,"updatedAt":"",
+         "counts":{"waiting_input":1},"total":1,"hasMore":false,"focus":"","decision":"",
+         "items":[{"assignmentId":"a","title":"Pending task","state":"waiting_input",
+                   "summary":"","reason":"","sessionId":"child","updatedAt":""}]}
+        """
+        let batch = try JSONDecoder().decode(ClientCoordinationProgress.self, from: Data(json.utf8))
+        let progress = try #require(ConversationChildProgress(activeBatches: [batch], owner: "parent",
+            api: { throw CancellationError() }, openArtifact: { _ in }, openSession: { _ in }))
+        func bar(_ count: Int, _ progress: ConversationChildProgress?) -> some View {
+            ConversationShortcutBar(checklistBadge: nil, childCount: count, runningChildren: false,
+                noticeCount: 0, showsQuickMessages: false, childProgress: progress,
+                quickMessages: { _ in EmptyView() }, panel: { _, _ in Text("Child list") })
+                .frame(width: 340, height: 180, alignment: .bottomLeading)
+                .environment(\.layoutDirection, .leftToRight).environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: bar(4, progress))
+        let window = mount(host)
+        window.setContentSize(.init(width: 340, height: 180))
+        defer { window.contentView = nil; window.close() }
+        // SwiftPM does not expose the horizontal scroll document in the AX tree.
+        // Click the only shortcut, just as in the queue and checklist tests.
+        func clickShortcut() async throws {
+            try click(host, in: window, point: .init(x: 24, y: host.isFlipped ? host.bounds.maxY - 17 : 17))
+            try await settle(host)
+        }
+        try await settle(host)
+        #expect(card(window) == nil)
+        #expect(!controls(host).contains { $0.identifier == "subtasks-progress" })
+        try await clickShortcut()
+        #expect(controls(host).contains { $0.text.contains("Child list") })
+        let buttons = controls(host).filter { $0.identifier == "subtasks-progress" }
+        try #require(buttons.count == 1)
+        let button: AnyObject = buttons[0].element
+        try #require(button.accessibilityPerformPress?() == true)
+        try await settle(host)
+        #expect(card(window) != nil)
+        host.rootView = bar(4, nil)
+        try await settle(host)
+        #expect(card(window) == nil)
+        #expect(controls(host).contains { $0.text.contains("Child list") })
+        #expect(!controls(host).contains { $0.identifier == "subtasks-progress" })
+        host.rootView = bar(0, progress)
+        try await settle(host)
+        #expect(!controls(host).contains { $0.text.contains("Child list") })
+        try await clickShortcut()
+        #expect(card(window) != nil)
+        host.rootView = bar(0, nil)
+        try await settle(host)
+        #expect(card(window) == nil)
+    }
+
     @Test func rapidQueueTransitionsKeepTheChecklistOpenAndClickable() async throws {
         let queue = ClientMessageQueueState(sessionID: "shortcuts")
         let bar = ConversationShortcutBar(checklistBadge: "1/4", childCount: 0, runningChildren: false,

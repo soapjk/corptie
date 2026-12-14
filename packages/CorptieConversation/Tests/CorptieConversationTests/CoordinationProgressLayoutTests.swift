@@ -39,11 +39,32 @@ struct CoordinationProgressLayoutTests {
         #expect(ConversationCoordinationEvent(rawMetadataJSON: raw) == event)
         #expect(event.reportId == "child-result:one")
         #expect(event.planId == "plan:one")
-        let strip = CoordinationProgressStrip(batches: [try progress(count: 1, title: String(repeating: "主站上线", count: 20))],
-            api: { throw ClientConnectionError.invalidResponse }, openArtifact: { _ in }, openSession: { _ in })
-        let host = NSHostingView(rootView: strip.frame(width: 280))
-        host.layoutSubtreeIfNeeded()
-        #expect(host.fittingSize.height >= 32 && host.fittingSize.height < 60)
+    }
+    @Test func activeBatchesShareOneCollapsedSubtaskShortcut() throws {
+        let running = try progress(count: 1, title: String(repeating: "主站上线", count: 20))
+        let waiting = try progress(count: 1, state: "waiting_input", batch: "another")
+        func context(_ batches: [ClientCoordinationProgress], owner: String = "session:test") -> ConversationChildProgress? {
+            ConversationChildProgress(activeBatches: batches, owner: owner, api: {
+                Issue.record("Collapsed shortcuts must not fetch progress")
+                throw CancellationError()
+            }, openArtifact: { _ in }, openSession: { _ in })
+        }
+        #expect(context([]) == nil)
+        #expect(context([running], owner: "another-owner") == nil)
+        #expect(context([running])?.needsInput == false)
+        let both = try #require(context([running, waiting]))
+        #expect(both.isRunning && both.needsInput)
+        for count in [0, 4] {
+            let bar = ConversationShortcutBar(checklistBadge: "0/3", childCount: count, runningChildren: count > 0,
+                noticeCount: 0, showsQuickMessages: true, childProgress: both,
+                quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+            #expect(bar.visibleShortcuts == [.checklist, .children, .quick])
+            for width: CGFloat in [280, 393, 820] {
+                let host = NSHostingView(rootView: bar.frame(width: width))
+                host.layoutSubtreeIfNeeded()
+                #expect(host.fittingSize == CGSize(width: width, height: 30))
+            }
+        }
     }
     @Test func singleItemOpensItsSessionOrMeaningfulDetailsOnly() throws {
         for state in ["running", "queued"] {

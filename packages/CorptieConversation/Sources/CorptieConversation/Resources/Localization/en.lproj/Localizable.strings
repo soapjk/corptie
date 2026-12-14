@@ -70,6 +70,7 @@
 "比较本地目标 %@，不会自动 fetch 或 push。" = "Comparing against local target %@. This does not fetch or push automatically.";
 
 "子任务进展" = "Subtask progress";
+"查看进展" = "View progress";
 "已回报" = "Reported";
 "子任务回报" = "Subtask report";
 "子任务报告" = "Subtask report";

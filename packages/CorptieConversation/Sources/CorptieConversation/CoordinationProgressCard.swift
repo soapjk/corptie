@@ -190,54 +190,35 @@ private struct CoordinationProgressRow: View {
         .contentShape(Rectangle())
     }
 }
-/// The same progress items appear here and in the anchored timeline card.
-/// No timers, network polling or separate task state in the composer.
-public struct CoordinationProgressStrip: View {
+/// Uses the current session's active batches, already projected from the timeline.
+public struct ConversationChildProgress {
     let batches: [ClientCoordinationProgress]
     let api: () async throws -> ClientDetailAPI
     let openArtifact: (ClientResourceFocus) -> Void
     let openSession: (String) -> Void
-    @State private var showing = false
-    @FocusState private var focused: Bool
-    public init(batches: [ClientCoordinationProgress], api: @escaping () async throws -> ClientDetailAPI,
-                openArtifact: @escaping (ClientResourceFocus) -> Void, openSession: @escaping (String) -> Void) {
+
+    public init?(activeBatches batches: [ClientCoordinationProgress], owner: String,
+                 api: @escaping () async throws -> ClientDetailAPI,
+                 openArtifact: @escaping (ClientResourceFocus) -> Void, openSession: @escaping (String) -> Void) {
+        guard !batches.isEmpty, batches.allSatisfy({ $0.parentSessionId == owner }) else { return nil }
         self.batches = batches
         self.api = api
         self.openArtifact = openArtifact
         self.openSession = openSession
     }
-    public var body: some View {
-        if let batch = batches.first {
-            let count = batches.reduce(0) { $0 + $1.activeCount }
-            let waiting = batches.reduce(0) { $0 + $1.waitingForInputCount }
-            let item = batch.items.first { ClientCoordinationProgress.activeStates.contains($0.state) }
-            Button { showing = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: waiting > 0 ? "questionmark.circle" : "arrow.triangle.branch")
-                        .foregroundStyle(waiting > 0 ? Color.orange : Color.secondary)
-                    if let item {
-                        Text(item.title).lineLimit(1).truncationMode(.tail)
-                        Text(LocalizedStringKey(item.statusTitle), bundle: .module)
-                            .foregroundStyle(waiting > 0 ? Color.orange : Color.secondary).fixedSize()
-                    } else {
-                        Text("子任务进展", bundle: .module)
-                    }
-                    Spacer(minLength: 0)
-                    if count > 1 { Text("共 \(count) 项", bundle: .module).foregroundStyle(.secondary).fixedSize() }
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }
-                .font(.callout).padding(.horizontal, 10)
-                #if os(iOS)
-                .frame(minHeight: 44)
-                #else
-                .frame(minHeight: 32)
-                #endif
-                .background(Color.primary.opacity(focused ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 9))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieInline).focused($focused)
-            .accessibilityIdentifier("coordination-progress-strip")
-            .accessibilityHint(Text("子任务进展", bundle: .module))
+
+    var needsInput: Bool { batches.contains { $0.waitingForInputCount > 0 } }
+    var isRunning: Bool { batches.contains { $0.counts["running", default: 0] > 0 } }
+}
+
+struct ChildProgressButton<Label: View>: View {
+    let progress: ConversationChildProgress
+    @ViewBuilder let label: () -> Label
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing = true } label: { label() }
+            .buttonStyle(.corptieInline)
             #if os(macOS)
             .conversationCard(isPresented: $showing) {
                 details.frame(width: 460, height: 360)
@@ -245,11 +226,11 @@ public struct CoordinationProgressStrip: View {
             #else
             .sheet(isPresented: $showing) { details.presentationDetents([.medium, .large]) }
             #endif
-        }
     }
+
     private var details: some View {
-        CoordinationProgressList(batches: batches, api: api, openSession: openSession, openArtifact: openArtifact,
-                                 closeCard: { showing = false })
+        CoordinationProgressList(batches: progress.batches, api: progress.api, openSession: progress.openSession,
+                                 openArtifact: progress.openArtifact, closeCard: { showing = false })
     }
 }
 

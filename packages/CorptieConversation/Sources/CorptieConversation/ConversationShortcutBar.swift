@@ -36,6 +36,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     let noticeCount: Int
     let showsQuickMessages: Bool
     let messageQueue: ConversationMessageQueue?
+    let childProgress: ConversationChildProgress?
     @ViewBuilder let quickMessages: (ConversationQuickPanel) -> Quick
     @ViewBuilder let panel: (ConversationShortcut, @escaping () -> Void) -> Panel
     @State private var selected: ConversationShortcut?
@@ -43,6 +44,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 
     public init(checklistBadge: String?, childCount: Int, runningChildren: Bool, noticeCount: Int, showsQuickMessages: Bool,
                 messageQueue: ConversationMessageQueue? = nil,
+                childProgress: ConversationChildProgress? = nil,
                 @ViewBuilder quickMessages: @escaping (ConversationQuickPanel) -> Quick,
                 @ViewBuilder panel: @escaping (ConversationShortcut, @escaping () -> Void) -> Panel) {
         self.checklistBadge = checklistBadge
@@ -51,6 +53,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         self.noticeCount = noticeCount
         self.showsQuickMessages = showsQuickMessages
         self.messageQueue = messageQueue
+        self.childProgress = childProgress
         self.quickMessages = quickMessages
         self.panel = panel
     }
@@ -61,7 +64,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         tools.reserveCapacity(5)
         if messageQueue?.state.summary?.isVisible == true { tools.append(.queue) }
         if checklistBadge != nil { tools.append(.checklist) }
-        if count > 0 { tools.append(.children) }
+        if count > 0 || childProgress != nil { tools.append(.children) }
         if showsQuickMessages { tools.append(.quick) }
         if noticeCount > 0 { tools.append(.notices) }
         return tools
@@ -90,6 +93,9 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
             .onChange(of: tools) { _, visible in
                 if let selected, !visible.contains(selected) { self.selected = nil }
             }
+            .onChange(of: count > 0) { _, hasChildren in
+                if !hasChildren, selected == .children { selected = nil }
+            }
             .font(.caption.weight(.medium))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(Text("快捷按钮", bundle: .module))
@@ -106,7 +112,19 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                     .accessibilityIdentifier("message-queue-shortcut")
             }
         case .checklist: pill(tool, checklistBadge ?? "")
-        case .children: pill(tool, "\(count)", running: running)
+        case .children:
+            // Progress can arrive before the task index. Keep one usable shortcut
+            // without presenting an empty list or counting the same work twice.
+            if count == 0, let childProgress {
+                ChildProgressButton(progress: childProgress) {
+                    pillLabel(tool, running: childProgress.isRunning)
+                }
+                .accessibilityHint(Text("子任务进展", bundle: .module))
+                .accessibilityIdentifier("subtasks-shortcut")
+            } else {
+                pill(tool, "\(count)", running: running)
+                    .accessibilityIdentifier("subtasks-shortcut")
+            }
         case .quick: pill(tool)
         case .notices: pill(tool, "\(noticeCount)")
         }
@@ -114,27 +132,37 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 
     private func pill(_ tool: ConversationShortcut, _ badge: String = "", running: Bool = false, paused: Bool = false) -> some View {
         Button { selected = selected == tool ? nil : tool } label: {
-            HStack(spacing: 4) {
-                if running { ProgressView().controlSize(.mini) }
-                Image(systemName: tool.symbol)
-                    .imageScale(.small)
-                    .accessibilityHidden(true)
-                Text(LocalizedStringKey(tool.rawValue), bundle: .module)
-                if !badge.isEmpty { Text(badge).monospacedDigit() }
-                if paused {
-                    Image(systemName: "pause.fill").imageScale(.small)
-                        .accessibilityLabel(Text("已暂停", bundle: .module))
-                }
-            }
-            .fixedSize().padding(.horizontal, 9).frame(height: 26)
-            .foregroundStyle(selected == tool ? Color.accentColor : .primary)
-            .shortcutCardBackground(Capsule())
-            #if os(macOS)
-            .environment(\.colorScheme, .light)
-            #endif
+            pillLabel(tool, badge, running: running, paused: paused)
         }
         .buttonStyle(.corptieInline)
         .accessibilityAddTraits(selected == tool ? .isSelected : [])
+    }
+
+    private func pillLabel(_ tool: ConversationShortcut, _ badge: String = "", running: Bool = false, paused: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            if running { ProgressView().controlSize(.mini) }
+            if tool == .children, childProgress?.needsInput == true {
+                Image(systemName: "questionmark.circle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel(Text("等待补充", bundle: .module))
+            } else {
+                Image(systemName: tool.symbol)
+                    .imageScale(.small)
+                    .accessibilityHidden(true)
+            }
+            Text(LocalizedStringKey(tool.rawValue), bundle: .module)
+            if !badge.isEmpty { Text(badge).monospacedDigit() }
+            if paused {
+                Image(systemName: "pause.fill").imageScale(.small)
+                    .accessibilityLabel(Text("已暂停", bundle: .module))
+            }
+        }
+        .fixedSize().padding(.horizontal, 9).frame(height: 26)
+        .foregroundStyle(selected == tool ? Color.accentColor : .primary)
+        .shortcutCardBackground(Capsule())
+        #if os(macOS)
+        .environment(\.colorScheme, .light)
+        #endif
     }
 
     private func card(_ tool: ConversationShortcut) -> some View {
@@ -150,6 +178,16 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 HStack {
                     Text(LocalizedStringKey(tool.rawValue), bundle: .module).font(.headline)
                     Spacer()
+                    if tool == .children, let childProgress {
+                        ChildProgressButton(progress: childProgress) {
+                            Text("查看进展", bundle: .module)
+                                .font(.callout)
+                                #if os(iOS)
+                                .frame(minHeight: 44)
+                                #endif
+                        }
+                        .accessibilityIdentifier("subtasks-progress")
+                    }
                     closeButton
                 }
                 if tool == .queue, let messageQueue { messageQueue.id(ObjectIdentifier(messageQueue.state)) }

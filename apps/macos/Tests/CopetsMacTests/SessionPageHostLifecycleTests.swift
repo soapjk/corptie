@@ -564,6 +564,22 @@ import class TGUIKit.TableView
         host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
         probe.assertBottom()
         XCTAssertTrue(findEditor(host) === editor)
+
+        // A new active batch may add a shortcut, but must not add a row to the editor.
+        let initialViewportHeight = probe.viewport.height
+        let json = """
+        {"version":1,"batchId":"batch","parentSessionId":"\(inputs.scope.sessionID)","revision":1,
+         "counts":{"running":1},"total":1,"updatedAt":"","hasMore":false,"focus":"","decision":"",
+         "items":[{"assignmentId":"one","title":"Running child","state":"running","summary":"","reason":"","updatedAt":""}]}
+        """
+        var snapshot = detail(15)
+        snapshot.items.append(CodexThreadItem(id: "progress", turnId: "progress", turnStatus: "completed",
+            type: "coordinationProgress", title: "Progress", text: "", options: nil, status: "completed",
+            createdAt: nil, coordinationProgress: try JSONDecoder().decode(ClientCoordinationProgress.self, from: Data(json.utf8))))
+        timeline.apply(snapshot)
+        await settle(); host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(probe.viewport.height, initialViewportHeight, accuracy: 0.5)
+        XCTAssertTrue(findEditor(host) === editor)
     }
 
     // SessionConversationPage lays out siblings in a VStack. Measure the AppKit
@@ -659,7 +675,7 @@ import class TGUIKit.TableView
         defer { language.selection = original }
         let id = UUID().uuidString
         let bar = ConversationToolStrip(sessionID: id, taskID: nil, messageQueue: .init(sessionID: id),
-            plan: nil, hasDeliveries: true, showsQuickMessages: true, delivery: nil) { _ in EmptyView() }
+            childProgress: nil, plan: nil, hasDeliveries: true, showsQuickMessages: true, delivery: nil) { _ in EmptyView() }
         let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: "en")))
         // Keep both translations wider than the viewport so the document measures the actual labels.
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 100, height: 30),
