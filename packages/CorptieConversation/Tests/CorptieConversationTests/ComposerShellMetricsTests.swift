@@ -18,6 +18,40 @@ struct ComposerShellMetricsTests {
     }
 
     #if os(macOS)
+    @Test(arguments: [ColorScheme.light, .dark])
+    @MainActor func shortcutShadowsFadeOutsideTheRowWithoutExposingOffscreenButtons(scheme: ColorScheme) throws {
+        _ = NSApplication.shared
+        let bar = ConversationShortcutBar(checklistBadge: "1/4", childCount: 3, runningChildren: false,
+            noticeCount: 2, showsQuickMessages: true, quickMessages: { _ in EmptyView() },
+            panel: { _, _ in EmptyView() })
+        for width: CGFloat in [240, 760] {
+            // The 26 pt buttons start at (16, 16). A gray canvas reveals both shadows and white overflow.
+            let host = NSHostingView(rootView: bar.frame(width: width).padding(16)
+                .background(Color(white: 0.8)).environment(\.colorScheme, scheme)
+                .environment(\.layoutDirection, .leftToRight))
+            let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / host.bounds.width
+            func intensity(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+                let pixel = image.colorAt(x: Int(x * scale), y: Int(y * scale))
+                return try #require(pixel?.usingColorSpace(.deviceRGB)).redComponent
+            }
+            let canvas = try intensity(4, 4)
+            #expect(try intensity(22, 29) > canvas)
+            #expect(try intensity(15, 29) < canvas)
+            #expect(try intensity(40, 15) < canvas)
+            #expect(try intensity(40, 42) < canvas)
+            #expect(try intensity(host.bounds.width - 4, 29) == canvas)
+        }
+    }
+
     @Test @MainActor func collapsedQueueAndAllShortcutsFitNarrowWidthsWithoutFetchingRows() throws {
         let state = ClientMessageQueueState(sessionID: "s")
         let json = #"{"schemaVersion":1,"count":123,"paused":true,"generation":1,"revision":125}"#
