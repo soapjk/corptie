@@ -687,7 +687,7 @@ final class TelegramTimelineTableView: TableView {
         scheduleResize()
     }
 
-    fileprivate func deferTableResize(_ cell: TelegramMessageCell, model: TelegramTimelineItem) {
+    fileprivate func deferResizeUntilEnd(_ cell: TelegramMessageCell, model: TelegramTimelineItem) {
         let key = ObjectIdentifier(cell)
         // A newer frame already supersedes this sample. A streaming rebind
         // can instead leave a request pointing at a previous row model.
@@ -803,11 +803,11 @@ final class TelegramTimelineTableView: TableView {
             let shared = content as? AppKitSharedMessageTextCell
             if live, shared?.canClipTableToLane == true {
                 // The next gesture began before a previous measurement returned.
-                deferTableResize(cell, model: model)
+                deferResizeUntilEnd(cell, model: model)
                 continue
             }
             defer {
-                if shared?.hasDeferredTables == true { deferTableResize(cell, model: model) }
+                if shared?.hasDeferredTables == true { deferResizeUntilEnd(cell, model: model) }
             }
             if shared?.canKeepLayout(for: model.row, width: request.width, deferTables: holdTables) == true { continue }
             if readingPosition == nil { readingPosition = TimelineResizePosition(in: self) }
@@ -817,9 +817,16 @@ final class TelegramTimelineTableView: TableView {
                     deferTables: holdTables)
             } else {
                 result = content.reflow(model.row, availableWidth: request.width)
+                // The last live frame may already have applied the final width.
+                // Recheck just these rows after mouse-up, even if reflow is a no-op.
+                if live, result == .resized || cell.needsHeightCheck {
+                    cell.needsHeightCheck = true
+                    deferResizeUntilEnd(cell, model: model)
+                }
             }
             if result == .needsContent { cell.bind(model, width: cell.laneWidth) }
-            if result != .unchanged { dirty.insert(index) }
+            let checkHeight = !live && shouldRemeasureAfterResize(cell)
+            if result != .unchanged || checkHeight { dirty.insert(index) }
         }
         guard !dirty.isEmpty else { return }
         resizeCommits += 1
@@ -829,6 +836,7 @@ final class TelegramTimelineTableView: TableView {
             list.layoutSubtreeIfNeeded()
             var changed = IndexSet()
             var stale = IndexSet()
+            var restoreSelections: [() -> Void] = []
             for index in dirty {
                 guard let cell = list.view(atColumn: 0, row: index, makeIfNecessary: false) as? TelegramMessageCell else {
                     changed.insert(index)
@@ -838,15 +846,17 @@ final class TelegramTimelineTableView: TableView {
                 guard abs(ceil(cell.fittingSize.height) - frame.height) >= 0.5 else { continue }
                 changed.insert(index)
                 // AppKit can retain the taller native row after text unwraps.
-                // Keep the renderer mounted and never detach a live selection.
+                // Retain the renderer and only reset containers outside a drag.
                 if !live, frame.intersects(clipView.bounds),
-                   let native = cell.content as? AppKitChatNativeTextCell, !native.hasSelectedBodyText {
+                   let native = cell.content as? AppKitChatNativeTextCell {
+                    if let restore = native.selectionRestorerForResize() { restoreSelections.append(restore) }
                     stale.insert(index)
                 }
             }
             if !changed.isEmpty {
                 heightInvalidations += changed.count
                 updateAutomaticRowHeights(changed, resettingContainersAt: stale)
+                for restore in restoreSelections { restore() }
             }
             didLayoutViewport?(self)
             readingPosition?.restore(in: self)
@@ -1032,7 +1042,7 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         laneWidth = lane.width
         updateLane(width: width)
         if (renderer as? AppKitSharedMessageTextCell)?.hasDeferredTables == true {
-            timeline?.deferTableResize(self, model: model)
+            timeline?.deferResizeUntilEnd(self, model: model)
         }
     }
 

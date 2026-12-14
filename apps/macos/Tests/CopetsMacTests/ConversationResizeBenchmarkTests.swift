@@ -138,6 +138,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let initialHeight = list.rect(ofRow: 1).height
         let configurations = native.contentConfigurationCount
         let selection = NSRange(location: 3, length: 5)
+        XCTAssertTrue(window.makeFirstResponder(body))
         body.setSelectedRange(selection)
 
         func resize(_ widths: [CGFloat]) {
@@ -165,7 +166,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         finishPendingResize(timeline, in: window)
         XCTAssertEqual(list.rect(ofRow: 1).height, initialHeight, accuracy: 1)
         XCTAssertEqual(body.selectedRange(), selection)
-        XCTAssertTrue(body.isDescendant(of: mounted))
+        XCTAssertTrue(window.firstResponder === body)
+        XCTAssertTrue(list.view(atColumn: 0, row: 1, makeIfNecessary: false) === mounted)
+        XCTAssertEqual(native.contentConfigurationCount, configurations)
 
         // The synchronous fallback also needs its last height check when
         // several widths arrive before AppKit's next layout pass.

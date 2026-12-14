@@ -1468,7 +1468,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             row(id: "resize-\($0)", text: String(repeating: "Wrapped history text. ", count: 20), showsHeader: false)
         })
         await settlePositionPublication()
-        let table = try XCTUnwrap(h.tableView as? IntrinsicHeightTableView)
+        let table = try XCTUnwrap(h.tableView as? InstrumentedTimelineTableView)
         let baseline = table.fullReloadCount
         for width in [380.0, 520, 400, 600, 420] {
             h.window.setContentSize(NSSize(width: width, height: 300))
@@ -4174,7 +4174,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             body.setSelectedRange(.init(location: 2, length: 4))
             let oldHeight = h.tableView.rect(ofRow: 30).height
             let resets = h.coordinator.sdkRowResetCount
-            let reloads = (h.tableView as? IntrinsicHeightTableView)?.fullReloadCount
+            let reloads = (h.tableView as? InstrumentedTimelineTableView)?.fullReloadCount
             if hidden {
                 h.scrollView.isHidden = true
                 h.coordinator.setPresentationActive(false)
@@ -4208,7 +4208,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             XCTAssertTrue(currentBody.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(used))
             XCTAssertGreaterThanOrEqual(h.tableView.rect(ofRow: 31).minY, glyphs.maxY + 4)
             XCTAssertEqual(h.coordinator.sdkRowResetCount - resets, 1, "Only the changed reply requires a container reset")
-            XCTAssertEqual((h.tableView as? IntrinsicHeightTableView)?.fullReloadCount, reloads)
+            XCTAssertEqual((h.tableView as? InstrumentedTimelineTableView)?.fullReloadCount, reloads)
             let settledSyncs = h.coordinator.documentHeightSyncCount
             for _ in 0..<8 {
                 h.scrollView.needsLayout = true; h.scrollView.layoutSubtreeIfNeeded()
@@ -4258,14 +4258,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         await settlePositionPublication()
         let original = try XCTUnwrap(h.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
         let resets = h.coordinator.sdkRowResetCount
-        let reloads = (h.tableView as? IntrinsicHeightTableView)?.fullReloadCount
+        let reloads = (h.tableView as? InstrumentedTimelineTableView)?.fullReloadCount
         reply = row(id: reply.id, revision: reply.contentRevision + 1, text: reply.nativeText + " more words", showsHeader: false)
         h.coordinator.apply(rows: [reply, row(id: "structural-plain-user", text: "Next", nativeStyle: .user, showsHeader: false)])
         await settlePositionPublication()
         XCTAssertTrue(h.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true) === original)
         XCTAssertEqual(textView(in: original, identifier: "chat.timeline.body")?.string, reply.nativeText)
         XCTAssertEqual(h.coordinator.sdkRowResetCount, resets)
-        XCTAssertEqual((h.tableView as? IntrinsicHeightTableView)?.fullReloadCount, reloads)
+        XCTAssertEqual((h.tableView as? InstrumentedTimelineTableView)?.fullReloadCount, reloads)
     }
 
     func testUserScrollAwayCancelsQueuedGoalFollowCommand() async {

@@ -65,7 +65,6 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private let messageStatusButton = CornerStatusButton()
     private let withdrawnEditButton = NSButton()
     private let label = NativeTimelineTextView()
-    var hasSelectedBodyText: Bool { label.selectedRange().length > 0 }
     private let imageStack = NSStackView()
     private let rawStatusScrollView = IntrinsicTimelineRawStatusView()
     private let rawStatusTextView = NSTextView()
@@ -135,6 +134,19 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var failedImageIndices: Set<Int> = []
     private(set) var contentConfigurationCount = 0
     private(set) var widthLayoutUpdateCount = 0
+
+    /// A row container reset can resign the text view even when the cell is retained.
+    func selectionRestorerForResize() -> (() -> Void)? {
+        guard label.selectedRange().length > 0 else { return nil }
+        let ranges = label.selectedRanges
+        let focused = window?.firstResponder === label
+        return { [label] in
+            if focused, let window = label.window, window.firstResponder !== label {
+                window.makeFirstResponder(label)
+            }
+            if label.selectedRanges != ranges { label.selectedRanges = ranges }
+        }
+    }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)

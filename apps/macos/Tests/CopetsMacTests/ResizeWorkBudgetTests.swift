@@ -177,7 +177,7 @@ final class ResizeWorkBudgetTests: XCTestCase {
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = scroll
         defer { window.contentView = nil; window.orderOut(nil) }
-        let nativeTable = try XCTUnwrap(table as? IntrinsicHeightTableView)
+        let nativeTable = try XCTUnwrap(table as? InstrumentedTimelineTableView)
         let reloads = nativeTable.fullReloadCount
         var process = processRow(count: 1000)
         let before = ChatPerformanceRecorder.shared.snapshot()[.appKitCellsCreated]
