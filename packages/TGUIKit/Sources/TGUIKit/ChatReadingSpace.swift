@@ -576,6 +576,10 @@ public final class ChatReadingSpace {
         return max(0, floor(viewport - ChatReadingSpace.gap - base() - below - slack))
     }
 
+    /// A renderer can pin a visible text line within a self-sizing row.
+    /// Capture before binding the new content and resolve after layout.
+    public var captureStreamingOrigin: ((TableView) -> ((TableView) -> CGFloat?)?)?
+
     /// A new revision of the same message leaves every row index intact.
     public func replaceStreamingItem(_ item: TableRowItem, at index: Int) {
         guard let table, let previous = table.optionalItem(at: index) else { return }
@@ -635,6 +639,7 @@ public final class ChatReadingSpace {
         }
         // Only structural changes can remove the chosen reading anchor.
         let fallback = !atBottom && (stableIndex == nil || readingAnchor == nil) ? capture(at: CACurrentMediaTime()) : nil
+        let textOrigin = readingAnchor == nil ? nil : captureStreamingOrigin?(table)
         // When the spacer is remeasured, AppKit can move the clip and the
         // row's origin together. The reader has not moved within the row.
         func stillReading(_ index: Int, previous: CGRect, in table: TableView) -> Bool {
@@ -648,9 +653,9 @@ public final class ChatReadingSpace {
             let clip = table.clipView
             var bounds = clip.bounds
             let offset = readingEdge(previous, flipped: flipped) - viewport.minY
-            bounds.origin.y = readingEdge(table.rectOf(index: index), flipped: flipped) - offset
+            bounds.origin.y = textOrigin?(table) ?? (readingEdge(table.rectOf(index: index), flipped: flipped) - offset)
             let origin = clip.constrainBoundsRect(bounds).origin
-            guard origin != clip.bounds.origin else { return }
+            guard abs(origin.y - clip.bounds.minY) >= 0.5 else { return }
             // Do not scroll partway to an anchor beyond the old document.
             // The clip view will report when the new size has taken effect.
             if table.pendingReadingAnchor != nil, bounds.minY > clip.bounds.minY,
@@ -661,11 +666,17 @@ public final class ChatReadingSpace {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        NSAnimationContext.current.allowsImplicitAnimation = false
         cancelGlides()
+        // Bounds notifications are synchronous, including during cell binding.
+        // Do not ask TextKit for its new line while the host is still laying out.
+        var layingOut = true
         if let index = stableIndex, let (id, previous) = readingAnchor,
            table.optionalItem(at: index)?.stableId == id, !table.clipView.isAnimateScrolling {
             table.pendingReadingAnchor = { [weak table] in
-                guard let table else { return }
+                guard !layingOut, let table else { return }
                 guard !table.clipView.isAnimateScrolling, table.optionalItem(at: index)?.stableId == id,
                       stillReading(index, previous: previous, in: table) else {
                     table.pendingReadingAnchor = nil
@@ -677,6 +688,7 @@ public final class ChatReadingSpace {
         change()
         if list.usesAutomaticRowHeights { list.layoutSubtreeIfNeeded() }
         update()
+        layingOut = false
         if !table.clipView.isAnimateScrolling {
             if atBottom {
                 scrollToBottom()
@@ -702,6 +714,7 @@ public final class ChatReadingSpace {
             }
         }
         _ = table.takeRowContentChanges()
+        NSAnimationContext.endGrouping()
         CATransaction.commit()
     }
 

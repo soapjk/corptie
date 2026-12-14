@@ -18,6 +18,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
 
     func testBackgroundTextKitMatchesDisplayedTypography() async throws {
         _ = NSApplication.shared
+        let measurement = ConversationTextMeasurement()
         let text = "### 中文标题\n\n**Mixed** 👩🏽‍💻 e\u{301} 与标点。 \n\n" +
             String(repeating: "长句和 a-long-inline-identifier 加上换行。\n", count: 15)
         let widths: [CGFloat] = [721, 401.5, 230, 721]
@@ -25,7 +26,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             let attributed = MessageMarkdown.make(text: text, style: style, typography: .codexReading)
             let source = try XCTUnwrap(ConversationTextMeasurement.Source(attributed))
             let expected = widths.map { NativeTextKitLayout.height(of: attributed, width: $0) }
-            let actual = await ConversationTextMeasurement.shared.heights(for: widths.map { .init(source, width: $0) })
+            let actual = await measurement.heights(for: widths.map { .init(source, width: $0) })
             XCTAssertEqual(actual, expected)
         }
         XCTAssertNil(ConversationTextMeasurement.Source(NSAttributedString(attachment: NSTextAttachment())))
@@ -33,6 +34,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
 
     func testTableResizeMatchesNativeAndReusesUnchangedColumns() async throws {
         _ = NSApplication.shared
+        let measurement = ConversationTextMeasurement()
         let body = try XCTUnwrap(messages(.table).first?.nativeText)
         let table = try XCTUnwrap(ConversationMarkdownTables.parse(body).compactMap { block -> ConversationMarkdownTable? in
             if case .table(let table) = block.content { return table }
@@ -43,7 +45,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             var requests: [ConversationTextMeasurement.Request] = []
             let plan = layout.prepareResize(to: width, requests: &requests)
             if width == 240 { XCTAssertTrue(requests.isEmpty, "Only the horizontal viewport changed") }
-            let heights = await ConversationTextMeasurement.shared.heights(for: requests)
+            let heights = await measurement.heights(for: requests)
             let expected = layout.resized(to: width)
             layout = plan.resolve(heights: heights)
             XCTAssertEqual(layout.columnWidths, expected.columnWidths)
@@ -238,9 +240,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             .first { $0.identifier?.rawValue == "chat.timeline.body" })
         let originalHeight = prose.bounds.height
         var batches: [Int] = []
-        timeline.resizeMeasurer = { requests in
+        timeline.resizeMeasurer = { measurement, requests in
             batches.append(requests.count)
-            return await ConversationTextMeasurement.shared.heights(for: requests)
+            return await measurement.heights(for: requests)
         }
         window.dragging = true
         window.setContentSize(NSSize(width: 475, height: 640))
@@ -341,8 +343,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
 
     private enum Scenario: String, CaseIterable {
         case empty, shortReply, paragraph, longReply, longUser, markdown
-        case tenMessages, history, tableText, table, largeTable, fixedLane, heightOnly
+        case tenMessages, history, shortCards, shortCardsWide, shortCardsCompact, tableText, table, largeTable, fixedLane, heightOnly
         var isTable: Bool { self == .table || self == .largeTable }
+        var hasShortCards: Bool { self == .shortCards || self == .shortCardsWide || self == .shortCardsCompact }
     }
 
     func testConversationResizeCosts() throws {
@@ -378,6 +381,16 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         switch scenario {
         case .empty: return []
         case .shortReply: return [message("已完成。")]
+        case .shortCards, .shortCardsWide, .shortCardsCompact:
+            return (0..<160).map { index in
+                if index % 3 == 1 {
+                    return AppKitChatTimelineRow(id: "process-\(index)", contentRevision: 1,
+                        nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
+                        expandableTurnId: "turn-\(index)", isExpanded: false, processCount: 5,
+                        processDuration: "12s", showsHeader: false)
+                }
+                return message("\(index) 已完成。", id: index, user: index % 3 == 0)
+            }
         case .paragraph: return [message(paragraph)]
         case .longReply, .fixedLane, .heightOnly: return [message(prose)]
         case .longUser: return [message(prose, user: true)]
@@ -421,6 +434,232 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         return window
     }
 
+    private func mountReply() throws -> (TestWindow, NSView, TelegramTimelineTableView) {
+        _ = NSApplication.shared
+        let page = AppKitChatTimelineView(sessionID: "same-session", rows: messages(.longReply),
+            scrollToBottomRevision: 0, contentRevision: 1, followsLatest: .constant(true),
+            onToggleExpansion: { _ in }, centersReadingLane: true).environment(\.conversationSkin, .codexFlat)
+        let host = NSHostingView(rootView: page)
+        host.sizingOptions = []
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 740, height: 640))
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        let window = makeWindow(host: container, width: 740)
+        let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        finishPendingResize(timeline, in: window)
+        return (window, host, timeline)
+    }
+
+    private func waitForResizeEvent(_ observed: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !observed() && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.003))
+        }
+        XCTAssertTrue(observed(), file: file, line: line)
+    }
+
+    func testWindowsMeasureIndependentlyAndReverseDragKeepsFinalWidth() throws {
+        let (a, _, first) = try mountReply()
+        defer { a.close() }
+        let (b, _, second) = try mountReply()
+        defer { b.close() }
+        let firstCommits = first.resizeCommits
+        let secondCommits = second.resizeCommits
+        var release: CheckedContinuation<Void, Never>?
+        defer { release?.resume() }
+        weak var waitingWorker: ConversationTextMeasurement?
+        first.resizeMeasurer = { worker, requests in
+            waitingWorker = worker
+            await withCheckedContinuation { release = $0 }
+            return await worker.heights(for: requests)
+        }
+        var independent = false
+        second.resizeMeasurer = { worker, requests in
+            independent = waitingWorker != nil && worker !== waitingWorker
+            return await worker.heights(for: requests)
+        }
+        a.dragging = true
+        a.setContentSize(NSSize(width: 530, height: 640))
+        a.layoutIfNeeded()
+        waitForResizeEvent { release != nil }
+        b.dragging = true
+        b.setContentSize(NSSize(width: 465, height: 640))
+        finishPendingResize(second, in: b)
+        XCTAssertTrue(independent)
+        XCTAssertGreaterThan(second.resizeCommits, secondCommits)
+        XCTAssertEqual(first.resizeCommits, firstCommits)
+        a.setContentSize(NSSize(width: 740, height: 640))
+        a.layoutIfNeeded()
+        a.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: a)
+        release?.resume()
+        release = nil
+        finishPendingResize(first, in: a)
+        XCTAssertEqual(first.resizeCommits, firstCommits, "A late narrow sample cannot replace the original width")
+
+        let row = try XCTUnwrap(first.optionalItem(at: 1))
+        let other = try XCTUnwrap(second.optionalItem(at: 1))
+        XCTAssertEqual(row.stableId, other.stableId)
+        XCTAssertNil(first.timelineIndex(of: other), "The same message in another window has a different owner")
+        let savedIndex = row._index
+        defer { row._index = savedIndex }
+        row._index = nil
+        XCTAssertEqual(first.timelineIndex(of: row), 1)
+        row._index = 0
+        XCTAssertEqual(first.timelineIndex(of: row), 1)
+    }
+
+    func testDetachedPageResumesInterruptedWidthWithoutAnotherFrame() throws {
+        let (window, host, timeline) = try mountReply()
+        defer { window.close() }
+        let container = try XCTUnwrap(window.contentView)
+        let list = try XCTUnwrap(timeline.documentView as? NSTableView)
+        let initialHeight = list.rect(ofRow: 1).height
+        let commits = timeline.resizeCommits
+        weak var interrupted: ConversationTextMeasurement?
+        var attempts = 0
+        var cancelled = false
+        timeline.resizeMeasurer = { worker, requests in
+            attempts += 1
+            if attempts == 1 {
+                interrupted = worker
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch { cancelled = Task.isCancelled }
+            }
+            return await worker.heights(for: requests)
+        }
+        window.dragging = true
+        window.setContentSize(NSSize(width: 460, height: 640))
+        window.layoutIfNeeded()
+        waitForResizeEvent { interrupted != nil }
+        host.removeFromSuperview()
+        window.dragging = false
+        waitForResizeEvent { cancelled && interrupted == nil }
+        XCTAssertEqual(timeline.resizeCommits, commits)
+        let parkedWidth = host.frame.width
+        container.addSubview(host)
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(host.frame.width, parkedWidth)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertGreaterThan(list.rect(ofRow: 1).height, initialHeight)
+        XCTAssertEqual(timeline.resizeCommits, commits + 1)
+    }
+
+    func testCloseCancelsOutstandingMeasurementAndReleasesWorkspace() throws {
+        for _ in 0..<3 {
+            let (window, _, timeline) = try mountReply()
+            weak var retained: ConversationTextMeasurement?
+            var cancelled = false
+            let commits = timeline.resizeCommits
+            timeline.resizeMeasurer = { worker, requests in
+                let heights = await worker.heights(for: requests)
+                retained = worker
+                do { try await Task.sleep(for: .seconds(10)) }
+                catch { cancelled = Task.isCancelled }
+                return heights
+            }
+            window.dragging = true
+            window.setContentSize(NSSize(width: 510, height: 640))
+            window.layoutIfNeeded()
+            waitForResizeEvent { retained != nil }
+            window.close()
+            waitForResizeEvent { cancelled && retained == nil }
+            XCTAssertEqual(timeline.resizeCommits, commits)
+        }
+    }
+
+    func testCardHostKeepsItsWidthAndRestoresAlignmentAfterReuse() throws {
+        _ = NSApplication.shared
+        let container = NSView()
+        let cell = AppKitSharedMessageTextCell(identifier: .init("host-alignment"))
+        cell.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(cell)
+        NSLayoutConstraint.activate([
+            cell.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            cell.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            cell.topAnchor.constraint(equalTo: container.topAnchor)
+        ])
+        let window = makeWindow(host: container, width: 740)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+
+        var cards = Array(messages(.shortCards).prefix(3))
+        cards[1].replyIdentity = .init(roleID: "role", name: "开发工程师", avatarPath: nil)
+        cards[2].showsReplyActions = true
+        let sequence = cards.map { ($0, false) } + [(messages(.table)[0], true), (cards[0], false)]
+        for (row, fillsLane) in sequence {
+            cell.setContent(row, availableWidth: 740, onToggleExpansion: { _ in })
+            window.layoutIfNeeded()
+            let host = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSHostingView<MacSharedMessageTextCard> }.first)
+            XCTAssertTrue(host.safeAreaRegions.isEmpty)
+            let original = host.frame.size
+            let originalUpdates = cell.hostUpdateCount
+            XCTAssertGreaterThan(original.height, 0)
+            for width: CGFloat in [740, 510, 320, 740] {
+                window.setContentSize(NSSize(width: width, height: 640))
+                XCTAssertTrue(cell.updateLayoutIfContentUnchanged(row, availableWidth: width))
+                window.layoutIfNeeded()
+                XCTAssertEqual(cell.bounds.width, width, accuracy: 1)
+                XCTAssertEqual(cell.hostUpdateCount, originalUpdates)
+                XCTAssertTrue(host.superview === cell)
+                if fillsLane {
+                    XCTAssertEqual(host.frame.width, width, accuracy: 1)
+                    continue
+                }
+                XCTAssertLessThan(host.frame.width, width)
+                XCTAssertGreaterThan(host.frame.width, 0)
+                XCTAssertEqual(host.frame.size, original, row.id)
+                if row.nativeStyle == .user {
+                    XCTAssertEqual(host.frame.maxX, cell.bounds.maxX, accuracy: 1)
+                } else {
+                    XCTAssertEqual(host.frame.minX, cell.bounds.minX, accuracy: 1)
+                }
+                if row.nativeStyle != .process {
+                    let body = try XCTUnwrap(descendants(host).first { $0.identifier?.rawValue == "chat.timeline.body" })
+                    let rect = body.convert(body.bounds, to: cell)
+                    if row.nativeStyle == .user {
+                        XCTAssertEqual(width - rect.maxX, ReplyLeadingLayout.contentLeading + MessageCardMetrics.contentInset, accuracy: 1)
+                    } else {
+                        XCTAssertEqual(rect.minX, ReplyLeadingLayout.contentLeading, accuracy: 1)
+                    }
+                }
+            }
+        }
+    }
+
+    func testShortAndCollapsedCardsSkipWorkButRunningWidthAndImagesStillUpdate() throws {
+        _ = NSApplication.shared
+        let cell = AppKitSharedMessageTextCell(identifier: NSUserInterfaceItemIdentifier("resize"))
+        cell.updateAppearance(skin: .codexFlat)
+        var requests: [ConversationTextMeasurement.Request] = []
+        var plan: MessageResizePlan?
+        for row in messages(.shortCards).prefix(3) {
+            cell.setContent(row, availableWidth: 725, onToggleExpansion: { _ in })
+            XCTAssertFalse(cell.prepareResize(row, width: 510, deferTables: true, measure: true,
+                                              plan: &plan, requests: &requests))
+            XCTAssertNil(plan)
+            XCTAssertTrue(requests.isEmpty)
+        }
+        let running = AppKitChatTimelineRow(id: "live", contentRevision: 1, nativeText: "", copyText: "",
+            nativeStyle: .process, title: "", metadata: "", expandableTurnId: "live",
+            isExpanded: false, processCount: 2, processState: .running, showsHeader: false)
+        cell.setContent(running, availableWidth: 725, onToggleExpansion: { _ in })
+        XCTAssertTrue(cell.prepareResize(running, width: 410, deferTables: true, measure: true,
+                                         plan: &plan, requests: &requests))
+        XCTAssertEqual(try XCTUnwrap(plan).cardWidth, NativeTimelineLayoutCache.shared.intrinsicContent(
+            for: running, columnWidth: 410, skin: .codexFlat).cardWidth)
+        var gallery = messages(.shortReply)[0]
+        gallery.images = (0..<10).map { ChatTimelineImage(managedPath: "\($0)", displayURL: nil, originalPath: nil) }
+        cell.setContent(gallery, availableWidth: 725, onToggleExpansion: { _ in })
+        let geometry = try XCTUnwrap(MessageImageGeometry(pixelWidth: 240, pixelHeight: 180))
+        gallery.images[9].geometry = geometry
+        XCTAssertEqual(gallery.imageGeometries.count, 4)
+        XCTAssertEqual(gallery.images.count, 10)
+        XCTAssertTrue(cell.updateLayoutIfContentUnchanged(gallery, availableWidth: 510))
+        gallery.images[0].geometry = geometry
+        XCTAssertFalse(cell.updateLayoutIfContentUnchanged(gallery, availableWidth: 510))
+    }
+
     func testSlowResizeMakesProgressAndRejectsPreviousSession() throws {
         _ = NSApplication.shared
         func page(_ session: String, _ scenario: Scenario) -> some View {
@@ -435,12 +674,12 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
         var running = 0
         var peak = 0
-        timeline.resizeMeasurer = { requests in
+        timeline.resizeMeasurer = { measurement, requests in
             running += 1
             peak = max(peak, running)
             defer { running -= 1 }
             try? await Task.sleep(for: .milliseconds(25))
-            return await ConversationTextMeasurement.shared.heights(for: requests)
+            return await measurement.heights(for: requests)
         }
         let before = timeline.resizeCommits
         window.dragging = true
@@ -640,20 +879,151 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         return { _ = object_setClass(table, original) }
     }
 
-    private func measureTimeline(_ scenario: Scenario, liveResize: Bool, background: Bool) throws {
-        let rows = messages(scenario)
+    func testReadingLaneTracksNativeColumnThroughRepeatedThresholdCrossings() throws {
+        _ = NSApplication.shared
+        let rows = Array(messages(.shortCards).prefix(3)) // user, completed process, flat reply
+        for scenario in [Scenario.shortCards, .shortCardsCompact] {
+            let host = timelineHost(scenario, rows: rows)
+            let window = makeWindow(host: host, width: 1140)
+            defer { window.orderOut(nil); window.contentView = nil; window.close() }
+            let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+            let table = try XCTUnwrap(timeline.documentView as? NSTableView)
+            let column = try XCTUnwrap(table.tableColumns.first)
+            finishPendingResize(timeline, in: window)
+            let centers = scenario != .shortCardsCompact
+            for width: CGFloat in [1120, 920, 801, 800, 799, 520, 810, 712, 1140] {
+                window.setContentSize(NSSize(width: width, height: 640))
+                window.layoutIfNeeded()
+                let viewport = timeline.contentView.bounds.width
+                XCTAssertEqual(column.width, viewport, accuracy: 0.5)
+                XCTAssertEqual(table.bounds.width, viewport, accuracy: 0.5)
+                if centers && width >= 920 && width < 1140 {
+                    XCTAssertFalse(timeline.hasPendingResize, "Margin-only changes must not enqueue row work")
+                }
+                let reading = conversationReadingLane(viewportWidth: viewport, centers: centers)
+                for (index, row) in rows.enumerated() {
+                    let cell = try XCTUnwrap(table.view(atColumn: 0, row: rows.count - index, makeIfNecessary: false))
+                    let renderer = try XCTUnwrap(cell.subviews.compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+                    let actual = renderer.convert(renderer.bounds, to: table)
+                    let extra = centers && row.nativeStyle == .agent ? ReplyLeadingLayout.contentLeading : 0
+                    XCTAssertEqual(actual.minX, reading.minX, accuracy: 1)
+                    XCTAssertEqual(actual.maxX, reading.maxX + extra, accuracy: 1)
+                }
+                finishPendingResize(timeline, in: window)
+            }
+        }
+    }
+
+    private func timelineHost(_ scenario: Scenario, rows: [AppKitChatTimelineRow]) -> NSView {
         let position = rows.last.map {
             AppKitChatTimelinePosition(rowID: $0.id, offset: 0, absoluteScrollY: 0, followsLatest: false)
         }
         let page = AppKitChatTimelineView(sessionID: "resize-\(scenario.rawValue)", rows: rows,
             scrollToBottomRevision: 0, contentRevision: 1, followsLatest: .constant(false),
-            onToggleExpansion: { _ in }, initialPosition: position, centersReadingLane: true)
+            onToggleExpansion: { _ in }, initialPosition: position, centersReadingLane: scenario != .shortCardsCompact)
             .environment(\.conversationSkin, .codexFlat)
         let host = NSHostingView(rootView: page)
         host.sizingOptions = []
-        let startWidth: CGFloat = scenario == .fixedLane ? 1140 : 740
+        return host
+    }
+
+    // Keep the original list alive. Recreating it at the checkpoints hides
+    // growth in the set of mounted views or work retained by this window.
+    func testShortCardResizeOverSessionLifetime() throws {
+        let duration = Double(ProcessInfo.processInfo.environment["CORPTIE_AGING_SECONDS"] ?? "") ?? 0
+        try XCTSkipUnless(duration.isFinite && duration > 0, "Opt in with CORPTIE_AGING_SECONDS")
+        _ = NSApplication.shared
+        guard CorptieAppEnvironment.isDevelopment, CorptieAppEnvironment.backendPort == 1 else {
+            return XCTFail("Requires an offline development process")
+        }
+        let rows = messages(.shortCards)
+        let host = timelineHost(.shortCards, rows: rows)
+        let window = makeWindow(host: host, width: 740)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let original = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let start = CACurrentMediaTime()
+        var cycles = 0
+        for offset in [0, duration / 2, duration] {
+            let deadline = start + offset
+            while CACurrentMediaTime() < deadline {
+                let released = try autoreleasepool {
+                    try exerciseTemporaryTimelines(in: window, session: "switch-\(cycles)", history: rows)
+                }
+                cycles += 1
+                waitForResizeEvent(released)
+                guard released() else { return }
+                let remaining = deadline - CACurrentMediaTime()
+                if remaining > 0 {
+                    RunLoop.main.run(until: Date(timeIntervalSinceNow: min(10, remaining)))
+                }
+            }
+            window.layoutIfNeeded()
+            finishPendingResize(original, in: window)
+            XCTAssertTrue(original.window === window && original.isDescendant(of: host))
+            XCTAssertEqual(host.bounds.width, 740, accuracy: 1)
+            let footprint = try testProcessFootprint()
+            print("AGESAMPLE elapsed=\(Int(CACurrentMediaTime() - start)) releasedPairs=\(cycles) footprintBytes=\(footprint)")
+            try autoreleasepool {
+                try sampleResize(.shortCards, rows: rows, host: host, window: window, liveResize: true, background: true)
+            }
+            window.setContentSize(NSSize(width: 740, height: 640))
+            finishPendingResize(original, in: window)
+        }
+        XCTAssertGreaterThan(cycles, 0)
+    }
+
+    private func exerciseTemporaryTimelines(in window: TestWindow, session: String,
+                                            history: [AppKitChatTimelineRow]) throws -> () -> Bool {
+        let started = Date()
+        let running = AppKitChatTimelineRow(id: "process-active", contentRevision: 1, nativeText: "", copyText: "",
+            nativeStyle: .process, title: "", metadata: "", expandableTurnId: "active", isExpanded: false,
+            processCount: 2, processStartedAt: started, processState: .running, showsHeader: false)
+        func page(_ revision: Int, compact: Bool) -> some View {
+            let text = String(repeating: "流式追加，保持当前阅读位置。", count: revision + 2)
+            var tail = AppKitChatTimelineRow(id: "tail", contentRevision: revision, nativeText: text, copyText: text,
+                nativeStyle: .agent, title: "", metadata: "", expandableTurnId: nil, isExpanded: false, showsHeader: false)
+            tail.isStreamingReply = true
+            return AppKitChatTimelineView(sessionID: session, rows: history + [running, tail], scrollToBottomRevision: 0,
+                contentRevision: UInt64(revision), streamingTailRevision: UInt64(revision), canAdvanceProcessClock: true,
+                followsLatest: .constant(true), onToggleExpansion: { _ in }, centersReadingLane: !compact)
+                .environment(\.conversationSkin, .codexFlat)
+        }
+        let resident = window.contentView
+        let other = NSHostingView(rootView: page(1, compact: false))
+        other.sizingOptions = []
+        other.autoresizingMask = [.width, .height]
+        window.contentView = other
+        defer { window.contentView = resident }
+        let compact = NSHostingView(rootView: page(1, compact: true))
+        compact.sizingOptions = []
+        let popup = makeWindow(host: compact, width: 460)
+        defer { popup.orderOut(nil); popup.contentView = nil; popup.close() }
+        for revision in 2...9 {
+            other.rootView = page(revision, compact: false)
+            compact.rootView = page(revision, compact: true)
+            popup.setContentSize(NSSize(width: 460 - CGFloat(revision * 10), height: 640))
+            window.layoutIfNeeded()
+            popup.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.0 / 30))
+        }
+        let mainList = try XCTUnwrap(descendants(other).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let popupList = try XCTUnwrap(descendants(compact).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let card = try XCTUnwrap(descendants(compact).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        return { [weak mainList, weak popupList, weak card] in mainList == nil && popupList == nil && card == nil }
+    }
+
+    private func measureTimeline(_ scenario: Scenario, liveResize: Bool, background: Bool) throws {
+        let rows = messages(scenario)
+        let host = timelineHost(scenario, rows: rows)
+        let startWidth: CGFloat = scenario == .fixedLane || scenario == .shortCardsWide ? 1140 : 740
         let window = makeWindow(host: host, width: startWidth)
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        try sampleResize(scenario, rows: rows, host: host, window: window, liveResize: liveResize, background: background)
+    }
+
+    private func sampleResize(_ scenario: Scenario, rows: [AppKitChatTimelineRow], host: NSView,
+                              window: TestWindow, liveResize: Bool, background: Bool) throws {
+        let startWidth = host.bounds.width
         let views = descendants(host)
         let table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
         XCTAssertEqual(table.numberOfRows, rows.count + 1) // Includes the reading spacer.
@@ -661,6 +1031,12 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let originalCells = views.compactMap { $0 as? AppKitSharedMessageTextCell }
         let mounted = originalCells.count
         let originalCounts = originalCells.map { $0.contentConfigurationCount }
+        let originalHostUpdates = originalCells.map { $0.hostUpdateCount }
+        let visibleCells = originalCells.filter { !$0.visibleRect.isEmpty }.count
+        let cardHosts = views.compactMap { $0 as? NSHostingView<MacSharedMessageTextCard> }
+        XCTAssertEqual(cardHosts.count, mounted)
+        var hostWidths = cardHosts.map { $0.bounds.width }
+        var hostWidthChanges = 0
         XCTAssertEqual(mounted == 0, rows.isEmpty)
         let grids = views.filter { String(describing: type(of: $0)) == "ClickActivatedTableScrollView" }
         XCTAssertEqual(grids.count, scenario.isTable ? 1 : 0)
@@ -681,6 +1057,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         if liveResize { XCTAssertTrue(live) }
         let initial = ChatPerformanceRecorder.shared.snapshot()
         let timeline = try XCTUnwrap(table.enclosingScrollView as? TelegramTimelineTableView)
+        let column = try XCTUnwrap(table.tableColumns.first)
         if !background { timeline.resizeMeasurer = nil }
         let startCommits = timeline.resizeCommits
         let startMeasurements = timeline.measuredBatches
@@ -688,6 +1065,8 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let processStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         var samples: [Double] = []
         var sync: [Double] = []
+        var resize: [Double] = [], layout: [Double] = [], display: [Double] = []
+        var flush: [Double] = [], deferred: [Double] = []
         var changedTableSamples = 0
         var widths = Set<CGFloat>()
         for step in 1...48 {
@@ -697,27 +1076,46 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             let next = Date(timeIntervalSinceNow: 1.0 / 60)
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             window.setContentSize(size)
+            let resizedAt = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             window.layoutIfNeeded()
+            let laidOutAt = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            let laidOutWidth = column.width
             window.displayIfNeeded()
+            let displayedAt = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             CATransaction.flush()
             let layoutEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             RunLoop.main.run(until: next)
             let end = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            resize.append(Double(resizedAt - start) / 1e6)
+            layout.append(Double(laidOutAt - resizedAt) / 1e6)
+            display.append(Double(displayedAt - laidOutAt) / 1e6)
+            flush.append(Double(layoutEnd - displayedAt) / 1e6)
+            deferred.append(Double(end - layoutEnd) / 1e6)
             sync.append(Double(layoutEnd - start) / 1e6)
             samples.append(Double(end - start) / 1e6)
+            // Sample each original host once per step, outside the timed work.
+            for (index, card) in cardHosts.enumerated() where card.bounds.width != hostWidths[index] {
+                hostWidths[index] = card.bounds.width
+                hostWidthChanges += 1
+            }
             if let grid, grid.documentView?.frame.size != originalDocumentSize || grid.bounds.width != originalViewport {
                 changedTableSamples += 1
             }
             XCTAssertEqual(host.bounds.width, size.width, accuracy: 1)
             XCTAssertEqual(host.bounds.height, size.height, accuracy: 1)
-            widths.insert(table.tableColumns[0].width)
+            XCTAssertEqual(laidOutWidth, timeline.contentView.bounds.width, accuracy: 0.5)
+            XCTAssertEqual(column.width, laidOutWidth, accuracy: 0.5)
+            widths.insert(column.width)
         }
         let final = ChatPerformanceRecorder.shared.snapshot()
         let updates = final[.appKitRowWidthUpdates] - initial[.appKitRowWidthUpdates]
         let diffs = final[.timelineStructureDiffs] - initial[.timelineStructureDiffs]
         XCTAssertEqual(diffs, 0)
-        if scenario == .fixedLane || scenario == .heightOnly || scenario == .shortReply {
+        let keepsLayout = scenario == .fixedLane || scenario == .heightOnly || scenario == .shortReply || scenario.hasShortCards
+        if keepsLayout {
             XCTAssertEqual(updates, 0)
+            XCTAssertEqual(hostWidthChanges, 0)
+            XCTAssertEqual(timeline.measuredBatches, startMeasurements)
             XCTAssertEqual(timeline.resizeCommits, startCommits)
             XCTAssertEqual(timeline.heightInvalidations, startInvalidations)
         }
@@ -749,6 +1147,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let reconfigurations = zip(originalCells, originalCounts).reduce(0) {
             $0 + $1.0.contentConfigurationCount - $1.1
         }
+        let rootUpdates = zip(originalCells, originalHostUpdates).reduce(0) { $0 + $1.0.hostUpdateCount - $1.1 }
         let counts = before.map { $0.contentConfigurationCount }
         let commitsAtRelease = timeline.resizeCommits
         let stop = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
@@ -775,9 +1174,10 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             XCTAssertLessThanOrEqual(timeline.measuredBatches - startMeasurements, background ? 1 : 0)
         }
         let rebound = zip(before, counts).filter { $0.0.contentConfigurationCount > $0.1 }.count
-        if scenario == .shortReply || scenario == .fixedLane || scenario == .heightOnly {
+        if keepsLayout {
             XCTAssertEqual(rebound, 0)
             XCTAssertEqual(reconfigurations, 0)
+            XCTAssertEqual(rootUpdates, 0)
         }
         if scenario == .history {
             table.scrollRowToVisible(60)
@@ -795,6 +1195,12 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             return [0.5, 0.95].map { String(format: "%.3f", sorted[Int(ceil(Double(sorted.count) * $0)) - 1]) }
                 .joined(separator: "/")
         }
+        // These are call boundaries. AppKit may already lay out and display
+        // inside setContentSize; none of the timings measure on-screen delivery.
+        print("PHASES \(scenario.rawValue) background=\(background) visible=\(visibleCells) mounted=\(mounted) "
+            + "hostWidthChanges=\(hostWidthChanges) rootUpdates=\(rootUpdates) p50/p95_cpu_ms "
+            + "resize=\(summary(resize)) layout=\(summary(layout)) display=\(summary(display)) "
+            + "flush=\(summary(flush)) deferred=\(summary(deferred))")
         print("CONVERSATION \(scenario.rawValue) live=\(live) background=\(background) mounted=\(mounted) chars=\(rows.reduce(0) { $0 + $1.nativeText.count }) "
             + "widthUpdates=\(updates) diffs=\(diffs) configs=\(reconfigurations) p50/p95_cpu_ms sync=\(summary(sync)) main=\(summary(samples)) "
             + "settleCPU=\(String(format: "%.3f", settle)) rebound=\(rebound)/\(before.count) "

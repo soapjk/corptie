@@ -1,6 +1,17 @@
 import AppKit
 @preconcurrency import TGUIKit
 
+extension TableView {
+    /// Merges can temporarily clear an index or replace the item with a
+    /// different object carrying the same stable ID.
+    @MainActor func timelineIndex(of item: TableRowItem) -> Int? {
+        let cached = item.index
+        if optionalItem(at: cached) === item { return cached }
+        guard let resolved = index(of: item), optionalItem(at: resolved) === item else { return nil }
+        return resolved
+    }
+}
+
 /// The document grows upwards, but TextKit's line fragments run downwards.
 /// Keep a character on the same screen line even if the preceding paragraphs
 /// wrap differently. No reference to a row or text view keeps it mounted.
@@ -59,25 +70,36 @@ final class TimelineResizePosition {
         view.convert(NSPoint(x: 0, y: view.textContainerOrigin.y + line.minY), to: list).y
     }
 
+    // Resolve an absolute target so streaming and resizing use the same line
+    // without applying a second, relative scroll correction. Rebinding a rich
+    // block can replace its text view; in that case keep the row fallback.
+    func textOrigin(in table: TableView) -> CGFloat? {
+        guard text != nil, let rowID, let list = table.documentView as? NSTableView,
+              let item = table.item(stableId: rowID), let index = table.timelineIndex(of: item) else { return nil }
+        return textOrigin(in: table, list: list, index: index)
+    }
+
+    private func textOrigin(in table: TableView, list: NSTableView, index: Int) -> CGFloat? {
+        guard let text, let character, character < (text.textStorage?.length ?? 0),
+              let manager = text.layoutManager,
+              let cell = list.view(atColumn: 0, row: index, makeIfNecessary: false),
+              text.isDescendant(of: cell) else { return nil }
+        let glyph = manager.glyphIndexForCharacter(at: character)
+        guard glyph < manager.numberOfGlyphs else { return nil }
+        let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let top = Self.lineY(line, in: text, list: list) - lineOffset
+        return top - table.clipView.bounds.height + table.contentInsets.top
+    }
+
     func restore(in table: TableView) {
         guard !table.liveScrolling, !table.clipView.isAnimateScrolling,
               let list = table.documentView as? NSTableView else { return }
         let clip = table.clipView
         var bounds = clip.bounds
         if let rowID {
-            guard let item = table.item(stableId: rowID), let index = table.index(of: item) else { return }
-            var top = list.rect(ofRow: index).maxY - rowOffset
-            if let text, let character, character < (text.textStorage?.length ?? 0),
-               let manager = text.layoutManager,
-               let cell = list.view(atColumn: 0, row: index, makeIfNecessary: false),
-               text.isDescendant(of: cell) {
-                let glyph = manager.glyphIndexForCharacter(at: character)
-                if glyph < manager.numberOfGlyphs {
-                    let line = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-                    top = Self.lineY(line, in: text, list: list) - lineOffset
-                }
-            }
-            bounds.origin.y = top - bounds.height + table.contentInsets.top
+            guard let item = table.item(stableId: rowID), let index = table.timelineIndex(of: item) else { return }
+            bounds.origin.y = textOrigin(in: table, list: list, index: index)
+                ?? (list.rect(ofRow: index).maxY - rowOffset - bounds.height + table.contentInsets.top)
         } else {
             bounds.origin.y = 0
         }

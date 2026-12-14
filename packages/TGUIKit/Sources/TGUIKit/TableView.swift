@@ -1382,6 +1382,14 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     open override func layout() {
         super.layout()
         
+        // With a short transcript, AppKit can resize the document while
+        // leaving its single column at the initial width. The clip width is
+        // final here. Only correct that case, before the rows are laid out.
+        if rendererManagesWidthChanges, let column = automaticColumn {
+            let width = max(1, clipView.bounds.width)
+            if column.width != width { column.width = width }
+        }
+
         if !resizesRowFramesInPlace {
             let primaryStickRows = self.primaryStickRows
             let secondaryStickRows = self.secondaryStickRows
@@ -5055,7 +5063,8 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
         super.setFrameSize(newSize)
        
         if let column = automaticColumn {
-            if oldWidth != frame.width {
+            // Chat resolves its column in layout(), after AppKit tiles the clip.
+            if !rendererManagesWidthChanges, oldWidth != frame.width {
                 self.tile()
                 let width = max(1, clipView.bounds.width)
                 if tableView.frame.width != width {
