@@ -296,6 +296,61 @@ struct ConversationStatusInteractionTests {
         #expect(!checklistOpen())
     }
 
+    @Test func pausedShortcutAndComposerResumeWithoutOpeningOrReadingTheQueue() async throws {
+        let service = QueueFixture()
+        service.paused = true
+        service.generation = 1
+        let state = ClientMessageQueueState(sessionID: "fixture")
+        var update = SessionViewUpdate(sessionID: state.sessionID)
+        update.status = .live
+        update.messageQueue = service.summary
+        state.receive(update)
+        let client = ClientSessionAPI(transport: BackendTransport(
+            endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!),
+            data: { try await service.handle($0) }, bytes: { _ in throw CancellationError() }))
+        let bar = ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: false, messageQueue: ConversationMessageQueue(state: state) { client },
+            quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        var submissions = 0
+        func content(empty: Bool) -> some View {
+            HStack {
+                bar
+                ComposerSendControl(disabled: false, busy: false, draftIsEmpty: empty,
+                    queue: state, queueAPI: { client }) { submissions += 1 }
+            }
+            .frame(width: 280, height: 44)
+            .environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: content(empty: false))
+        let window = mount(host)
+        defer { window.contentView = nil; window.close() }
+        window.setContentSize(.init(width: 280, height: 44))
+        func button(_ id: String) throws -> Control {
+            try #require(controls(host).first { $0.identifier == id })
+        }
+        try await settle(host)
+        let pill = try button("message-queue-shortcut").text
+        #expect((pill.contains("已暂停") || pill.contains("paused")) && pill.contains("2"))
+        let send = try button("conversation-composer-send")
+        #expect(send.text.contains("发送") || send.text.contains("Send"))
+        try #require((send.element as AnyObject).accessibilityPerformPress?() == true)
+        try await settle(host)
+        #expect(submissions == 1 && service.paused && service.reads == 0)
+        service.ids = []
+        service.revision += 1
+        state.accept(service.summary)
+        host.rootView = content(empty: true)
+        try await settle(host)
+        let emptyPill = try button("message-queue-shortcut").text
+        #expect(!emptyPill.contains("0") && !emptyPill.contains("2"))
+        let resume = try button("conversation-composer-send")
+        #expect(resume.text.contains("继续队列") || resume.text.contains("Resume queue"))
+        try #require((resume.element as AnyObject).accessibilityPerformPress?() == true)
+        try await settle(host)
+        #expect(submissions == 1 && !service.paused && service.reads == 0)
+        #expect(state.summary == service.summary && bar.visibleShortcuts.isEmpty)
+    }
+
     @Test func queueShortcutLoadsOnlyWhenExpandedAndCanResumeAfterLastCancellation() async throws {
         let service = QueueFixture()
         let state = ClientMessageQueueState(sessionID: "fixture")

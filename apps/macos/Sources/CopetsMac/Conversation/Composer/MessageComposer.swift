@@ -437,11 +437,18 @@ struct SessionMessageComposerSurface: View {
     }
 
     private var sendButton: some View {
-        ComposerSendControl(disabled: isSendDisabled, busy: sendingMessage || isImportingImages,
-                            expandedHitArea: !compact, action: sendCurrentDraft)
-        .help(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction"))
-        .accessibilityLabel(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction"))
-        .accessibilityIdentifier("conversation-composer-send")
+        ComposerSendControl(disabled: !canSend, busy: sendingMessage || isImportingImages,
+                            expandedHitArea: !compact, draftIsEmpty: !hasSendableText && attachedImages.isEmpty,
+                            sendLabel: Text(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction")),
+                            queue: SessionTimelineRepository.shared.state(for: sessionId).messageQueue,
+                            queueAPI: {
+                                let transport = try await DesktopSessionSync.authenticatedTransport()
+                                guard allowsActions, canSend, !hasSendableText, attachedImages.isEmpty,
+                                      !DesktopSessionSync.stopPending(in: sessionId) else {
+                                    throw CancellationError()
+                                }
+                                return ClientSessionAPI(transport: transport)
+                            }, action: sendCurrentDraft)
     }
 
     private var moreMenu: some View {
@@ -550,13 +557,6 @@ struct SessionMessageComposerSurface: View {
         }
         if submittedImages.isEmpty { clearSubmittedDraft() }
         onSubmissionStarted()
-    }
-
-    private var isSendDisabled: Bool {
-        return (!hasSendableText && attachedImages.isEmpty)
-            || isImportingImages
-            || sendingMessage
-            || !canSend
     }
 
     private var canSwitchModel: Bool {

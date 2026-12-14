@@ -7,6 +7,7 @@ import Foundation
 final class SessionMessageController {
     private let baseURL: URL
     private let messageSender: LoopbackMessageSender
+    private let queueAPI: @MainActor () async throws -> ClientSessionAPI
     private let commands: SessionCommandController
     private let timelineLocalOverlay: SessionTimelineLocalOverlay
     private let currentSession: () -> TaskSession?
@@ -48,9 +49,13 @@ final class SessionMessageController {
          loadWorkspaceRecoveryStatus: @escaping (TaskSession) async -> Void,
          currentError: @escaping () -> String?,
          reportError: @escaping (String?) -> Void,
-         messageSender: LoopbackMessageSender = MacCredentialServices.loopbackMessageSender) {
+         messageSender: LoopbackMessageSender = MacCredentialServices.loopbackMessageSender,
+         queueAPI: @escaping @MainActor () async throws -> ClientSessionAPI = {
+             ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+         }) {
         self.baseURL = baseURL
         self.messageSender = messageSender
+        self.queueAPI = queueAPI
         self.commands = commands
         self.timelineLocalOverlay = timelineLocalOverlay
         self.currentSession = currentSession
@@ -92,6 +97,9 @@ final class SessionMessageController {
         }) == true && Self.isCollaborationConfirmationReply(trimmed)
         let ordinaryMessage = !isClearCommand
             && !resolvesCollaborationConfirmation
+        let queue = SessionTimelineRepository.shared.state(for: session.id).messageQueue
+        let resumeGeneration = ordinaryMessage && !isChoiceSelection && !trimmed.hasPrefix("/")
+            && !DesktopSessionSync.stopPending(in: session.id) ? queue.pausedGeneration : nil
 
         isSendingMessage = true
         commands.setSendFailure(nil, sessionID: session.id)
@@ -133,6 +141,12 @@ final class SessionMessageController {
                 // Admission can leave the message queued. Only the Session
                 // projection may insert it after dispatch has started.
                 onSuccess()
+                // A local outbox save is not admission. Only a real user message
+                // receipt can resume the pause observed before submission.
+                if let resumeGeneration, decoded?.messageId?.hasPrefix("client:") == true,
+                   !DesktopSessionSync.stopPending(in: session.id) {
+                    try? await queue.resume(generation: resumeGeneration, api: queueAPI)
+                }
                 if decoded?.mode == "session-command" {
                     sendStatusMessage = decoded?.warning
                 } else if decoded?.cleared == true {

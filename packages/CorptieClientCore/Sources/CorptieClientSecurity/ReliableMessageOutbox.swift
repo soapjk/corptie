@@ -10,6 +10,8 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let deviceID: String
     public let sessionID: String
     public let displaySessionID: String
+    /// Only a pause observed at submission can be resumed by this message's receipt.
+    public let resumeQueueGeneration: Int?
     public let createdAt: String
     public let enqueuedAt: Date
     public let text: String
@@ -42,12 +44,13 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public init(serverID: String, deviceID: String, sessionID: String, displaySessionID: String,
                 text: String, images: [ClientDraftImage] = [], mentions: [ClientDraftMention] = [],
                 id: String = UUID().uuidString, createdAt: String = Date().ISO8601Format(),
-                messageIdentityVersion: Int? = 2) {
+                messageIdentityVersion: Int? = 2, resumeQueueGeneration: Int? = nil) {
         self.id = id; self.serverID = serverID; self.deviceID = deviceID
         self.sessionID = sessionID; self.displaySessionID = displaySessionID
         self.createdAt = createdAt; self.text = text; self.images = images; self.mentions = mentions
         enqueuedAt = Date()
         self.messageIdentityVersion = messageIdentityVersion
+        self.resumeQueueGeneration = resumeQueueGeneration
     }
     public var messageID: String { ClientSessionAPI.messageID(deviceID: deviceID, requestID: id) }
 }
@@ -170,6 +173,7 @@ public actor ReliableMessageOutbox {
             guard previous.serverID == message.serverID, previous.deviceID == message.deviceID,
                   previous.sessionID == message.sessionID, previous.createdAt == message.createdAt,
                   previous.displaySessionID == message.displaySessionID, previous.enqueuedAt == message.enqueuedAt,
+                  previous.resumeQueueGeneration == message.resumeQueueGeneration,
                   previous.text == message.text,
                   previous.messageIdentityVersion == message.messageIdentityVersion,
                   previous.images.count == message.images.count,

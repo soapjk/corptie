@@ -1,7 +1,7 @@
 import XCTest
 import CryptoKit
 import CorptieClientSecurity
-import CorptieClientCore
+@testable import CorptieClientCore
 @testable import CorptieMac
 
 @MainActor
@@ -105,27 +105,48 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.applyingFailures(to: fixture.detail, sessionID: "other"), fixture.detail)
     }
 
+    private func pausedQueue(for session: TaskSession) -> ClientMessageQueueState {
+        let queue = SessionTimelineRepository.shared.state(for: session.id).messageQueue
+        var update = SessionViewUpdate(sessionID: session.id)
+        update.status = .live
+        update.messageQueue = .init(schemaVersion: 1, revision: 4, generation: 2, count: 2, paused: true)
+        queue.receive(update)
+        return queue
+    }
+
     func testAdmissionAcknowledgementAloneNeverPublishesAQueuedRow() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
-        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, id, _ in id })
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, _, _ in "client:accepted" })
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         var session = fixture.session
         session.logicalSessionId = "logical:queue-test"
+        let queue = pausedQueue(for: session)
+        defer { queue.clear() }
         let commands = SessionCommandController()
         var current = fixture.detail
+        var acknowledged = false
+        var resumes = 0
         let controller = SessionMessageController(baseURL: URL(string: "http://127.0.0.1")!, commands: commands,
             timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { session },
             currentDetail: { current }, activeSessions: { [session] }, cachedDetail: { _ in current },
             storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
-            loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender)
-        var acknowledged = false
+            loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender,
+            queueAPI: {
+                XCTAssertTrue(acknowledged)
+                resumes += 1
+                throw URLError(.timedOut)
+            })
         XCTAssertTrue(controller.sendText("pending", images: [], to: session, reloadDetail: true,
             isChoiceSelection: false, onSuccess: { acknowledged = true }, onFailure: { XCTFail("Admission failed") }))
         XCTAssertEqual(current.items, fixture.detail.items)
-        for _ in 0..<500 where !acknowledged { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where commands.isSendingMessage { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(acknowledged)
+        XCTAssertEqual(resumes, 1)
+        XCTAssertTrue(queue.resumeUnconfirmed)
+        XCTAssertEqual(queue.pausedGeneration, 2)
+        XCTAssertNil(commands.sendFailures[session.id])
         XCTAssertEqual(current.items, fixture.detail.items)
     }
 
@@ -149,6 +170,8 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
             let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
             var session = fixture.session
             session.logicalSessionId = "logical:queue-test"
+            let queue = pausedQueue(for: session)
+            defer { queue.clear() }
             let commands = SessionCommandController()
             var current = fixture.detail
             var callbacks: [String] = []
@@ -156,7 +179,8 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
                 timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { reloadDetail ? session : nil },
                 currentDetail: { current }, activeSessions: { [session] }, cachedDetail: { _ in current },
                 storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
-                loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender)
+                loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender,
+                queueAPI: { XCTFail("Rejected or unknown sends cannot resume the queue"); throw CancellationError() })
             XCTAssertTrue(controller.sendText("instant request", images: [],
                 onPersisted: { callbacks.append("persisted") }, to: session, reloadDetail: reloadDetail,
                 isChoiceSelection: false, onSuccess: { callbacks.append("retained") }, onFailure: { callbacks.append("rejected") }))
@@ -164,6 +188,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
             XCTAssertTrue(commands.isSendingMessage)
             for _ in 0..<500 where callbacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertEqual(callbacks, ["rejected"])
+            XCTAssertEqual(queue.pausedGeneration, 2)
             let failed = current.items.filter { $0.sourceType == "local_delivery_failed" }
             XCTAssertEqual(failed.count, 1)
             XCTAssertEqual(failed.first?.status, rejected ? "failed" : "unknown")

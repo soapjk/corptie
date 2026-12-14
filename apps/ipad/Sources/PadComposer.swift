@@ -196,12 +196,12 @@ struct PadComposer<Header: View>: View {
     private var canAttachImages: Bool {
         workspace.capabilities?.sendImages == true && !importing && attachedImages.count < ComposerShellMetrics.maximumAttachments
     }
+    private var draftIsEmpty: Bool {
+        attachedImages.isEmpty && draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var isSendDisabled: Bool {
-        let text = draft.wrappedValue
-        return !workspace.sendControlEnabled(connection, sessionID: sessionID) || isSubmitting
-            || workspace.importingImagesForSession == sessionID
-            || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachedImages.isEmpty)
-            || text.utf16.count > 16000
+        !workspace.sendControlEnabled(connection, sessionID: sessionID) || isSubmitting
+            || draft.wrappedValue.utf16.count > 16000
     }
     private var canScheduleMessage: Bool {
         workspace.capabilities?.scheduleMessage == true && workspace.pending == nil
@@ -338,8 +338,18 @@ struct PadComposer<Header: View>: View {
     }
 
     private var sendButton: some View {
-        ComposerSendControl(disabled: isSendDisabled, busy: isSubmitting,
-                            expandedHitArea: true, action: { submit() })
+        let queue = workspace.messageQueue
+        return ComposerSendControl(disabled: isSendDisabled, busy: isSubmitting,
+            expandedHitArea: true, draftIsEmpty: draftIsEmpty,
+            queue: workspace.capabilities?.messageQueue == false ? nil : queue, queueAPI: {
+                let scope = connection.automationNotificationScope
+                let transport = try await connection.transport()
+                guard workspace.selection == sessionID, workspace.messageQueue === queue,
+                      queue.sessionID == sessionID, connection.automationNotificationScope == scope,
+                      workspace.capabilities?.messageQueue != false, !workspace.stopSubmissionInFlight,
+                      !isSendDisabled, draftIsEmpty else { throw CancellationError() }
+                return ClientSessionAPI(transport: transport)
+            }, action: submit)
     }
 
     private var moreMenu: some View {
@@ -415,7 +425,7 @@ struct PadComposer<Header: View>: View {
 
     private func submit() {
         mentionQuery = nil
-        guard !isSendDisabled else { return }
+        guard !isSendDisabled, !draftIsEmpty else { return }
         Task {
             await workspace.command(connection, expectedSessionID: sessionID)
         }

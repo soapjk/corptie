@@ -335,6 +335,10 @@
 
 "计划已暂停" = "Plan paused";
 "消息队列" = "Message queue";
+"队列已暂停" = "Queue paused";
+"队列恢复未确认" = "Resume unconfirmed";
+"发送并继续队列" = "Send and resume queue";
+"发送" = "Send";
 "停止当前运行并暂停消息队列" = "Stop the current run and pause the message queue";
 "暂停队列" = "Pause queue";
 "继续队列" = "Resume queue";

@@ -1,3 +1,4 @@
+import CorptieClientCore
 import SwiftUI
 
 public struct SessionComposerLayout<Editor: View, Toolbar: View>: View {
@@ -85,20 +86,43 @@ public struct ComposerSendControl: View {
     let disabled: Bool
     let busy: Bool
     var expandedHitArea = false
+    let draftIsEmpty: Bool
+    let sendLabel: Text
+    let queue: ClientMessageQueueState?
+    let queueAPI: (@MainActor () async throws -> ClientSessionAPI)?
     let action: () -> Void
 
-    public init(disabled: Bool, busy: Bool, expandedHitArea: Bool = false, action: @escaping () -> Void) {
+    public init(disabled: Bool, busy: Bool, expandedHitArea: Bool = false, draftIsEmpty: Bool = false,
+                sendLabel: Text? = nil, queue: ClientMessageQueueState? = nil,
+                queueAPI: (@MainActor () async throws -> ClientSessionAPI)? = nil,
+                action: @escaping () -> Void) {
         self.disabled = disabled
         self.busy = busy
         self.expandedHitArea = expandedHitArea
+        self.draftIsEmpty = draftIsEmpty
+        self.sendLabel = sendLabel ?? Text("发送", bundle: .module)
+        self.queue = queue
+        self.queueAPI = queueAPI
         self.action = action
     }
 
     public var body: some View {
-        Button(action: action) {
+        let generation = queue?.pausedGeneration
+        let resumeOnly = draftIsEmpty && generation != nil
+        let busy = self.busy || (resumeOnly && queue?.isResuming == true)
+        let disabled = self.disabled || busy || (draftIsEmpty && (!resumeOnly || queueAPI == nil))
+        let label = generation == nil ? sendLabel
+            : resumeOnly ? Text("继续队列", bundle: .module) : Text("发送并继续队列", bundle: .module)
+        Button {
+            if draftIsEmpty {
+                guard let queue, let generation, let queueAPI else { return }
+                // A failed request is shown in the queue shortcut, even if its card is closed.
+                Task { try? await queue.resume(generation: generation, api: queueAPI) }
+            } else { action() }
+        } label: {
             Group {
                 if busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.up").font(.system(size: 13, weight: .semibold)) }
+                else { Image(systemName: resumeOnly ? "play.fill" : "arrow.up").font(.system(size: 13, weight: .semibold)) }
             }
             .foregroundStyle(disabled ? Color.secondary : Color.white)
             .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
@@ -106,7 +130,8 @@ public struct ComposerSendControl: View {
             .contentShape(Circle().inset(by: expandedHitArea ? -8 : 0))
         }
         .buttonStyle(.corptieInline).disabled(disabled)
-        .accessibilityLabel("发送")
+        .help(label)
+        .accessibilityLabel(label)
         .accessibilityIdentifier("conversation-composer-send")
     }
 }

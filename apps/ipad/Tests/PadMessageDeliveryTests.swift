@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 import Testing
-import CorptieClientCore
+@testable import CorptieClientCore
 import CorptieClientSecurity
 import CorptieClientSecurity
 @testable import CorptieMobileState
@@ -156,6 +156,7 @@ struct PadMessageDeliveryTests {
         workspace.selection = "session"
         workspace.sessionsByID["session"] = try JSONDecoder().decode(ClientSession.self, from: Data(
             #"{"id":"session","logicalSessionId":"logical:session","title":"Session","executionStatus":"idle","updatedAt":"now"}"#.utf8))
+        workspace.logicalSessionAliases["logical:session"] = "session"
         workspace.drafts["session"] = "keep draft"
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in Issue.record("No request should be dispatched"); throw URLError(.cancelled) },
@@ -309,6 +310,53 @@ struct PadMessageDeliveryTests {
         #expect(ambiguous?.submissionStartedAt == unknown.submissionStartedAt)
     }
 
+    @Test(arguments: ["draft", "quick", "running", "failed"])
+    func resumeFollowsOnlyAnAcceptedSendWithAnObservedPause(_ scenario: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let harness = DeliveryHarness(loseAcknowledgement: false, acceptFirst: scenario != "failed")
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!),
+            data: { request in try await harness.handle(request) }, bytes: { _ in throw URLError(.cancelled) },
+            sessionSyncSocket: { DeliverySocket(harness: harness) })
+        let connection = PadConnection(transportOverride: transport, credentials: .init(serverId: "server", deviceId: "device",
+            accessToken: "test", refreshToken: "test", accessExpiresAt: .greatestFiniteMagnitude, refreshExpiresAt: .greatestFiniteMagnitude))
+        connection.serverID = "server"
+        connection.connected = true
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let name = "paused-send-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
+        workspace.selection = "session"
+        workspace.sessionsByID["session"] = try JSONDecoder().decode(ClientSession.self, from: Data(
+            #"{"id":"session","logicalSessionId":"logical:session","title":"Session","executionStatus":"idle","updatedAt":"now"}"#.utf8))
+        workspace.logicalSessionAliases["logical:session"] = "session"
+        workspace.capabilities = try await ClientSessionAPI(transport: transport).capabilities(sessionId: "session")
+        var update = SessionViewUpdate(sessionID: "session")
+        update.status = .live
+        update.messageQueue = .init(schemaVersion: 1, revision: 5, generation: 3, count: 2, paused: scenario != "running")
+        workspace.messageQueue.receive(update)
+        workspace.drafts["session"] = "D"
+        if scenario == "quick" {
+            await workspace.sendSuggestedReply(connection, sessionID: "session", text: "quick")
+            #expect(workspace.drafts["session"] == "D")
+        } else {
+            await workspace.command(connection, expectedSessionID: "session")
+        }
+        await workspace.messageDeliveryLifetime.waitForCurrentWorker()
+        let submitted = await harness.texts
+        #expect(submitted == [scenario == "quick" ? "quick" : "D"], "Delivery status: \(workspace.status)")
+        let resumes = await harness.resumes
+        if scenario == "running" || scenario == "failed" {
+            #expect(resumes.isEmpty)
+        } else {
+            #expect(resumes == [3])
+            #expect(workspace.messageQueue.summary?.generation == 4)
+            #expect(workspace.messageQueue.summary?.count == 3)
+        }
+        #expect(workspace.messageQueue.summary?.paused == (scenario == "failed"))
+    }
+
     @Test func confirmedStopReconcilesLostReceiptBeforeTransferringUnsentMessagesToPausedHost() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -328,6 +376,10 @@ struct PadMessageDeliveryTests {
         let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
         workspace.selection = "session"
         workspace.messageDeliveryLifetime.setActive(false)
+        var update = SessionViewUpdate(sessionID: "session")
+        update.status = .live
+        update.messageQueue = .init(schemaVersion: 1, revision: 1, generation: 1, count: 0, paused: true)
+        workspace.messageQueue.receive(update)
         var b = ReliableOutgoingMessage(serverID: "server", deviceID: "device", sessionID: "session",
             displaySessionID: "session", text: "B")
         b.sessionSyncVersion = 1
@@ -353,6 +405,7 @@ struct PadMessageDeliveryTests {
         await workspace.runMessageDelivery(connection)
         #expect(await harness.receiptReads == [b.id])
         #expect(await harness.requestIDs == [b.id, c.id])
+        #expect(await harness.resumes.isEmpty)
         #expect(try await outbox.all().isEmpty)
         #expect(try await Set(outbox.acceptedIdentities().map(\.requestID)) == Set([b.id, c.id]))
         #expect(workspace.visibleMessages.isEmpty)
@@ -484,22 +537,31 @@ private actor DeliveryHarness {
     var accepted = Set<String>()
     var admissions: Int { accepted.count }
     let alwaysDrop: Bool
-    init(loseAcknowledgement: Bool, alwaysDrop: Bool = false) {
+    let acceptFirst: Bool
+    var resumes: [Int] = []
+    init(loseAcknowledgement: Bool, alwaysDrop: Bool = false, acceptFirst: Bool = false) {
         self.loseAcknowledgement = loseAcknowledgement
         self.alwaysDrop = alwaysDrop
+        self.acceptFirst = acceptFirst
     }
     func synchronizedSend(id: String, text: String) -> Bool {
         requestIDs.append(id)
         texts.append(text)
         if alwaysDrop { return false }
-        if loseAcknowledgement || requestIDs.count > 1 { accepted.insert(id) }
-        return requestIDs.count > 1
+        if acceptFirst || loseAcknowledgement || requestIDs.count > 1 { accepted.insert(id) }
+        return acceptFirst || requestIDs.count > 1
     }
     func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
         var response: [String: Any]
         if path.hasSuffix("/me") {
             response = ["deviceId": "device", "serverId": "server"]
+        } else if path.hasSuffix("/sessions/session/message-queue") {
+            #expect(!accepted.isEmpty && request.httpMethod == "POST")
+            let body = try JSONSerialization.jsonObject(with: #require(request.httpBody)) as! [String: Any]
+            #expect(body["paused"] as? Bool == false)
+            resumes.append(try #require(body["generation"] as? Int))
+            response = ["schemaVersion": 1, "revision": 7, "generation": 4, "paused": false, "count": 3]
         } else if path.hasSuffix("capabilities") {
             response = ["schemaVersion": 1, "sessionId": "session", "readMessages": true,
                 "send": ["available": true], "stop": ["available": true],
