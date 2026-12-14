@@ -62,7 +62,7 @@ struct CoordinationProgressLayoutTests {
             for width: CGFloat in [280, 393, 820] {
                 let host = NSHostingView(rootView: bar.frame(width: width))
                 host.layoutSubtreeIfNeeded()
-                #expect(host.fittingSize == CGSize(width: width, height: 30))
+                #expect(host.fittingSize == CGSize(width: width, height: 34))
             }
         }
     }

@@ -49,6 +49,7 @@ struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentab
     let keyboard: PadKeyboardViewport
     let handle: PadNativeTimelineHandle
     var topOverlayHeight: CGFloat = 0
+    var bottomOverlayHeight: CGFloat = 0
     var imageStore: PadMessageImageStore? = nil
     var tracksVisibleFrames = true
     var rowAliases: [String: String] = [:]
@@ -100,7 +101,6 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private var lastInsets = UIEdgeInsets.zero
     private var updatingInsets = false
     private var layingOutContainer = false
-    static var bottomMessageGap: CGFloat { 8 }
     private var lastJumpRevision: UInt64
     private var liveInsertion: (id: String, time: CFTimeInterval)?
     private var reconciling = false
@@ -133,7 +133,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         chatLayout.delegate = self
         chatLayout.settings.interItemSpacing = PadTimelineLayoutMetrics.rowSpacing
         chatLayout.settings.additionalInsets = UIEdgeInsets(top: PadTimelineLayoutMetrics.verticalPadding,
-            left: PadTimelineLayoutMetrics.horizontalMargin, bottom: Self.bottomMessageGap,
+            left: PadTimelineLayoutMetrics.horizontalMargin, bottom: PadTimelineLayoutMetrics.bottomMessageGap,
             right: PadTimelineLayoutMetrics.horizontalMargin)
         chatLayout.keepContentAtBottomOfVisibleArea = true
         chatLayout.keepContentOffsetAtBottomOnBatchUpdates = following
@@ -439,7 +439,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         // floating chrome; cells remain realized underneath the glass.
         // Never subtract sibling frames midway through an Auto Layout pass.
         let bottom = composerHost.map { max(0, view.bounds.maxY - view.keyboardLayoutGuide.layoutFrame.minY + $0.view.bounds.height) } ?? 0
-        let insets = UIEdgeInsets(top: input.topOverlayHeight, left: 0, bottom: bottom, right: 0)
+        // ChatLayout already includes the resting gap after the last cell.
+        let extra = max(0, input.bottomOverlayHeight - chatLayout.settings.additionalInsets.bottom)
+        let insets = UIEdgeInsets(top: input.topOverlayHeight, left: 0, bottom: bottom + extra, right: 0)
         guard insets != collection.contentInset else { return }
         updatingInsets = true
         defer { updatingInsets = false }

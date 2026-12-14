@@ -63,7 +63,7 @@ import AppKit
                             ConsoleProjectTitle(title: String(repeating: "较长标题", count: 20), isWorking: true, isActive: false)
                                 .font(.system(size: fontSize, weight: .semibold)).lineLimit(fontSize > 16 ? 2 : 1)
                         }.frame(minHeight: 44)
-                    }.buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
+                    }.buttonStyle(ProjectOutlineTitleButtonStyle()).background(FrameProbe(id: "title", capture: capture))
                 } discussion: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
@@ -98,7 +98,7 @@ import AppKit
         var toggles = 0, opens = 0, creates = 0
         let host = NSHostingView(rootView: ProjectOutlineHeaderRow(toggleExpanded: { toggles += 1 }) {
             Button { toggles += 1 } label: { Text("Project").padding(4).contentShape(Rectangle()) }
-                .buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
+                .buttonStyle(ProjectOutlineTitleButtonStyle()).background(FrameProbe(id: "title", capture: capture))
         } discussion: {
             ProjectDiscussionButton(isSelected: false, isRunning: false) { opens += 1 }
                 .background(FrameProbe(id: "discussion", capture: capture)).padding(.leading, 6)
@@ -183,7 +183,7 @@ import AppKit
                     Color.clear.frame(width: 22, height: 22)
                     ConsoleProjectTitle(title: name, isWorking: false).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                 }.padding(.vertical, 3)
-            }.buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
+            }.buttonStyle(ProjectOutlineTitleButtonStyle()).background(FrameProbe(id: "title", capture: capture))
         }
         @ViewBuilder var discussion: some View {
             if discussions == 1 {

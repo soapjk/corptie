@@ -601,7 +601,7 @@ struct PadProjectOutline: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(ProjectOutlineTitleButtonStyle())
             .accessibilityLabel(project.displayName)
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             .accessibilityIdentifier("project-header-\(project.id)")
@@ -985,7 +985,7 @@ struct PadPairedHostProjects: View {
                                 if !grouped { Text(address).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }
                         }
-                    }.buttonStyle(.corptieInline)
+                    }.buttonStyle(ProjectOutlineTitleButtonStyle())
                 } discussion: { EmptyView() } actions: {
                     Menu {
                         Button("打开项目") { openedProject = project }

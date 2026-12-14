@@ -32,7 +32,8 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                                         value: [id: geometry.frame(in: .named(coordinate))])
                                 }
                             }
-                            .padding(.bottom, id == input.ids.last ? 8 : 0)
+                            .padding(.bottom, id == input.ids.last
+                                ? max(PadTimelineLayoutMetrics.bottomMessageGap, input.bottomOverlayHeight) : 0)
                             .id(id)
                     }
                 }

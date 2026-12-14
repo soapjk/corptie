@@ -218,7 +218,6 @@ struct ChildProgressButton<Label: View>: View {
 
     var body: some View {
         Button { showing = true } label: { label() }
-            .buttonStyle(.corptieInline)
             #if os(macOS)
             .conversationCard(isPresented: $showing) {
                 details.frame(width: 460, height: 360)

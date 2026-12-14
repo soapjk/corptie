@@ -17,15 +17,22 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
         state.accept(summaries[0])
         let rows = (0..<500).map { row(id: "history-\($0)", text: "历史消息 \($0)", nativeStyle: .user) }
-        let host = NSHostingView(rootView: VStack(spacing: 0) {
+        let host = NSHostingView(rootView: SessionConversationPage {
+            EmptyView()
+        } timeline: { actionsHeight in
             AppKitChatTimelineView(sessionID: state.sessionID, rows: rows,
                 scrollToBottomRevision: 0, followsLatest: .constant(false), onToggleExpansion: { _ in },
-                navigationRowID: rows.first?.id, navigationRevision: 1)
+                navigationRowID: rows.first?.id, navigationRevision: 1, bottomClearance: actionsHeight)
+        } jump: {
+            EmptyView()
+        } actions: {
             ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
                 noticeCount: 0, showsQuickMessages: false, messageQueue: ConversationMessageQueue(state: state) {
                     XCTFail("A collapsed queue fetched previews")
                     throw CancellationError()
                 }, quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+        } editor: {
+            EmptyView()
         }.frame(width: 320, height: 460))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 460),
                               styleMask: .borderless, backing: .buffered, defer: false)

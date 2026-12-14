@@ -547,6 +547,24 @@ import CorptieConversation
             "Cells are realized underneath the glass input, not clipped at its top")
         handle.scrollbarInteraction?(false)
     }
+    func testFloatingShortcutsReserveOnlyTheirHeightAndKeepTheViewport() async throws {
+        try await start()
+        let viewport = scroll.frame
+        let composer = try XCTUnwrap(controller.view.subviews.first(where: { $0 !== scroll }))
+        for height: CGFloat in [34, 196, 34, 0] {
+            var next = input()
+            next.bottomOverlayHeight = height
+            controller.update(next)
+            await settle()
+            assertBottom()
+            XCTAssertEqual(scroll.frame, viewport)
+            let last = IndexPath(item: scroll.numberOfItems(inSection: 0) - 1, section: 0)
+            let cell = try XCTUnwrap(scroll.cellForItem(at: last))
+            let tailBottom = cell.frame.maxY - scroll.contentOffset.y
+            XCTAssertEqual(composer.frame.minY - tailBottom, max(8, height), accuracy: 2)
+        }
+    }
+
     func testComposerHeightChangesKeepAnEightPointTailGap() async throws {
         try await start()
         for height in [CGFloat(170), 95, 240, 70] {
