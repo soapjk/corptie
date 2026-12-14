@@ -115,6 +115,35 @@ function fields(source, keys) {
     || ["string", "boolean", "number"].includes(typeof source?.[key])).map(key => [key, source[key]]));
 }
 
+// The first queued message already has a dedicated field. Only project
+// user-facing text for other actions, never their payloads.
+function supplementalActions(actions, requested) {
+  if (!Array.isArray(actions)) return [];
+  return actions.flatMap(action => {
+    switch (action?.type) {
+      case "activateSession": return [{ type: action.type }];
+      case "localNotification":
+      case "notify":
+        return [{ type: "localNotification", title: safeText(action.title), text: safeText(action.body) }];
+      case "queueSessionMessage":
+        if (action.message === requested) return [];
+        return [{ type: action.type, text: safeText(typeof action.message === "string" ? action.message : action.message?.text) }];
+      default: return [];
+    }
+  });
+}
+
+export function publicAutomationReceipt(receipt) {
+  const { plan } = receipt;
+  if (plan.supplementalActions) return receipt;
+  // Older receipts stored notification text only in the frozen plan. Recover
+  // it on sync without consulting today's schedule or changing stored records.
+  let actions;
+  try { actions = JSON.parse(plan.original)?.actions; }
+  catch { return receipt; }
+  return { ...receipt, plan: { ...plan, supplementalActions: supplementalActions(actions) } };
+}
+
 function automationReceipt(event, task, run, trigger, triggerType, requested, message) {
   const policy = task.policy ?? task.policySpec;
   const processSpec = trigger.process ?? task.processSpec;
@@ -124,7 +153,7 @@ function automationReceipt(event, task, run, trigger, triggerType, requested, me
     runAt: task.runAt ?? trigger.at ?? trigger.startAt,
     intervalSeconds: task.intervalSeconds ?? trigger.intervalSeconds,
     triggerType, expiresAt: task.expiresAt ?? null, misfire: policy?.misfire ?? task.missedPolicy,
-    message
+    message, supplementalActions: supplementalActions(task.actions, requested)
   };
   const original = {
     ...fields(task, ["automationId", "name", "createdAt", "status", "scheduleType", "runAt", "nextRunAt", "timezone", "intervalSeconds",

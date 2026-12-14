@@ -479,25 +479,40 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     }
 
     @MainActor
-    func testAutomationReceiptUsesLiteralContentAndPreservesTheRawResultAcrossSync() throws {
+    func testAutomationReceiptPreservesRawRecordsOnlyAcrossSyncAndCopiesVisibleText() throws {
         let object: [String: Any] = [
             "id": "automation-run:one", "type": "automationEvent", "text": "", "presentationRole": "automation",
             "automationName": "Reminder", "automationEventType": "ScheduledSessionRunCompleted",
+            "automationConditionCheckIntervalSeconds": 8,
             "automationReceipt": ["schemaVersion": 1, "revision": "finished",
-                "plan": ["original": #"{"expiresAt":null}"#, "message": "**literal**\n![link](file:///example)"],
-                "execution": ["status": "completed", "original": #"{"status":"completed"}"#]] as [String: Any]
+                "plan": ["triggerType": "condition", "original": #"{"expiresAt":null}"#,
+                         "message": "**literal**\n![link](file:///example)"],
+                "execution": ["status": "completed", "triggerMessage": "Actual trigger",
+                              "original": #"{"status":"completed"}"#]] as [String: Any]
         ]
         let client = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: object))
         let automation = CodexThreadItem(syncMessage: client)
         let receipt = try XCTUnwrap(automation.automationReceipt)
         XCTAssertEqual(receipt.revision, "finished")
+        XCTAssertEqual(receipt.plan.original, #"{"expiresAt":null}"#)
+        XCTAssertEqual(receipt.execution?.original, #"{"status":"completed"}"#)
         let card = try XCTUnwrap(nativeAutomationCardPresentation(for: automation))
         XCTAssertEqual(card.title, "Reminder")
         XCTAssertEqual(card.detailsMarkdown, "")
         XCTAssertEqual(card.bodyMarkdown, "")
         XCTAssertTrue(card.messageText.contains("**literal**\n![link](file:///example)"))
-        XCTAssertTrue(card.messageText.contains(#"{"expiresAt":null}"#))
-        XCTAssertTrue(card.messageText.contains(#"{"status":"completed"}"#))
+        XCTAssertEqual(card.messageText, card.receipt?.copyText)
+        XCTAssertTrue(card.messageText.contains("Actual trigger"))
+        XCTAssertTrue(card.receipt?.fields.first?.value.contains("8") == true)
+        XCTAssertFalse(card.messageText.contains(#"{"expiresAt":null}"#))
+        XCTAssertFalse(card.messageText.contains(#"{"status":"completed"}"#))
+        let builder = ConversationNativeRowBuilder(sessionTitle: nil, workingDirectory: nil,
+            allowsFork: false, forkUnavailableReason: nil, imageURL: { _ in nil })
+        let row = builder.nativeAppKitRow(.init(kind: .message(automation)), expandedTurnIds: [])
+        XCTAssertEqual(row.scheduledTrigger?.receipt, card.receipt)
+        XCTAssertEqual(row.copyText, card.messageText)
+        XCTAssertTrue(row.images.isEmpty)
+        XCTAssertNil(row.expandableTurnId)
     }
 
     @MainActor

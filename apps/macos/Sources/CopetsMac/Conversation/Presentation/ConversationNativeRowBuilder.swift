@@ -140,8 +140,8 @@ struct ConversationNativeRowBuilder {
                 ?? nativeSystemEventCardPresentation(for: item)
             if let specialEvent, specialEvent.detailsMarkdown != nil {
                 let id = ScheduledTriggerPresentation.expansionID(for: item.id)
-                scheduledTrigger = .init(text: item.automationReceipt == nil ? specialEvent.messageText : "",
-                    isExpanded: expandedTurnIds.contains(id), expansionID: id, receipt: item.automationReceipt)
+                scheduledTrigger = .init(text: specialEvent.receipt == nil ? specialEvent.messageText : "",
+                    isExpanded: expandedTurnIds.contains(id), expansionID: id, receipt: specialEvent.receipt)
             }
             style = !isCollaborationMessage && specialEvent == nil && item.type == "userMessage" ? .user : .agent
             copyText = item.type == "userInput" && item.userInput?.schemaVersion == 1

@@ -29,30 +29,31 @@ public struct ConversationEventText: Sendable {
     public var systemTitle: String { text("系统事件", "System event") }
     public var reasonLabel: String { text("原因", "Reason") }
     public var systemNotice: String { text("此事件不可作为协作请求执行。", "This event is not an executable collaboration request.") }
+    func scheduleDuration(_ seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite, seconds >= 1, seconds < Double(Int.max) else { return nil }
+        let value = Int(seconds.rounded(.down))
+        if value.isMultiple(of: 3600) { return text("\(value / 3600) 小时", "\(value / 3600) h") }
+        if value.isMultiple(of: 60) { return text("\(value / 60) 分钟", "\(value / 60) min") }
+        return text("\(value) 秒", "\(value) s")
+    }
+
     public func executionPlan(trigger: String?, runAt: String?, nextRunAt: String?, interval: Double?,
                               conditionInterval: Double?, processInterval: Double?,
                               formatDate: (String?) -> String?) -> String? {
-        func duration(_ seconds: Double?) -> String? {
-            guard let seconds, seconds.isFinite, seconds >= 1, seconds < Double(Int.max) else { return nil }
-            let value = Int(seconds.rounded(.down))
-            if value.isMultiple(of: 3600) { return text("\(value / 3600) 小时", "\(value / 3600) h") }
-            if value.isMultiple(of: 60) { return text("\(value / 60) 分钟", "\(value / 60) min") }
-            return text("\(value) 秒", "\(value) s")
-        }
         switch trigger {
         case "at", "once", "after":
             guard let date = formatDate(runAt ?? nextRunAt) else { return nil }
             return trigger == "after" ? text("延时至 \(date) 执行", "Run after waiting until \(date)") : text("于 \(date) 执行", "Run at \(date)")
         case "interval":
-            guard let value = duration(interval) else { return nil }
+            guard let value = scheduleDuration(interval) else { return nil }
             let base = text("每 \(value)执行", "Run every \(value)")
             guard let date = formatDate(nextRunAt ?? runAt) else { return base }
             return base + text("；下次执行：\(date)", "; next run: \(date)")
         case "condition", "process", "processExit":
             let condition = trigger == "condition"
             let base = condition ? text("条件满足时执行", "Run when the condition is met") : text("监控的进程退出时执行", "Run when the monitored process exits")
-            guard let value = duration(condition ? conditionInterval : processInterval) else { return base }
-            return base + text("；每 \(value) 检查一次", "; check every \(value)")
+            guard let value = scheduleDuration(condition ? conditionInterval : processInterval) else { return base }
+            return base + text(" · 每 \(value)检查一次", " · Check every \(value)")
         default: return nil
         }
     }

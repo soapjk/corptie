@@ -29,6 +29,9 @@ test("the public receipt keeps the actual deadline, full literal instructions an
   assert.equal(plan.misfire, "skip");
   assert.equal(plan.maxRetries, 0);
   assert.equal(plan.timeoutSeconds, 60);
+  assert.deepEqual(plan.supplementalActions, [
+    { type: "localNotification", title: "Check", text: "password=[REDACTED]" }
+  ]);
   const original = JSON.parse(plan.original);
   assert.equal(original.expiresAt, task.expiresAt);
   assert.equal(original.message.payload.detail, payload.detail);
@@ -44,10 +47,36 @@ test("receipts preserve indefinite notification-only schedules without synthesiz
   const [item] = automationTimelineItems([{ eventId: "c", type: "ScheduledSessionTaskCreated", payload: { task } }]);
   const { plan } = publicClientMessage(item).automationReceipt;
   assert.equal(plan.message, null);
+  assert.deepEqual(plan.supplementalActions, [
+    { type: "localNotification", title: "Alert", text: "Actual notification" }
+  ]);
   assert.equal(plan.expiresAt, null);
   assert.equal(JSON.parse(plan.original).expiresAt, null);
   assert.deepEqual(JSON.parse(plan.original).actions, task.actions);
   assert.doesNotMatch(JSON.stringify(item), /Automation triggered/);
+});
+
+test("receipt actions project display text only and never repeat the main message", () => {
+  const task = { taskId: "actions", actions: [
+    { type: "queueSessionMessage", message: { text: "Main" } },
+    { type: "activateSession" },
+    { type: "localNotification", title: "Check", body: "Line one\nLine two" },
+    { type: "queueSessionMessage", message: { text: "Follow up", payload: { raw: "internal" } } }
+  ] };
+  const [item] = automationTimelineItems([{ eventId: "a", type: "ScheduledSessionTaskCreated", payload: { task } }]);
+  const { plan } = publicClientMessage(item).automationReceipt;
+  assert.equal(plan.message, "Main");
+  assert.deepEqual(plan.supplementalActions, [
+    { type: "activateSession" },
+    { type: "localNotification", title: "Check", text: "Line one\nLine two" },
+    { type: "queueSessionMessage", text: "Follow up" }
+  ]);
+  const legacy = structuredClone(item);
+  delete legacy.automationReceipt.plan.supplementalActions;
+  assert.deepEqual(publicClientMessage(legacy).automationReceipt.plan.supplementalActions, plan.supplementalActions);
+  assert.equal(legacy.automationReceipt.plan.supplementalActions, undefined);
+  legacy.automationReceipt.plan.original = "invalid archived JSON";
+  assert.equal(publicClientMessage(legacy).automationReceipt.plan.message, "Main");
 });
 
 test("run receipts carry raw condition, stage, failure and retry information without routing metadata", () => {
