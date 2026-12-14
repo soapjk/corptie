@@ -1128,7 +1128,7 @@ private struct DetachedCollaborationConfirmationCard: View {
             HStack(spacing: 7) {
                 Image(systemName: "paperplane.fill")
                     .foregroundStyle(CorptiePalette.softBlue)
-                Text(L10n("首次授权并发送"))
+                Text(L10n("创建会话并发送"))
                     .font(.system(size: 11, weight: .bold))
                 Spacer(minLength: 4)
                 Text(L10n("等待确认"))

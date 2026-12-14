@@ -617,6 +617,21 @@ struct SessionAPITests {
         #expect(ConversationPresentationKind.resolve(type: "future", presentationRole: nil) == .unknown)
     }
 
+    @Test func cachedFirstContactIsInertWhileTargetCreationStillRequiresConfirmation() throws {
+        var item: [String: Any] = ["id": "confirm", "type": "collaborationConfirmation", "text": "test",
+            "collaborationAuthorizationKind": "session_channel", "collaborationConfirmationId": "request:one",
+            "collaborationConfirmationStatus": "pending"]
+        func presentation() throws -> ClientCollaborationPresentation? {
+            try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: item)).collaborationPresentation
+        }
+        #expect(try presentation()?.isPendingConfirmation == true)
+        item["collaborationRecipientSessionId"] = "session:existing"
+        #expect(try presentation()?.isPendingConfirmation == false)
+        #expect(try presentation()?.status == "failed")
+        item["collaborationConfirmationStatus"] = "confirmed"
+        #expect(try presentation()?.status == "confirmed")
+    }
+
     @Test func collaborationConfirmationUsesClosedClientRoute() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SessionProtocol.self]

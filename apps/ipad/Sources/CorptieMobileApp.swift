@@ -2000,10 +2000,10 @@ private struct PadCollaborationCard: View {
     private var presentation: ClientCollaborationPresentation? { message.collaborationPresentation }
     private var status: String { submitting ? "submitting" : (resolvedStatus ?? presentation?.status ?? "queued") }
     private var isPending: Bool {
-        presentation?.isChannelAuthorization == true && status.lowercased() == "pending"
+        presentation?.isPendingConfirmation == true && status.lowercased() == "pending"
     }
     private var title: String {
-        if presentation?.isChannelAuthorization == true { return "首次授权并发送" }
+        if isPending { return "创建会话并发送" }
         return "跨会话协作 · \(kindLabel)"
     }
     private var kindLabel: String {
@@ -2019,7 +2019,7 @@ private struct PadCollaborationCard: View {
         case "submitting": return "正在提交…"
         case "completed", "complete": return "已处理"
         case "running", "processing": return "处理中"
-        case "failed": return "处理失败"
+        case "failed": return presentation?.isConfirmation == true ? "未发送" : "处理失败"
         case "rejected", "cancelled", "canceled": return "已取消"
         default: return presentation?.isConfirmation == true ? "等待确认" : "等待处理"
         }
@@ -2046,8 +2046,8 @@ private struct PadCollaborationCard: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     .accessibilityLabel("来源 Session：\(source)，目标 Session：\(target)")
             }
-            if presentation?.isChannelAuthorization == true, isPending {
-                Text("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session，不会由同名会话或同一项目继承。")
+            if isPending {
+                Text("确认后将创建新任务和会话，并发送这条消息。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let body = presentation?.body, !body.isEmpty {
@@ -2071,7 +2071,7 @@ private struct PadCollaborationCard: View {
             if isPending {
                 if canRespond {
                     HStack(spacing: 10) {
-                        Button("授权") {
+                        Button("确认发送") {
                             Task { await respond(approve: true) }
                         }
                         .buttonStyle(.corptiePrimary)

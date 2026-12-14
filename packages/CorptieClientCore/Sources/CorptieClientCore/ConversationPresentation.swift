@@ -69,8 +69,17 @@ public struct ClientCollaborationPresentation: Equatable, Sendable {
     public let confirmationID: String?
     public let channelID: String?
 
+    /// Cached first-contact prompts can outlive the server upgrade while a device is offline.
+    public static func confirmationStatus(_ status: String?, authorizationKind: String?, recipientSessionId: String?) -> String {
+        let value = (status ?? "pending").lowercased()
+        if value == "pending", authorizationKind == "session_channel", recipientSessionId?.isEmpty == false {
+            return "failed"
+        }
+        return value
+    }
+
     public var isPendingConfirmation: Bool {
-        isChannelAuthorization && status.lowercased() == "pending" && confirmationID != nil
+        isConfirmation && isChannelAuthorization && status.lowercased() == "pending" && confirmationID != nil
     }
 }
 
@@ -82,10 +91,11 @@ public extension ClientMessage {
     var collaborationPresentation: ClientCollaborationPresentation? {
         let kind = presentationKind
         guard kind == .collaborationMessage || kind == .collaborationConfirmation else { return nil }
-        let status = collaborationConfirmationStatus
-            ?? collaborationProcessingStatus
-            ?? self.status
-            ?? (kind == .collaborationConfirmation ? "pending" : "queued")
+        let rawStatus = collaborationConfirmationStatus ?? collaborationProcessingStatus ?? self.status
+        let status = kind == .collaborationConfirmation
+            ? ClientCollaborationPresentation.confirmationStatus(rawStatus, authorizationKind: collaborationAuthorizationKind,
+                recipientSessionId: collaborationRecipientSessionId)
+            : (rawStatus ?? "queued")
         return ClientCollaborationPresentation(
             isConfirmation: kind == .collaborationConfirmation,
             isChannelAuthorization: collaborationAuthorizationKind == "session_channel",

@@ -1,10 +1,12 @@
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
+import { AsyncSessionChannelService } from "../src/application/asyncCoordinationServices.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
@@ -77,58 +79,165 @@ async function childFixture(t) {
   return f;
 }
 
-test("saved first-contact preference auto-authorizes exactly once, survives reload and preserves existing Channels", async t => {
-  const f = await fixture();
-  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
-  const input = { requestingSessionId: "session:a", recipientSessionId: "session:b", body: "协作消息", idempotencyKey: "preference" };
-  const pending = f.service.requestChannel(input);
-  assert.equal(pending.status, "pending");
-  await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
-  // Saving the preference alone must not dispatch an earlier pending message.
-  assert.equal(f.service.getRequest(pending.requestId).status, "pending");
-  assert.equal(f.service.getRequest(pending.requestId, "provider:a").status, "pending");
-  assert.equal(f.service.getRequest(pending.requestId, "provider:b"), null);
-  const sent = f.service.requestChannel(input);
-  assert.equal(sent.status, "sent");
-  assert.equal(sent.routeAuthorization, "first_message_confirmation_disabled");
-  const retried = f.service.requestChannel(input);
-  assert.equal(retried.message.messageId, sent.message.messageId);
-  const proof = f.store.selectOne("SELECT evidence_json FROM session_collaboration_channel_authorizations WHERE request_id=?", [pending.requestId]);
-  assert.equal(JSON.parse(proof.evidence_json).type, "first_message_confirmation_disabled");
-  const reloaded = new CorptieStore({ dbPath: ":memory:", configPath: join(f.directory, "config.json"), manageProcessEnvironment: false });
-  // Explicit-path test Stores receive their configuration separately from DB initialization.
-  reloaded.config = JSON.parse(await readFile(join(f.directory, "config.json"), "utf8"));
-  assert.equal(reloaded.collaborationSettings().requireFirstMessageConfirmation, false);
-  await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: true } });
-  assert.equal(f.service.requestChannel({ ...input, requestingSessionId: "session:b", recipientSessionId: "session:a", idempotencyKey: "reply" }).status, "sent");
+function addRequestShadow(f, name, requestId) {
+  const id = "provider:" + name;
+  const logicalSessionId = "session:" + name;
+  f.store.createSession({ id, title: name, agentId: "agent:a", sessionKind: "worker",
+    projectId: "work:channel", taskId: "task:a", cwd: f.directory, deferTaskProjection: true });
+  f.store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: id, providerThreadId: id,
+    providerSessionId: id, providerId: "test-provider", boundCwd: f.directory, sessionName: name });
+  f.service.collaborationCore.bindSession({ agentId: "agent:a", sessionId: id });
+  f.store.db.run(`INSERT INTO coordination_requests (request_id, main_session_id, parent_task_id, message_id,
+    shadow_session_id, status, created_at, updated_at) VALUES (?, 'session:a', 'task:a', ?, ?, 'running',
+    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT(request_id) DO UPDATE SET shadow_session_id=excluded.shadow_session_id`,
+    [requestId, "message:" + requestId, logicalSessionId]);
+  return { requestingSessionId: logicalSessionId, recipientSessionId: "session:b",
+    providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId,
+    body: "review", idempotencyKey: "shared-key" };
+}
+
+test("a replacement request shadow reuses the same send and retired executors cannot send again", async t => {
+  const f = await childFixture(t);
+  const first = addRequestShadow(f, "executor", "request:1");
+  const sent = f.service.requestChannel(first);
+  assert.equal(sent.message.senderSessionId, "session:a");
+  assert.throws(() => f.service.requestChannel({ ...first, recipientSessionId: "session:a" }),
+    { code: "CHANNEL_SELF_TARGET_FORBIDDEN" });
+  assert.throws(() => f.service.requestChannel({ ...first, requestingSessionId: "session:b", providerBindingId: null,
+    recipientSessionId: first.requestingSessionId }), { code: "SESSION_UNAVAILABLE" });
+  const next = addRequestShadow(f, "replacement", "request:1");
+  assert.equal(f.service.requestChannel(next).message.messageId, sent.message.messageId);
+  const follow = f.service.sendMessage({ channelId: sent.channel.channelId, senderSessionId: next.requestingSessionId,
+    body: "follow up", idempotencyKey: "follow", providerBindingId: next.providerBindingId });
+  assert.equal(follow.message.senderSessionId, "session:a");
+  const execution = f.service.getDeliveryEnvelope(follow.delivery.deliveryId).message.execution;
+  assert.equal(execution.sessionId, "provider:replacement");
+  assert.equal(execution.bindingId, next.providerBindingId);
+  f.store.db.run("UPDATE coordination_requests SET status='completed' WHERE request_id='request:1'");
+  assert.throws(() => f.service.requestChannel(next), { code: "COORDINATION_DELEGATION_UNAVAILABLE" });
+  f.store.db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id IN ('session:executor','session:replacement')");
+  const reply = f.service.sendMessage({ channelId: sent.channel.channelId, senderSessionId: "session:b",
+    body: "answer", idempotencyKey: "reply", inReplyToMessageId: sent.message.messageId });
+  assert.equal(reply.delivery.recipientSessionId, "session:a");
+  assert.equal(f.service.resolveDeliveryRoute(reply.delivery.deliveryId).providerSessionId, "provider:a");
 });
 
-test("disabled first-contact confirmation sends a fresh message but never reverses revocation or creates a missing target", async t => {
+test("concurrent Super Mode requests write one main-session card per message, including after restart", async t => {
   const f = await fixture();
-  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
-  await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
-  const input = { requestingSessionId: "session:a", recipientSessionId: "session:b", body: "first", idempotencyKey: "fresh" };
+  const stores = [], published = [];
+  t.after(async () => {
+    await Promise.all(stores.map(store => store.close()));
+    await rm(f.directory, { recursive: true, force: true });
+  });
+  const first = addRequestShadow(f, "first", "request:one");
+  const second = addRequestShadow(f, "second", "request:two");
+  await f.store.close();
+  async function open() {
+    const store = new AsyncCorptieStore({ dbPath: join(f.directory, "corptie.sqlite"),
+      configPath: join(f.directory, "config.json"), dataRoot: f.directory, readConcurrency: 1,
+      onQueueProductEvents: ids => published.push(...ids) });
+    stores.push(store);
+    await store.initialize();
+    return { store, channels: new AsyncSessionChannelService({ store,
+      publishSessionItem: () => assert.fail("direct sends must skip provisional confirmation") }) };
+  }
+  const { store, channels } = await open();
+  const [a, replay, b] = await Promise.all([first, first, second].map(input => channels.requestChannel(input)));
+  assert.equal(a.message.messageId, replay.message.messageId);
+  assert.notEqual(a.message.messageId, b.message.messageId);
+  assert.equal(a.channel.channelId, b.channel.channelId);
+  assert.equal(a.message.senderSessionId, "session:a");
+  const outbox = await store.query("readPendingProductEventOutbox", [50]);
+  const cards = outbox.filter(event => event.type === "SessionChannelMessageSent");
+  assert.equal(cards.length, 2);
+  assert.deepEqual(published.sort(), cards.map(card => card.outboxId).sort());
+  await store.close();
+  const restarted = await open();
+  assert.equal((await restarted.channels.requestChannel(first)).message.messageId, a.message.messageId);
+  assert.equal((await restarted.channels.listMessages(a.channel.channelId, "session:a")).length, 2);
+  assert.equal(published.length, 2);
+  for (const [message, turn, executor] of [[a.message, "request:one", "first"], [b.message, "request:two", "second"]]) {
+    const id = `session-channel-message:${message.messageId}:outbound`;
+    const item = await restarted.store.getSessionItem("provider:a", id);
+    assert.equal(item.turnId, turn);
+    assert.equal(item.status, "sent");
+    const metadata = JSON.parse(item.rawMetadataJSON);
+    assert.equal(metadata.collaborationInitiatorSessionId, "session:a");
+    assert.equal(metadata.collaborationRecipientSessionId, "session:b");
+    assert.equal(metadata.collaborationDirection, "outbound");
+    assert.equal(await restarted.store.getSessionItem("provider:" + executor, id), null);
+    assert.equal(await restarted.store.getSessionItem("provider:b", id), null);
+  }
+});
+
+test("existing endpoints send once despite legacy preferences and respect revocation both ways", async t => {
+  const f = await childFixture(t);
+  f.store.config.collaboration = { requireFirstMessageConfirmation: true };
+  const input = { requestingSessionId: "session:a", recipientSessionId: "session:b", body: "协作消息", idempotencyKey: "first" };
   const sent = f.service.requestChannel(input);
   assert.equal(sent.status, "sent");
-  f.service.revokeChannel(sent.channel.channelId, "session:a", "stop");
-  assert.equal(f.service.requestChannel({ ...input, idempotencyKey: "after-revoke" }).status, "pending");
-  const missing = f.service.requestChannel({ ...input, recipientSessionId: null, title: "new target", idempotencyKey: "missing" });
-  assert.equal(missing.status, "pending");
-  assert.equal(missing.requestedRecipientSessionId, null);
-  assert.throws(() => f.service.requestChannel({ ...input, recipientSessionId: "session:absent", idempotencyKey: "absent" }));
+  assert.equal(sent.routeAuthorization, "direct_session");
+  assert.equal(f.service.pendingRequestForSession("session:a"), null);
+  assert.equal(f.service.getRequest(sent.requestId, "provider:b"), null);
+  assert.equal(f.service.getRequest(sent.requestId, "provider:a").firstMessageId, sent.message.messageId);
+  assert.equal(f.service.requestChannel(input).message.messageId, sent.message.messageId);
+  assert.throws(() => f.service.requestChannel({ ...input, body: "changed" }), { code: "CHANNEL_IDEMPOTENCY_CONFLICT" });
+  assert.throws(() => f.service.requestChannel({ ...input, providerBindingId: "stale" }), { code: "STALE_SESSION_ROUTE" });
+  f.service.revokeChannel(sent.channel.channelId, "session:b", "Stop");
+  for (const [from, to] of [["a", "b"], ["b", "a"]]) {
+    assert.throws(() => f.service.requestChannel({ ...input, requestingSessionId: "session:" + from,
+      recipientSessionId: "session:" + to, idempotencyKey: "after-revoke" }), { code: "CHANNEL_REVOKED" });
+  }
+  assert.throws(() => f.service.requestChannel(input), { code: "CHANNEL_NOT_ACTIVE" });
+  assert.equal(f.service.listPendingRequestRoutes().length, 0);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_collaboration_messages").n, 1);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_collaboration_channel_requests").n, 1);
+  assert.throws(() => f.service.requestChannel({ ...input, recipientSessionId: "session:absent", idempotencyKey: "absent" }), { code: "SESSION_NOT_FOUND" });
   assert.throws(() => f.service.requestChannel({ ...input, recipientSessionId: "session:a", idempotencyKey: "self" }), { code: "CHANNEL_SELF_TARGET_FORBIDDEN" });
 });
 
-test("automatic confirmation proof cannot bypass an enabled preference or a rejected request", async t => {
-  const f = await fixture();
-  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
-  const input = { requestingSessionId: "session:a", recipientSessionId: "session:b", body: "first", idempotencyKey: "rejected" };
-  const pending = f.service.requestChannel(input);
-  assert.throws(() => f.service.confirmRequest(pending.requestId, {}, { type: "first_message_confirmation_disabled",
-    sourceSessionId: "session:a", recipientSessionId: "session:b" }), { code: "CHANNEL_CONFIRMATION_POLICY_CHANGED" });
-  f.service.rejectRequest(pending.requestId);
-  await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
-  assert.equal(f.service.requestChannel(input).status, "rejected");
+test("an event failure rolls back the Channel, delivery and message and a retry can still send", async t => {
+  const f = await childFixture(t);
+  const input = { ...f.input, recipientSessionId: "session:b" };
+  f.service.emitEvent = () => { throw new Error("outbox unavailable"); };
+  assert.throws(() => f.service.requestChannel(input), /outbox unavailable/);
+  for (const table of ["channels", "messages", "deliveries", "channel_requests", "channel_authorizations"]) {
+    assert.equal(f.store.selectOne(`SELECT COUNT(*) n FROM session_collaboration_${table}`).n, 0);
+  }
+  let cards = 0;
+  f.service.emitEvent = () => { cards++; };
+  const sent = f.service.requestChannel(input);
+  assert.equal(f.service.requestChannel(input).message.messageId, sent.message.messageId);
+  assert.equal(cards, 1);
+});
+
+test("upgrade retires only unsent existing-target prompts and never replays them", async t => {
+  const f = await childFixture(t);
+  const createdAt = "2026-10-05T00:00:00Z";
+  const request = { body: "old message", messageKind: "message" };
+  for (const target of ["session:b", null]) {
+    const requestId = target ? "old" : "create";
+    f.store.records.sessionChannel.insertRequest({ requestId, requestingSessionId: "session:a",
+      requestedRecipientSessionId: target, requestJson: JSON.stringify(request), idempotencyKey: requestId, createdAt });
+    const id = `session-channel-authorization:${requestId}`;
+    f.store.upsertTimelineItemProjection("provider:a", { id, turnId: id, type: "collaborationConfirmation",
+      status: "pending", turnStatus: "waiting_approval", title: "Authorize", text: "", createdAt,
+      rawMetadataJSON: JSON.stringify({ collaborationConfirmationStatus: "pending", presentationText: request.body }) });
+  }
+  f.store.db.run("PRAGMA user_version = 43");
+  assert.equal(f.store.migrate(), true);
+  assert.equal(f.store.migrate(), false);
+  assert.deepEqual(f.service.listPendingRequestRoutes().map(row => row.requestId), ["create"]);
+  assert.equal(f.service.getRequest("old").failure.code, "CHANNEL_CONFIRMATION_RETIRED");
+  assert.equal(f.service.requestChannel({ requestingSessionId: "session:a", recipientSessionId: "session:b",
+    body: request.body, idempotencyKey: "old" }).status, "failed");
+  assert.equal(f.service.confirmRequest("old").status, "failed");
+  for (const [requestId, status] of [["old", "failed"], ["create", "pending"]]) {
+    const card = f.store.getSessionItem("provider:a", `session-channel-authorization:${requestId}`);
+    assert.equal(card.status, status);
+    assert.equal(JSON.parse(card.rawMetadataJSON).collaborationConfirmationStatus, status);
+  }
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_collaboration_messages").n, 0);
 });
 
 test("either current parent or child can initiate a fresh cross-Provider Channel without user confirmation", async t => {
@@ -140,14 +249,14 @@ test("either current parent or child can initiate a fresh cross-Provider Channel
       }) };
       const result = f.service.requestChannel(input);
       assert.equal(result.status, "sent");
-      assert.equal(result.routeAuthorization, "parent_child_policy");
+      assert.equal(result.routeAuthorization, "direct_session");
       assert.equal(result.message.senderSessionId, input.requestingSessionId);
       assert.equal(result.message.recipientSessionId, input.recipientSessionId);
       assert.equal(result.message.deliveryIntent, intent);
       assert.equal(f.service.requestChannel(input).message.messageId, result.message.messageId);
       assert.equal(f.service.pendingRequestForSession(input.requestingSessionId), null);
       const evidence = JSON.parse(f.store.selectOne("SELECT evidence_json FROM session_collaboration_channel_authorizations WHERE request_id=?", [result.requestId]).evidence_json);
-      assert.equal(evidence.parentTaskId, "task:a"); assert.equal(evidence.childTaskId, "task:child");
+      assert.equal(evidence.type, "direct_session");
       assert.equal(evidence.sourceSessionId, input.requestingSessionId);
       assert.equal(evidence.recipientSessionId, input.recipientSessionId);
       for (const table of ["session_collaboration_channels", "session_collaboration_messages", "session_collaboration_channel_authorizations"]) {
@@ -157,62 +266,9 @@ test("either current parent or child can initiate a fresh cross-Provider Channel
   }
 });
 
-test("retry upgrades only a still-pending exact parent-child request and is idempotent against later confirmation or rejection", async t => {
+test("siblings reuse a Channel, cross-Project Sessions send directly and archived senders fail", async t => {
   const f = await childFixture(t);
-  f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:child'");
-  const pending = f.service.requestChannel(f.input);
-  assert.equal(pending.status, "pending");
-  f.store.db.run("UPDATE tasks SET current_session_id='provider:child' WHERE id='task:child'");
-  assert.throws(() => f.service.requestChannel({ ...f.input, body: "changed" }), { code: "CHANNEL_IDEMPOTENCY_CONFLICT" });
-  const sent = f.service.requestChannel(f.input);
-  assert.equal(sent.requestId, pending.requestId); assert.equal(sent.status, "sent");
-  assert.equal(f.service.confirmRequest(pending.requestId, {}, { type: "desktop" }).status, "confirmed");
-  assert.equal(f.service.rejectRequest(pending.requestId, { type: "desktop" }).status, "confirmed");
-  assert.equal(f.service.failRequest(pending.requestId, new Error("late failure")).status, "confirmed");
-  assert.equal(f.service.requestChannel(f.input).message.messageId, sent.message.messageId);
-  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_channel_authorizations").n, 1);
-  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_messages").n, 1);
-});
-
-test("a user rejection is not upgraded and an earlier manual confirmation keeps its actual provenance", async t => {
-  for (const approved of [false, true]) await t.test(String(approved), async t => {
-    const f = await childFixture(t);
-    f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:child'");
-    const pending = f.service.requestChannel(f.input);
-    f.store.db.run("UPDATE tasks SET current_session_id='provider:child' WHERE id='task:child'");
-    if (approved) f.service.confirmRequest(pending.requestId, {}, { type: "desktop" });
-    else f.service.rejectRequest(pending.requestId, { type: "desktop" });
-    const replay = f.service.requestChannel(f.input);
-    assert.equal(replay.status, approved ? "confirmed" : "rejected");
-    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_messages").n, approved ? 1 : 0);
-    assert.equal(f.store.selectOne("SELECT json_extract(evidence_json,'$.type') AS source FROM session_collaboration_channel_authorizations").source, "desktop");
-  });
-});
-
-test("parent-child policy is revalidated inside confirmation and never revives a revoked pair", async t => {
-  const f = await childFixture(t);
-  const evidence = f.service.resolveParentChildAuthorization("session:child", "session:a");
-  f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:child'");
-  const pending = f.service.requestChannel(f.input);
-  assert.throws(() => f.service.confirmRequest(pending.requestId, {}, evidence), { code: "CHANNEL_PARENT_CHILD_BINDING_CHANGED" });
-  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_channels").n, 0);
-  f.store.db.run("UPDATE tasks SET current_session_id='provider:child' WHERE id='task:child'");
-  const sent = f.service.requestChannel(f.input);
-  f.service.revokeChannel(sent.channel.channelId, "session:child", "explicit stop");
-  for (const reverse of [false, true]) {
-    const input = { ...f.input, idempotencyKey: `revoked:${reverse}`, ...(reverse ? {
-      requestingSessionId: "session:a", recipientSessionId: "session:child"
-    } : {}) };
-    assert.equal(f.service.requestChannel(input).status, "pending");
-    assert.equal(f.service.requestChannel(input).status, "pending");
-  }
-  assert.throws(() => f.service.requestChannel(f.input), { code: "CHANNEL_NOT_ACTIVE" });
-  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_channels").n, 1);
-});
-
-test("unrelated, sibling, stale and cross-Project endpoints do not inherit parent-child authorization", async t => {
-  const f = await childFixture(t);
-  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:b", idempotencyKey: "unrelated" }).status, "pending");
+  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:b", idempotencyKey: "unrelated" }).status, "sent");
   f.store.createTask({ id: "task:sibling", projectId: "work:channel", title: "Sibling", parentTaskId: "task:a" }, {},
     { expectedParentResourceVersion: f.store.getTask("task:a").resource_version });
   f.store.createSession({ id: "provider:sibling", title: "Sibling", agentId: "agent:b", sessionKind: "worker",
@@ -222,7 +278,6 @@ test("unrelated, sibling, stale and cross-Project endpoints do not inherit paren
     boundCwd: f.directory, sessionName: "Sibling" });
   f.store.db.run("UPDATE tasks SET current_session_id='provider:sibling' WHERE id='task:sibling'");
   const siblings = { ...f.input, recipientSessionId: "session:sibling", idempotencyKey: "siblings" };
-  assert.equal(f.service.requestChannel(siblings).status, "pending");
   // Seed a persisted channel from before sibling messaging was restricted.
   f.store.db.run(`INSERT INTO session_collaboration_channels
     (channel_id,session_a_id,session_b_id,status,requested_by_session_id,authorized_at,created_at,updated_at)
@@ -236,8 +291,9 @@ test("unrelated, sibling, stale and cross-Project endpoints do not inherit paren
   assert.ok(f.service.sendMessage({ channelId: "channel:old", senderSessionId: "session:sibling",
     body: "reply", inReplyToMessageId: "message:old", idempotencyKey: "old-channel-reply" }).message.messageId);
   assert.equal(f.service.resolveDeliveryRoute("delivery:old").sessionId, "session:sibling");
+  assert.equal(f.service.requestChannel(siblings).channel.channelId, "channel:old");
   f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:a'");
-  assert.equal(f.service.requestChannel(f.input).status, "pending");
+  assert.equal(f.service.requestChannel(f.input).status, "sent");
   f.store.db.run("UPDATE tasks SET current_session_id='provider:a' WHERE id='task:a'");
   f.store.createProject({ id: "work:other", name: "Other", contributorAgentIds: ["agent:b"] });
   f.store.createTask({ id: "task:other", projectId: "work:other", title: "Other", mainAgentId: "agent:b" });
@@ -246,18 +302,14 @@ test("unrelated, sibling, stale and cross-Project endpoints do not inherit paren
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:other", legacySessionId: "provider:other",
     providerThreadId: "provider:other", providerSessionId: "provider:other", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Other" });
-  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:other", idempotencyKey: "cross-project" }).status, "pending");
+  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:other", idempotencyKey: "cross-project" }).status, "sent");
   f.store.db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id='session:child'");
   assert.throws(() => f.service.requestChannel({ ...f.input, idempotencyKey: "archived" }), { code: "SESSION_UNAVAILABLE" });
 });
 
-test("automatic HTTP and dynamic tool flow resolves an old card without asking for approval or re-sending", async t => {
-  for (const policy of ["parent_child_policy", "first_message_confirmation_disabled"]) await t.test(policy, async t => {
-  const f = await childFixture(t), events = [], projected = [];
-  f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:child'");
-  const pending = f.service.requestChannel(f.input);
-  if (policy === "parent_child_policy") f.store.db.run("UPDATE tasks SET current_session_id='provider:child' WHERE id='task:child'");
-  else await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
+test("HTTP tool sends once without staging a confirmation or duplicating a wake on replay", async t => {
+  const f = await childFixture(t), events = [], notified = [];
+  f.service.emitEvent = (type, payload, options) => events.push({ type, payload, options });
   const scoped = new SessionCollaborationService({ store: projectWorkspaceTestStore(f.store), projectService: new ProjectApplicationService({ store: projectWorkspaceTestStore(f.store) }),
     collaborationCore: f.service.collaborationCore, defaultProviderId: "test-provider",
     projectSessionStartApplicationService: { start: async () => assert.fail("must not create a Task") } });
@@ -265,7 +317,7 @@ test("automatic HTTP and dynamic tool flow resolves an old card without asking f
   const route = createCollaborationHttpRoutes({ collaborationCore: f.service.collaborationCore,
     sessionCollaborationV2Enabled: true, sessionCollaborationService: scoped, sessionChannelService: f.service,
     emitEvent: (type, payload, options) => events.push({ type, payload, options }),
-    projectSessionChannelMessageForSender: result => projected.push(result.message.messageId),
+    notifyChannelRecipient: recipient => notified.push(recipient),
     syncSessionChannelDeliveriesIntoAgentWorkQueue: async () => { scheduled++; } });
   const server = createServer((request, response) => {
     if (!route({ request, response, url: new URL(request.url, "http://localhost") })) { response.writeHead(404); response.end(); }
@@ -281,49 +333,21 @@ test("automatic HTTP and dynamic tool flow resolves an old card without asking f
   const input = { recipient_session_id: "session:a", body: f.input.body, message_kind: "question",
     delivery_intent: "response_required", idempotency_key: f.input.idempotencyKey };
   const result = await callCollaborationDynamicTool(client, "corptie_collaboration_channel_open", input);
-  assert.equal(result.request.status, "sent"); assert.equal(result.request.requestId, pending.requestId);
+  assert.equal(result.request.status, "sent");
   assert.equal(result.coordination.requiresUserAction, false);
   assert.equal(result.coordination.delivery, "push");
   assert.equal(result.request.message.senderSessionId, "session:child");
-  assert.equal(events.some(event => event.type === "SessionChannelAuthorizationRequested"), false);
-  assert.equal(events[0].type, "SessionChannelRequestResolved");
-  assert.equal(events[0].payload.request.status, "confirmed");
-  assert.equal(events[0].options.source.type, policy);
+  assert.deepEqual(events.map(event => event.type), ["SessionChannelMessageSent"]);
+  assert.equal(events[0].payload.message.messageId, result.request.message.messageId);
   const replay = await callCollaborationDynamicTool(client, "corptie_collaboration_channel_open", input);
   assert.equal(replay.request.message.messageId, result.request.message.messageId);
-  assert.equal(events[0].options.eventId, events[1].options.eventId);
-  assert.equal(scheduled, 2); assert.equal(new Set(projected).size, 1);
+  assert.equal(events.length, 1);
+  assert.equal(scheduled, 1);
+  assert.deepEqual(notified, ["session:a"]);
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_deliveries").n, 1);
-  });
 });
 
-test("current parent to direct child auto-authorizes one durable channel; siblings, stale bindings and revocation do not",async()=>{
-  const f=await fixture();
-  try {
-    f.store.createTask({id:"task:child",projectId:"work:channel",title:"Child",parentTaskId:"task:a"},{},
-      {expectedParentResourceVersion:f.store.getTask("task:a").resource_version});
-    f.store.createSession({id:"provider:child",title:"Child",agentId:"agent:b",sessionKind:"worker",projectId:"work:channel",taskId:"task:child",cwd:f.directory});
-    f.store.createLogicalSessionRoute({logicalSessionId:"session:child",legacySessionId:"provider:child",providerThreadId:"provider:child",
-      providerSessionId:"provider:child",providerId:"another-provider",boundCwd:f.directory,sessionName:"Child"});
-    f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?",["provider:a","task:a"]);
-    f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?",["provider:child","task:child"]);
-    const input={requestingSessionId:"session:a",recipientSessionId:"session:child",body:"test only",idempotencyKey:"parent-child-first"};
-    const first=f.service.requestChannel(input);
-    assert.equal(first.status,"sent"); assert.equal(first.routeAuthorization,"parent_child_policy");
-    assert.equal(f.service.pendingRequestForSession("session:a"),null);
-    assert.equal(f.service.requestChannel(input).message.messageId,first.message.messageId);
-    assert.equal(f.service.listMessages(first.channel.channelId,"session:a").length,1);
-    const reply=f.service.sendMessage({channelId:first.channel.channelId,senderSessionId:"session:child",body:"需要确定接口约定",messageKind:"question",idempotencyKey:"child-reply"});
-    assert.equal(reply.message.recipientSessionId,"session:a");
-    assert.equal(f.service.requestChannel({...input,recipientSessionId:"session:b",idempotencyKey:"unrelated"}).status,"pending");
-    f.service.revokeChannel(first.channel.channelId,"session:a","stop");
-    assert.equal(f.service.requestChannel({...input,idempotencyKey:"after-revoke"}).status,"pending");
-    f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:a'");
-    assert.equal(f.service.resolveParentChildAuthorization("session:a","session:child"),null);
-  } finally {await f.store.close(); await rm(f.directory,{recursive:true,force:true});}
-});
-
-test("Channel authorization creates one durable equal Session pair and supports both directions", async () => {
+test("direct send creates one durable Session pair and supports both directions", async () => {
   const value = await fixture();
   try {
     assert.throws(() => value.service.requestChannel({
@@ -334,21 +358,16 @@ test("Channel authorization creates one durable equal Session pair and supports 
       idempotencyKey: "open:invalid-reply"
     }), { code: "CHANNEL_REPLY_REQUIRES_ACTIVE_CHANNEL" });
 
-    const pending = value.service.requestChannel({
+    const sent = value.service.requestChannel({
       requestingSessionId: "session:a",
       recipientSessionId: "session:b",
       body: "Can you help?",
       messageKind: "question",
       idempotencyKey: "open:1"
     });
-    assert.equal(pending.status, "pending");
-    assert.equal(value.service.listChannels("session:a").length, 0);
-
-    const confirmed = value.service.confirmRequest(pending.requestId, {
-      recipientSessionId: "session:b"
-    }, { type: "direct_user" });
-    assert.equal(confirmed.status, "confirmed");
-    const channel = value.service.getChannel(confirmed.channelId);
+    assert.equal(sent.status, "sent");
+    assert.equal(value.service.listChannels("session:a").length, 1);
+    const channel = sent.channel;
     assert.deepEqual([channel.sessionAId, channel.sessionBId], ["session:a", "session:b"]);
     assert.equal(channel.status, "active");
 
@@ -406,16 +425,13 @@ test("Channel authorization creates one durable equal Session pair and supports 
 test("a Session Channel delivery uses its own Agent queue foreign key", async () => {
   const value = await fixture();
   try {
-    const pending = value.service.requestChannel({
+    const sent = value.service.requestChannel({
       requestingSessionId: "session:a",
       recipientSessionId: "session:b",
       body: "Deliver through the Session Channel queue.",
       idempotencyKey: "open:channel-queue"
     });
-    const confirmed = value.service.confirmRequest(pending.requestId, {
-      recipientSessionId: "session:b"
-    }, { type: "direct_user" });
-    const delivery = value.service.getDeliveryByMessage(confirmed.firstMessageId);
+    const delivery = sent.delivery;
 
     const queued = value.store.enqueueAgentTask({
       taskId: `delivery:${delivery.deliveryId}`,
@@ -538,11 +554,8 @@ test("one authorization can provision the missing Task and Session before activa
 async function mailboxFixture(options = {}) {
   const f = await fixture();
   const { SessionChannelMailboxService } = await import("../src/collaboration/sessionChannelMailboxService.mjs");
-  const pending = f.service.requestChannel({ requestingSessionId: "session:a", recipientSessionId: "session:b",
+  const { channel: confirmed, delivery: head } = f.service.requestChannel({ requestingSessionId: "session:a", recipientSessionId: "session:b",
     body: "first", idempotencyKey: "batch:first" });
-  const confirmed = f.service.confirmRequest(pending.requestId, { recipientSessionId: "session:b" }, { type: "direct_user" });
-  const first = f.service.listMessages(confirmed.channelId, "session:a")[0];
-  const head = f.service.getDeliveryByMessage(first.messageId);
   let timestamp = Date.parse("2026-08-31T12:00:00.000Z");
   const mailbox = new SessionChannelMailboxService({ store: f.store, sessionChannelService: f.service,
     clock: () => timestamp, ...options });
@@ -656,7 +669,11 @@ test("batch boundaries honor user queue barriers, byte budgets and recipient bin
   const g = await mailboxFixture();
   try {
     const project = g.enqueue();
-    g.send("new binding", { resourceContext: { recipient: { routingVersion: 999 } } });
+    const version = g.store.getLogicalSession("session:b").routingVersion;
+    g.store.db.run("UPDATE logical_sessions SET routing_version=routing_version+1 WHERE logical_session_id='session:b'");
+    g.store.db.run("UPDATE provider_thread_bindings SET routing_version=routing_version+1 WHERE logical_session_id='session:b' AND state='active'");
+    const next = g.send("new binding", { resourceContext: { recipient: { routingVersion: 999 } } });
+    assert.equal(next.message.resourceContext.recipient.routingVersion, version + 1);
     const batch = g.mailbox.prepareBatch(g.head.deliveryId, project.taskId);
     assert.equal(g.mailbox.getItems(batch.batch_id).length, 1);
   } finally { await g.close(); }
@@ -798,7 +815,7 @@ test("a large Channel backlog cannot hide another mailbox or monopolize its reci
     core.bindSession({ agentId: "agent:a", sessionId: "provider:c" });
     const request = f.service.requestChannel({ requestingSessionId: "session:c", recipientSessionId: "session:b",
       body: "other mailbox", idempotencyKey: "other:mailbox" });
-    const confirmed = f.service.confirmRequest(request.requestId, { recipientSessionId: "session:b" }, { type: "direct_user" });
+    const confirmed = request.channel;
     const heads = f.mailbox.listWakeDeliveries(2, 3);
     assert.equal(heads.length, 2);
     const nextPage = f.mailbox.listWakeDeliveries(1, 3, heads[0].wakeSequence);
@@ -1042,7 +1059,7 @@ test("one idle mailbox batch accepts multiple authorized senders and preserves e
     f.store.createLogicalSessionRoute({logicalSessionId:"session:c",legacySessionId:"provider:c",providerThreadId:"provider:c",providerSessionId:"provider:c",providerId:"another-provider",boundCwd:f.directory,sessionName:"Session_c"});
     f.service.collaborationCore.bindSession({agentId:"agent:a",sessionId:"provider:c"});
     const request=f.service.requestChannel({requestingSessionId:"session:c",recipientSessionId:"session:b",body:"second independent result",idempotencyKey:"multi-source"});
-    f.service.confirmRequest(request.requestId,{recipientSessionId:"session:b"},{type:"direct_user"});
+    assert.equal(request.status, "sent");
     const project=f.enqueue();f.advance(6000);f.store.claimAgentTask(project.taskId);
     const batch=f.mailbox.prepareBatch(f.head.deliveryId,project.taskId),items=f.mailbox.getItems(batch.batch_id);
     assert.equal(items.length,2);
@@ -1236,10 +1253,10 @@ test("a third Session reads Channel history and cannot write as a participant", 
     body:"outside",idempotencyKey:"outsider"}), {code:"CHANNEL_PARTICIPANT_REQUIRED"});
 });
 
-test("the live authorization card has the committed request identity before its row exists", async t => {
+test("the live target creation card has the committed request identity before its row exists", async t => {
   const f = await fixture();
   t.after(async () => { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); });
-  const input = {requestId:"channel_request:live",requestingSessionId:"session:a",recipientSessionId:"session:b",
+  const input = {requestId:"channel_request:live",requestingSessionId:"session:a",targetProjectId:"work:channel",sessionAgentId:"agent:b",
     body:"hello",idempotencyKey:"live"};
   const preview = f.service.previewChannelRequest(input);
   assert.equal(preview.sessionId,"provider:a");
@@ -1249,19 +1266,10 @@ test("the live authorization card has the committed request identity before its 
   assert.equal(f.service.previewChannelRequest(input),null);
 });
 
-test("a displayed confirmation remains pending when another request opens its channel", async t => {
-  const f = await fixture();
-  t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
-  const input = { requestId: "channel_request:preview", requestingSessionId: "session:a",
-    recipientSessionId: "session:b", body: "Requires my decision", idempotencyKey: "preview" };
-  assert.ok(f.service.previewChannelRequest(input));
-  const other = f.service.requestChannel({ ...input, requestId: "channel_request:other",
-    idempotencyKey: "other", body: "Independent request" });
-  const opened = f.service.confirmRequest(other.requestId);
-  assert.equal(f.service.requestChannel({ ...input, requiresExplicitConfirmation: true }).status, "pending");
-  await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
-  assert.equal(f.service.requestChannel(input).status, "pending");
-  assert.equal(f.service.rejectRequest(input.requestId).status, "rejected");
-  assert.deepEqual(f.service.listMessages(opened.channelId, "session:a").map(message => message.body),
-    ["Independent request"]);
+test("existing Sessions skip the confirmation preview even with a stale client flag", async t => {
+  const f = await childFixture(t);
+  const input = { ...f.input, requiresExplicitConfirmation: true };
+  assert.equal(f.service.previewChannelRequest(input), null);
+  assert.equal(f.service.requestChannel(input).status, "sent");
+  assert.equal(f.service.listPendingRequestRoutes().length, 0);
 });

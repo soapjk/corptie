@@ -65,7 +65,9 @@ export function feishuProjectionForSessionItem(item) {
   if (item?.type === "collaborationConfirmation") return "collaboration_confirmation";
   if (isPendingApprovalItem(item)) return "approval";
 
-  if (item?.sourceType === "collaboration" && item?.type === "userMessage") return "collaboration";
+  if (item?.type === "userMessage" && (item.sourceType === "collaboration" ||
+    (item.sourceType === "session_channel" && item.presentationRole === "collaboration"
+      && item.collaborationDirection === "outbound"))) return "collaboration";
   if (feishuHiddenSessionItemTypes.has(item?.type)) return "hidden";
   if (item?.type === "userMessage") {
     return item.status === "queued" || !optionalText(item.text) ? "hidden" : "user";

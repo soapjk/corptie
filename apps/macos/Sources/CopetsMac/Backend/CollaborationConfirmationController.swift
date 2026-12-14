@@ -136,7 +136,7 @@ final class CollaborationConfirmationController: ObservableObject {
         guard let index = items.indices.last(where: {
             items[$0].type == "collaborationConfirmation"
                 && items[$0].collaborationAuthorizationKind == "session_channel"
-                && (items[$0].collaborationConfirmationStatus ?? items[$0].status ?? "pending").lowercased() == "pending"
+                && items[$0].displayedConfirmationStatus == "pending"
         }) else { return nil }
         let item = items[index]
         guard let confirmationID = item.collaborationConfirmationId else { return nil }

@@ -390,10 +390,8 @@ func nativeCollaborationCardPresentation(
     case "question": L10n("请求")
     default: L10n("协作消息")
     }
-    let statusSource = (item.collaborationConfirmationStatus
-        ?? item.collaborationProcessingStatus
-        ?? item.status
-        ?? "queued").lowercased()
+    let statusSource = isConfirmation ? item.displayedConfirmationStatus
+        : (item.collaborationProcessingStatus ?? item.status ?? "queued").lowercased()
     let hasTargetSession = nonEmpty(item.collaborationRecipientSessionId) != nil
     let status: String = switch statusSource {
     case "pending" where isConfirmation && item.collaborationAuthorizationKind == "session_channel" && !hasTargetSession:
@@ -403,7 +401,7 @@ func nativeCollaborationCardPresentation(
     case "submitting", "rejecting": L10n("正在提交…")
     case "completed", "complete": L10n("已处理")
     case "running", "processing": L10n("处理中")
-    case "failed": L10n("处理失败")
+    case "failed": isConfirmation ? L10n("未发送") : L10n("处理失败")
     case "rejected", "cancelled", "canceled": L10n("已取消")
     default: isConfirmation ? L10n("等待确认") : L10n("等待处理")
     }
@@ -451,7 +449,7 @@ func nativeCollaborationCardPresentation(
         lines.append(L10n("部分协作来源或目标信息不可用。"))
     }
     if isConfirmation, item.collaborationAuthorizationKind == "session_channel", statusSource == "pending" {
-        lines.insert(L10n("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session。"), at: 0)
+        lines.insert(L10n("确认后将创建新任务和会话，并发送这条消息。"), at: 0)
     }
     if let route = nonEmpty(item.collaborationRouteStatus) {
         lines.append("")
@@ -464,8 +462,8 @@ func nativeCollaborationCardPresentation(
         .flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
         .map { $0.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute()) }
     return NativeCollaborationCardPresentation(
-        title: isConfirmation && item.collaborationAuthorizationKind == "session_channel"
-            ? L10n("首次授权并发送") : "\(L10n("跨会话协作")) · \(kind)",
+        title: isConfirmation && item.collaborationAuthorizationKind == "session_channel" && statusSource == "pending"
+            ? L10n("创建会话并发送") : "\(L10n("跨会话协作")) · \(kind)",
         metadata: [directionLabel, status, timestamp].compactMap { $0 }.joined(separator: " · "),
         bodyMarkdown: lines.joined(separator: "\n"),
         messageText: message,

@@ -81,7 +81,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       turnId: `session-channel-authorization:${channelRequest.requestId}`,
       turnStatus: status === "pending" ? "waiting_approval" : status === "failed" ? "failed" : "completed",
       type: "collaborationConfirmation",
-      title: "Authorize Session Channel",
+      title: "Create Session and Send",
       text: "",
       status,
       createdAt: channelRequest.createdAt,
@@ -126,7 +126,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
     const projectPresentation = collaborationProjectPresentation(store, { sourceProjectId, targetProjectId });
     return {
       id: `session-channel-message:${message.messageId}:outbound`,
-      turnId: `session-channel-message:${message.messageId}`,
+      turnId: payload.requestId ?? `session-channel-message:${message.messageId}`,
       turnStatus: "completed",
       type: "userMessage",
       title: "Session Channel Message",

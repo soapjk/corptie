@@ -1,5 +1,6 @@
 import { createCollaborationTimelinePresentation } from "./collaborationTimelinePresentation.mjs";
-import { requireAccess, taskLineage } from "../domain/sessionAuthorization.mjs";
+import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { randomUUID } from "node:crypto";
 
@@ -7,196 +8,118 @@ const CHANNEL_STATUSES = new Set(["pending_authorization", "active", "revoked", 
 const MESSAGE_KINDS = new Set(["message", "question", "update"]);
 
 export class SessionChannelService {
-  constructor({ store, collaborationCore, clock = () => new Date().toISOString(), idFactory = randomUUID } = {}) {
+  constructor({ store, collaborationCore, emitEvent, clock = () => new Date().toISOString(), idFactory = randomUUID } = {}) {
     if (!store || !collaborationCore) {
       throw new TypeError("SessionChannelService requires store and collaborationCore.");
     }
     this.store = store;
     this.collaborationCore = collaborationCore;
+    this.emitEvent = emitEvent;
     this.clock = clock;
     this.idFactory = idFactory;
   }
 
+  // The authenticated executor owns the actual turn. Only a live request
+  // delegation may use the main Session as its durable communication endpoint.
+  #sender(sessionId, bindingId) {
+    const executor = this.#requireLogicalSession(sessionId, "senderSessionId");
+    const session = this.#activeSession(executor);
+    if (bindingId && executor.activeBinding.bindingId !== bindingId) {
+      throw channelError("STALE_SESSION_ROUTE", "The sending Session binding changed.", 409);
+    }
+    if (session.superAgentRole !== "request") return { owner: executor, ownerSession: session, executor, session };
+    const delegation = coordinationDelegation(this.store, executor.logicalSessionId);
+    if (delegation?.kind !== "request-shadow") {
+      throw channelError("COORDINATION_DELEGATION_UNAVAILABLE", "Request delegation is no longer active.", 409);
+    }
+    const owner = this.#requireLogicalSession(delegation.mainSessionId, "mainSessionId");
+    return {
+      owner, ownerSession: this.#activeSession(owner),
+      executor, session, requestId: delegation.requestId
+    };
+  }
+
   requestChannel(input = {}) {
-    return this.#requestChannel(input, false);
+    let result;
+    this.store.runInTransaction(() => { result = this.#requestChannel(input, false); });
+    return result;
   }
 
   previewChannelRequest(input) {
-    return this.#requestChannel(input, true);
+    // Only creating a missing Task and Session still needs a decision.
+    return input.recipientSessionId ? null : this.#requestChannel(input, true);
   }
 
   #requestChannel(input, preview) {
-    const source = this.#requireActiveLogicalSession(input.requestingSessionId, "requestingSessionId");
-    const recipient = input.recipientSessionId
+    const actor = this.#sender(input.requestingSessionId, input.providerBindingId);
+    const source = actor.owner.logicalSessionId;
+    const target = input.recipientSessionId
       ? this.#requireLogicalSession(input.recipientSessionId, "recipientSessionId")
       : null;
-    if (recipient && recipient.logicalSessionId === source.logicalSessionId) {
+    const recipient = target?.logicalSessionId ?? null;
+    if (recipient && (recipient === source || recipient === actor.executor.logicalSessionId)) {
       throw channelError("CHANNEL_SELF_TARGET_FORBIDDEN", "A Session cannot open a Channel to itself.");
     }
     const body = requiredText(input.body, "body");
-    const idempotencyKey = requiredText(input.idempotencyKey, "idempotencyKey");
-    const existingRequest = this.store.records.sessionChannel.requestReceipt(source.logicalSessionId, idempotencyKey);
-    if (existingRequest) {
-      const presented = this.#presentRequest(existingRequest);
-      if (!sameChannelRequest(presented, input, recipient?.logicalSessionId ?? null)) {
-        throw channelError(
-          "CHANNEL_IDEMPOTENCY_CONFLICT",
-          "This Channel idempotency key was already used with different request parameters.",
-          409
-        );
+    const idempotencyKey = channelMessageKey(actor, input.idempotencyKey);
+    const existing = this.store.records.sessionChannel.requestReceipt(source, idempotencyKey);
+    if (existing) {
+      const previous = this.#presentRequest(existing);
+      if (!sameChannelRequest(previous, input, recipient)) {
+        throw channelError("CHANNEL_IDEMPOTENCY_CONFLICT", "This Channel request key was already used with different parameters.", 409);
       }
       if (preview) return null;
-      const resolved = this.tryConfirmPendingPolicyRequest(presented, input);
-      if (resolved) return resolved;
-      const authorization = presented.status === "confirmed" && this.store.records.sessionChannel.authorizationPolicy(presented.requestId);
-      if (authorization) {
-        return this.authorizedSendReceipt(presented, input, authorization.policy);
-      }
-      return presented;
+      // Never upgrade an old rejected, failed or unresolved request on retry.
+      if (previous.status !== "confirmed" || !recipient) return previous;
+      const authorization = this.store.records.sessionChannel.authorizationPolicy(previous.requestId);
+      if (!authorization) return previous;
+      const channel = this.getChannel(previous.channelId);
+      if (channel?.status !== "active") throw channelError("CHANNEL_NOT_ACTIVE", "The Channel is no longer active.", 409);
+      const row = this.store.records.sessionChannel.messageById(previous.firstMessageId);
+      if (!row) throw channelError("CHANNEL_RECEIPT_MISSING", "The original Channel message is unavailable.", 409);
+      return { status: "sent", requestId: previous.requestId, routeAuthorization: authorization.policy,
+        channel, message: this.#presentMessage(row), delivery: this.getDeliveryByMessage(row.message_id), idempotentReplay: true };
     }
 
-    const requiresExplicitConfirmation = input.requiresExplicitConfirmation === true;
-    if (recipient && !requiresExplicitConfirmation) {
-      const active = this.findActiveChannel(source.logicalSessionId, recipient.logicalSessionId);
+    if (recipient) {
+      const active = this.findActiveChannel(source, recipient);
       if (active) {
-        if (preview) return null;
-        const sent = this.sendMessage({
-          channelId: active.channelId,
-          senderSessionId: source.logicalSessionId,
-          body,
-          messageKind: input.messageKind,
-          deliveryIntent: input.deliveryIntent,
-          inReplyToMessageId: input.inReplyToMessageId,
-          idempotencyKey
-        });
-        return { status: "sent", routeAuthorization: "active_channel", channel: active, ...sent };
+        const sent = this.#send(active, actor, input, idempotencyKey);
+        return { status: "sent", routeAuthorization: "active_channel", ...sent };
       }
     }
     if (optionalText(input.inReplyToMessageId)) {
-      throw channelError(
-        "CHANNEL_REPLY_REQUIRES_ACTIVE_CHANNEL",
-        "A reply can only reference a message in an already active Channel.",
-        409
-      );
+      throw channelError("CHANNEL_REPLY_REQUIRES_ACTIVE_CHANNEL", "A reply requires an active Channel.", 409);
     }
-
     const requestId = optionalText(input.requestId) ?? `channel_request:${this.idFactory()}`;
-    const timestamp = this.clock();
+    const createdAt = this.clock();
     const request = {
-      body,
-      messageKind: normalizeMessageKind(input.messageKind),
+      body, messageKind: normalizeMessageKind(input.messageKind),
       deliveryIntent: normalizeDeliveryIntent(input.deliveryIntent),
-      inReplyToMessageId: optionalText(input.inReplyToMessageId),
       targetProjectId: optionalText(input.targetProjectId),
       sessionAgentId: optionalText(input.sessionAgentId),
       taskId: optionalText(input.taskId),
-      title: channelTitle(input, recipient?.logicalSessionId),
+      title: channelTitle(input, recipient),
       summary: optionalText(input.summary) ?? body,
-      ...(requiresExplicitConfirmation ? { requiresExplicitConfirmation: true } : {}),
-      sourceContext: this.#resourceContext(source.logicalSessionId)
+      sourceContext: this.#resourceContext(actor.owner, actor.ownerSession)
     };
-    const authorization = recipient && !requiresExplicitConfirmation ? this.resolveAutomaticAuthorization(source.logicalSessionId, recipient.logicalSessionId) : null;
     if (preview) {
-      if (authorization || this.getRequest(requestId)) return null;
-      const sessionId = source.legacySessionId;
-      const item = createCollaborationTimelinePresentation({store:this.store, sessionChannelService:this})
-        .sessionChannelAuthorizationTimelineItem({requestId, request, requestingSessionId:source.logicalSessionId,
-          requestedRecipientSessionId:recipient?.logicalSessionId, createdAt:timestamp, status:"pending"}, sessionId);
-      return {sessionId,item,requestingSessionId:source.logicalSessionId,createdAt:timestamp};
+      if (this.getRequest(requestId)) return null;
+      const sessionId = actor.owner.legacySessionId;
+      const item = createCollaborationTimelinePresentation({ store: this.store, sessionChannelService: this })
+        .sessionChannelAuthorizationTimelineItem({ requestId, request, requestingSessionId: source, createdAt, status: "pending" }, sessionId);
+      return { sessionId, item, requestingSessionId: source, createdAt };
     }
-    let confirmed;
-    this.store.runInTransaction(() => {
-    this.store.records.sessionChannel.insertRequest({
-      requestId,
-      requestingSessionId: source.logicalSessionId,
-      requestedRecipientSessionId: recipient?.logicalSessionId ?? null,
-      requestJson: JSON.stringify(request),
-      idempotencyKey,
-      createdAt: timestamp
-    });
-    if (authorization) {
-      confirmed = this.confirmRequest(requestId, {}, authorization);
+    const record = { requestId, requestingSessionId: source, requestedRecipientSessionId: recipient, idempotencyKey, createdAt };
+    this.store.records.sessionChannel.insertRequest({ ...record, requestJson: JSON.stringify(request) });
+    if (!recipient) {
+      this.store.scheduleSave();
+      return this.getRequest(requestId);
     }
-    });
-    this.store.scheduleSave();
-    if (confirmed) return this.authorizedSendReceipt(confirmed, input, authorization.type);
-    return this.getRequest(requestId);
-  }
 
-  resolveParentChildAuthorization(sourceId, recipientId) {
-    const sourceLogical = this.#requireActiveLogicalSession(sourceId, "sourceSessionId");
-    const recipientLogical = this.#requireLogicalSession(recipientId, "recipientSessionId");
-    const source = this.#resourceContext(sourceLogical.logicalSessionId), recipient = this.#resourceContext(recipientLogical.logicalSessionId);
-    if (!source.taskId || !recipient.taskId || !source.projectId || source.projectId !== recipient.projectId) return null;
-    const sourceTask = this.store.getTask(source.taskId), recipientTask = this.store.getTask(recipient.taskId);
-    if (!sourceTask || !recipientTask) return null;
-    const parent = recipientTask.parent_task_id === sourceTask.id ? sourceTask : recipientTask;
-    const child = recipientTask.parent_task_id === sourceTask.id ? recipientTask : sourceTask;
-    if (!parent || !child || child.parent_task_id !== parent.id
-      || parent.project_id !== child.project_id || parent.project_id !== source.projectId
-      || parent.archived || child.archived || parent.deletion_status || child.deletion_status
-      || sourceTask.current_session_id !== sourceLogical.legacySessionId
-      || recipientTask.current_session_id !== recipientLogical.legacySessionId) return null;
-    const [a,b] = canonicalPair(sourceLogical.logicalSessionId,recipientLogical.logicalSessionId);
-    if (this.store.records.sessionChannel.revokedPair(a, b)) return null;
-    return {type:"parent_child_policy",parentTaskId:parent.id,childTaskId:child.id,
-      sourceSessionId:sourceLogical.logicalSessionId,recipientSessionId:recipientLogical.logicalSessionId};
-  }
-
-  taskLineage(taskId, projectId) {
-    return taskLineage(this.store,this.store.getTask(taskId),projectId);
-  }
-
-  resolveTaskFamilyAuthorization(sourceId, recipientId) {
-    const source=this.#requireActiveLogicalSession(sourceId,"sourceSessionId");
-    const recipient=this.#requireLogicalSession(recipientId,"recipientSessionId");
-    const a=this.#resourceContext(source.logicalSessionId),b=this.#resourceContext(recipient.logicalSessionId);
-    if(!a.taskId || !b.taskId || !a.projectId || a.projectId!==b.projectId) return null;
-    const sourceLine=this.taskLineage(a.taskId,a.projectId), recipientLine=this.taskLineage(b.taskId,b.projectId);
-    if(!sourceLine || !recipientLine || sourceLine.rootId!==recipientLine.rootId ||
-       (!sourceLine.ancestors.has(b.taskId) && !recipientLine.ancestors.has(a.taskId))) return null;
-    for (const id of new Set([...sourceLine.ancestors, ...recipientLine.ancestors])) {
-      const task=this.store.getTask(id);
-      if(task.archived || task.deletion_status) return null;
-    }
-    const first=this.store.getTask(a.taskId),second=this.store.getTask(b.taskId),rootId=sourceLine.rootId;
-    if(first?.current_session_id!==source.legacySessionId
-      || second?.current_session_id!==recipient.legacySessionId) return null;
-    const [x,y]=canonicalPair(source.logicalSessionId,recipient.logicalSessionId);
-    if(this.store.records.sessionChannel.revokedPair(x, y)) return null;
-    // Reuse the existing policy receipt type; no new persistent policy payload.
-    return {type:"parent_child_policy",parentTaskId:rootId,childTaskId:second.id,
-      sourceSessionId:source.logicalSessionId,recipientSessionId:recipient.logicalSessionId};
-  }
-
-  resolveAutomaticAuthorization(sourceId, recipientId) {
-    const parentChild = this.resolveParentChildAuthorization(sourceId, recipientId);
-    if (parentChild) return parentChild;
-    const family=this.resolveTaskFamilyAuthorization(sourceId,recipientId);
-    if(family) return family;
-    if (this.store.collaborationSettings().requireFirstMessageConfirmation) return null;
-    const [a, b] = canonicalPair(sourceId, recipientId);
-    // Disabling first-contact prompts never reverses an explicit revocation.
-    if (this.store.records.sessionChannel.revokedPair(a, b)) return null;
-    return { type: "first_message_confirmation_disabled", sourceSessionId: sourceId, recipientSessionId: recipientId };
-  }
-
-  tryConfirmPendingPolicyRequest(request, input) {
-    // Retry-driven repair only. Never replay historical/rejected requests or
-    // resolve a missing recipient by choosing another Task's current Session.
-    if (request.status !== "pending" || !request.requestedRecipientSessionId ||
-        request.request.requiresExplicitConfirmation || input.requiresExplicitConfirmation === true) return null;
-    const evidence = this.resolveAutomaticAuthorization(request.requestingSessionId, request.requestedRecipientSessionId);
-    if (!evidence) return null;
-    const confirmed = this.confirmRequest(request.requestId, {}, evidence);
-    return confirmed.status === "confirmed" ? this.authorizedSendReceipt(confirmed, input, evidence.type) : confirmed;
-  }
-
-  authorizedSendReceipt(request, input, policy) {
-    const sent = this.sendMessage({channelId:request.channelId,senderSessionId:request.requestingSessionId,
-      body:input.body,messageKind:input.messageKind,deliveryIntent:input.deliveryIntent,
-      inReplyToMessageId:input.inReplyToMessageId,idempotencyKey:input.idempotencyKey});
-    return {status:"sent",routeAuthorization:policy,requestId:request.requestId,...sent};
+    const evidence = { type: "direct_session", sourceSessionId: source, recipientSessionId: recipient };
+    const sent = this.#activate({ ...record, request }, target, actor, evidence);
+    return { status: "sent", routeAuthorization: evidence.type, requestId, ...sent };
   }
 
   getRequest(requestId, ownerSessionId = null) {
@@ -216,74 +139,45 @@ export class SessionChannelService {
   }
 
   confirmRequest(requestId, target = {}, evidence = {}) {
-    // Read and decide under the same Store transaction as all existing writes.
-    // Concurrent user/policy confirmation must not create a second first message.
     this.store.runInTransaction(() => {
       const request = this.getRequest(requestId);
       if (!request) throw channelError("CHANNEL_REQUEST_NOT_FOUND", `Channel request ${requestId} was not found.`, 404);
       if (request.status !== "pending") return;
-      const source = this.#requireActiveLogicalSession(request.requestingSessionId, "requestingSessionId");
-      const recipientId = target.recipientSessionId ?? request.requestedRecipientSessionId;
-      const recipient = this.#requireLogicalSession(recipientId, "recipientSessionId");
-      if (evidence?.type === "parent_child_policy") {
-        const current = this.resolveParentChildAuthorization(source.logicalSessionId, recipient.logicalSessionId)
-          ?? this.resolveTaskFamilyAuthorization(source.logicalSessionId, recipient.logicalSessionId);
-        if (!current || ["parentTaskId", "childTaskId", "sourceSessionId", "recipientSessionId"].some(key => current[key] !== evidence[key])) {
-          throw channelError("CHANNEL_PARENT_CHILD_BINDING_CHANGED", "The current direct parent/child binding no longer authorizes this Channel.", 409);
-        }
-        evidence = current;
+      if (request.requestedRecipientSessionId) {
+        throw channelError("CHANNEL_CONFIRMATION_RETIRED", "First-message confirmation has been retired.", 409);
       }
-      if (evidence?.type === "first_message_confirmation_disabled") {
-        const current = this.resolveAutomaticAuthorization(source.logicalSessionId, recipient.logicalSessionId);
-        if (current?.type !== evidence.type || evidence.sourceSessionId !== source.logicalSessionId
-          || evidence.recipientSessionId !== recipient.logicalSessionId) {
-          throw channelError("CHANNEL_CONFIRMATION_POLICY_CHANGED", "First-message confirmation is required for this Session pair.", 409);
-        }
-        evidence = current;
-      }
-      if (source.logicalSessionId === recipient.logicalSessionId) {
-        throw channelError("CHANNEL_SELF_TARGET_FORBIDDEN", "A Session cannot open a Channel to itself.");
-      }
-      const [sessionAId, sessionBId] = canonicalPair(source.logicalSessionId, recipient.logicalSessionId);
-      const timestamp = this.clock();
-      let channel = this.findActiveChannel(sessionAId, sessionBId);
-      if (!channel) {
-        const channelId = `channel:${this.idFactory()}`;
-        this.store.records.sessionChannel.insertChannel({
-          channelId,
-          sessionAId,
-          sessionBId,
-          requestedBySessionId: source.logicalSessionId,
-          authorizedAt: timestamp,
-          createdAt: timestamp,
-          updatedAt: timestamp
-        });
-        channel = this.getChannel(channelId);
-      }
-      this.store.records.sessionChannel.insertAuthorization({
-        authorizationId: `channel_authorization:${this.idFactory()}`,
-        requestId: request.requestId,
-        channelId: channel.channelId,
-        requestingSessionId: source.logicalSessionId,
-        evidenceJson: JSON.stringify(evidence ?? {}),
-        decidedAt: timestamp
-      });
-      const message = this.#insertMessage(channel, {
-        senderSessionId: source.logicalSessionId,
-        body: request.request.body,
-        messageKind: request.request.messageKind,
-        deliveryIntent: request.request.deliveryIntent,
-        inReplyToMessageId: request.request.inReplyToMessageId,
-        idempotencyKey: request.idempotencyKey,
-        resourceContext: {
-          sender: this.#resourceContext(source.logicalSessionId),
-          recipient: this.#resourceContext(recipient.logicalSessionId)
-        }
-      }, timestamp);
-      this.store.records.sessionChannel.acceptRequest(channel.channelId, recipient.logicalSessionId, message.messageId, timestamp, request.requestId);
+      const actor = this.#sender(request.requestingSessionId);
+      this.#activate(request, this.#requireLogicalSession(target.recipientSessionId, "recipientSessionId"), actor, evidence);
     });
-    this.store.scheduleSave();
     return this.getRequest(requestId);
+  }
+
+  #activate(record, target, actor, evidence) {
+    const { request, requestId, requestingSessionId: source, idempotencyKey } = record;
+    const recipient = target.logicalSessionId;
+    const [sessionAId, sessionBId] = canonicalPair(source, recipient);
+    const timestamp = this.clock();
+    const records = this.store.records.sessionChannel;
+    // A new target may have acquired a Channel while creation was pending.
+    let channel = record.requestedRecipientSessionId ? null : this.findActiveChannel(source, recipient);
+    if (!channel) {
+      if (records.revokedPair(sessionAId, sessionBId)) {
+        throw channelError("CHANNEL_REVOKED", "The Channel between these Sessions was revoked.", 409);
+      }
+      const channelId = `channel:${this.idFactory()}`;
+      records.insertChannel({ channelId, sessionAId, sessionBId, requestedBySessionId: source,
+        authorizedAt: timestamp, createdAt: timestamp, updatedAt: timestamp });
+      channel = this.getChannel(channelId);
+    }
+    records.insertAuthorization({ authorizationId: `channel_authorization:${this.idFactory()}`,
+      requestId, channelId: channel.channelId, requestingSessionId: source,
+      evidenceJson: JSON.stringify(evidence), decidedAt: timestamp });
+    const sent = this.#insertMessage(channel, actor, { ...request, idempotencyKey }, timestamp, {
+      target, showSentCard: Boolean(record.requestedRecipientSessionId)
+    });
+    records.acceptRequest(channel.channelId, recipient, sent.message.messageId, timestamp, requestId);
+    this.store.scheduleSave();
+    return sent;
   }
 
   rejectRequest(requestId, evidence = {}) {
@@ -336,55 +230,33 @@ export class SessionChannelService {
   }
 
   sendMessage(input = {}) {
-    const channel = this.getChannel(input.channelId);
-    if (!channel) throw channelError("CHANNEL_NOT_FOUND", `Channel ${input.channelId} was not found.`, 404);
+    let result;
+    this.store.runInTransaction(() => {
+      const actor = this.#sender(input.senderSessionId, input.providerBindingId);
+      const channel = this.getChannel(input.channelId);
+      if (!channel) throw channelError("CHANNEL_NOT_FOUND", `Channel ${input.channelId} was not found.`, 404);
+      result = this.#send(channel, actor, input, channelMessageKey(actor, input.idempotencyKey));
+    });
+    return result;
+  }
+
+  #send(channel, actor, input, idempotencyKey) {
     if (channel.status !== "active") throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${channel.channelId} is ${channel.status}.`, 409);
-    const sender = this.#requireActiveLogicalSession(input.senderSessionId, "senderSessionId");
-    requireAccess({session:{id:sender.logicalSessionId}}, "write_channel", channel);
-    const existing = this.store.records.sessionChannel.messageReceipt(sender.logicalSessionId, requiredText(input.idempotencyKey, "idempotencyKey"));
+    const sender = actor.owner.logicalSessionId;
+    requireAccess({ session: { id: sender } }, "write_channel", channel);
+    const existing = this.store.records.sessionChannel.messageReceipt(sender, idempotencyKey);
     if (existing) {
-      const requestedKind = normalizeMessageKind(input.messageKind);
-      if (existing.channel_id !== channel.channelId
-        || existing.body !== requiredText(input.body, "body")
-        || existing.message_kind !== requestedKind
+      if (existing.channel_id !== channel.channelId || existing.body !== requiredText(input.body, "body")
+        || existing.message_kind !== normalizeMessageKind(input.messageKind)
         || existing.delivery_intent !== normalizeDeliveryIntent(input.deliveryIntent)
         || (existing.in_reply_to_message_id ?? null) !== optionalText(input.inReplyToMessageId)) {
-        throw channelError(
-          "CHANNEL_IDEMPOTENCY_CONFLICT",
-          "This Channel message idempotency key was already used with different parameters.",
-          409
-        );
+        throw channelError("CHANNEL_IDEMPOTENCY_CONFLICT", "This Channel message key was already used with different parameters.", 409);
       }
-      return {
-        channel,
-        message: this.#presentMessage(existing),
-        delivery: this.getDeliveryByMessage(existing.message_id),
-        idempotentReplay: true
-      };
+      return { channel, message: this.#presentMessage(existing), delivery: this.getDeliveryByMessage(existing.message_id), idempotentReplay: true };
     }
-    const timestamp = this.clock();
-    let message;
-    this.store.runInTransaction(() => {
-      message = this.#insertMessage(channel, {
-        senderSessionId: sender.logicalSessionId,
-        body: input.body,
-        messageKind: input.messageKind,
-        deliveryIntent: input.deliveryIntent,
-        inReplyToMessageId: input.inReplyToMessageId,
-        idempotencyKey: input.idempotencyKey,
-        resourceContext: input.resourceContext ?? {
-          sender: this.#resourceContext(sender.logicalSessionId),
-          recipient: this.#resourceContext(peerSessionId(channel, sender.logicalSessionId))
-        }
-      }, timestamp);
-    });
+    const sent = this.#insertMessage(channel, actor, { ...input, idempotencyKey }, this.clock());
     this.store.scheduleSave();
-    return {
-      channel: this.getChannel(channel.channelId),
-      message,
-      delivery: this.getDeliveryByMessage(message.messageId),
-      idempotentReplay: false
-    };
+    return sent;
   }
 
   listMessages(channelId, actorSessionId, options = {}) {
@@ -415,7 +287,8 @@ export class SessionChannelService {
     };
   }
 
-  revokeChannel(channelId, actorSessionId, reason, evidence = {}) {
+  revokeChannel(channelId, actorSessionId, reason, evidence = {}, bindingId = null) {
+    actorSessionId = this.#sender(actorSessionId, bindingId).owner.logicalSessionId;
     const channel = this.#requireChannelAccess(channelId, actorSessionId,"write_channel");
     if (channel.status === "revoked") return channel;
     if (channel.status !== "active") throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${channel.channelId} is ${channel.status}.`, 409);
@@ -527,8 +400,8 @@ export class SessionChannelService {
     };
   }
 
-  #insertMessage(channel, input, timestamp) {
-    const senderSessionId = requiredText(input.senderSessionId, "senderSessionId");
+  #insertMessage(channel, actor, input, timestamp, { target, showSentCard = true } = {}) {
+    const senderSessionId = actor.owner.logicalSessionId;
     const recipientSessionId = peerSessionId(channel, senderSessionId);
     const inReplyToMessageId = optionalText(input.inReplyToMessageId);
     if (inReplyToMessageId) {
@@ -547,10 +420,13 @@ export class SessionChannelService {
     const messageId = `channel_message:${this.idFactory()}`;
     const deliveryId = `channel_delivery:${this.idFactory()}`;
     // Capture execution identity from the authenticated route, never caller metadata.
-    const senderRoute = this.#requireLogicalSession(senderSessionId, "senderSessionId");
+    const senderRoute = actor.executor;
     const senderOperation = this.store.getRunningAgentTaskForSession(senderRoute.legacySessionId);
-    const senderSession = this.store.getSession(senderRoute.legacySessionId);
-    const senderTurnId = senderOperation?.targetTurnId ?? senderSession?.external?.activeTurnId ?? null;
+    const senderTurnId = senderOperation?.targetTurnId ?? actor.session.external?.activeTurnId ?? null;
+    const resourceContext = {
+      sender: this.#resourceContext(actor.owner, actor.ownerSession),
+      recipient: this.#resourceContext(target ?? this.#requireLogicalSession(recipientSessionId, "recipientSessionId"))
+    };
     this.store.records.sessionChannel.insertMessage({
       messageId,
       channelId: channel.channelId,
@@ -560,7 +436,7 @@ export class SessionChannelService {
       deliveryIntent: normalizeDeliveryIntent(input.deliveryIntent),
       body: requiredText(input.body, "body"),
       inReplyToMessageId,
-      resourceContextJson: JSON.stringify(input.resourceContext ?? {}),
+      resourceContextJson: JSON.stringify(resourceContext),
       idempotencyKey: requiredText(input.idempotencyKey, "idempotencyKey"),
       createdAt: timestamp
     });
@@ -572,12 +448,26 @@ export class SessionChannelService {
       if(inReplyToMessageId) this.store.records.sessionChannel.markRead(timestamp, timestamp, channel.channelId, `mailbox:${inReplyToMessageId}`);
     }
     this.store.records.sessionChannel.updateChannelTime(timestamp, channel.channelId);
-    return this.#presentMessage(this.store.records.sessionChannel.messageById(messageId));
+    const message = this.#presentMessage(this.store.records.sessionChannel.messageById(messageId));
+    const delivery = this.getDelivery(deliveryId);
+    const updated = { ...channel, updatedAt: timestamp };
+    // Use the existing product-event outbox inside the message transaction.
+    // A target-creation decision already has its own card.
+    if (showSentCard) {
+      this.emitEvent?.("SessionChannelMessageSent", {
+        sessionId: senderSessionId, channel: updated, message, delivery, requestId: actor.requestId
+      }, {
+        eventId: `session-channel-message-sent:${messageId}`, sessionId: senderSessionId,
+        source: { type: "session_channel", channelId: channel.channelId, messageId }
+      });
+    }
+    return { channel: updated, message, delivery, idempotentReplay: false };
   }
 
-  #resourceContext(sessionId) {
-    const logical = this.#requireLogicalSession(sessionId, "sessionId");
-    const session = logical.legacySessionId ? this.store.getSession(logical.legacySessionId) : null;
+  #resourceContext(logical, session = logical.legacySessionId && this.store.getSession(logical.legacySessionId)) {
+    if (!session || session.deletedAt || session.archived || logical.archived || logical.deletedAt || session.superAgentRole === "request") {
+      throw channelError("SESSION_UNAVAILABLE", `Session ${logical.logicalSessionId} is not a durable Channel endpoint.`, 409);
+    }
     return {
       sessionId: logical.logicalSessionId,
       projectId: session?.projectId ?? null,
@@ -607,11 +497,16 @@ export class SessionChannelService {
 
   #requireActiveLogicalSession(sessionId, field) {
     const logical = this.#requireLogicalSession(sessionId, field);
+    this.#activeSession(logical);
+    return logical;
+  }
+
+  #activeSession(logical) {
     const session = logical.legacySessionId ? this.store.getSession(logical.legacySessionId) : null;
     if (!session || session.deletedAt || session.archived || logical.archived || logical.activeBinding?.state !== "active") {
       throw channelError("SESSION_UNAVAILABLE", `Session ${logical.logicalSessionId} is not an active Channel endpoint.`, 409);
     }
-    return logical;
+    return session;
   }
 
   #presentChannel(row) {
@@ -663,6 +558,13 @@ export class SessionChannelService {
       resolvedAt: row.resolved_at ?? null
     };
   }
+}
+
+// A request can be retried on another executor. Concurrent requests may
+// independently choose the same tool key.
+function channelMessageKey(actor, key) {
+  key = requiredText(key, "idempotencyKey");
+  return actor.requestId ? JSON.stringify([actor.requestId, key]) : key;
 }
 
 function canonicalPair(first, second) {

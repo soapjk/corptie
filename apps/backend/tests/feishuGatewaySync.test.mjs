@@ -651,7 +651,28 @@ test("pending collaboration confirmations are delivered exactly once on the firs
   await manager.syncBot("bot-a");
 
   assert.equal(cards.length, 1);
-  assert.equal(cards[0].header.subtitle.content, "Corptie · 授权并发送通道消息");
+  assert.equal(cards[0].header.subtitle.content, "Corptie · 创建会话并发送");
+});
+
+test("outbound Channel receipts sync as one collaboration card without a second user echo", async () => {
+  const cards = [];
+  const manager = new FeishuGatewayManager({
+    store: {
+      getFeishuAssignmentForBot: () => ({ botId: "bot-a", sessionId: "main" }),
+      listFeishuBindings: () => [{ chatId: "chat-a" }]
+    },
+    getSnapshot: async () => ({ title: "Main", status: "complete", items: [{
+      id: "sent", type: "userMessage", sourceType: "session_channel", presentationRole: "collaboration",
+      collaborationDirection: "outbound", collaborationRecipientSessionTitle: "Peer",
+      status: "sent", text: "Please review", presentationText: "Please review"
+    }] })
+  });
+  manager.botRuntime.set("bot-a", { lastStatus: "complete", seenItems: new Set() });
+  manager.sendText = async () => assert.fail("unexpected user echo");
+  manager.sendCard = async (_botId, _chatId, card) => cards.push(card);
+  await manager.syncBot("bot-a");
+  await manager.syncBot("bot-a");
+  assert.deepEqual(cards.map(card => card.header.subtitle.content), ["Corptie · 已发送至 Peer"]);
 });
 
 test("collaboration requests and the receiving Session's follow-up are both projected to Feishu", async () => {

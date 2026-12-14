@@ -79,7 +79,7 @@ export class SessionCollaborationDatabaseService {
         childCountPolicy: "session_decides", childBatch: !childReason, maxChildBatchSize: 100 },
       channelPolicy: {
         actor: "authenticated_session",
-        firstUse: "user_confirmation",
+        firstUse: "direct_session",
         activeChannel: "endpoint_members_only",
         createsTaskImplicitly: false
       },
@@ -687,15 +687,8 @@ export class SessionCollaborationDatabaseService {
       throw coded("CHANNEL_REQUEST_REQUIRED", "A pending Channel request is required before preparing its target Session.");
     }
     if (channelRequest.requestedRecipientSessionId) {
-      const session = this.#resolveSession(channelRequest.requestedRecipientSessionId);
-      if (!session) throw coded("SESSION_NOT_FOUND", "The selected mailbox does not exist.", 404);
-      return {
-        recipientSessionId: channelRequest.requestedRecipientSessionId,
-        taskId: session.taskId,
-        created: false
-      };
+      throw coded("CHANNEL_CONFIRMATION_RETIRED", "Existing Sessions no longer require confirmation.", 409);
     }
-
     const request = channelRequest.request ?? {};
     const targetProjectId = required(request.targetProjectId, "target_project_id");
     const agent = this.#requireContributor(targetProjectId, required(request.sessionAgentId, "session_agent_id"));

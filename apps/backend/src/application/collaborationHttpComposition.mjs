@@ -7,7 +7,7 @@ import { handleScheduledSessionTaskHttpRequest } from "./scheduledSessionTaskHtt
 export function createCollaborationHttpRoutes({
   collaborationCore, sessionCollaborationV2Enabled, sessionCollaborationService,
   sessionChannelService, emitEvent, resolveSessionChannelRequest,
-  projectSessionChannelMessageForSender, syncSessionChannelDeliveriesIntoAgentWorkQueue,
+  notifyChannelRecipient, syncSessionChannelDeliveriesIntoAgentWorkQueue,
   sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportTaskAcceptanceForAgent,
   sessionContextReferenceService, scheduledSessionTaskService,
   scheduledSessionHttpActor, scheduledSessionHttpLogicalSessionId
@@ -28,15 +28,8 @@ export function createCollaborationHttpRoutes({
       },
       onChannelRequestResolved: resolveSessionChannelRequest,
       onChannelMessageCreated: async (result) => {
-        if (["parent_child_policy", "first_message_confirmation_disabled"].includes(result.routeAuthorization) && result.requestId) {
-          const resolved = await sessionChannelService.getRequest(result.requestId);
-          if (resolved?.status === "confirmed") emitEvent("SessionChannelRequestResolved", {
-            sessionId: resolved.requestingSessionId, request: resolved
-          }, { sessionId: resolved.requestingSessionId,
-            eventId: `session-channel-policy-resolved:${resolved.requestId}`,
-            source: { type: result.routeAuthorization } });
-        }
-        await projectSessionChannelMessageForSender(result);
+        if (result.idempotentReplay) return;
+        await notifyChannelRecipient(result.message.recipientSessionId);
         await syncSessionChannelDeliveriesIntoAgentWorkQueue();
       },
       onListWorkspaces: (agentId, metadata) => sessionWorkspaceOperations.listWorkspaces(metadata, agentId),

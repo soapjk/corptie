@@ -37,7 +37,7 @@ export function createSessionChannelRecords(store) {
     },
 
     authorizationPolicy(requestId) {
-      return store.selectOne("SELECT json_extract(evidence_json,'$.type') AS policy FROM session_collaboration_channel_authorizations WHERE request_id=? AND json_extract(evidence_json,'$.type') IN ('parent_child_policy','first_message_confirmation_disabled')", [requestId]);
+      return store.selectOne("SELECT json_extract(evidence_json,'$.type') AS policy FROM session_collaboration_channel_authorizations WHERE request_id=? AND json_extract(evidence_json,'$.type') IN ('direct_session','parent_child_policy','first_message_confirmation_disabled')", [requestId]);
     },
 
     insertRequest({ requestId, requestingSessionId, requestedRecipientSessionId, requestJson, idempotencyKey, createdAt }) {

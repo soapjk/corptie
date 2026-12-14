@@ -58,7 +58,7 @@ struct ThreadItemView: View {
                     Image(systemName: "bubble.left.and.bubble.right.fill")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(CorptiePalette.softBlue)
-                    Text(L10n("首次授权并发送"))
+                    Text(collaborationConfirmationStatus == "pending" ? L10n("创建会话并发送") : L10n("跨会话协作"))
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(CorptiePalette.primaryText)
                     Spacer(minLength: 4)
@@ -80,7 +80,7 @@ struct ThreadItemView: View {
                 Divider()
                     .overlay(CorptiePalette.collaborationBorder.opacity(0.42))
                 if collaborationConfirmationStatus == "pending" {
-                    Text(L10n("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session。"))
+                    Text(L10n("确认后将创建新任务和会话，并发送这条消息。"))
                         .font(.caption).foregroundStyle(CorptiePalette.secondaryText).padding(10)
                 }
 
@@ -140,7 +140,7 @@ struct ThreadItemView: View {
                                 backendClient.respondToCollaborationConfirmation(confirmationId: confirmationId, approve: true)
                             } label: {
                                 Label(
-                                    L10n("授权并发送"),
+                                    L10n("确认发送"),
                                     systemImage: "checkmark.shield.fill"
                                 )
                                     .frame(maxWidth: .infinity)
@@ -233,7 +233,7 @@ struct ThreadItemView: View {
     }
 
     private var collaborationConfirmationStatus: String {
-        (item.collaborationConfirmationStatus ?? item.status ?? "pending").lowercased()
+        item.displayedConfirmationStatus
     }
 
     private var isSessionChannelAuthorization: Bool {
@@ -245,6 +245,7 @@ struct ThreadItemView: View {
         case "confirmed": "已发送"
         case "submitting", "rejecting": "正在提交…"
         case "rejected": "已取消"
+        case "failed": L10n("未发送")
         default: "等待确认"
         }
     }
@@ -252,7 +253,7 @@ struct ThreadItemView: View {
     private var collaborationConfirmationStatusColor: Color {
         switch collaborationConfirmationStatus {
         case "confirmed": CorptiePalette.connected
-        case "rejected": CorptiePalette.mutedText
+        case "rejected", "failed": CorptiePalette.mutedText
         default: CorptiePalette.amber
         }
     }

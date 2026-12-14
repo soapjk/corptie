@@ -745,7 +745,7 @@ const skillRegistryService = new SkillRegistryService({
     skillId: "builtin:corptie-collaboration",
     name: "corptie-collaboration",
     displayName: "Corptie Session Channels",
-    description: "Communicate through durable, user-authorized, bidirectional Channels between exact Corptie Sessions: open or reuse a Channel, send and reply to Channel messages, inspect history, or revoke a Channel.",
+    description: "Communicate through durable bidirectional Channels between exact Corptie Sessions: open or reuse a Channel, send and reply to Channel messages, inspect history, or revoke a Channel.",
     skillPath: bundledCollaborationSkillPath
   }]
 });
@@ -2531,29 +2531,6 @@ function manageCodexTurnChanges(reference, turnId, action) {
 }
 
 
-async function projectSessionChannelMessageForSender(result) {
-  const message = result?.message;
-  if (!message?.messageId || !message.senderSessionId) return;
-  await sessionMailbox.notify(message.recipientSessionId);
-  emitEvent("SessionChannelMessageSent", {
-    sessionId: message.senderSessionId,
-    channel: result.channel,
-    message,
-    delivery: result.delivery ?? null
-  }, {
-    eventId: `session-channel-message-sent:${message.messageId}`,
-    sessionId: message.senderSessionId,
-    source: {
-      type: "session_channel",
-      channelId: result.channel?.channelId ?? message.channelId,
-      messageId: message.messageId
-    }
-  });
-}
-
-
-
-
 const sessionMessageOperation = createSessionMessageOperation({
   store: domainStore, requireSessionReference: id => requireAsyncSessionReference(id, {includeLogicalRoute: true}), agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore,
@@ -2742,7 +2719,7 @@ function trackStartupMaintenance(promise) {
 const handleCollaborationRoutes = createCollaborationHttpRoutes({
   collaborationCore, sessionCollaborationV2Enabled, sessionCollaborationService,
   sessionChannelService, emitEvent, resolveSessionChannelRequest,
-  projectSessionChannelMessageForSender, syncSessionChannelDeliveriesIntoAgentWorkQueue,
+  notifyChannelRecipient: id => sessionMailbox.notify(id), syncSessionChannelDeliveriesIntoAgentWorkQueue,
   sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportTaskAcceptanceForAgent,
   sessionContextReferenceService, scheduledSessionTaskService,
   scheduledSessionHttpActor, scheduledSessionHttpLogicalSessionId

@@ -19,6 +19,7 @@ import { createUserMessageDelivery as commitUserMessageDelivery } from "./storeU
 import { artifactAuditPageIndexSql, artifactSessionPublishSchemaSql } from "./migrations/artifactSchemaSql.mjs";
 import { dropCallbackTriggers, installExplicitWriteIndexes, installRuntimeSessionHierarchy, migrateStoreDatabase, prepareSessionOwnershipColumns } from "./migrations/migrateStoreDatabase.mjs";
 import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
+import { retireFirstContactPrompts } from "./migrations/channelMailboxMigrations.mjs";
 import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
 import { migrateDispatchReceipts } from "./migrations/dispatchReadIndexes.mjs";
 import { projectGitBindingSchemaSql } from "./migrations/projectTaskSchemaSql.mjs";
@@ -269,10 +270,6 @@ export class CorptieStore {
     return this.storeSettings.gatewaySettings();
   }
 
-  collaborationSettings() {
-    return this.storeSettings.collaborationSettings();
-  }
-
   logDirectory() {
     return this.dataLocation.logDirectory();
   }
@@ -422,7 +419,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 43) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 44) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -447,6 +444,7 @@ export class CorptieStore {
             selectOne: this.selectOne.bind(this), dropColumnIfExists: this.dropColumnIfExists.bind(this) }));
         migrateDispatchReceipts(this.db, this.ensureColumn.bind(this));
         if (version < 43) this.db.run(projectGitBindingSchemaSql);
+        retireFirstContactPrompts(this.db);
         writeSchemaVersion(this.db);
       });
       return true;
@@ -492,7 +490,10 @@ export class CorptieStore {
         migrateTaskSummary: () => migrateTaskSummary(this)
       }
     });
-    writeSchemaVersion(this.db, EXPECTED_SCHEMA_VERSION);
+    this.runInTransaction(() => {
+      retireFirstContactPrompts(this.db);
+      writeSchemaVersion(this.db, EXPECTED_SCHEMA_VERSION);
+    });
     return true;
   }
 

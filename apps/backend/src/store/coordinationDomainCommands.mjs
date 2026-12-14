@@ -53,7 +53,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   const effect = (kind, input, identity = null) => enqueueCoordinationEffect(store, kind, input,
     identity ?? { request: randomUUID() });
   const core = new CollaborationCore(store, { initialize: false });
-  const channels = new SessionChannelService({ store, collaborationCore: core });
+  const channels = new SessionChannelService({ store, collaborationCore: core, emitEvent });
   const channelMailbox = new SessionChannelMailboxService({ store, sessionChannelService: channels,
     enabled: options.channelBatchingEnabled !== false });
   const mailbox = new SessionMailboxService({ store, channelService: channels, channelMailbox,
@@ -246,9 +246,6 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         (operation.service === "channels" && operation.serviceMethod === "resolveDeliveryRoute" ||
          ["shadow","decisions"].includes(operation.service) && ["answer","deliveryBlocked","channelRecipient"].includes(operation.serviceMethod))) return refused(error);
       throw error;
-    }
-    if (operation.service === "channels" && operation.serviceMethod === "taskLineage" && result) {
-      return { ...result, ancestors: [...result.ancestors] };
     }
     return result;
   }]));
