@@ -567,9 +567,21 @@ export class ToolHostMaterializationCoordinator {
           updatedAt: this.clock()
         }, refreshing.resourceVersion);
         if (!pending) {
-          return { status: "stale", record: await this.store.getSessionToolCatalogMaterialization(
+          // An authenticated tools/list can commit before the pending write.
+          const winner = await this.store.getSessionToolCatalogMaterialization(
             state.binding.logicalSessionId, state.binding.providerBindingId
-          ), plan: state.plan, snapshot: state.snapshot };
+          );
+          let status = "stale";
+          if (matchesToolMaterializationGeneration(winner, refreshing)) {
+            if (winner.status === "applied" && winner.appliedVersion === state.desiredVersion
+              && winner.appliedCatalogVersion === state.snapshot.catalogVersion && winner.providerReceipt?.receiptId) {
+              status = "applied";
+            } else if (winner.status === "refreshing" && winner.providerReceipt?.status === "awaiting_provider_observation"
+              && winner.providerReceipt.requestedVersion === state.desiredVersion) {
+              status = "applying";
+            }
+          }
+          return { status, record: winner, plan: state.plan, snapshot: state.snapshot };
         }
         this.#emit("provider_application_awaiting_observation", {
           binding: state.binding, desiredVersion: state.desiredVersion

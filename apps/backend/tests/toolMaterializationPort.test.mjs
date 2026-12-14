@@ -157,6 +157,25 @@ test("public ToolMaterializationPort resolves the current binding and returns on
   }
 });
 
+test("an async catalog read reuses the current Worker's receipt without bypassing lost authority", async (t) => {
+  const value = await fixture();
+  try {
+    Object.assign(value.binding, { sessionKind: "worker", taskId: "task:one", currentTaskSessionId: "session:one" });
+    const applied = await value.port.ensureDomainsApplied("logical:one", ["artifacts"]);
+    const read = t.mock.fn(async (...args) => value.store.getSessionToolCatalogMaterialization(...args));
+    value.coordinator.store = { getSessionToolCatalogMaterialization: read };
+
+    assert.deepEqual(await value.port.ensureDomainsApplied("logical:one", ["artifacts"]), applied);
+    assert.equal(read.mock.callCount(), 1);
+    value.binding.currentTaskSessionId = "session:replacement";
+    await assert.rejects(value.port.ensureDomainsApplied("logical:one", ["artifacts"]), { code: "ACTOR_NOT_BOUND" });
+    assert.equal(value.applyCount, 1);
+  } finally {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
 test("public Port treats an absent empty-domain baseline as no materialization requirement", async () => {
   const value = await fixture();
   try {
@@ -280,6 +299,30 @@ test("Claude startup reaches the strict domain gate after an authenticated MCP o
     assert.equal(JSON.parse(event.details_json).materializationStatus, "applying");
     await service.sendMessage("session:one", "hello");
     assert.equal(sent, true);
+  } finally {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
+test("a conversation tool check accepts tools/list committed before the pending receipt", async () => {
+  const value = await fixture({
+    capability: { generatedMcpRefresh: true, capabilityRevision: "fake:mcp:1" },
+    apply: async ({ binding, requestedVersion }) => {
+      await value.coordinator.observeGeneratedMcpToolsList({
+        logicalSessionId: binding.logicalSessionId, providerBindingId: binding.providerBindingId,
+        desiredVersion: requestedVersion, observationId: "early-list"
+      });
+      return { status: "awaiting_provider_observation", observationKind: "mcp_tools_list" };
+    }
+  });
+  try {
+    const result = await value.port.ensureDomainsApplied("logical:one", ["artifacts"], {
+      activeTurn: true, allowPendingProviderObservation: true
+    });
+    assert.equal(result.status, "Applied");
+    assert.match(result.receiptId, /:early-list$/);
+    assert.equal(value.applyCount, 1);
   } finally {
     value.store.close();
     await rm(value.directory, { recursive: true, force: true });
