@@ -1050,6 +1050,35 @@ for (const gatewayOnly of [false, true]) test(`generated MCP ${gatewayOnly ? "fi
   }
 });
 
+for (const changed of [false, true]) test(`a competing pending MCP receipt is ${changed ? "stale for a different plan" : "still applying for the same plan"}`, async () => {
+  const scope = { logicalSessionId: "logical:worker", providerBindingId: "binding:worker" };
+  const value = await fixture({
+    providerId: "codex-app-server", capability: CODEX_TOOL_SCHEMA_CAPABILITIES,
+    apply: async ({ requestedVersion }, count) => {
+      const pending = { status: "awaiting_provider_observation", observationKind: "mcp_tools_list" };
+      if (changed && count === 1) {
+        await value.coordinator.ensureApplied({ ...scope, desiredDomains: ["memory"] });
+      } else {
+        const row = value.store.getSessionToolCatalogMaterialization(scope.logicalSessionId, scope.providerBindingId);
+        value.store.recordSessionToolCatalogPendingReceipt({
+          ...scope, providerReceipt: { ...pending, requestedVersion, providerBindingId: scope.providerBindingId }
+        }, row.resourceVersion);
+      }
+      return pending;
+    }
+  });
+  try {
+    const result = await value.coordinator.ensureApplied({ ...scope, activeTurn: true });
+    assert.equal(result.status, changed ? "stale" : "applying");
+    assert.equal(result.record.status, "refreshing");
+    assert.equal(result.record.providerReceipt.requestedVersion, result.record.desiredVersion);
+    assert.equal(value.applyCount, changed ? 2 : 1);
+  } finally {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
 for (const legacyStatus of ["stale", "refreshing", "error"]) {
   test(`generated MCP repairs persisted create-mode ${legacyStatus} rows before observing tools/list`, async () => {
     const value = await fixture({

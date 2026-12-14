@@ -25,7 +25,7 @@ export class ToolMaterializationPort {
   async #ensureApplied(logicalSessionId, requestedDomains, turnBoundary) {
     const sessionId = requiredText(logicalSessionId, "logicalSessionId");
     const binding = await this.#currentBinding(sessionId);
-    const current = this.coordinator.store.getSessionToolCatalogMaterialization(
+    const current = await this.coordinator.store.getSessionToolCatalogMaterialization(
       sessionId, binding.providerBindingId
     );
     if (requestedDomains.length === 0 && !current) {
@@ -33,7 +33,10 @@ export class ToolMaterializationPort {
       return null;
     }
     const catalogVersion = this.coordinator.catalog.snapshot().catalogVersion;
-    if (hasCurrentAppliedDomains(current, requestedDomains, catalogVersion)) {
+    // Let the coordinator check startup and delegated authority for non-current Workers.
+    if (hasCurrentAppliedDomains(current, requestedDomains, catalogVersion)
+      && (binding.sessionKind !== "worker" || (binding.taskId && binding.projectId
+        && binding.sessionId && binding.currentTaskSessionId === binding.sessionId))) {
       await this.#assertGeneration(binding);
       return appliedView(sessionId, current);
     }
