@@ -7,6 +7,44 @@ struct MessageQueueTests {
         try JSONDecoder().decode(SyncValue.self, from: Data(json.utf8))
     }
 
+    @MainActor @Test func resumeUsesTheObservedPauseAcrossAdmissionAndRejectsANewerStop() async throws {
+        let queue = ClientMessageQueueState(sessionID: "session")
+        var update = SessionViewUpdate(sessionID: queue.sessionID)
+        update.messageQueue = .init(schemaVersion: 1, revision: 1, generation: 1, count: 0, paused: true)
+        queue.receive(update)
+        #expect(queue.pausedGeneration == nil) // A cached page cannot authorize a resume.
+        update.status = .live
+        queue.receive(update)
+        let pause = try #require(queue.pausedGeneration)
+        queue.accept(.init(schemaVersion: 1, revision: 2, generation: 1, count: 1, paused: true))
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let unused = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { _ in
+            Issue.record("A superseded pause must not issue a request")
+            throw CancellationError()
+        }, bytes: { _ in throw CancellationError() }))
+        var preparations = 0
+        try await queue.resume(generation: pause) {
+            preparations += 1
+            #expect(queue.isResuming)
+            try await queue.resume(generation: pause) {
+                Issue.record("Concurrent resume should be coalesced")
+                return unused
+            }
+            queue.accept(.init(schemaVersion: 1, revision: 3, generation: 2, count: 1, paused: true))
+            return unused
+        }
+        try await queue.resume(generation: pause) { preparations += 1; return unused }
+        #expect(preparations == 1)
+        #expect(!queue.isResuming && queue.pausedGeneration == 2)
+        do {
+            try await queue.resume(generation: 2) { throw URLError(.notConnectedToInternet) }
+            Issue.record("The caller must be able to report an unconfirmed resume")
+        } catch is URLError {}
+        #expect(queue.resumeUnconfirmed && !queue.isResuming && queue.pausedGeneration == 2)
+        queue.accept(.init(schemaVersion: 1, revision: 4, generation: 3, count: 1, paused: false))
+        #expect(!queue.resumeUnconfirmed && queue.pausedGeneration == nil)
+    }
+
     @Test func sharedQueueRequestsPageByIdentityAndResumeAnEmptyQueue() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
         let api = ClientSessionAPI(transport: BackendTransport(endpoint: endpoint, data: { request in

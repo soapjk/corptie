@@ -38,7 +38,7 @@ public struct ConversationMessageQueue: View {
                     Text("\(summary.count)").monospacedDigit()
                     Spacer(minLength: 4)
                     Button { perform(.toggle, summary) } label: {
-                        if action == .toggle { ProgressView().controlSize(.small) }
+                        if action == .toggle || state.isResuming { ProgressView().controlSize(.small) }
                         else {
                             Label {
                                 Text(LocalizedStringKey(summary.paused ? "继续队列" : "暂停队列"), bundle: .module)
@@ -47,7 +47,7 @@ public struct ConversationMessageQueue: View {
                     }
                     .buttonStyle(.corptieInline)
                     .accessibilityIdentifier("message-queue-toggle")
-                    .disabled(!connected || action != nil)
+                    .disabled(!connected || action != nil || state.isResuming)
                 }
                 if let failure {
                     HStack {
@@ -121,7 +121,7 @@ public struct ConversationMessageQueue: View {
                 #endif
             }
             .buttonStyle(.corptieAction)
-            .disabled(!connected || action != nil)
+            .disabled(!connected || action != nil || state.isResuming)
             .accessibilityLabel(Text("取消排队消息", bundle: .module) + Text(" \(position)"))
             .accessibilityHint(Text(verbatim: item.text))
             .accessibilityIdentifier("message-queue-cancel-\(position)")
@@ -130,18 +130,22 @@ public struct ConversationMessageQueue: View {
     }
 
     private func perform(_ operation: Action, _ summary: ClientMessageQueueSummary) {
-        guard connected, action == nil else { return }
+        guard connected, action == nil, !state.isResuming else { return }
         action = operation
         failure = nil
         Task {
             defer { action = nil }
             do {
+                if operation == .toggle, summary.paused {
+                    try await state.resume(generation: summary.generation, api: api)
+                    return
+                }
                 let client = try await api()
                 guard connected else { return }
                 switch operation {
                 case .toggle:
                     let updated = try await client.setMessageQueuePaused(sessionId: state.sessionID,
-                        paused: !summary.paused, generation: summary.generation)
+                        paused: true, generation: summary.generation)
                     if connected { state.accept(updated) }
                 case .cancel(let id):
                     try await client.cancelQueuedMessage(sessionId: state.sessionID, taskId: id)

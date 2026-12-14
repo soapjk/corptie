@@ -31,7 +31,7 @@ extension PadWorkspace {
 
     func enqueueReliableMessage(_ connection: PadConnection, sessionID: String, displaySessionID: String,
                                 text: String, images: [ClientDraftImage], mentions: [ClientDraftMention],
-                                clearsDraft: Bool) async {
+                                clearsDraft: Bool, resumeQueueGeneration: Int? = nil) async {
         guard !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
             status = "尚未建立可信连接，消息仍保留在草稿中。"
             return
@@ -43,7 +43,8 @@ extension PadWorkspace {
         outboxSaving = true
         defer { outboxSaving = false }
         var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
-            sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions)
+            sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions,
+            resumeQueueGeneration: resumeQueueGeneration)
         message.sessionSyncVersion = 1
         do {
             try await messageOutbox.save(message)
@@ -301,6 +302,24 @@ extension PadWorkspace {
                 catch { Self.deliveryLog.error("Accepted message cleanup deferred: request=\(message.id, privacy: .public)") }
                 inventoryDirty = true
                 if messageDeliveryLifetime.isActive { scheduleRefresh(connection) }
+                // The message is already accepted. A queue error must never retry it.
+                if let pause = message.resumeQueueGeneration, connection.serverID == serverID,
+                   connection.deviceID == deviceID, !stoppingSessions.contains(message.displaySessionID) {
+                    do {
+                        if messageQueue.sessionID == message.displaySessionID, messageQueue.live {
+                            try await messageQueue.resume(generation: pause) { api }
+                        } else {
+                            // Navigation releases the old page, not the original send intent.
+                            _ = try await api.setMessageQueuePaused(sessionId: message.displaySessionID,
+                                                                    paused: false, generation: pause)
+                        }
+                    } catch {
+                        if selection == message.displaySessionID, connection.serverID == serverID,
+                           connection.deviceID == deviceID {
+                            status = "消息已接收，队列恢复未确认，请核对队列状态。"
+                        }
+                    }
+                }
                 Self.deliveryLog.info("Message accepted: request=\(message.id, privacy: .public)")
             } catch is StopDeferred { continue }
             catch is CancellationError { return }

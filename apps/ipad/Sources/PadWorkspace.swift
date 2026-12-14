@@ -2466,8 +2466,11 @@ final class PadWorkspace {
                 status = "后端尚未提供身份一致的可靠发送，请更新 Mac 正式版并重新连接。消息仍保留在草稿中。"
                 return
             }
+            let resumeGeneration = messageQueue.sessionID == id && capabilities?.messageQueue != false
+                && !stopSubmissionInFlight ? messageQueue.pausedGeneration : nil
             await enqueueReliableMessage(connection, sessionID: routedID, displaySessionID: id,
-                text: text, images: images, mentions: mentions, clearsDraft: suggestedReply == nil)
+                text: text, images: images, mentions: mentions, clearsDraft: suggestedReply == nil,
+                resumeQueueGeneration: resumeGeneration)
             return
         }
         let snapshot = submissionSnapshot(sessionID: id)

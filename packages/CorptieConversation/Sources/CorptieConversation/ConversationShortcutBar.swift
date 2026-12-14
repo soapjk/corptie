@@ -41,6 +41,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     @ViewBuilder let panel: (ConversationShortcut, @escaping () -> Void) -> Panel
     @State private var selected: ConversationShortcut?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(checklistBadge: String?, childCount: Int, runningChildren: Bool, noticeCount: Int, showsQuickMessages: Bool,
                 messageQueue: ConversationMessageQueue? = nil,
@@ -119,7 +120,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         switch tool {
         case .queue:
             if let queue = messageQueue?.state.summary {
-                pill(tool, "\(queue.count)", paused: queue.paused)
+                pill(tool, queue.count == 0 ? "" : "\(queue.count)", paused: queue.paused)
                     .accessibilityIdentifier("message-queue-shortcut")
             }
         case .checklist: pill(tool, checklistBadge ?? "")
@@ -148,27 +149,32 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         .accessibilityAddTraits(selected == tool ? .isSelected : [])
     }
 
+    private var pausedTint: Color {
+        #if os(iOS)
+        if colorScheme == .dark { return .orange }
+        #endif
+        // The macOS shortcut always has a white background.
+        return Color(red: 0.68, green: 0.29, blue: 0.02)
+    }
+
     private func pillLabel(_ tool: ConversationShortcut, _ badge: String = "", running: Bool = false, paused: Bool = false) -> some View {
-        HStack(spacing: 4) {
+        let pausedTitle = paused && messageQueue?.state.resumeUnconfirmed == true ? "队列恢复未确认" : "队列已暂停"
+        return HStack(spacing: 4) {
             if running { ProgressView().controlSize(.mini) }
             if tool == .children, childProgress?.needsInput == true {
                 Image(systemName: "questionmark.circle.fill")
                     .foregroundStyle(.orange)
                     .accessibilityLabel(Text("等待补充", bundle: .module))
             } else {
-                Image(systemName: tool.symbol)
+                Image(systemName: paused ? "pause.fill" : tool.symbol)
                     .imageScale(.small)
                     .accessibilityHidden(true)
             }
-            Text(LocalizedStringKey(tool.rawValue), bundle: .module)
+            Text(LocalizedStringKey(paused ? pausedTitle : tool.rawValue), bundle: .module)
             if !badge.isEmpty { Text(badge).monospacedDigit() }
-            if paused {
-                Image(systemName: "pause.fill").imageScale(.small)
-                    .accessibilityLabel(Text("已暂停", bundle: .module))
-            }
         }
         .fixedSize().padding(.horizontal, 9).frame(height: 26)
-        .foregroundStyle(selected == tool ? Color.accentColor : .primary)
+        .foregroundStyle(paused ? pausedTint : selected == tool ? Color.accentColor : .primary)
         .contentShape(Capsule())
         #if os(macOS)
         .environment(\.colorScheme, .light)
