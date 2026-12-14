@@ -263,13 +263,20 @@ enum PadSuperMode {
 
 struct PadProjectNameDraft {
     var value = ""
-    private var suggestion = ""
+    private(set) var suggestion = ""
 
-    mutating func selectDirectory(_ path: String?) {
-        let next = path.map { ($0 as NSString).lastPathComponent } ?? ""
-        let auto = next == "/" ? "" : next
-        if value.isEmpty || value == suggestion { value = auto }
-        suggestion = auto
+    var usesDefaultName: Bool { value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSubmit: Bool { usesDefaultName || EntityTitlePolicy.isValid(value) }
+    var submittedName: String { usesDefaultName ? suggestion : value }
+
+    func creationName(legacy: Bool) -> String {
+        guard usesDefaultName else { return value }
+        return legacy ? EntityTitlePolicy.generatedDefault(suggestion, fallback: "Project") : ""
+    }
+
+    mutating func selectDirectory(_ path: String?, defaultName: String? = nil) {
+        let next = defaultName ?? path.map { ($0 as NSString).lastPathComponent } ?? ""
+        suggestion = next == "/" ? "" : next
     }
 }
 

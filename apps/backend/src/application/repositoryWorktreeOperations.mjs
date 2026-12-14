@@ -12,7 +12,7 @@ export function createRepositoryWorktreeOperations({
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.repositoryStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
-    if (!source || source.isMain) throw new Error("The selected repository worktree cannot be completed.");
+    if (!source || source.isMain || source.isProjectMaintenance || source.worktreeId === before.mainWorktreeId) throw new Error("The selected repository worktree cannot be completed.");
     if (input.deleteSessions !== true && source.sessions.length > 0) {
       throw new Error("Completing this worktree requires confirmation to delete its associated Sessions.");
     }
@@ -34,6 +34,7 @@ export function createRepositoryWorktreeOperations({
     const commitMessage = await commitMessageForRepositoryWorktree(source, input.commitMessage, sessionId);
     const merge = await gitWorkspaces.mergeWorktreeIntoMain({
       logicalSessionId: logical.logicalSessionId,
+      ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
       sourceWorktreeId,
       commitMessage,
       synchronizeSource: false
@@ -41,6 +42,7 @@ export function createRepositoryWorktreeOperations({
     const logicalSessionIds = source.sessions.map((item) => item.logicalSessionId);
     const cleanup = await gitWorkspaces.removeMergedWorktree({
       logicalSessionId: logical.logicalSessionId,
+      ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
       sourceWorktreeId,
       ignoreLogicalSessionIds: logicalSessionIds,
       deleteBranch: input.deleteBranch !== false
@@ -48,7 +50,7 @@ export function createRepositoryWorktreeOperations({
     const deletedSessionIds = await store.retireRepositoryWorktreeSessions(source.worktreeId, source.sessions, "worktreeCompleted");
     let restart = null;
     if (input.restartService !== false) {
-      restart = await rebuildAndRestartRepositoryService(before.mainPath);
+      restart = await rebuildAndRestartRepositoryService(before.mainPath, before.projectGitBinding ? before.mainPath : undefined);
     }
     emitEvent("RepositoryWorktreeCompleted", {
       repositoryId: before.repositoryId,
@@ -80,7 +82,7 @@ export function createRepositoryWorktreeOperations({
 
     const before = await gitWorkspaces.repositoryStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
-    if (!source || source.isMain || source.availability !== "available") {
+    if (!source || source.isMain || source.isProjectMaintenance || source.worktreeId === before.mainWorktreeId || source.availability !== "available") {
       throw new Error("The selected repository worktree is unavailable.");
     }
     if (operations.deleteWorktree && source.sessions.length > 0 && !operations.deleteSessions) {
@@ -111,6 +113,7 @@ export function createRepositoryWorktreeOperations({
       const commitMessage = await commitMessageForRepositoryWorktree(source, input.commitMessage, sessionId);
       merge = await gitWorkspaces.mergeWorktreeIntoMain({
         logicalSessionId: logical.logicalSessionId,
+        ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
         sourceWorktreeId,
         commitMessage,
         synchronizeSource: false
@@ -121,6 +124,7 @@ export function createRepositoryWorktreeOperations({
     if (operations.synchronizeWithMain) {
       synchronization = await gitWorkspaces.synchronizeWorktreeWithMain({
         logicalSessionId: logical.logicalSessionId,
+        ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
         sourceWorktreeId
       });
     }
@@ -130,6 +134,7 @@ export function createRepositoryWorktreeOperations({
     if (operations.deleteWorktree) {
       cleanup = await gitWorkspaces.removeMergedWorktree({
         logicalSessionId: logical.logicalSessionId,
+        ...(before.projectGitBinding ? { projectGitBinding: before.projectGitBinding } : {}),
         sourceWorktreeId,
         ignoreLogicalSessionIds: operations.deleteSessions ? logicalSessionIds : [],
         deleteBranch: true,
@@ -142,7 +147,7 @@ export function createRepositoryWorktreeOperations({
       ? await store.retireRepositoryWorktreeSessions(source.worktreeId, source.sessions, "worktreeOperation") : [];
     let restart = null;
     if (operations.restartService) {
-      restart = await rebuildAndRestartRepositoryService(before.mainPath);
+      restart = await rebuildAndRestartRepositoryService(before.mainPath, before.projectGitBinding ? before.mainPath : undefined);
     }
     emitEvent("RepositoryWorktreeOperated", {
       repositoryId: before.repositoryId,

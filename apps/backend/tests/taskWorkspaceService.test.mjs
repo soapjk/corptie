@@ -54,6 +54,35 @@ const task = {
   id: "task:one"
 };
 
+test("project maintenance checkout seeds new Tasks, while a routed Task keeps its existing checkout", async () => {
+  const binding = { repositoryId: "repository:one", projectId: "project:two", worktreeId: "wt:release",
+    revision: 1, branchName: "release", status: "ready" };
+  const scopedTask = { ...task, project_id: binding.projectId };
+  const existing = { worktreeId: "wt:existing", path: "/existing", branchName: "task/one",
+    availability: "available", isMain: false, dirty: true, headOid: "abc" };
+  const { service, calls } = createService({ workspaceContext: { workspace: { workspaceId: "workspace:linked" }, repository: null },
+    route: { activeWorkspaceId: existing.worktreeId },
+    inspection: { worktrees: [existing] } });
+  Object.assign(service.store, {
+    getProjectGitBinding: () => binding,
+    getGitWorktree: id => ({ worktreeId: id, canonicalPath: "/" + id, path: "/alias" }),
+    getWorktreeProjectId: () => binding.projectId,
+    listProjectGitBindings: () => [binding]
+  });
+  await service.ensure({ task: scopedTask });
+  assert.deepEqual(calls, [["access", "/wt:release"], ["ensure", { repositoryId: binding.repositoryId,
+    projectId: binding.projectId, projectGitBinding: binding, workingDirectory: "/wt:release", taskId: task.id }]]);
+  Object.assign(binding, { worktreeId: "wt:next", branchName: "next", revision: 2 });
+  const result = await service.ensure({ task: scopedTask, session: { id: "session:one" } });
+  assert.equal(result.path, "/existing");
+  assert.equal(result.requiresSessionTransition, false);
+  assert.deepEqual(calls.slice(2).map(([name]) => name), ["access", "route", "inspect"]);
+  assert.equal(calls.at(-1)[1], "/wt:next");
+  binding.status = "unavailable";
+  await assert.rejects(service.ensure({ task: scopedTask }), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
+  assert.equal(calls.length, 5);
+});
+
 test("first execution skips management inspection and directly ensures the deterministic Worktree", async () => {
   const { service, calls } = createService();
   const result = await service.ensure({ task });

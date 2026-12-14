@@ -272,7 +272,7 @@ struct PadProjectOutline: View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         orderedProjects = sort.projects(workspace.projects, latestSessionActivity: workspace.latestSessionActivityByProject)
         if let focusedProject { orderedProjects = orderedProjects.filter { $0.id == focusedProject.id } }
-        projectNames = Dictionary(workspace.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        projectNames = Dictionary(workspace.projects.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
         let orderedTasks = sort.tasks(workspace.tasks, latestSessionActivity: workspace.latestSessionActivityByTask,
                                  showingArchived: showingArchived).filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
@@ -584,10 +584,11 @@ struct PadProjectOutline: View {
                         PadProjectAvatar(project: project, size: isPhone ? 28 : ProjectOutlineMetrics.headerIconSize,
                             image: projectAvatars.image(for: project))
                         VStack(alignment: .leading, spacing: 2) {
-                            ConsoleProjectTitle(title: project.name,
+                            ConsoleProjectTitle(title: project.displayName,
                             isWorking: workspace.processingProjectIDs.contains(project.id),
                             isActive: isActive)
                             .font(headerFont)
+                            .truncationMode(.middle)
                             .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                             if !groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
@@ -601,7 +602,7 @@ struct PadProjectOutline: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(project.name)
+            .accessibilityLabel(project.displayName)
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             .accessibilityIdentifier("project-header-\(project.id)")
 
@@ -947,7 +948,7 @@ struct PadPairedHostProjects: View {
 
     private var visible: [ClientProject] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return sort.projects(projects).filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+        return sort.projects(projects).filter { search.isEmpty || $0.displayName.localizedCaseInsensitiveContains(search) }
     }
 
     var body: some View {
@@ -979,7 +980,7 @@ struct PadPairedHostProjects: View {
                             ProjectOutlineDisclosureChevron(isExpanded: expanded.contains(project.id))
                             PadProjectAvatar(project: project, size: ProjectOutlineMetrics.headerIconSize, image: nil)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(project.name).lineLimit(2)
+                                Text(project.displayName).lineLimit(2)
                                 if !grouped { Text(address).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }
                         }
@@ -1223,7 +1224,7 @@ private struct PadSharedHostProjects: View {
                 Button("重试") { revision += 1 }
             } else if loading { ProgressView() }
             else if projects.isEmpty { Text("暂无项目").font(.caption).foregroundStyle(.secondary) }
-            ForEach(sort.projects(projects).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { project in
+            ForEach(sort.projects(projects).filter { query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query) }) { project in
                 Button {
                     routedConnection = PadConnection(gateway: connection, host: host)
                     selectedProject = project
@@ -1231,7 +1232,7 @@ private struct PadSharedHostProjects: View {
                     HStack {
                     PadProjectAvatar(project: project, size: ProjectOutlineMetrics.headerIconSize, image: nil)
                     VStack(alignment: .leading) {
-                        Text(project.name)
+                        Text(project.displayName)
                         if !grouped { Text(host.name).font(.caption2).foregroundStyle(.secondary) }
                     }
                     }.frame(minHeight: 44)
@@ -1338,7 +1339,7 @@ struct PadHostProjectWorkspace: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading) {
-                    Text(project?.name ?? "新建会话").font(.headline).lineLimit(1)
+                    Text(project?.displayName ?? "新建会话").font(.headline).lineLimit(1)
                     Text(hostName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()

@@ -10,7 +10,7 @@ struct MacResourcePage: View {
     init(router: AppTabRouter) { self.router = router; selection = router.selectionState }
     var body: some View {
         ResourceBrowser(focus: $router.resourceFocus, active: selection.selectedTab == .resources,
-            projects: entities.projects.map { ($0.id, $0.name) },
+            projects: entities.projects.map { ($0.id, $0.displayName) },
             currentProjectId: BackendClient.shared.selectedSession?.projectId,
             api: { ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) },
             openSession: { router.openSession($0, source: .deepLink) },

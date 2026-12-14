@@ -22,7 +22,7 @@ struct CorptieTaskBoardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(project?.name ?? L10n("All"))
+                Text(project?.displayName ?? L10n("All"))
                     .font(.title3.bold())
                 Spacer()
                 if project != nil {

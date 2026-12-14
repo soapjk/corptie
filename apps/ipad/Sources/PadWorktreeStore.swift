@@ -125,8 +125,7 @@ final class PadWorktreeStore {
             async let loadedService = try? api.developmentService(repositoryID)
             guard token == generation, !Task.isCancelled else { return }
             if selectedWorktreeID == nil || !next.inventory.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID }) {
-                selectedWorktreeID = next.inventory.worktrees.first(where: \.isMain)?.worktreeId
-                    ?? next.inventory.worktrees.first?.worktreeId
+                selectedWorktreeID = next.inventory.mainWorktreeId
             }
             detail = next
             job = next.latestJob
@@ -283,7 +282,7 @@ final class PadWorktreeStore {
         for worktree in worktrees where !Task.isCancelled {
             guard scope == operationScope else { return }
             guard let current = detail?.inventory.worktrees.first(where: { $0.worktreeId == worktree.worktreeId }),
-                  !current.isMain, current.isStaleRegistration == worktree.isStaleRegistration,
+                  !current.isMaintenanceRoot, current.isStaleRegistration == worktree.isStaleRegistration,
                   current.isStaleRegistration ? current.cleanupAction?.available == true
                     : (current.availability == "available" && !current.isLocked && current.operationState == nil
                        && current.conflictFiles.isEmpty && current.dirty == false && current.mergedIntoMain == true
@@ -381,7 +380,10 @@ final class PadWorktreeStore {
         let normalized = action.replacingOccurrences(of: "_own_", with: "_")
         let children=inventory.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
         let sources=["merge_children","sync_children"].contains(normalized) ? (!own && h.role == "child" ? [tree.worktreeId] : children) : [tree.worktreeId]
-        let target=["merge_children","sync_children"].contains(normalized) ? (own ? tree.worktreeId : h.parentWorktreeId ?? tree.worktreeId) : inventory.mainWorktreeId
+        guard let target = h.integrationTarget(for: action, worktreeID: tree.worktreeId) else {
+            errorMessage = "Worktree 目标已变化，请刷新后重试。"
+            return
+        }
         await preparePlan(operation:["sync_children","sync_main"].contains(normalized) ? .synchronize : .merge,
             sources:sources,target:target,taskScope:h.scope(action,receiptId:receiptID),syncStrategy:action == "sync_main" ? "merge" : nil,
             replacingDraft:true,connection:connection)

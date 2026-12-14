@@ -201,6 +201,7 @@ test('a conflict question survives a worker restart and its resolution clears th
 
 test('session projection uses the explicit parent route and excludes unrelated history', async () => {
  const f = await fixture(null, 'task:parent', seed => {
+   seed.db.run("UPDATE tasks SET current_session_id='worker' WHERE id='task:parent'");
    seed.createTask({id:'task:child',parentTaskId:'task:parent',projectId:'project:one',title:'Child',mainAgentId:'agent:worker'});
    for (const id of ['child-current','child-history']) {
      seed.createSession({id,title:id,provider:'provider:test',sessionKind:'worker',agentId:'agent:worker',
@@ -209,7 +210,7 @@ test('session projection uses the explicit parent route and excludes unrelated h
    seed.db.run("UPDATE tasks SET current_session_id='child-current' WHERE id='task:child'");
    seed.createLogicalSessionRoute({logicalSessionId:'logical:child',legacySessionId:'child-current',
      providerThreadId:'native:child',providerId:'provider:test',boundCwd:process.cwd(),
-     parentLogicalSessionId:'session:worker'});
+     projectId:'project:one',sessionKind:'worker',parentLogicalSessionId:'session:worker'});
  });
  try {
    const child = await f.store.getSession('child-current');

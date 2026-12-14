@@ -1,3 +1,4 @@
+import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { resolve } from "node:path";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { taskExecutionPrompt } from "./taskAcceptance.mjs";
@@ -151,7 +152,7 @@ export function createEntitySessionLaunchers({
       {
         cwd,
         title,
-        defaultTitle: `${project.name}_Chat`,
+        defaultTitle: generatedEntityTitle(`${project.name}_Chat`),
         prompt,
         agent: agent.name,
         sessionKind: "projectChat",

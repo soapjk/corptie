@@ -55,6 +55,11 @@ struct PadConversationInspector: View {
         let id = document.value[kind == "artifact" ? "artifactId" : "id"].text ?? ""
         return inspector.snapshot?.residentDetailResource(kind: kind, id: id) != nil
     }
+    private var worktreeRefreshID: String {
+        let branch = workspace.projects.first { $0.id == session?.projectId }?.maintenanceBranch
+        return (session?.updatedAt ?? "") + ":" + (branch ?? "")
+    }
+
     private var kind: ConversationInspectorKind {
         .resolve(sessionKind: session?.sessionKind, taskID: session?.taskId, projectID: session?.projectId)
     }
@@ -77,7 +82,7 @@ struct PadConversationInspector: View {
                 } secondary: {
                     primaryDetail(for: session)
                     let authority = try? connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)
-                    ConversationWorktreeCard(sessionID: session.id, refreshID: session.updatedAt,
+                    ConversationWorktreeCard(sessionID: session.id, refreshID: worktreeRefreshID,
                         api: { try await pinnedWorktreeAPI(authority: authority) },
                         onJob: { job in
                             if job.status != "awaiting_confirmation" {
@@ -111,7 +116,7 @@ struct PadConversationInspector: View {
                             EmptyView()
                         } secondary: { EmptyView() }
                     case .worktree(let id, let authority):
-                        ConversationWorktreeCard(sessionID: sessionID, refreshID: session?.updatedAt ?? "",
+                        ConversationWorktreeCard(sessionID: sessionID, refreshID: worktreeRefreshID,
                             api: { try await pinnedWorktreeAPI(expectedWorktreeID: id, authority: authority) },
                             onJob: { job in
                                 if job.status != "awaiting_confirmation" {
@@ -155,7 +160,7 @@ struct PadConversationInspector: View {
                     PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
                     if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
                 }
-            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.name ?? "", projectDescription: project?.description ?? ""), turnSnapshot: turn.snapshot,
+            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.displayName ?? "", projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch), turnSnapshot: turn.snapshot,
             referenceManagement: references,
             openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) },
             openSession: { id in if let target=permittedDetailSession(id) { workspace.selection=target } })

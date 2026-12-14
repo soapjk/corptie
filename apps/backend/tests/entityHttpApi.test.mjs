@@ -20,6 +20,7 @@ import { AssistantService } from "../src/application/assistantService.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { SkillRegistryService } from "../src/application/skillRegistryService.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ProjectBranchService } from "../src/application/projectBranchService.mjs";
 import { ProjectInitializationService } from "../src/application/projectInitializationService.mjs";
 import { createGitWorkspaceSnapshot } from "../src/utils/gitWorktreeInventory.mjs";
 
@@ -167,6 +168,7 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     requestHeaders["idempotency-key"] = randomUUID();
   }
   const request = mockRequest(method, pathname, search, requestBody, requestHeaders);
+  if (services.desktop) request.socket = {remoteAddress:"127.0.0.1"};
   const response = mockResponse();
   const url = new URL(request.url);
   const startProjectSession = services.startProjectSession ?? (services.launchSession
@@ -242,6 +244,7 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     ...services,
     url,
     projectService: services.projectService,
+    projectGit: (...args) => new ProjectBranchService({initialization:initializer}).handle(...args),
     createProject: Object.hasOwn(services, "createProject") ? services.createProject : (input, options) => initializer.createForClient(input, options),
     hubService: services.hubService,
     router: services.router,
@@ -3203,4 +3206,29 @@ test("Role avatar upload failure resumes the same creation receipt without redra
     if (previousHome === undefined) delete process.env.CORPTIE_HOME; else process.env.CORPTIE_HOME = previousHome;
     await services.store.close(); await rm(services.directory, { recursive: true, force: true });
   }
+});
+
+test("desktop branch options require the desktop principal and POST /projects defaults a blank name to the repository", async t => {
+  const services = await createServices();
+  t.after(async () => { await services.store.close(); await rm(services.directory,{recursive:true,force:true}); });
+  const repo = join(services.directory, "ProjectRepo");
+  await mkdir(repo);
+  const git = (...args) => execFileAsync("git", ["-C", repo, ...args]);
+  await git("init", "-b", "main");
+  await git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "Initial");
+  await git("branch","develop");
+  const snapshot = await createGitWorkspaceSnapshot(repo);
+  services.store.upsertGitWorkspaceSnapshot(snapshot);
+  const workspaceId = services.store.getGitRepository(snapshot.repository.id).workspaceId;
+  const request = { desktop:true, method:"POST", pathname:"/projects/git/options", body:{workspaceId}, ...services };
+  assert.equal((await callApi({...request,headers:{origin:"https://example.invalid"}})).statusCode,403);
+  const options = await callApi(request);
+  assert.equal(options.statusCode,200);
+  assert.equal(options.body.defaultName,"ProjectRepo");
+  assert.ok(options.body.branches.find(row=>row.name==="develop"));
+  const created = await callApi({...request, pathname:"/projects",body:{workspaceId,name:" ",maintenance:{mode:"local",branch:"develop"}}});
+  assert.equal(created.statusCode,201);
+  assert.equal(created.body.name,"ProjectRepo");
+  assert.equal(created.body.maintenanceBranch,"develop");
+  assert.equal((await git("branch","--show-current")).stdout.trim(),"main");
 });

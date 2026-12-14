@@ -42,7 +42,7 @@ struct ConsoleProjectRail: View {
                                     text: projectInitials(project.name),
                                     avatarPath: project.avatarPath,
                                     objectiveID: project.id,
-                                    label: project.name,
+                                    label: project.displayName,
                                     isSelected: selectedProjectId == project.id,
                                     hasUnread: unreadSummary.projectIDs.contains(project.id)
                                 )

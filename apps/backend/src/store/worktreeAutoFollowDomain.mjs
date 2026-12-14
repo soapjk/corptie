@@ -18,9 +18,9 @@ export function authorizeWorktreeAutoFollow(store, job) {
       && job.repositoryId === entry.repositoryId && plan?.operationType === "sync"
       && plan.targetWorktreeId === entry.mainWorktreeId
       && sameScope(plan.taskScope,entry.taskScope)
-      && plan.items.filter(item => !item.isMain).length === 1
-      && plan.items.some(item => !item.isMain && item.worktreeId === entry.worktreeId && item.branchName === entry.sourceBranch)
-      && plan.items.some(item => item.isMain && item.worktreeId === entry.mainWorktreeId && item.branchName === entry.targetBranch));
+      && plan.items.length === 2
+      && plan.items.some(item => item.worktreeId === entry.worktreeId && item.branchName === entry.sourceBranch)
+      && plan.items.some(item => item.worktreeId === entry.mainWorktreeId && item.branchName === entry.targetBranch));
   }
 
 export function changeWorktreeAutoFollow(store, id, expected, fields, replace) {

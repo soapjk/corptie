@@ -18,7 +18,7 @@ function fixture() {
     store: {
       readFailedStartupAllocation(task, session) { return readFailedStartupAllocation(this, task, session); },
       listSessionsByTask() { return state.session ? [state.session] : []; },
-      selectAll: () => state.operations, selectOne: () => state.otherOwner,
+      selectAll: () => state.operations, selectOne: sql => sql.includes("project_git_bindings") ? state.maintenance : state.otherOwner,
       getTaskWorkspaceContext: () => ({ repository: { id: "repo:one" } }),
       getGitWorktree: () => tree, getSession: () => state.bound
     },
@@ -46,6 +46,7 @@ for (const [name, change, code] of [
   ["repository mismatch", f => { f.tree.repositoryId = "other"; }, "NO_WORKSPACE_ROUTE"],
   ["path mismatch", f => { f.tree.canonicalPath = "/shared"; }, "NO_WORKSPACE_ROUTE"],
   ["branch mismatch", f => { f.tree.branchName = "main"; }, "NO_WORKSPACE_ROUTE"],
+  ["linked project maintenance worktree", f => { f.state.maintenance = {project_id:"p"}; }, "MAIN_WORKTREE"],
   ["main worktree", f => { f.tree.isMain = true; }, "MAIN_WORKTREE"],
   ["another Task allocation", f => { f.state.otherOwner = { task_id: "other" }; }, "SHARED_WITH_ACTIVE_TASK"],
   ["foreign Session", f => { f.tree.sessions = [{ sessionId: "foreign" }]; f.state.bound = { taskId: "other" }; }, "SHARED_WITH_ACTIVE_TASK"],

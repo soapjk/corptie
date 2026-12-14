@@ -1,3 +1,5 @@
+import { gitTargetError } from "../runtime/projectGitTarget.mjs";
+
 // Repository-level operations use repository/worktree identity, never a concrete
 // Provider adapter. Confirmation fields are passed through to the Git authority.
 export function createRepositoryActionHandlers({
@@ -50,6 +52,7 @@ export function createRepositoryActionHandlers({
     }
     const status = await gitWorkspaces.repositoryStatusForPath(repository.mainPath, repository.id, {
       inspectionLevel: "session", activeWorkspaceId: workspaceId,
+      ...(input.projectId ? { projectId: input.projectId } : {}),
       forceFresh: true,
       reason: `workspace_action_${action}_preflight`
     });
@@ -58,6 +61,10 @@ export function createRepositoryActionHandlers({
       const error = new Error("The selected workspace is unavailable or does not belong to this Repository.");
       error.code = "WORKSPACE_NOT_FOUND";
       throw error;
+    }
+    const scope = status.projectGitBinding ? { projectGitBinding: status.projectGitBinding } : {};
+    if (["merge", "synchronize", "delete"].includes(action) && workspace.isProjectMaintenance) {
+      throw gitTargetError("PROJECT_MAINTENANCE_WORKTREE");
     }
     if (action === "commit-prepare") {
       if (workspace.dirty !== true) throw new Error("The selected workspace has no uncommitted changes.");
@@ -82,16 +89,18 @@ export function createRepositoryActionHandlers({
     if (action === "synchronize") {
       return gitWorkspaces.synchronizeWorktreeWithMainForRepository({
         repositoryId: repository.id,
-        workingDirectory: repository.mainPath,
+        workingDirectory: status.mainPath ?? repository.mainPath,
         sourceWorktreeId: workspaceId,
+        ...scope,
         expectedBranchName: input.expectedBranchName
       });
     }
     if (action === "delete") {
       return gitWorkspaces.removeWorktreeForRepository({
         repositoryId: repository.id,
-        workingDirectory: repository.mainPath,
+        workingDirectory: status.mainPath ?? repository.mainPath,
         sourceWorktreeId: workspaceId,
+        ...scope,
         deleteBranch: input.deleteBranch !== false,
         forceDeleteUnmerged: input.forceDeleteUnmerged === true,
         acknowledgeIrrecoverable: input.acknowledgeIrrecoverable === true,
@@ -106,15 +115,17 @@ export function createRepositoryActionHandlers({
     if (action === "commit") {
       return gitWorkspaces.commitWorktreeChangesForRepository({
         repositoryId: repository.id,
-        workingDirectory: repository.mainPath,
+        workingDirectory: status.mainPath ?? repository.mainPath,
         sourceWorktreeId: workspaceId,
+        ...scope,
         commitMessage: input.commitMessage
       });
     }
     return gitWorkspaces.mergeWorktreeIntoMainForRepository({
       repositoryId: repository.id,
-      workingDirectory: repository.mainPath,
+      workingDirectory: status.mainPath ?? repository.mainPath,
       sourceWorktreeId: workspaceId,
+      ...scope,
       commitMessage: input.commitMessage,
       synchronizeSource: input.synchronizeSource === true
     });

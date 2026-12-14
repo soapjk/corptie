@@ -62,7 +62,12 @@ struct ProjectPickerMenu: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { row in
-                            if row.action != nil {
+                            if let gitSettings = row.gitSettings {
+                                HStack(spacing: 0) {
+                                    button(row)
+                                    gitSettings().padding(.trailing, 8)
+                                }
+                            } else if row.action != nil {
                                 button(row)
                             } else {
                                 let heading = if case .heading = row.id { true } else { false }

@@ -142,15 +142,18 @@ export class PlatformOperationService {
   }
 
   async #projects(args, commit) {
-    assertKnown(args, ["action", "project_id", "name", "patch", "directory", "git", "agent_id", "provider_id", "idempotency_key"]);
+    assertKnown(args, ["action", "project_id", "name", "patch", "directory", "git", "maintenance", "agent_id", "provider_id", "idempotency_key"]);
     switch (required(args.action, "action")) {
       case "list": return this.projectService.listProjects();
       case "get": return this.projectService.getProject(required(args.project_id, "project_id"));
       case "create": {
         if (typeof this.initializeProject !== "function") throw coded("PROJECT_INITIALIZATION_UNAVAILABLE", "Complete Project initialization is unavailable; metadata-only creation is forbidden.");
         if (!optional(args.idempotency_key)) throw coded("IDEMPOTENCY_KEY_REQUIRED", "idempotency_key is required for Project creation.");
+        if (args.maintenance && !["local","create","remote"].includes(args.maintenance.mode))
+          throw coded("INVALID_BRANCH","Publishing requires explicit confirmation from a user client.");
         return this.initializeProject({
-          project: { ...plainObject(args.patch ?? {}, "patch"), name: validateEntityName(args.name, "name", "Project") },
+          project: { ...plainObject(args.patch ?? {}, "patch"), name: args.name },
+          maintenance:args.maintenance,
           directory: args.directory, git: args.git, agentId: args.agent_id, providerId: args.provider_id
         }, { commit });
       }

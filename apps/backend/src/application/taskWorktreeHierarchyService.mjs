@@ -1,4 +1,5 @@
 import {asyncMap} from "../utils/asyncCollections.mjs";
+import { assertTaskWorktree, maintenanceTree, projectGitBinding } from "../runtime/projectGitTarget.mjs";
 import { integrationBlocksWorkspaceCapture } from "../domain/worktreeCreationScope.mjs";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -99,10 +100,12 @@ export class TaskWorktreeHierarchyService {
     if(scope.action!=="promote_parent" && (root.task.archived || root.task.lifecycle_state==="done" || root.task.deletion_status)) throw error("TASK_PARENT_UNAVAILABLE");
     if(root.binding.repository_id!==repositoryId) throw error("TASK_PARENT_INVALID");
     const childOperation=["merge_children","sync_children"].includes(scope.action);
+    if (!childOperation && root.task.parent_task_id) throw error("CHILD_TARGET_NOT_PARENT");
     const isSync=["sync_children","sync_main"].includes(scope.action);
     if((isSync && !["sync","one_way_sync"].includes(input.operationType ?? input.type))
       || (!isSync && !["merge","batch_merge"].includes(input.operationType ?? input.type))) throw error("CHILD_TARGET_NOT_PARENT");
-    const main=inspection.worktrees.find(w=>w.isMain);
+    const binding = !childOperation && await projectGitBinding(this.store, repositoryId, root.task.project_id, inspection.projectGitBinding);
+    const main = !childOperation && maintenanceTree(inspection.worktrees, binding);
     const targetId=childOperation ? root.binding.worktree_id : main?.worktreeId;
     if(input.targetWorktreeId!==targetId) throw error("CHILD_TARGET_NOT_PARENT");
     const children=participatingChildren.map(({id,worktree_id,binding_revision})=>({id,worktree_id,binding_revision}));
@@ -160,7 +163,8 @@ export class TaskWorktreeHierarchyService {
     if(["merge_children","sync_children"].includes(scope.action)
       && plan.targetWorktreeId!==root.binding.worktree_id) throw error("CHILD_TARGET_NOT_PARENT");
     if(["promote_parent","sync_main"].includes(scope.action)
-      && (plan.sourceWorktreeIds.length!==1 || plan.sourceWorktreeIds[0]!==root.binding.worktree_id)) throw error("CHILD_TARGET_NOT_PARENT");
+      && (root.task.parent_task_id || plan.sourceWorktreeIds.length!==1 || plan.sourceWorktreeIds[0]!==root.binding.worktree_id
+        || plan.projectGitBinding && plan.targetWorktreeId !== plan.projectGitBinding.worktreeId)) throw error("CHILD_TARGET_NOT_PARENT");
     return root;
   }
 
@@ -169,7 +173,8 @@ export class TaskWorktreeHierarchyService {
     const rows=data.rows;
     const bindings=new Map(rows.map(t=>[t.id,t])),byTree=new Map(rows.map(t=>[t.worktree_id,t]));
     for(const parent of data.parents)bindings.set(parent.id,parent);
-    const main=inspection.worktrees.find(w=>w.isMain),trees=new Map(inspection.worktrees.map(w=>[w.worktreeId,w]));
+    const trees = new Map(inspection.worktrees.map(w=>[w.worktreeId,w]));
+    const main = trees.get(inspection.mainWorktreeId) ?? inspection.worktrees.find(w => w.isMain);
     const participation={byParentTaskId:new Map(data.byParentTaskId),byTaskId:new Map(data.byTaskId)};
     const counts=new Map([...participation.byParentTaskId].flatMap(([id,children])=>{
       const count=children.filter(child=>child.participates).length;
@@ -190,7 +195,9 @@ export class TaskWorktreeHierarchyService {
           childCount:0,integratedChildCount:null,actions:Object.fromEntries(["createChild","mergeChildren","syncChildren","mergeToParent","syncFromParent","syncFromMain","promoteToMain"].map(name=>[name,unavailable]))}});
         continue;
       }
-      const root=parent ?? task,baseline=parent ? trees.get(parent.worktree_id) : main;
+      const root = parent ?? task;
+      const binding = tree.projectGitBinding ?? inspection.projectGitBinding;
+      const baseline = parent ? trees.get(parent.worktree_id) : binding ? trees.get(binding.worktreeId) : main;
       let ahead=null,behind=null;
       if(tree.availability==="available" && baseline?.headOid && tree.headOid) {
         const values=await this.git(tree.path,["rev-list","--left-right","--count",`${tree.headOid}...${baseline.headOid}`]).catch(()=>"");
@@ -198,7 +205,9 @@ export class TaskWorktreeHierarchyService {
         if(match) {ahead=Number(match[1]);behind=Number(match[2]);}
       }
       const action=(available,reason=null)=>({available:Boolean(available),reason:available ? null : reason ?? "WORKTREE_UNAVAILABLE"});
-      const operable=tree.availability==="available" && !tree.isDetached && baseline && !root.archived && !root.deletion_status
+      const operable=tree.availability==="available" && !tree.isDetached && baseline?.availability === "available"
+        && !tree.isProjectMaintenance && (parent || !binding || binding.status === "ready" && baseline.branchName === binding.branchName)
+        && !root.archived && !root.deletion_status
         && (!parent || parent.project_id===task.project_id
           && (!task.parent_logical_session_id || task.parent_logical_session_id===parent.logical_session_id));
       const available=operable && root.lifecycle_state!=="done";
@@ -240,6 +249,7 @@ export class TaskWorktreeHierarchyService {
     const inventory = await this.store.getGitWorktree(binding.worktree_id, binding.repository_id, { fresh: true });
     if (!inventory || inventory.availability !== "available") throw this.deliveryFailure(task, binding, "WORKTREE_UNAVAILABLE");
     if (inventory.isMain || inventory.isDetached) throw this.deliveryFailure(task, binding, "DELIVERY_PROOF_MISMATCH");
+    await assertTaskWorktree(this.store, binding.repository_id, inventory, task.project_id);
     if (allowAdoption && !binding.task_id) {
       const adopted = await this.store.resolveTaskDeliveryProof(taskId, { worktreeId: inventory.worktreeId,
         repositoryId: inventory.repositoryId, startupOperationId: binding.startup_operation_id });

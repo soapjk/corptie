@@ -140,7 +140,8 @@ export async function clientProjectManagement(api, identity, projectId) {
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
   const deleting = (await api.store.listTasksByProject(project.id)).some(task => task.deletion_status === "deleting");
-  return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", status: project.status },
+  return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", status: project.status,
+      ...(project.maintenanceBranch && {maintenanceBranch:project.maintenanceBranch}) },
     actions: { edit: action(true), delete: action(!deleting, "PROJECT_TASK_DELETING"),
       ...(typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
 }
@@ -164,8 +165,10 @@ export async function createClientProject(api, identity, input, revalidateIdenti
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const code = "INVALID_PROJECT_COMMAND";
-  knownFields(input, ["requestId", "name", "description", "contributorAgentIds", "directoryPath"], code);
-  const fields = { name: name(input.name, "name", "Project", code).trim(),
+  knownFields(input, ["requestId", "name", "description", "contributorAgentIds", "directoryPath","maintenance"], code);
+  if (input.maintenance!=null && (!input.directoryPath || typeof input.maintenance!=="object" || Array.isArray(input.maintenance))) throw deviceError(code,400);
+  const fields = { ...(input.maintenance!=null && {maintenance:Object.fromEntries(Object.entries(input.maintenance).sort(([a],[b])=>a.localeCompare(b)))}),
+    ...(input.name!=null && (typeof input.name!=="string" || input.name.trim()) && {name:name(input.name,"name","Project",code).trim()}),
     description: text(input.description ?? "", code) };
   if (!Array.isArray(input.contributorAgentIds) || !input.contributorAgentIds.length
       || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
@@ -175,7 +178,11 @@ export async function createClientProject(api, identity, input, revalidateIdenti
   return execute(api, identity, revalidateIdentity, { kind: "project_create", entityId: "projects",
     requestId: input.requestId, fields, uncertainCode: "PROJECT_CREATE_OUTCOME_UNCERTAIN",
     run: async fingerprint => {
-      const project = await commands.createProject({ ...fields, id: `project:device:${fingerprint}` }, { identity });
+      const project = await commands.createProject({ ...fields, id: `project:device:${fingerprint}` }, { identity,
+        authorize: async () => {
+          if (revalidateIdentity && clientCommandPrincipalKey(await revalidateIdentity())!==clientCommandPrincipalKey(identity))
+            throw deviceError("INVALID_CREDENTIAL",401);
+        } });
       return { projectId: project.id, name: project.name };
     } });
 }
@@ -219,7 +226,7 @@ export async function clientProjectCommand(api, identity, projectId, command, in
   if (!PROJECT_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
-  const fields = validateProjectCommand(command, input);
+  const fields = validateProjectCommand(command, input, project);
   return execute(api, identity, revalidateIdentity, { kind: `project_${command}`,
     entityId: project.id, requestId: input.requestId, fields, uncertainCode: `PROJECT_${command.toUpperCase().replaceAll("-", "_")}_OUTCOME_UNCERTAIN`,
     run: async () => {
@@ -230,7 +237,9 @@ export async function clientProjectCommand(api, identity, projectId, command, in
         return { projectId: current.id, state: localState.state };
       }
       if (command === "update") {
-        const updated = await commands.updateProject(current.id, fields);
+        const patch = {...fields};
+        if (patch.name === current.name) delete patch.name;
+        const updated = await commands.updateProject(current.id, patch);
         return { projectId: current.id, name: updated?.name ?? fields.name ?? current.name };
       }
       if ((await api.store.listTasksByProject(current.id)).some(task => task.deletion_status === "deleting")) {
@@ -301,7 +310,7 @@ async function validateTaskCommand(api, task, command, input) {
   }
 }
 
-function validateProjectCommand(command, input) {
+function validateProjectCommand(command, input, project) {
   const code = "INVALID_PROJECT_COMMAND";
   if (command === "delete" || command === "repair-local-state") {
     knownFields(input, ["requestId"], code);
@@ -309,7 +318,7 @@ function validateProjectCommand(command, input) {
   }
   knownFields(input, ["requestId", "name", "description"], code);
   const fields = {};
-  if ("name" in input) fields.name = name(input.name, "name", "Project", code);
+  if ("name" in input) fields.name = input.name === project.name ? project.name : name(input.name, "name", "Project", code);
   if ("description" in input) fields.description = text(input.description, code);
   if (Object.keys(fields).length === 0) throw deviceError(code, 400);
   return fields;

@@ -1,3 +1,4 @@
+import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
@@ -30,6 +31,7 @@ function mergeJobDetails(previous, proposed, current) {
   return merged;
 }
 export const projectWorkspaceDataHandlers={
+ ...projectGitHandlers,
  ...queries,
  claimWorkspacePathEffect(store,scope,phase){
   if(!['settings','resume'].includes(phase))fail('WORKSPACE_EFFECT_KIND_INVALID');
@@ -77,7 +79,10 @@ export const projectWorkspaceDataHandlers={
  readTaskDeletionRecoveryScope(store,target){
   const task=store.getTask(target.taskId),binding=store.getTaskDeliveryBinding(target.taskId),source=store.getGitWorktree(target.worktreeId);
   if(!task||source?.isMain||source&&(source.path!==target.path||source.repositoryId!==target.repositoryId)||binding&&(binding.worktree_id!==target.worktreeId||binding.binding_revision!==target.bindingRevision))fail('TASK_DELETE_SCOPE_INVALID','The persisted deletion target binding changed.');
-  const main=store.getMainGitWorktree(target.repositoryId);
+  const maintenance=projectGitHandlers.getProjectGitBinding(store,task.project_id);
+  if(maintenance && (maintenance.status!=="ready" || maintenance.repositoryId!==target.repositoryId))
+    fail("PROJECT_BUSY","项目维护分支尚不可用。");
+  const main=maintenance ? store.getGitWorktree(maintenance.worktreeId) : store.getMainGitWorktree(target.repositoryId);
   if(!main||main.path===target.path)fail('TASK_DELETE_SCOPE_INVALID','The main checkout and deletion target are not distinct.');
   const sessions=store.listLogicalSessionsByWorkspaceId(target.worktreeId);
   for(const route of sessions)if((route.taskId??store.getSession(route.legacySessionId)?.taskId)!==target.taskId)fail('SHARED_WITH_ACTIVE_TASK');
@@ -152,6 +157,7 @@ export const projectWorkspaceDataHandlers={
   if(project&&project.workspaceId!==workspaceId)fail('PROJECT_DIRECTORY_CHANGED');
   if(workspaceId && store.getWorkspace(workspaceId)?.canonicalRootPath!==root)fail('PROJECT_DIRECTORY_CHANGED');
   store.db.run('DELETE FROM projects WHERE id=?',[projectId]);store.setRuntimeState(`project-local-state:${projectId}`,null);
+  store.setRuntimeState(`project-create-input:${projectId}`,null);
   if(repositoryId&&repositoryOwned){const repo=store.getGitRepository(repositoryId);if(repo?.workspaceId!==workspaceId)fail('PROJECT_REPOSITORY_CHANGED');store.db.run('DELETE FROM git_repositories WHERE repository_id=?',[repositoryId]);}
   if(workspaceId&&workspaceOwned){if(store.selectOne('SELECT id FROM projects WHERE workspace_id=?',[workspaceId]))fail('WORKSPACE_ALREADY_BOUND');store.db.run('DELETE FROM workspaces WHERE workspace_id=?',[workspaceId]);}
   store.scheduleSave();return {rolledBack:true};
@@ -208,7 +214,8 @@ export const projectWorkspaceDataHandlers={
   const operation=store.selectOne('SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?',[operationId]);
   const task=operation&&store.getTask(operation.task_id),tree=store.getGitWorktree(worktreeId);
   if(!operation||operation.state!=='allocated'||operation.repository_id!==repositoryId||!task||task.deletion_status||store.getTaskWorkspaceContext(task)?.repository?.id!==repositoryId||tree?.repositoryId!==repositoryId||tree.isMain)fail('START_READY_COMMIT_CONFLICT');
-  if(tree.createdByStartupOperationId&&tree.createdByStartupOperationId!==operationId)fail('START_WORKTREE_COLLISION');
+  if(store.selectOne("SELECT 1 FROM project_git_bindings WHERE worktree_id=?",[worktreeId]) ||
+    (tree.createdByStartupOperationId&&tree.createdByStartupOperationId!==operationId))fail('START_WORKTREE_COLLISION');
   store.db.run('UPDATE git_worktrees SET dedicated=1,created_by_startup_operation_id=? WHERE worktree_id=? AND repository_id=? AND (created_by_startup_operation_id IS NULL OR created_by_startup_operation_id=?)',[operationId,worktreeId,repositoryId,operationId]);
   if(store.db.getRowsModified()!==1)fail('START_WORKTREE_COLLISION');
   return includeInventory ? store.getGitWorktree(worktreeId) : { worktreeId };
@@ -216,6 +223,8 @@ export const projectWorkspaceDataHandlers={
 
  transitionWorktreeIntegrationJob(store,expected,patch){
   const current=store.getWorktreeIntegrationJob(expected.id);
+  if (current?.phase === "superseded" && !current.details.supersededByDeliveryId)
+    fail("PROJECT_BINDING_CHANGED","项目维护分支已更换，请重新预览。");
   if (current?.phase === "superseded") fail("INTEGRATION_JOB_SUPERSEDED", `该作业已由交付 ${current.details.supersededByDeliveryId} 接替。`);
   const reviewingRollback = ['rollback_stop_requested','rollback_review_opened','rollback_interrupted'].includes(patch.auditEvent);
   const stopping = (patch.status === 'cancellation_requested' && patch.phase !== 'rollback_running')
@@ -515,10 +524,13 @@ function verifiedTaskCreationPair(store,taskId,sessionId){
  return {task,session};
 }
 
-function readMarkdownCommitOwners(store,repositoryId) {
+function readMarkdownCommitOwners(store,repositoryId,worktreeId) {
+    const owner = worktreeId && projectGitHandlers.getWorktreeProjectId(store,worktreeId);
     const repository=store.getGitRepository(repositoryId);
     if(!repository?.workspaceId) return [];
-    return store.selectAll("SELECT id AS projectId,name AS title FROM projects WHERE workspace_id=? AND status='active' ORDER BY id",[repository.workspaceId]);
+    return store.selectAll(`SELECT p.id AS projectId,p.name AS title FROM projects p
+      LEFT JOIN project_git_bindings b ON b.project_id=p.id
+      WHERE (b.repository_id=? OR (b.project_id IS NULL AND p.workspace_id=?)) AND p.status='active' ORDER BY p.id`,[repositoryId,repository.workspaceId]).filter(row=>!owner || row.projectId===owner);
   }
 
 function assertMarkdownCommitWritable(store,context) {

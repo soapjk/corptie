@@ -73,6 +73,8 @@ const reads=[
   "readWorktreeIntegrationAncestors",
   "assertChildDeliveryCommitScope",
   "readProjectForWorkspace",
+  "getProjectGitBinding", "listProjectGitBindings", "getWorktreeProjectId", "projectTaskCheckoutPaths", "otherProjectWorktrees", "listUnboundGitProjects",
+  "listProjectBranchChanges", "projectBranchImpact",
   "readTaskIntegrationGroupOrder",
   "assertTaskIntegrationGraphFresh",
   "readTaskDeletionAuthorization"
@@ -117,6 +119,7 @@ const writes=[
   "cancelTaskDeletionWakeups",
   "recordTaskDeletionTarget",
   "markProjectInitializationWorkspaceOwned",
+  "registerProjectGitBinding", "retirePreparedProjectWorkspace", "beginProjectBranchChange", "finishProjectBranchChange",
   "rollbackProjectInitializationResources",
   "recordStartupSessionCompensationFailure",
   "claimWorkspaceProviderEffect",

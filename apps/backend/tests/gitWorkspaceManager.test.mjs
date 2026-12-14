@@ -1354,6 +1354,11 @@ test("child Worktree starts from the parent's current files without a Git effect
     const workspace=await manager.ensureTaskWorktreeForRepository({repositoryId:f.repositoryId,taskId:parent.id,workingDirectory:f.repository});
     await writeFile(join(workspace.path,"parent.txt"),"parent\n");
     await git(["add","parent.txt"],workspace.path); await git(["commit","-m","parent feature"],workspace.path);
+    const syncInput={repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository};
+    await git(["config","user.name","Corptie Tests"],workspace.path);
+    await git(["config","user.email","tests@corptie.local"],workspace.path);
+    await git(["commit","--allow-empty","-m","main before hierarchy"],f.repository);
+    assert.ok((await manager.synchronizeWorktreeWithMainForRepository(syncInput)).synchronized);
     const oid=(await gitOutput(["rev-parse","HEAD"],workspace.path)).trim();
     const tree=(await gitOutput(["rev-parse","HEAD^{tree}"],workspace.path)).trim();
     const now=new Date().toISOString();
@@ -1399,9 +1404,10 @@ test("child Worktree starts from the parent's current files without a Git effect
     assert.equal(store.getGitWorktree(workspace.worktreeId).availability,"available");
     assert.equal(await readFile(join(workspace.path,"pending.txt"),"utf8"),"uncommitted parent change");
     await assert.rejects(manager.mergeWorktreeIntoMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
-    await git(["config","user.name","Corptie Tests"],workspace.path);
-    await git(["config","user.email","tests@corptie.local"],workspace.path);
-    assert.ok((await manager.synchronizeWorktreeWithMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository})).synchronized);
+    // Once children participate, all three standalone writes require an integration plan.
+    const beforeSync = await gitOutput(["rev-parse","HEAD"],workspace.path);
+    await assert.rejects(manager.synchronizeWorktreeWithMainForRepository(syncInput),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
+    assert.equal(await gitOutput(["rev-parse","HEAD"],workspace.path),beforeSync);
     await assert.rejects(manager.removeWorktreeForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});
     assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainHead);
   } finally { await f.close(); }
@@ -2708,6 +2714,72 @@ test("reconciles interrupted merges against a real branch, index, merge parents 
     await git(["commit", "--no-edit"], path);
     assert.equal(await inspect(), "merge_commit");
     assert.equal((await manager.gitOutput(path, ["show", "-s", "--format=%P", "HEAD"])).trim(), expectedMainHead + " " + sourceHead);
+  } finally {
+    await f.close();
+  }
+});
+
+test("linked maintenance checkout is the Task base, session comparison, sync and merge destination", async () => {
+  const f = await createFixture("project-target", { activeFeatureWorktree: true });
+  try {
+    const releasePath = join(f.directory, "release");
+    await git(["config", "user.name", "Tests"], f.repository);
+    await git(["config", "user.email", "tests@corptie.local"], f.repository);
+    await git(["worktree", "add", "-b", "release/2", releasePath], f.repository);
+    await git(["commit", "--allow-empty", "-m", "release only"], releasePath);
+    const { worktrees } = await createGitWorkspaceSnapshot(f.repository);
+    const physical = worktrees.find(row => row.isMain);
+    const release = worktrees.find(row => row.branchName === "release/2");
+    const feature = worktrees.find(row => row.branchName === "feature/session-worktree");
+    const binding = { projectId: "work:release", repositoryId: f.repositoryId, worktreeId: release.worktreeId,
+      branchName: release.branchName, revision: 1, status: "ready" };
+    const store = {
+      getTask: id => ({ id, project_id: binding.projectId }),
+      getProjectGitBinding: () => binding,
+      getWorktreeProjectId: id => id === feature.worktreeId || id === binding.worktreeId ? binding.projectId : null,
+      listProjectGitBindings: () => [binding],
+      getGitWorktree: id => worktrees.find(row => row.worktreeId === id),
+      listGitWorktrees: () => worktrees,
+      listLogicalSessionsByWorkspaceId: () => [],
+      upsertGitWorkspaceSnapshot: () => {},
+      getLogicalSession: logicalSessionId => ({ logicalSessionId, projectId: binding.projectId,
+        repositoryId: f.repositoryId, activeWorkspaceId: feature.worktreeId,
+        activeBinding: { worktreeId: feature.worktreeId, boundCwd: f.activeWorktree } })
+    };
+    const manager = new GitWorkspaceManager({ store, taskWorktreesRoot: join(f.directory, "tasks") });
+    const created = await manager.ensureTaskWorktreeForRepository({ repositoryId: f.repositoryId,
+      workingDirectory: f.repository, taskId: "task:short" });
+    assert.equal(created.headOid, release.headOid);
+    const status = await manager.repositoryStatus("logical:one");
+    assert.equal(status.mainBranch, "release/2");
+    assert.equal(status.mainWorktreeId, release.worktreeId);
+    assert.equal(status.worktrees.find(row => row.worktreeId === feature.worktreeId).behindMain, 1);
+    assert.equal(status.worktrees.find(row => row.worktreeId === release.worktreeId).isMain, false);
+    assert.equal(status.worktrees.length, 2);
+    const input = { logicalSessionId: "logical:one", sourceWorktreeId: feature.worktreeId,
+      projectGitBinding: status.projectGitBinding };
+    await manager.synchronizeWorktreeWithMain(input);
+    assert.equal((await gitOutput(["rev-parse", "HEAD"], f.activeWorktree)).trim(), release.headOid);
+    await git(["commit", "--allow-empty", "-m", "task only"], f.activeWorktree);
+    const merged = async () => (await manager.taskDeletionStatusForWorktree(f.repositoryId, feature.worktreeId))
+      .worktrees[0].mergedIntoMain;
+    assert.equal(await merged(), false);
+    const result = await manager.mergeWorktreeIntoMain(input);
+    assert.equal(result.mainPath, await realpath(releasePath));
+    assert.equal(await merged(), true);
+    assert.equal((await gitOutput(["rev-parse", "HEAD"], f.repository)).trim(), physical.headOid);
+    await assert.rejects(manager.removeWorktreeForRepository({ repositoryId: f.repositoryId,
+      sourceWorktreeId: release.worktreeId, forceDeleteUnmerged: true, acknowledgeIrrecoverable: true }),
+    { code: "PROJECT_MAINTENANCE_WORKTREE" });
+    const draft = join(f.activeWorktree, "draft.txt");
+    await writeFile(draft, "keep me");
+    Object.assign(binding, { worktreeId: physical.worktreeId, branchName: physical.branchName, revision: 2 });
+    await assert.rejects(manager.mergeWorktreeIntoMain(input), { code: "PROJECT_GIT_BINDING_CHANGED" });
+    const updated = await manager.repositoryStatus("logical:one");
+    assert.equal(updated.mainBranch, "main");
+    assert.equal(updated.worktrees.find(row => row.worktreeId === feature.worktreeId).dirty, true);
+    assert.equal(await merged(), false);
+    assert.equal(await readFile(draft, "utf8"), "keep me");
   } finally {
     await f.close();
   }

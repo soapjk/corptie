@@ -1,3 +1,5 @@
+import { assertGitBindingCurrent, sameGitBinding, sourceGitBinding } from "../runtime/projectGitTarget.mjs";
+
 const STATE_KEY = "worktree:auto-follow:v1";
 const sameScope = (left, right) => (left?.rootTaskId ?? null) === (right?.rootTaskId ?? null)
   && (left?.action ?? null) === (right?.action ?? null);
@@ -30,7 +32,12 @@ export class WorktreeAutoFollowService {
   }
   async authorizes(job) {
     if (this.stopping || !job.details?.automaticFollow) return false;
-    return await this.store.authorizeWorktreeAutoFollow(job) && !this.stopping;
+    if (!await this.store.authorizeWorktreeAutoFollow(job)) return false;
+    const entry = (await this.entries())[job.details.automaticFollow.worktreeId];
+    if (!entry?.enabled || entry.revision !== job.details.automaticFollow.revision
+      || !sameGitBinding(entry.projectGitBinding, job.details.plan?.projectGitBinding)) return false;
+    await assertGitBindingCurrent(this.store, entry.projectGitBinding);
+    return !this.stopping;
   }
   async save(id, changes, revision) {
     const result = await this.store.changeWorktreeAutoFollow(id, revision, changes, false);
@@ -45,13 +52,19 @@ export class WorktreeAutoFollowService {
     }
     const detail = await this.readDetail(sessionId);
     const tree = detail.worktree;
-    if (!detail.attached || !tree || tree.isMain || tree.worktreeId !== input.expectedWorktreeId
+    if (!detail.attached || !tree || tree.isMain || tree.worktreeId === detail.mainWorktreeId || tree.worktreeId !== input.expectedWorktreeId
         || (input.enabled && (!detail.mainWorktreeId || !tree.branchName || !detail.mainBranch))) {
       throw Object.assign(new Error("The current Worktree binding changed or cannot follow main."), { code: "WORKTREE_STATE_CHANGED", statusCode: 409 });
     }
     const entries = await this.entries();
     const previous = entries[tree.worktreeId];
-    if (previous?.enabled === input.enabled && previous.sessionId === sessionId && previous.mainWorktreeId===detail.mainWorktreeId && sameScope(previous.taskScope,detail.taskScope)) return presentState(previous);
+    const binding = input.enabled && await sourceGitBinding(this.store, detail.repositoryId, [tree.worktreeId],
+      detail.projectId, detail.projectGitBinding);
+    if (binding && !detail.taskScope && (binding.worktreeId !== detail.mainWorktreeId || binding.branchName !== detail.mainBranch)) {
+      throw Object.assign(new Error("项目维护目标已变更，请刷新后重试。"), { code: "WORKTREE_STATE_CHANGED", statusCode: 409 });
+    }
+    if (previous?.enabled === input.enabled && previous.sessionId === sessionId && previous.mainWorktreeId===detail.mainWorktreeId
+      && sameScope(previous.taskScope,detail.taskScope) && sameGitBinding(previous.projectGitBinding, binding)) return presentState(previous);
     let previousJobId = previous?.jobId ?? null;
     if (input.enabled && previousJobId) {
       let previousJob;
@@ -60,6 +73,8 @@ export class WorktreeAutoFollowService {
       if (!previousJob || ["canceled", "cancelled", "failed"].includes(previousJob.status)) previousJobId = null;
     }
     const next = { sessionId, repositoryId: detail.repositoryId, worktreeId: tree.worktreeId,
+      ...(binding ? { projectGitBinding: binding } : {}),
+      ...(detail.projectId ? { projectId: detail.projectId } : {}),
       mainWorktreeId: detail.mainWorktreeId, sourceBranch: tree.branchName, targetBranch: detail.mainBranch,
       ...(detail.taskScope ? {taskScope:detail.taskScope} : {}),
       enabled: input.enabled, revision: (previous?.revision ?? 0) + 1,
@@ -124,7 +139,9 @@ export class WorktreeAutoFollowService {
         }
         await this.jobs.cancel(job.id);
       } else if (job) {
-        if (["paused", "failed", "canceled", "cancelled"].includes(job.status)) {
+        const rebound = job.status === "canceled" && job.audit?.at(-1)?.event === "project_binding_changed"
+          && job.automaticFollow?.worktreeId === id && job.automaticFollow.revision === entry.revision;
+        if (!rebound && ["paused", "failed", "canceled", "cancelled"].includes(job.status)) {
           await this.save(id, { status: "paused", reason: "AUTO_FOLLOW_NEEDS_ATTENTION" }, entry.revision);
           return; // Explicit manual recovery, never retry a conflict automatically.
         }
@@ -136,8 +153,8 @@ export class WorktreeAutoFollowService {
       if (!jobRetired) await this.save(id, { jobId: null }, entry.revision);
       this.signatures.delete(id);
     }
-    // Check the persisted route BEFORE using cached branch tips, and never
-    // transfer opt-in to a replacement Worktree or a renamed target branch.
+    // Verify the route before using cached tips. A rebind can change the
+    // target, but must never transfer opt-in to another source or project.
     const { logical, session } = await this.store.getSessionReferenceData(entry.sessionId) ?? {};
     if (!logical || logical.activeWorkspaceId !== id || logical.repositoryId !== entry.repositoryId
         || !logical.activeBinding?.boundCwd || !session || session.archived) {
@@ -146,6 +163,33 @@ export class WorktreeAutoFollowService {
     const task = session.taskId ? await this.store.getTask(session.taskId) : null;
     if (task?.deletion_status || task?.archived || task?.lifecycle_state === "done") {
       await this.save(id, { status: "paused", reason: "SESSION_UNAVAILABLE" }, entry.revision); return;
+    }
+    const projectId = task?.project_id ?? session.projectId ?? logical.projectId;
+    if (entry.projectId && entry.projectId !== projectId) {
+      await this.save(id, { status: "paused", reason: "WORKTREE_BINDING_CHANGED" }, entry.revision); return;
+    }
+    const binding = await sourceGitBinding(this.store, entry.repositoryId, [id], projectId);
+    // The opt-in belongs to this task and Project. Only a verified Project
+    // revision can retarget it. Child Worktrees still follow their parent.
+    if (!sameGitBinding(entry.projectGitBinding, binding)) {
+      const detail = await this.readDetail(entry.sessionId);
+      const targetId = entry.taskScope ? entry.mainWorktreeId : binding?.worktreeId;
+      const branch = entry.taskScope ? entry.targetBranch : binding?.branchName;
+      if (!binding || binding.projectId !== projectId || detail.projectId !== projectId
+        || entry.projectGitBinding && entry.projectGitBinding.projectId !== projectId
+        || detail.repositoryId !== entry.repositoryId || detail.worktree?.worktreeId !== id
+        || detail.worktree.branchName !== entry.sourceBranch || !sameScope(detail.taskScope, entry.taskScope)
+        || detail.mainWorktreeId !== targetId || detail.mainBranch !== branch || id === targetId) {
+        await this.save(id, { status: "paused", reason: "WORKTREE_BINDING_CHANGED" }, entry.revision); return;
+      }
+      await assertGitBindingCurrent(this.store, binding);
+      const next = { ...entry, projectId, projectGitBinding: binding, mainWorktreeId: targetId, targetBranch: branch,
+        revision: entry.revision + 1, status: "waiting", reason: null, jobId: null };
+      const changed = await this.store.changeWorktreeAutoFollow(id, entry.revision, next, false);
+      if (!changed.changed) return;
+      this.signatures.delete(id);
+      this.notify(id, next);
+      entry = next;
     }
     const main = await this.store.getGitWorktree(entry.mainWorktreeId, entry.repositoryId);
     const source = await this.store.getGitWorktree(id, entry.repositoryId);
@@ -192,6 +236,7 @@ export class WorktreeAutoFollowService {
     let draft;
     try {
       draft = await this.jobs.preflight(entry.repositoryId, {
+        ...(binding ? { projectId: binding.projectId, projectGitBinding: binding } : {}),
         operationType: "one_way_sync", sourceWorktreeIds: [id], targetWorktreeId: entry.mainWorktreeId,
         ...(detail.taskScope ? {taskScope:detail.taskScope,syncStrategy:"auto"} : {}),
         automaticFollow: { worktreeId: id, revision: entry.revision }
@@ -207,12 +252,14 @@ export class WorktreeAutoFollowService {
       // Dirty files use the shared snapshot/autostash path; recheck the route.
       const fresh = await this.readDetail(entry.sessionId);
       if (!await this.current(id, entry) || fresh.blockedReason || fresh.worktree?.worktreeId !== id
-          || fresh.mainWorktreeId !== entry.mainWorktreeId) {
+          || fresh.mainWorktreeId !== entry.mainWorktreeId || fresh.mainBranch !== entry.targetBranch
+          || fresh.worktree.branchName !== entry.sourceBranch || !sameScope(fresh.taskScope, entry.taskScope)) {
         await this.jobs.cancel(draft.id);
         if ((await this.entries())[id]?.jobId === draft.id) await this.save(id, { jobId: null }, entry.revision);
         if (await this.current(id, entry)) await this.save(id, { jobId: null }, entry.revision);
         return;
       }
+      await assertGitBindingCurrent(this.store, binding);
       const job = await this.jobs.confirm(draft.id, { confirmed: true, planFingerprint: draft.planFingerprint,
         commitProtectionDecisions: [], automaticFollow: { worktreeId: id, revision: entry.revision } });
       if (job.status === "awaiting_confirmation") {

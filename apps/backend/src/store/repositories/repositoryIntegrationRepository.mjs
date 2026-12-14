@@ -156,6 +156,13 @@ export class RepositoryIntegrationRepository {
     const {plan = {}, dispatchSafety} = details ?? {};
     const ids = [plan.targetWorktreeId ?? plan.mainWorktreeId,...(plan.reservedWorktreeIds ?? []),
       ...(plan.items ?? []).map(item => item.worktreeId),...(dispatchSafety?.blockedWorktreeIds ?? [])].filter(Boolean);
+    if (this.selectOne(`SELECT 1 FROM project_branch_changes c JOIN project_git_bindings b ON b.project_id=c.project_id
+        WHERE c.repository_id=? AND (b.worktree_id IN (SELECT value FROM json_each(?))
+          OR json_extract(c.payload_json,'$.worktreeId') IN (SELECT value FROM json_each(?))
+          OR c.project_id=? OR EXISTS (SELECT 1 FROM tasks t JOIN task_delivery_worktrees d ON t.id=d.task_id
+           WHERE t.project_id=c.project_id AND d.worktree_id IN (SELECT value FROM json_each(?)))) LIMIT 1`,
+        [repositoryId,JSON.stringify(ids),JSON.stringify(ids),plan.projectId ?? null,JSON.stringify(ids)]))
+      throw Object.assign(new Error("项目正在更换维护分支，请稍后重新预览。"),{code:"PROJECT_BUSY",statusCode:409});
     const claim = this.selectOne(`SELECT worktree_id,operation_id FROM worktree_cleanup_claims WHERE repository_id=?
       AND worktree_id IN (SELECT value FROM json_each(?)) LIMIT 1`,[repositoryId,JSON.stringify(ids)]);
     if (claim) throw Object.assign(new Error(`工作树 ${claim.worktree_id} 正由回收作业 ${claim.operation_id} 移除。`),

@@ -395,7 +395,7 @@ final class WorktreeManagementClient: ObservableObject {
         let confirmedIds = Set(worktrees.map(\.worktreeId))
         var removed: [WorktreeDeletionResult] = []
         var skipped = inventory.worktrees.compactMap { worktree -> WorktreeDeletionResult? in
-            guard !worktree.isMain,
+            guard !worktree.isMaintenanceRoot,
                   !confirmedIds.contains(worktree.worktreeId),
                   let blocker = ManagedWorktreeDeletionPolicy.blocker(for: worktree) else { return nil }
             return WorktreeDeletionResult(
@@ -726,7 +726,7 @@ final class WorktreeManagementClient: ObservableObject {
 
     func prepareFreshPlan() async {
         guard let inventory = detail?.inventory else { await prepareCandidate(body: [:]); return }
-        let sources = inventory.worktrees.filter { !$0.isMain && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
+        let sources = inventory.worktrees.filter { !$0.isMaintenanceRoot && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
         guard !sources.isEmpty else { await prepareCandidate(body: [:]); return }
         await prepareMainIntegration(sourceWorktreeIds: sources)
     }
@@ -758,7 +758,10 @@ final class WorktreeManagementClient: ObservableObject {
         let normalized = action.replacingOccurrences(of: "_own_", with: "_")
         let children=inventory.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
         let sources = ["merge_children","sync_children"].contains(normalized) ? (!own && h.role == "child" ? [tree.worktreeId] : children) : [tree.worktreeId]
-        let target = ["merge_children","sync_children"].contains(normalized) ? (own ? tree.worktreeId : h.parentWorktreeId ?? tree.worktreeId) : inventory.mainWorktreeId
+        guard let target = h.integrationTarget(for: action, worktreeID: tree.worktreeId) else {
+            errorMessage = L10n("Worktree 状态已变化，等待重新检查")
+            return
+        }
         await prepareBranchOperation(operationType: ["sync_children","sync_main"].contains(normalized) ? "sync" : "merge",
             sourceWorktreeIds:sources,targetWorktreeId:target,taskScope:h.scope(action,receiptId:receiptID),syncStrategy:action == "sync_main" ? "merge" : nil)
     }

@@ -42,7 +42,7 @@ export function readFailedStartupAllocation(store, task, session) {
   const repositoryId = store.getTaskWorkspaceContext(task)?.repository?.id;
   const target = store.getGitWorktree(operations[0].worktree_id);
   if (!target || target.repositoryId !== repositoryId) return blocked();
-  if (target.isMain) return blocked("MAIN_WORKTREE");
+  if (target.isMain || store.selectOne("SELECT 1 FROM project_git_bindings WHERE worktree_id=?", [target.worktreeId])) return blocked("MAIN_WORKTREE");
   let allocation;
   const owner = operations.find(row => {
     try {

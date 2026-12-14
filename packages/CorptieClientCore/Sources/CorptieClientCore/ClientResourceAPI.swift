@@ -144,7 +144,12 @@ public struct ClientResourceFocus: Hashable, Sendable {
 }
 
 public struct ClientResourceAPI: Sendable {
-    public struct Project: Decodable, Sendable, Identifiable { public let id: String; public let name: String }
+    public struct Project: Decodable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+        public var maintenanceBranch: String? = nil
+        public var displayName: String { ClientProjectTitle.display(name, maintenanceBranch: maintenanceBranch) }
+    }
     public enum Route: Sendable { case desktop, pairedDevice }
     private let transport: BackendTransport
     private let prefix: [String]

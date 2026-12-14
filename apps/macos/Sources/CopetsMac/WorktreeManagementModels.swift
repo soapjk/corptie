@@ -155,6 +155,8 @@ struct ManagedWorktree: Identifiable, Decodable, Equatable, Sendable {
     let worktreeId: String
     let path: String
     let isMain: Bool
+    var isProjectMaintenance: Bool? = nil
+    var isMaintenanceRoot: Bool { isMain || isProjectMaintenance == true }
     let availability: String
     let headOid: String?
     let branchName: String?
@@ -221,6 +223,9 @@ enum ManagedWorktreeDeletionPolicy {
             return .init(code:"TASK_HIERARCHY_DEPENDENCY",reason:"This Worktree belongs to a parent-child integration group and cannot be removed through standalone cleanup.")
         }
         if let deletionBlocker = worktree.deletionBlocker { return deletionBlocker }
+        if worktree.isProjectMaintenance == true {
+            return .init(code: "PROJECT_MAINTENANCE_WORKTREE", reason: "项目维护工作树不能删除。")
+        }
         if worktree.isMain { return .init(code: "MAIN_WORKTREE", reason: "The main Worktree cannot be deleted.") }
         if worktree.isStaleRegistration, worktree.cleanupAction?.available == true { return nil }
         if worktree.availability != "available" { return .init(code: "WORKTREE_UNAVAILABLE", reason: "This Worktree is unavailable and cannot be removed safely.") }

@@ -590,6 +590,8 @@ struct RepositoryGitStatus: Decodable, Equatable, Sendable {
 }
 
 struct RepositoryWorktreeStatus: Identifiable, Decodable, Equatable, Sendable {
+    var isProjectMaintenance: Bool? = nil
+    var isMaintenanceRoot: Bool { isMain || isProjectMaintenance == true }
     var id: String { worktreeId }
     let worktreeId: String
     let path: String

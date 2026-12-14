@@ -231,3 +231,23 @@ test("schema migration is gated by the compiled version constant", async () => {
   assert.ok(writeIndex > migrationCallIndex,
     "the version must be written only after the migration pass completes");
 });
+
+test("v42 upgrades both project branch tables without rebuilding existing Projects", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-v42-"));
+  const store = new CorptieStore({dbPath:join(root,"database","corptie.sqlite"),configPath:join(root,"config.json"),dataRoot:root});
+  try {
+    await store.initialize();
+    await store.quickMessageBuild;
+    const agent = store.createAgent({name:"Test",role:"independentContributor"});
+    const project = store.createProject({name:"Legacy",contributorAgentIds:[agent.agentId]});
+    store.db.run("DROP TABLE project_branch_changes; DROP TABLE project_git_bindings; PRAGMA user_version=42;");
+    assert.equal(store.migrate(),true);
+    assert.equal(store.migrate(),false);
+    assert.deepEqual(store.getProject(project.id),project);
+    assert.deepEqual(store.selectAll("SELECT * FROM project_git_bindings"),[]);
+    assert.deepEqual(store.selectAll("SELECT * FROM project_branch_changes"),[]);
+  } finally {
+    await store.close();
+    await rm(root,{recursive:true,force:true});
+  }
+});

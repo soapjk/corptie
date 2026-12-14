@@ -156,7 +156,7 @@ struct SessionDetailPanel: View {
             case .agent(let agent): RoleDetailView(agent: agent).environmentObject(AppTabRouter.shared)
             case .worktree(let id):
                 VStack(alignment: .leading, spacing: 12) {
-                    ConversationWorktreeCard(sessionID: session.id, refreshID: session.updatedAt,
+                    ConversationWorktreeCard(sessionID: session.id, refreshID: worktreeRefreshID,
                         api: { ClientSessionWorktreeAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),
                             route: .desktop, expectedWorktreeID: id) }, onJob: { job in
                             if job.status != "awaiting_confirmation" {
@@ -218,6 +218,11 @@ struct SessionDetailPanel: View {
             })
             .id(session.id)
     }
+    private var worktreeRefreshID: String {
+        let branch = displayValues.projects.first { $0.id == session.projectId }?.maintenanceBranch
+        return session.updatedAt + ":" + (branch ?? "")
+    }
+
     private var detailAdapters: ConversationDetailAdapters {
         let task = displayValues.tasks.first { $0.id == session.taskId }
         let project = displayValues.projects.first { $0.id == session.projectId }
@@ -244,7 +249,7 @@ struct SessionDetailPanel: View {
                     OperationNotificationManager.shared.track(jobID: job.id, resourceName: "Worktree")
                     if let notification = job.notification { OperationNotificationManager.shared.observe(notification) }
                 }
-            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.name ?? "", projectDescription: project?.description ?? ""),
+            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.displayName ?? "", projectDescription: project?.description ?? "", maintenanceBranch: project?.maintenanceBranch),
             referenceManagement: .init(addKinds: ConversationReferenceAddKind.allCases, canAdd: canManageReferences,
                 add: beginAddingReference, operations: referenceOperations, perform: performReferenceOperation),
             manageMemory: isPresentationActive ? memoryManagementAction : nil,
@@ -341,7 +346,7 @@ struct SessionDetailPanel: View {
                 }
                 .onDisappear { backendClient.scheduledTaskController.presentDetail(schedulePanelID, sessionID: nil) }
 
-            ConversationWorktreeCard(sessionID: session.id, refreshID: session.updatedAt,
+            ConversationWorktreeCard(sessionID: session.id, refreshID: worktreeRefreshID,
                 api: {
                     ClientSessionWorktreeAPI(transport: try BackendTransport(
                         endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)

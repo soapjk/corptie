@@ -53,6 +53,39 @@ test("Session detail preserves independent Project and repository bindings", asy
   assert.equal((await service.worktreeDetail("session")).projectId, null);
 });
 
+test("session card shows its linked target, hides stale jobs and keeps the saved route if the target is unavailable", async () => {
+  const { logical, session, tree, main } = fixture();
+  session.projectId = "work:release";
+  const binding = { projectId: session.projectId, repositoryId: logical.repositoryId, worktreeId: "release",
+    branchName: "release/2", revision: 3, status: "ready" };
+  const target = { ...main, worktreeId: binding.worktreeId, branchName: binding.branchName, isMain: false };
+  const service = createRepositoryWorktreeStatusReader({
+    store: { getLogicalSession: () => logical, getProjectGitBinding: () => binding,
+      getGitWorktree: () => tree, hasBusyWorktreeSession: () => false },
+    requireSessionReference: () => ({ sessionId: session.id, logicalSessionId: logical.logicalSessionId, metadata: { session } }),
+    readLatestJob: () => ({ id: "old", status: "running", plan: { items: [tree],
+      projectGitBinding: { ...binding, revision: 1 } } }),
+    gitWorkspaces: { sessionDetailInspection: async () => {
+      if (binding.status === "unavailable") throw Object.assign(new Error(), { code: "PROJECT_GIT_BINDING_UNAVAILABLE" });
+      return { mainWorktreeId: binding.worktreeId, projectGitBinding: binding, worktrees: [main, tree, target] };
+    } }
+  });
+  const detail = await service.worktreeDetail(session.id);
+  assert.equal(detail.job, null);
+  assert.equal(detail.mainBranch, binding.branchName);
+  assert.equal(detail.mainWorktreeId, binding.worktreeId);
+  assert.equal(detail.blockedReason, null);
+  logical.activeWorkspaceId = target.worktreeId;
+  assert.equal((await service.worktreeDetail(session.id)).blockedReason, "MAIN_WORKTREE");
+  logical.activeWorkspaceId = tree.worktreeId;
+  binding.status = "unavailable";
+  const unavailable = await service.worktreeDetail(session.id);
+  assert.equal(unavailable.blockedReason, "WORKTREE_UNAVAILABLE");
+  assert.equal(unavailable.mainBranch, binding.branchName);
+  assert.equal(unavailable.worktree.path, tree.path);
+  assert.equal(unavailable.worktree.behindMain, null);
+});
+
 test("unbound Sessions never guess a tree from a provider cwd", async () => {
   const f = fixture(); f.logical.activeWorkspaceId = null;
   assert.equal((await f.service.worktreeDetail("session")).attached, false);
@@ -79,10 +112,11 @@ test("bounded Detail enrichment reads local Git markers and retains changed/conf
   const directory = await mkdtemp(join(tmpdir(), "corptie-detail-git-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, "rebase-merge"));
+  await mkdir(join(directory, "main-git"));
   const manager = new GitWorkspaceManager({ store: {} });
   manager.repositoryStatus = async () => ({ worktrees: [
     { path: "/tree", gitDirCanonicalPath: directory, availability: "available", statusSummary: "UU conflict.swift\n?? new.swift" },
-    { path: "/main", availability: "available", statusSummary: "" }
+    { path: "/main", gitDirCanonicalPath: join(directory,"main-git"), availability: "available", statusSummary: "" }
   ] });
   const calls = [];
   manager.gitOutput = async (path, args) => { calls.push([path, args]); return "conflict.swift\n"; };
@@ -91,6 +125,15 @@ test("bounded Detail enrichment reads local Git markers and retains changed/conf
   assert.deepEqual(result.worktrees[0].changedFiles, ["conflict.swift", "new.swift"]);
   assert.deepEqual(result.worktrees[0].conflictFiles, ["conflict.swift"]);
   assert.deepEqual(calls, [["/tree", ["diff", "--name-only", "--diff-filter=U"]]]);
+  assert.equal(result.worktrees[1].operationState, null);
+
+  calls.length = 0;
+  manager.repositoryStatus = async () => ({ worktrees: [
+    { path: "/main", gitDirCanonicalPath: join(directory,"main-git"), availability: "available", statusSummary: "UU conflict.swift" }
+  ] });
+  const unmerged = await manager.sessionDetailInspection("logical");
+  assert.equal(unmerged.worktrees[0].operationState, "unmerged_index");
+  assert.deepEqual(calls, [["/main", ["ls-files", "--unmerged"]], ["/main", ["diff", "--name-only", "--diff-filter=U"]]]);
 });
 
 test("Development can read the new projection but cannot mutate Git", () => {

@@ -1,3 +1,4 @@
+import { otherProjectWorktrees } from "../projectGitDomain.mjs";
 import { randomUUID } from "node:crypto";
 import { requiredText } from "../validation.mjs";
 import { parseJson } from "../storedJson.mjs";
@@ -20,6 +21,20 @@ export class WorkspaceTransitionRepository {
 
   get db() {
     return this.getDatabase();
+  }
+
+  assertWorkspaceOwner(logicalSessionId, targetWorktreeId, transitionId) {
+    const session = this.selectOne(`SELECT l.project_id, l.session_kind, w.repository_id FROM logical_sessions l
+      JOIN git_worktrees w ON w.worktree_id=? WHERE l.logical_session_id=?`, [targetWorktreeId,logicalSessionId]);
+    if (!session?.project_id) return;
+    const binding = this.selectOne("SELECT worktree_id FROM project_git_bindings WHERE project_id=?",[session.project_id]);
+    if (!binding) return;
+    const changing = this.selectOne("SELECT operation_id,payload_json FROM project_branch_changes WHERE project_id=?",[session.project_id]);
+    if (session.session_kind==="projectChat" && binding.worktree_id!==targetWorktreeId &&
+      (!changing || changing.operation_id!==transitionId || JSON.parse(changing.payload_json).worktreeId!==targetWorktreeId))
+      throw Object.assign(new Error("请在项目设置中更换维护分支。"),{code:"PROJECT_BINDING_CHANGED",statusCode:409});
+    if (otherProjectWorktrees(this,session.project_id,session.repository_id).includes(targetWorktreeId))
+      throw Object.assign(new Error("目标工作树属于其他项目。"),{code:"WORKSPACE_OUTSIDE_PROJECT",statusCode:403});
   }
 
   beginWorkspaceTransition(input) {
@@ -52,6 +67,7 @@ export class WorkspaceTransitionRepository {
         if (!target || target.availability !== "available") {
           throw new Error(`Target worktree ${targetWorktreeId} is not available.`);
         }
+        this.assertWorkspaceOwner(logicalSessionId,targetWorktreeId,transitionId);
         targetCwd ??= target.canonical_path || target.path;
         if (targetCwd !== (target.canonical_path || target.path)) {
           throw new Error("The target cwd does not match the target worktree.");
@@ -246,6 +262,7 @@ export class WorkspaceTransitionRepository {
       if (transition.targetWorktreeId && (!target || target.availability !== "available")) {
         throw new Error(`Target worktree ${transition.targetWorktreeId} is not available.`);
       }
+      if (transition.targetWorktreeId) this.assertWorkspaceOwner(transition.logicalSessionId,transition.targetWorktreeId,transitionId);
       if (boundCwd !== transition.targetCwd
         || (target && boundCwd !== (target.canonical_path || target.path))) {
         throw new Error("The new thread cwd does not match the transition target.");

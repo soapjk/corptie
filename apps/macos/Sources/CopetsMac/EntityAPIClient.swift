@@ -2,6 +2,26 @@ import Combine
 import Foundation
 import CorptieClientCore
 
+struct DesktopProjectCreation: Encodable, Equatable, Sendable {
+    var requestId = UUID().uuidString
+    let id: String
+    let name: String
+    let description: String?
+    let avatarPath: String?
+    let profile = "general"
+    let tags: [String]?
+    let workspaceId: String?
+    let contributorAgentIds: [String]
+    let maintenance: ClientProjectMaintenance?
+
+    func retrying(_ previous: Self?) -> Self {
+        guard let previous else { return self }
+        var candidate = self
+        candidate.requestId = previous.requestId
+        return candidate == previous ? previous : self
+    }
+}
+
 private struct CorptieSessionHierarchyPage: Decodable {
     let schemaVersion: Int
     let scope: ClientTaskHierarchyPage.Scope
@@ -1451,22 +1471,12 @@ final class EntityAPIClient: ObservableObject {
 
     // 创建 Project：POST /projects { name, ... } → 直接返回 project
     @discardableResult
-    func createProject(id: String? = nil, name: String, description: String? = nil,
-                         avatarPath: String? = nil, profile: String = "general", tags: [String] = [],
-                         workspaceId: String? = nil,
-                         contributorRoleIds: [String] = []) async -> Project? {
+    func createProject(_ input: DesktopProjectCreation) async -> Project? {
         var request = URLRequest(url: baseURL.appending(path: "projects"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = ["name": name]
-        if let id, !id.isEmpty { body["id"] = id }
-        if let description { body["description"] = description }
-        if let avatarPath, !avatarPath.isEmpty { body["avatarPath"] = avatarPath }
-        body["profile"] = profile
-        if !tags.isEmpty { body["tags"] = tags }
-        if let workspaceId, !workspaceId.isEmpty { body["workspaceId"] = workspaceId }
-        if !contributorRoleIds.isEmpty { body["contributorAgentIds"] = contributorRoleIds }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        do { request.httpBody = try JSONEncoder().encode(input) }
+        catch { errorMessage = error.localizedDescription; return nil }
         if let project = await performEntityMutation(request, as: Project.self) {
             await refreshProjects()
             return project
@@ -1801,6 +1811,8 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
+    private struct FailureMessage: Decodable { let message: String }
+
     private func performEntityMutation<T: Decodable>(_ request: URLRequest, as type: T.Type) async -> T? {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -1814,7 +1826,8 @@ final class EntityAPIClient: ObservableObject {
                         + L10n("请从任务列表打开启动状态与恢复，不要重复创建。")
                     return nil
                 }
-                errorMessage = envelope?.displayMessage ?? "操作失败（HTTP \(http.statusCode)）"
+                let failure = try? decoder.decode(FailureMessage.self, from: data)
+                errorMessage = envelope?.displayMessage ?? failure?.message ?? "操作失败（HTTP \(http.statusCode)）"
                 return nil
             }
             let value = try decoder.decode(type, from: data)

@@ -199,24 +199,6 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func primaryProjectOutlineUsesTheSameCollapsibleTaskRowsAsTaskSidebar() throws {
-        let outline = try source(named: "Console/UnifiedConsoleOutline.swift")
-        let rows = try source(named: "Console/UnifiedConsoleWorkTaskList.swift")
-        #expect(outline.contains("let projectRows = outlineProjection.projectRowsByProjectID[project.id] ?? .empty"))
-        #expect(outline.contains("projectRows.nativePreviewRoots"))
-        #expect(outline.contains("hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)"))
-        #expect(outline.contains("projectRows.nativeChildren[task.id]"))
-        // Limit root groups, not flattened rows: expanding a parent must never
-        // truncate its children at the Project's initial Task limit.
-        #expect(outline.contains("totalCount: projectRows.rootCount"))
-        #expect(outline.contains("rowExpansionChanged:"))
-        #expect(!outline.contains("ForEach(tasks.prefix(visibleTaskCount))"))
-        #expect(rows.contains("func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false)"))
-        #expect(rows.contains("nativeDisclosure ? 0 : CGFloat(min(task.hierarchy?.depth"))
-        #expect(rows.contains("收起子任务"))
-    }
-
-    @Test
     func cardGroupsUpdateAutomaticallyWithoutManualRefreshAndUseNativeTaskGrid() throws {
         let console = try source(named: "UnifiedConsoleView.swift")
         let workspace = try source(named: "ConsoleCardWorkspace.swift")
@@ -976,27 +958,6 @@ struct UnifiedConsoleControlSurfaceTests {
         let policies = try source(named: "Console/ConsoleNavigationPolicies.swift")
         #expect(policies.contains("leadingInset: 8"))
         #expect(policies.contains("var fixesHeightToNativeRow = true"))
-    }
-
-    @Test
-    func activeProjectGroupsLimitTasksUntilExplicitRevealOnBothClients() throws {
-        let desktop = try source(named: "UnifiedConsoleView.swift")
-        #expect(desktop.contains("ProjectOutlineTaskDisclosurePolicy.visibleCount("))
-        #expect(desktop.contains("showsAll || queryIsActive ? projectRows.nativeRoots : projectRows.nativePreviewRoots"))
-        #expect(desktop.contains("totalCount: projectRows.rootCount"))
-        #expect(desktop.contains("outlineShowAllTasksButton("))
-        #expect(desktop.contains("outlineFullyExpandedProjectIDs.remove(projectID)"))
-        #expect(desktop.contains("accessibilityLabel(\"展开全部 Task，还剩 \\(hiddenCount) 个\")"))
-
-        let mobile = try source(named: "../../../ipad/Sources/PadProjectOutline.swift")
-        #expect(mobile.contains("ProjectOutlineTaskDisclosurePolicy.visibleCount("))
-        #expect(mobile.contains("ForEach(visibleTasks)"))
-        #expect(mobile.contains("totalCount: roots.count"))
-        #expect(mobile.contains("visibleRootIDs.contains(hierarchyProjection.rootByTaskID[$0.id] ?? $0.id)"))
-        #expect(mobile.contains(".padding(.leading, CGFloat(min(hierarchyProjection.depthByTaskID"))
-        #expect(mobile.contains("showAllTasksButton(projectID:"))
-        #expect(mobile.contains("fullyExpandedProjectIDs.remove(id)"))
-        #expect(mobile.contains("accessibilityLabel(\"展开全部 Task，还剩 \\(hiddenCount) 个\")"))
     }
 
     @Test

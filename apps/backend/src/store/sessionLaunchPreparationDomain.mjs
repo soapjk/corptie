@@ -17,6 +17,7 @@ export function createSessionLaunchPreparationDomain(store){
       const repositoryId=store.getTaskWorkspaceContext(task)?.repository?.id;
       const inventory=workspace?.worktreeId?store.getGitWorktree(workspace.worktreeId):null;
       if(!inventory||inventory.repositoryId!==repositoryId||inventory.isMain===true||inventory.availability!=='available'
+        ||store.selectOne("SELECT 1 FROM project_git_bindings WHERE worktree_id=?",[inventory.worktreeId])
         ||resolve(inventory.canonicalPath||inventory.path)!==resolve(workspace?.path??''))
         fail('START_WORKTREE_INVENTORY_MISMATCH','Prepared Integration Worktree does not match the Task Repository inventory.');
       const command = {taskId:task.id,assigneeAgentId,providerId,title,

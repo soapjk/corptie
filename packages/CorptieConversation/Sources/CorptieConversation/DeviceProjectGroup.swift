@@ -25,6 +25,13 @@ final class DeviceProjectPages<Route> {
         loading = false
     }
 
+    @discardableResult
+    func updateBranch(projectID: String, branch: String) -> ProjectPickerItem? {
+        guard let index = items.firstIndex(where: { $0.id == projectID }) else { return nil }
+        items[index].maintenanceBranch = branch
+        return ProjectPickerItem(items[index])
+    }
+
     func load(_ fetch: @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>)) async {
         guard !loading, route == nil || cursor != nil else { return }
         let token = generation
@@ -51,14 +58,18 @@ final class DeviceProjectPages<Route> {
 public struct ProjectPickerItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
+    public let displayName: String
+    let maintenanceBranch: String?
 
-    public init(id: String, name: String) {
+    public init(id: String, name: String, maintenanceBranch: String? = nil) {
         self.id = id
         self.name = name
+        self.maintenanceBranch = maintenanceBranch
+        self.displayName = ClientProjectTitle.display(name, maintenanceBranch: maintenanceBranch)
     }
 
     init(_ project: ClientProject) {
-        self.init(id: project.id, name: project.name)
+        self.init(id: project.id, name: project.name, maintenanceBranch: project.maintenanceBranch)
     }
 }
 
@@ -74,6 +85,8 @@ public struct DeviceProjectGroup<Route>: Identifiable {
     let cursor: String?
     let fetch: (@MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>))?
     let choose: (Route?, ProjectPickerItem) -> Void
+    let gitAPI: ((Route) -> ClientProjectGitAPI)?
+    let onGitResult: (OperationNotificationEvent, ProjectPickerItem?) -> Void
 
     public init(id: String, name: String, local: [ProjectPickerItem], choose: @escaping (String) -> Void) {
         self.id = id
@@ -83,10 +96,14 @@ public struct DeviceProjectGroup<Route>: Identifiable {
         items = []
         cursor = nil
         fetch = nil
+        gitAPI = nil
+        onGitResult = { _, _ in }
         self.choose = { _, project in choose(project.id) }
     }
 
     public init(id: String, name: String, route: Route? = nil, items: [ClientProject] = [], cursor: String? = nil,
+                gitAPI: ((Route) -> ClientProjectGitAPI)? = nil,
+                onGitResult: @escaping (OperationNotificationEvent, ProjectPickerItem?) -> Void = { _, _ in },
                 fetch: @escaping @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>),
                 choose: @escaping (Route, ProjectPickerItem) -> Void) {
         self.id = id
@@ -96,6 +113,8 @@ public struct DeviceProjectGroup<Route>: Identifiable {
         self.items = items
         self.cursor = cursor
         self.fetch = fetch
+        self.gitAPI = gitAPI
+        self.onGitResult = onGitResult
         self.choose = { route, project in
             if let route { choose(route, project) }
         }
@@ -105,10 +124,11 @@ public struct DeviceProjectGroup<Route>: Identifiable {
 
     func matches(_ query: String, pages: DeviceProjectPages<Route>?) -> [ProjectPickerItem] {
         if let local {
-            return query.isEmpty ? local : local.filter { $0.name.localizedStandardContains(query) }
+            return query.isEmpty ? local : local.filter { $0.displayName.localizedStandardContains(query) }
         }
         return (pages?.items ?? items).compactMap {
-            query.isEmpty || $0.name.localizedStandardContains(query) ? ProjectPickerItem($0) : nil
+            let item = ProjectPickerItem($0)
+            return query.isEmpty || item.displayName.localizedStandardContains(query) ? item : nil
         }
     }
 }

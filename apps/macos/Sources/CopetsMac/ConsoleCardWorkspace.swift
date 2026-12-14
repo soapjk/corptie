@@ -263,7 +263,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     // Animate structural changes, not streaming messages, hover or container width.
     private var packingAnimationKey: [[String]] {
         orderedProjects.map { project in
-            [project.id, project.name] + displayedTasks(for: project).flatMap { [$0.id, $0.title] }
+            [project.id, project.displayName] + displayedTasks(for: project).flatMap { [$0.id, $0.title] }
         }
     }
 
@@ -364,7 +364,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func displayedTasks(for project: Project) -> [CorptieTask] {
         let visible = (members[project.id] ?? []).compactMap { retainedTasks[$0] }.filter {
             ($0.archived == true) == showsArchive
-                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || project.name.localizedCaseInsensitiveContains(query))
+                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || project.displayName.localizedCaseInsensitiveContains(query))
         }
         return sortMode.ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
                                 activityAt: { latestActivityByTask[$0.id] }, prioritizesActivity: true)
@@ -558,7 +558,7 @@ private struct CompactProjectCard<Content: View>: View {
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     ObjectiveAvatarView(objectiveID: project.id, name: project.name, avatarPath: project.avatarPath, size: 14)
-                    Text(project.name).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(project.displayName).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Button(action: discuss) {
                     Text("讨论")
@@ -589,8 +589,8 @@ private struct CompactProjectCard<Content: View>: View {
                 .consoleHoverFeedback()
                 .focused($isCreateTaskFocused)
                 .opacity(isHovering || isCreateTaskFocused ? 1 : 0)
-                .accessibilityLabel(L10nFormat("Create Task in %@", project.name))
-                .help(L10nFormat("Create Task in %@", project.name))
+                .accessibilityLabel(L10nFormat("Create Task in %@", project.displayName))
+                .help(L10nFormat("Create Task in %@", project.displayName))
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             content

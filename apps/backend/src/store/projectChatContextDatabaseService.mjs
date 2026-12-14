@@ -57,6 +57,7 @@ export class ProjectChatContextService {
         description: boundedText(project.description, 2_048),
         status: project.status,
         profile: project.profile,
+        ...(project.maintenanceBranch && {maintenanceBranch:project.maintenanceBranch}),
         tags: (project.tags ?? []).slice(0, 40).map((tag) => boundedText(tag, 128)),
         workspaceId,
         contributorAgentIds

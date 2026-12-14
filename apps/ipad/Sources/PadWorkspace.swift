@@ -1875,6 +1875,13 @@ final class PadWorkspace {
         for id in deleted { outgoingStates.removeValue(forKey: id) }
     }
 
+    /// Reflect the confirmed change without resetting paged lists or overwriting a newer delta.
+    func acceptMaintenanceBranch(_ branch: String, for project: ClientProject) {
+        guard let index = projects.firstIndex(where: { $0.id == project.id }),
+              projects[index].updatedAt == project.updatedAt else { return }
+        projects[index].maintenanceBranch = branch
+    }
+
     func inventory(_ connection: PadConnection, more: Bool = false) async {
         guard !inventoryLoading, connection.connected else { return }
         inventoryLoading = true

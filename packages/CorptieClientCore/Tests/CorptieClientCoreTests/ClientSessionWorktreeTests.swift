@@ -3,6 +3,39 @@ import Testing
 @testable import CorptieClientCore
 
 struct ClientSessionWorktreeTests {
+    @Test func worktreeTargetsUseTheMaintenanceBaselineOrImmediateParent() throws {
+        func detail(role: String, comparison: String, name: String) throws -> ClientSessionWorktreeDetail {
+            let body = """
+            {"attached":true,"projectId":"project","repositoryId":"repo","mainBranch":"main","mainWorktreeId":"main-tree",
+             "maintenanceBranch":"release/2","worktree":{"worktreeId":"task-tree","path":"/tree","isMain":false,
+             "availability":"available","dirty":false,"changedFiles":[],"conflictFiles":[],
+             "hierarchy":{"version":1,"role":"\(role)","taskId":"a","rootTaskId":"r","parentWorktreeId":"parent-tree",
+               "hierarchyRevision":2,"bindingRevision":3,"childCount":0,
+               "comparison":{"kind":"main","worktreeId":"\(comparison)","branchName":"\(name)"},
+               "actions":{"createChild":{"available":true},"mergeChildren":{"available":true},"syncChildren":{"available":true},
+               "mergeToParent":{"available":true},"syncFromParent":{"available":true},"syncFromMain":{"available":true},
+               "promoteToMain":{"available":true}}}}}
+            """
+            return try JSONDecoder().decode(ClientSessionWorktreeDetail.self, from: Data(body.utf8))
+        }
+        let parent = try detail(role: "parent", comparison: "release-tree", name: "release/2")
+        #expect(parent.targetBranch == "release/2")
+        let root = try #require(parent.worktree?.hierarchy)
+        #expect(root.integrationTarget(for: "sync_main", worktreeID: "task-tree") == "release-tree")
+        #expect(root.integrationTarget(for: "promote_parent", worktreeID: "task-tree") == "release-tree")
+        let child = try detail(role: "child", comparison: "parent-tree", name: "parent-task")
+        #expect(child.targetBranch == "parent-task")
+        let hierarchy = try #require(child.worktree?.hierarchy)
+        #expect(hierarchy.integrationTarget(for: "merge_children", worktreeID: "child-tree") == "parent-tree")
+        #expect(hierarchy.integrationTarget(for: "sync_children", worktreeID: "child-tree") == "parent-tree")
+        #expect(hierarchy.integrationTarget(for: "merge_own_children", worktreeID: "child-tree") == "child-tree")
+        #expect(hierarchy.integrationTarget(for: "promote_parent", worktreeID: "child-tree") == nil)
+        let stale = try detail(role: "child", comparison: "release-tree", name: "release/2")
+        #expect(stale.worktree?.hierarchy?.integrationTarget(for: "merge_children", worktreeID: "child-tree") == nil)
+        let old = try Self.detail()
+        #expect(old.targetBranch == "develop")
+    }
+
     @Test func nativeEditorPinnedWorktreeRejectsRebindingBeforePlanOrPreferenceMutationOnBothRoutes() async throws {
         let data = Data(#"{"attached":true,"repositoryId":"repo","mainWorktreeId":"main","worktree":{"worktreeId":"replacement","path":"/tree","isMain":false,"availability":"available","dirty":false,"changedFiles":[],"conflictFiles":[],"aheadOfMain":1,"behindMain":0}}"#.utf8)
         for route in [ClientSessionWorktreeAPI.Route.desktop, .pairedDevice] {

@@ -360,7 +360,7 @@ final class SessionPageRenderInputs {
         }
         if changes.contains(.entities) || changes.contains(.metadata) {
             mentionCatalogRevision &+= 1
-            projectName = session.projectId.flatMap { sourceState.project($0)?.name }
+            projectName = session.projectId.flatMap { sourceState.project($0)?.displayName }
         }
         if changes.contains(.search) {
             searchTarget = search.target?.sessionID == scope.sessionID ? search.target : nil

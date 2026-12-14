@@ -16,6 +16,7 @@ export function createEntityHttpRoutes({
     response,
     url,
     projectService, repositoryApplicationService, readSettings,
+    projectGit: (...args) => projectInitializationService.git.handle(...args),
     createProject: (input, options) => projectInitializationService.createForClient(input, options),
     projectLocalState: (projectId, options) => projectInitializationService.localState(projectId, options),
     hubService,

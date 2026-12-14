@@ -2,6 +2,7 @@ import { asyncSome } from "../utils/asyncCollections.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { inspectFailedStartupDeletion } from "./failedStartupDeletionInspection.mjs";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
+import { maintenancePath } from "../runtime/projectGitTarget.mjs";
 
 // Owns task worktree inspection and reclamation, independent of the HTTP runtime.
 export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryApplicationService, emitEvent }) {
@@ -33,7 +34,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     const delivery = await store.getTaskDeliveryBinding?.(taskId);
     if (delivery) {
       let repository;
-      try { repository = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id, snapshot?.conflictJob); }
+      try { repository = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id, snapshot?.conflictJob, task.project_id); }
       catch (error) { return { status: "unavailable", worktree: null, blocker: error.code ?? "WORKTREE_UNAVAILABLE", detail: error.message }; }
       const worktree = repository.worktrees[0];
       if (!worktree || worktree.availability !== "available") return { status: "unavailable", worktree, blocker: "WORKTREE_UNAVAILABLE" };
@@ -65,7 +66,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
         const knownWorktree = recorded ?? (await store.listGitWorktrees(repository.id)).find(row =>
           !row.isMain && row.branchName === `task/${String(task.id).split(":").at(-1)}`);
         if (!knownWorktree) return { status: "none", sessionId: null, repositoryId: repository.id, worktree: null, canReclaim: false, blocker: null };
-        const status = await gitWorkspaces.taskDeletionStatusForWorktree(repository.id, knownWorktree.worktreeId, snapshot?.conflictJob);
+        const status = await gitWorkspaces.taskDeletionStatusForWorktree(repository.id, knownWorktree.worktreeId, snapshot?.conflictJob, task.project_id);
         const worktree = status.worktrees[0] ?? null;
         if (!worktree) return { status: "none", sessionId: null, repositoryId: status.repositoryId, worktree: null, canReclaim: false, blocker: null };
         return {
@@ -136,14 +137,17 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
   async function removeTaskDeletionWorktree({ taskId, inspection, force, operationId, target }) {
     const worktree = inspection?.worktree ?? { worktreeId: target.worktreeId, sessions: [] };
     const repositoryId = inspection?.repositoryId ?? target.repositoryId;
-    const repository = await repositoryApplicationService.requireRepository(repositoryId);
+    const binding = worktree.projectGitBinding ?? target?.projectGitBinding;
+    const workingDirectory = binding ? await maintenancePath(store, binding)
+      : (await repositoryApplicationService.requireRepository(repositoryId)).mainPath;
     const logicalSessionIds = [];
     for (const item of worktree.sessions ?? []) {
       if (!taskId || (await store.getSession(item.sessionId))?.taskId === taskId) logicalSessionIds.push(item.logicalSessionId);
     }
     const cleanup = await gitWorkspaces.removeWorktreeForRepository({
       repositoryId,
-      workingDirectory: repository.mainPath,
+      workingDirectory,
+      ...(binding ? { projectGitBinding: binding } : {}),
       sourceWorktreeId: worktree.worktreeId,
       ignoreLogicalSessionIds: logicalSessionIds,
       deleteBranch: true,
@@ -173,6 +177,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     const cleanup = await gitWorkspaces.removeMergedWorktree({
       logicalSessionId: logical.logicalSessionId,
       sourceWorktreeId: inspection.worktree.worktreeId,
+      ...(inspection.worktree.projectGitBinding ? { projectGitBinding: inspection.worktree.projectGitBinding } : {}),
       ignoreLogicalSessionIds: logicalSessionIds,
       deleteBranch: true
     });
