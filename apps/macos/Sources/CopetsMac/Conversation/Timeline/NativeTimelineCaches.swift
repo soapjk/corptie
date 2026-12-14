@@ -316,6 +316,11 @@ final class NativeTimelineLayoutCache {
         var triggerTextHeight: CGFloat = 0
         var triggerCanExpand = false
         var naturalWidthMetrics: ChatBubbleWidthPolicy.NaturalWidthMetrics? = nil
+        // The last settled scroll width can differ from the column layout's
+        // original width when both are below the table's minimum width.
+        var heldTableWidth: CGFloat?
+        var hasDeferredTables: Bool { heldTableWidth != nil }
+        var canClipTableToLane = false
         var sourceIdentity: AppKitChatRowReuseIdentity? = nil
         var sourceSessionID: String? = nil
         var rawStatusText: NSAttributedString? = nil
@@ -347,7 +352,9 @@ final class NativeTimelineLayoutCache {
     }
 
     func intrinsicContent(for row: AppKitChatTimelineRow, columnWidth: CGFloat,
-                          skin: ConversationSkin, reusing previous: Layout? = nil) -> Layout {
+                          skin: ConversationSkin, reusing previous: Layout? = nil,
+                          holdingTablesFrom held: Layout? = nil,
+                          resize: MessageResizePlan? = nil, heights: [CGFloat] = []) -> Layout {
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         let identity = AppKitChatRowReuseIdentity(id: row.id, contentRevision: row.contentRevision)
         let reusable = previous.flatMap {
@@ -358,6 +365,11 @@ final class NativeTimelineLayoutCache {
         let cardWidth = self.cardWidth(for: row, columnWidth: columnWidth, skin: skin,
             typography: typography, metrics: naturalWidthMetrics)
         let textWidth = max(20, cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
+        let prepared = reusable != nil && resize?.cardWidth == cardWidth ? resize : nil
+        func height(_ index: Int?) -> CGFloat {
+            guard let index, heights.indices.contains(index) else { return 0 }
+            return heights[index]
+        }
         let processBlocks: [Layout.ProcessBlock] = reusable?.processBlocks ?? (row.nativeStyle == .process && row.isExpanded && !row.hasVirtualProcessChildren
             ? row.processSteps.map { step in
                 let structured = step.tool != nil || step.changeSet != nil
@@ -375,10 +387,29 @@ final class NativeTimelineLayoutCache {
         let hasRich = reusable.map { !$0.richBlocks.isEmpty } ?? candidates.contains { block in
             if case .markdown = block.content { return false }; return true
         }
+        let sameWidth = reusable?.cardWidth == cardWidth
+        var heldTableWidth: CGFloat?
+        func hold(_ block: Layout.RichBlock) -> Layout.RichBlock {
+            if case let .table(_, data, _) = block, !data.exceedsDisplayBudget, let held {
+                let width = held.heldTableWidth ?? max(20, floor(held.cardWidth - ChatBubbleWidthPolicy.horizontalPadding))
+                if width != floor(textWidth) { heldTableWidth = width }
+            }
+            return block
+        }
         let rich: [Layout.RichBlock] = reusable.map { old in
             old.richBlocks.map { block in
                 if case let .table(id, table, layout) = block {
-                    return .table(id: id, table, layout.resized(to: textWidth))
+                    // Both paths change the document. While dragging, even a
+                    // synchronous fallback must leave the old cells intact.
+                    if held != nil { return hold(block) }
+                    let plan = prepared?.tables[id]
+                    if plan?.changesColumns == false || layout.viewportWidth == floor(textWidth) { return block }
+                    let next = plan?.resolve(heights: heights) ?? layout.resized(to: textWidth)
+                    return .table(id: id, table, next)
+                }
+                if case let .markdown(id, text, _) = block {
+                    if sameWidth { return block }
+                    return .markdown(id: id, text, height(prepared?.markdown[id]))
                 }
                 return block
             }
@@ -392,8 +423,20 @@ final class NativeTimelineLayoutCache {
                 return .markdown(id: block.id, NativeMarkdownTextCache.shared.value(text: "> \(reason)\n\n\(original)",
                     style: row.nativeStyle, boundary: boundary, typography: typography), 0)
             case .chart(let spec, _): return .chart(id: block.id, spec, 0)
-            case .table(let table): return .table(id: block.id, table,
-                .measured(table, width: textWidth, style: row.nativeStyle == .user ? .user : .agent, typography: typography))
+            case .table(let table):
+                let style: MessageMarkdown.Style = row.nativeStyle == .user ? .user : .agent
+                // A streaming revision can replace the row while the window
+                // is moving. Keep finished tables and render new data at the
+                // previous width until the gesture ends.
+                if let held, held.sourceIdentity?.id == row.id, held.sourceSessionID == row.sessionID,
+                   held.typography == typography, held.richBlocks.indices.contains(index),
+                   case let .table(id, old, geometry) = held.richBlocks[index], id == block.id {
+                    if old.originalText == table.originalText { return hold(held.richBlocks[index]) }
+                    return hold(.table(id: id, table, .measured(table, width: geometry.viewportWidth,
+                        style: style, typography: typography)))
+                }
+                return .table(id: block.id, table, .measured(table, width: heldTableWidth ?? textWidth,
+                    style: style, typography: typography))
             }
         } : [])
         let text = reusable?.attributedText ?? (row.withdrawnMessageID != nil
@@ -408,7 +451,18 @@ final class NativeTimelineLayoutCache {
         var content = Layout(typography: typography,
             imageLayout: MessageImageGalleryLayout.layout(geometries: row.imageGeometries, width: textWidth),
             attributedText: text, richBlocks: rich, processBlocks: processBlocks,
-            cardWidth: cardWidth, textHeight: 0, rawStatusHeight: 0, rowHeight: 0)
+            cardWidth: cardWidth, textHeight: sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
+            rawStatusHeight: 0, rowHeight: 0)
+        content.heldTableWidth = heldTableWidth
+        // A lone table has no width-dependent text outside its document.
+        // Mixed replies still measure their prose on every sampled width.
+        if rich.count == 1, case let .table(_, table, _) = rich[0], !table.exceedsDisplayBudget,
+           row.nativeStyle == .agent, row.contentSurfaceRole == .assistant, skin.surface(for: .assistant) != .legacy,
+           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty, row.attachedFailures.isEmpty,
+           row.scheduledTrigger == nil, row.executionPlan == nil, row.userInput == nil,
+           row.coordinationProgress == nil, row.messageHandlers?.isEmpty != false {
+            content.canClipTableToLane = true
+        }
         content.naturalWidthMetrics = naturalWidthMetrics
         content.sourceIdentity = identity
         content.sourceSessionID = row.sessionID

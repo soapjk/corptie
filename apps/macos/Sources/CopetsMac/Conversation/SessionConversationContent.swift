@@ -77,6 +77,7 @@ struct SessionConversationSurface: View {
     @State private var cachedDisplayEntries: [ChatDisplayEntry] = []
     @State private var visibleTimelineCheck: UInt64 = 0
     @State private var streamingTailRevision: UInt64?
+    @State private var streamingTailBaseRevision: UInt64?
     @State private var cachedRowsRevision: UInt64 = 0
     @State private var messageMemoryMarkers = MessageMemoryMarkerStore()
     @AppStorage private var dismissedLatestDeliveryID: String
@@ -88,11 +89,19 @@ struct SessionConversationSurface: View {
     @State private var cachedChecklistDock = ConversationChecklistDockProjection(rows: [])
     @State private var cachedAppKitRows: [AppKitChatTimelineRow] = [] {
         didSet {
+            let previous = cachedRowsRevision
             cachedRowsRevision &+= 1
-            streamingTailRevision = nil
             if !updatingDisclosureRow {
                 cachedChecklistDock.update(rows: cachedAppKitRows, previousRows: oldValue)
-                if cachedChecklistDock.changedOnlyStreamingTail { streamingTailRevision = cachedRowsRevision }
+            }
+            // SwiftUI can coalesce multiple consecutive tail revisions. A
+            // structural or disclosure update breaks the whole interval.
+            if !updatingDisclosureRow, cachedChecklistDock.changedOnlyStreamingTail {
+                if streamingTailRevision != previous || cachedRowsRevision == 0 { streamingTailBaseRevision = previous }
+                streamingTailRevision = cachedRowsRevision
+            } else {
+                streamingTailRevision = nil
+                streamingTailBaseRevision = nil
             }
         }
     }
@@ -840,6 +849,7 @@ struct SessionConversationSurface: View {
                     ? visibleTimelineCheck : nil,
                 contentRevision: searchRowID == nil && cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count ? cachedRowsRevision : nil,
                 streamingTailRevision: dismissedDeliveryNoticeIDs.isEmpty ? streamingTailRevision : nil,
+                streamingTailBaseRevision: dismissedDeliveryNoticeIDs.isEmpty ? streamingTailBaseRevision : nil,
                 memoryMarkerCounts: messageMemoryMarkers.counts(for: sessionId),
                 renderInputs: renderInputs,
                 baseDirectory: displayedTimelineSnapshot?.cwd,

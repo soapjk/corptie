@@ -11,10 +11,18 @@ struct AppKitChatTimelineView: View {
     var visibleCheck: UInt64? = nil
     var contentRevision: UInt64? = nil
     var streamingTailRevision: UInt64? = nil
+    var streamingTailBaseRevision: UInt64? = nil
     var memoryMarkerCounts: [String: Int] = [:]
     var renderInputs: SessionPageRenderInputs? = nil
     var baseDirectory: String? = nil
     var canAdvanceProcessClock = false
+
+    func coversStreamingTail(after previous: UInt64, through revision: UInt64) -> Bool {
+        guard streamingTailRevision == revision else { return false }
+        if previous &+ 1 == revision { return true }
+        guard let base = streamingTailBaseRevision else { return false }
+        return base <= previous && previous < revision
+    }
     @Binding var followsLatest: Bool
     let onToggleExpansion: (String) -> Void
     var onAction: (AppKitChatTimelineRow.Action) -> Void = { _ in }

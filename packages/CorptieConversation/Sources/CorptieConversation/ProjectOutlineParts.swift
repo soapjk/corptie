@@ -1,5 +1,9 @@
 import CorptieClientCore
 import SwiftUI
+#if os(macOS)
+import AppKit
+import QuartzCore
+#endif
 
 /// Leaf views of the Project outline shared verbatim by the macOS sidebar and the iPad
 /// workbench. Hosts add tooltips, localization and context menus; the geometry,
@@ -176,8 +180,7 @@ public struct ChatGroupIcon: View {
 }
 
 /// Animated alarm glyph shown next to Tasks with a pending scheduled wake. The
-/// TimelineView is paused whenever the row is off-screen or the scene is inactive,
-/// and collapses to a static gradient under Reduce Motion.
+/// The gradient pauses off-screen and becomes static under Reduce Motion.
 public struct ScheduledWakeIcon: View {
     private let isActive: Bool
     private let label: String
@@ -194,12 +197,18 @@ public struct ScheduledWakeIcon: View {
             if reduceMotion {
                 coloredIcon(progress: 0)
             } else {
+                #if os(macOS)
+                ScheduledWakeGradient(active: isVisible && isActive)
+                    .frame(width: 12, height: 12)
+                    .mask { alarm }
+                #else
                 TimelineView(.animation(
                     minimumInterval: ConsoleProjectOutlineMetrics.workingGradientFrameInterval,
                     paused: !isVisible || !isActive
                 )) { context in
                     coloredIcon(progress: ConsoleProjectFlowingGradientPolicy.progress(at: context.date))
                 }
+                #endif
             }
         }
         .frame(width: 12, height: 12)
@@ -215,10 +224,69 @@ public struct ScheduledWakeIcon: View {
             angle: .degrees(Double(progress) * 360)
         )
         .frame(width: 12, height: 12)
-        .mask {
-            Image(systemName: "alarm")
-                .font(.system(size: 10, weight: .semibold))
-                .frame(width: 12, height: 12)
+        .mask { alarm }
+    }
+
+    private var alarm: some View {
+        Image(systemName: "alarm")
+            .font(.system(size: 10, weight: .semibold))
+            .frame(width: 12, height: 12)
+    }
+}
+
+#if os(macOS)
+private struct ScheduledWakeGradient: NSViewRepresentable {
+    let active: Bool
+
+    func makeNSView(context: Context) -> GradientView { GradientView(frame: .zero) }
+    func updateNSView(_ view: GradientView, context: Context) {
+        if view.active != active {
+            view.active = active
+            view.updatePlaybackState()
+        }
+    }
+
+    final class GradientView: ProjectActivityFlowView {
+        var active = false
+        private let gradient = CAGradientLayer()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            layer = CALayer()
+            wantsLayer = true
+            gradient.type = .conic
+            gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+            gradient.endPoint = CGPoint(x: 1, y: 0.5)
+            gradient.bounds = CGRect(x: 0, y: 0, width: 18, height: 18)
+            gradient.position = CGPoint(x: 6, y: 6)
+            layer?.addSublayer(gradient)
+            applyColors()
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        private func applyColors() {
+            gradient.colors = ([NSColor.systemCyan, .systemBlue, .systemPurple, .systemPink,
+                                .systemOrange, .systemCyan]).map(\.cgColor)
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyColors()
+        }
+
+        override func updatePlaybackState() {
+            guard active, hasVisibleWindow else {
+                gradient.removeAnimation(forKey: "wake")
+                return
+            }
+            guard gradient.animation(forKey: "wake") == nil else { return }
+            let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+            rotation.fromValue = 0
+            rotation.toValue = -2 * Double.pi
+            rotation.duration = ProjectActivityAnimation.duration
+            rotation.repeatCount = .infinity
+            gradient.add(rotation, forKey: "wake")
         }
     }
 }
+#endif

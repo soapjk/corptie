@@ -360,7 +360,8 @@ struct MacSharedMessageTextCard: View {
                     MacOrdinaryMessageCardRegion(messageID: row.id, sessionID: row.sessionID, style: row.nativeStyle,
                         isCommentary: row.isCommentary, isStreamingReply: row.isStreamingReply, surfaceRole: row.contentSurfaceRole,
                         contentTopInset: row.contentTopInset,
-                        cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
+                        cardWidth: layout.cardWidth, text: layout.attributedText, textHeight: layout.textHeight, blocks: layout.richBlocks,
+                        heldTableWidth: layout.heldTableWidth,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
                         source: row.scheduledMessageSource, handlers: row.messageHandlers,
@@ -379,7 +380,7 @@ struct MacSharedMessageTextCard: View {
 
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: nil,
+            .frame(minWidth: layout.canClipTableToLane ? 0 : nil, maxWidth: .infinity, maxHeight: nil,
                 alignment: row.nativeStyle == .user ? .topTrailing : .topLeading)
             .padding(.leading, ReplyLeadingLayout.cardLeading(for: row, skin: skin))
             .padding(.trailing, row.nativeStyle == .user ? ReplyLeadingLayout.contentLeading : 2)
@@ -411,7 +412,9 @@ private struct MacOrdinaryMessageCardRegion: View {
     let contentTopInset: CGFloat
     let cardWidth: CGFloat
     let text: NSAttributedString
+    let textHeight: CGFloat
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
+    let heldTableWidth: CGFloat?
     let imageLayout: MessageImageGalleryLayout.Layout
     let images: [ChatTimelineImage]
     let actions: [AppKitChatTimelineRow.Action]
@@ -456,8 +459,8 @@ private struct MacOrdinaryMessageCardRegion: View {
                 MacMessageAttachmentStrip(sessionID: sessionID, images: images, layout: imageLayout, geometryChanged: onImageGeometryChanged)
             }
         } prose: { _ in
-                MacMessageProseRegion(text: text, blocks: blocks, animatesAppend: isStreamingReply,
-                    width: cardWidth - 20,
+                MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, animatesAppend: isStreamingReply,
+                    width: cardWidth - 20, heldTableWidth: heldTableWidth,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
                     .fixedSize(horizontal: false, vertical: true)
                     // Configure the overflow scroller inside a tall card. A
@@ -730,24 +733,26 @@ private struct MacProcessCardRegion: View {
 /// Receives cached rendering inputs only; it never parses Markdown or measures text.
 private struct MacMessageProseRegion: View {
     let text: NSAttributedString
+    let textHeight: CGFloat
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
     let animatesAppend: Bool
     let width: CGFloat
+    let heldTableWidth: CGFloat?
     let baseDirectory: String?
     let contextMenu: NSMenu?
     var body: some View {
         if blocks.isEmpty && (text.length > 0) {
             MeasuredMessageText(text: text,
-                size: nil,
+                size: textHeight > 0 ? CGSize(width: width, height: textHeight) : nil,
                 baseDirectory: baseDirectory, contextMenu: contextMenu, animatesAppend: animatesAppend)
                 .frame(width: width, height: nil)
         } else if !blocks.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(blocks, id: \.id) { block in
                     switch block {
-                    case .markdown(_, let text, _):
+                    case .markdown(_, let text, let height):
                         MeasuredMessageText(text: text,
-                            size: nil,
+                            size: height > 0 ? CGSize(width: width, height: height) : nil,
                             baseDirectory: baseDirectory, contextMenu: contextMenu, animatesAppend: animatesAppend && block.id == blocks.last?.id)
                             .frame(width: width, height: nil)
                     case .chart(_, let spec, _):
@@ -755,8 +760,15 @@ private struct MacMessageProseRegion: View {
                             .frame(width: width,
                                    height: nil)
                     case .table(_, let table, let tableLayout):
+                        // Keep the native scroller as well as the text views
+                        // at their settled size. Only this outer clip moves.
+                        let viewport = max(20, floor(width))
                         ConversationMarkdownTableView(table: table, layout: tableLayout,
+                            viewportWidth: heldTableWidth ?? viewport,
                             openLink: { _ = MessageLinkOpener.handle($0, baseDirectory: baseDirectory) })
+                            .frame(width: viewport, height: tableLayout.height, alignment: .topLeading)
+                            .clipped()
+                            .contentShape(Rectangle())
                     }
                 }
             }
@@ -865,6 +877,15 @@ final class MountedMessageLayout {
     var value: NativeTimelineLayoutCache.Layout?
 }
 
+/// Indices in the window's batch, scoped to this content and card width.
+struct MessageResizePlan {
+    let generation: UInt64
+    let cardWidth: CGFloat
+    var prose: Int?
+    var markdown: [String: Int] = [:]
+    var tables: [String: ConversationMarkdownTableLayout.ResizePlan] = [:]
+}
+
 /// One hosting tree per reusable native row; no duplicate legacy view tree.
 final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering {
     var onImageGeometryChanged: (() -> Void)?
@@ -874,9 +895,18 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     private var skin = ConversationSkin.codexFlat
     private var row: AppKitChatTimelineRow?
     private var measuredLayout: NativeTimelineLayoutCache.Layout?
+    var hasDeferredTables: Bool { measuredLayout?.hasDeferredTables == true }
+    var canClipTableToLane: Bool { measuredLayout?.canClipTableToLane == true }
     private var baseDirectory: String?
     private var measuredWidth: CGFloat?
     private let mountedLayout = MountedMessageLayout()
+    private var resizeGeneration: UInt64 = 0
+    private var resizeSources: [ObjectIdentifier: ConversationTextMeasurement.Source] = [:]
+
+    private func invalidateResizeSources() {
+        resizeGeneration &+= 1
+        resizeSources.removeAll(keepingCapacity: true)
+    }
     private let elapsedSummary = ProcessCardSummary()
     var displayedProcessSummary: String? { elapsedSummary.text }
     private var onToggleExpansion: (String) -> Void = { _ in }
@@ -901,6 +931,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         hostConstraints.removeAll(keepingCapacity: true)
         host?.removeFromSuperview()
         host = nil
+        invalidateResizeSources()
         menu = nil
         menuIdentity = nil
         row = nil
@@ -916,6 +947,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
 
     func updateAppearance(skin: ConversationSkin) {
         guard self.skin != skin else { return }
+        invalidateResizeSources()
         self.skin = skin
         guard let row, let measuredWidth else { return }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
@@ -942,15 +974,19 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
                     onAction: @escaping (AppKitChatTimelineRow.Action) -> Void = { _ in }) {
         let trace = SessionSwitchTrace.shared.start(.cardContent, sessionID: row.sessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
+        invalidateResizeSources()
         precondition(MacSharedMessageTextCard.supports(row))
         // An identity-only update retains the same cached prose. Do not clear
         // its selection as if the cell had been rebound to another message.
+        let keepTables = self.row?.nativeStyle == row.nativeStyle && measuredLayout?.richBlocks.isEmpty == false
+            && ConsoleNativeSplitView.isResizing(self)
         self.row = row; self.baseDirectory = baseDirectory
         representedImageGeometries = row.imageGeometries
         elapsedSummary.text = nil
         self.onToggleExpansion = onToggleExpansion
         self.onAction = onAction
-        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin)
+        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
+            skin: skin, holdingTablesFrom: keepTables ? measuredLayout : nil)
         measuredWidth = availableWidth
         contentConfigurationCount += 1
         configureContextMenu(for: row)
@@ -958,6 +994,52 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     }
 
     func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> TimelineCellReflow {
+        reflow(row, availableWidth: availableWidth, plan: nil, heights: [])
+    }
+
+    func canKeepLayout(for row: AppKitChatTimelineRow, width: CGFloat, deferTables: Bool = false) -> Bool {
+        guard deferTables || !hasDeferredTables, self.row?.id == row.id, self.row?.sessionID == row.sessionID,
+              self.row?.contentRevision == row.contentRevision, let layout = measuredLayout,
+              row.coordinationProgress == nil, representedImageGeometries == row.imageGeometries,
+              NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: width, skin: skin,
+                typography: layout.typography, metrics: layout.naturalWidthMetrics) == layout.cardWidth else { return false }
+        measuredWidth = width
+        return true
+    }
+
+    func prepareResize(_ row: AppKitChatTimelineRow, width: CGFloat, deferTables: Bool = false,
+                       requests: inout [ConversationTextMeasurement.Request]) -> MessageResizePlan? {
+        guard let layout = measuredLayout, row.nativeStyle != .process, row.scheduledTrigger == nil else { return nil }
+        let card = NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: width, skin: skin,
+            typography: layout.typography, metrics: layout.naturalWidthMetrics)
+        let resizeProse = card != layout.cardWidth
+        guard resizeProse || (!deferTables && layout.hasDeferredTables) else { return nil }
+        let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
+        var plan = MessageResizePlan(generation: resizeGeneration, cardWidth: card)
+        func append(_ text: NSAttributedString) -> Int? {
+            guard text.length > 0 else { return nil }
+            let key = ObjectIdentifier(text)
+            guard let source = resizeSources[key] ?? ConversationTextMeasurement.Source(text) else { return nil }
+            resizeSources[key] = source
+            requests.append(.init(source, width: textWidth))
+            return requests.count - 1
+        }
+        if resizeProse { plan.prose = append(layout.attributedText) }
+        for block in layout.richBlocks {
+            switch block {
+            case .markdown(let id, let text, _):
+                if resizeProse { plan.markdown[id] = append(text) }
+            case .table(let id, let data, let table):
+                guard !deferTables, !data.exceedsDisplayBudget, table.viewportWidth != floor(textWidth) else { continue }
+                plan.tables[id] = table.prepareResize(to: textWidth, requests: &requests)
+            case .chart: break
+            }
+        }
+        return plan
+    }
+
+    func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat,
+                plan: MessageResizePlan?, heights: [CGFloat], deferTables: Bool = false) -> TimelineCellReflow {
         guard self.row?.id == row.id, self.row?.sessionID == row.sessionID,
               self.row?.contentRevision == row.contentRevision, self.row?.replyIdentity == row.replyIdentity,
               self.row?.isStreamingReply == row.isStreamingReply, self.row?.memoryMarkers == row.memoryMarkers,
@@ -965,15 +1047,18 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         let sameStyle = measuredLayout?.typography == typography
             && measuredLayout?.timeSeparatorHeight == (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0)
-        if sameStyle, measuredWidth == availableWidth { return .unchanged }
+        let settleTables = !deferTables && hasDeferredTables
+        if sameStyle, !settleTables, measuredWidth == availableWidth { return .unchanged }
         measuredWidth = availableWidth
-        if sameStyle, let measuredLayout,
+        if sameStyle, !settleTables, let measuredLayout,
            NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: availableWidth, skin: skin,
                 typography: typography, metrics: measuredLayout.naturalWidthMetrics) == measuredLayout.cardWidth {
             // This one card wraps directly against the host, rather than cardWidth.
             return row.coordinationProgress == nil ? .unchanged : .resized
         }
-        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin, reusing: measuredLayout)
+        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
+            skin: skin, reusing: measuredLayout, holdingTablesFrom: deferTables ? measuredLayout : nil,
+            resize: plan?.generation == resizeGeneration ? plan : nil, heights: heights)
         widthLayoutUpdateCount += 1
         ChatPerformanceRecorder.shared.increment(.appKitRowWidthUpdates)
         mountedLayout.value = measuredLayout
@@ -982,6 +1067,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
 
     private func updateHost(needsLayout: Bool = true) {
         guard let row, let measuredLayout else { return }
+        if clipsToBounds != measuredLayout.canClipTableToLane { clipsToBounds = measuredLayout.canClipTableToLane }
         let trace = SessionSwitchTrace.shared.start(.cardHost, sessionID: row.sessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
         hostUpdateCount += 1
@@ -1233,7 +1319,7 @@ struct MeasuredMessageText: NSViewRepresentable {
         }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NativeTimelineTextView, context: Context) -> CGSize? {
-        if let size { return size }
+        if let size, size.width == proposal.width { return size }
         guard let container = nsView.textContainer else { return nil }
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         // The SDK also asks for a natural size with an unspecified proposal.
