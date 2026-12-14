@@ -6,6 +6,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     let sessionID: String
     let taskID: String?
     let messageQueue: ClientMessageQueueState
+    let childProgress: ConversationChildProgress?
     let plan: ConversationExecutionPlan?
     let hasDeliveries: Bool
     let showsQuickMessages: Bool
@@ -22,14 +23,15 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         let owner = sessions.row(id: sessionID)?.session
         let ownerID = owner?.logicalSessionId ?? owner?.external?.logicalSessionId ?? sessionID
         let shadows = sessions.shadowsByOwner[ownerID] ?? []
-        let count = (parent?.hierarchy?.childCount ?? 0) + shadows.count
+        // The list (including its shadows) is only available once the parent is indexed.
+        let count = parent.map { ($0.hierarchy?.childCount ?? 0) + shadows.count } ?? 0
         let notices = (inbox.noticesBySession[sessionID] ?? [])
         ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
             childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
             noticeCount: notices.count, showsQuickMessages: showsQuickMessages,
             messageQueue: ConversationMessageQueue(state: messageQueue) {
                 ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
-            }, quickMessages: quickMessages) { tool, close in
+            }, childProgress: childProgress, quickMessages: quickMessages) { tool, close in
             switch tool {
             case .quick, .queue: EmptyView()
             case .checklist:

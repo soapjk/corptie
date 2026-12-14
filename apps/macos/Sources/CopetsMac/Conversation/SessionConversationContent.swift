@@ -723,6 +723,7 @@ struct SessionConversationSurface: View {
             if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true {
                 ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
                     messageQueue: timelineState.messageQueue,
+                    childProgress: childProgress,
                     plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
                     showsQuickMessages: showsDockQuickMessages, delivery: deliveryControl) { panel in
                         dockQuickMessages(panel)
@@ -733,19 +734,11 @@ struct SessionConversationSurface: View {
         }
     }
 
-    /// Optional chrome occupies zero height when there is nothing to report:
-    /// a healthy session must not leave a blank strip above the editor.
-    @ViewBuilder
-    private var composerNotices: some View {
-        if activeDelegations.first?.parentSessionId == checklistOwner {
-            CoordinationProgressStrip(batches: activeDelegations, api: {
-                ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
-            }, openArtifact: { AppTabRouter.shared.openResource($0) },
-               openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
-                .padding(.bottom, 6)
-        }
-        sessionReadinessNotice
-            .padding(.bottom, showsReadinessNotice ? 6 : 0)
+    private var childProgress: ConversationChildProgress? {
+        ConversationChildProgress(activeBatches: activeDelegations, owner: checklistOwner, api: {
+            ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
+        }, openArtifact: { AppTabRouter.shared.openResource($0) },
+           openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
     }
 
     private var showsReadinessNotice: Bool {
@@ -763,7 +756,8 @@ struct SessionConversationSurface: View {
                 EmptyView()
             } composer: {
                 VStack(spacing: 0) {
-                    composerNotices
+                    sessionReadinessNotice
+                        .padding(.bottom, showsReadinessNotice ? 6 : 0)
                     sessionComposer
                 }
             }

@@ -70,6 +70,16 @@ struct PadConversationShortcuts: View {
         }
     }
 
+    private var childProgress: ConversationChildProgress? {
+        guard workspace.selection == sessionID else { return nil }
+        let owner = workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID
+        return ConversationChildProgress(activeBatches: workspace.activeDelegations, owner: owner, api: {
+            ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
+        }, openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }, openSession: { id in
+            if let target = workspace.detailSession(id) { workspace.selection = target.id }
+        })
+    }
+
     private var shortcutBar: some View {
         let plan = workspace.pinnedChecklist
         let parent = quickMessageTaskID.flatMap { workspace.shortcutTaskByID[$0] }
@@ -82,7 +92,7 @@ struct PadConversationShortcuts: View {
                 enabled: connection.connected && workspace.capabilities?.messageQueue != false) {
                 guard workspace.selection == sessionID else { throw CancellationError() }
                 return ClientSessionAPI(transport: try await connection.transport())
-            }) { panel in
+            }, childProgress: childProgress) { panel in
             panel.messages(items: quickMessages,
                 enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
                     && workspace.importingImagesForSession != sessionID,
