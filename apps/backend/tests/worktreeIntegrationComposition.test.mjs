@@ -66,6 +66,19 @@ function conflictInput() {
   };
 }
 
+function assertConflictVerificationPolicy(prompt) {
+  const step = prompt.match(/^4\. (.*?)\n5\. /ms)?.[1];
+  assert.ok(step, "Expected a verification step before the final Git checks");
+  assert.match(step, /仓库约定和验证预算.*本轮合并的实际影响.*针对性测试.*相关性能验证/);
+  assert.match(step, /优先增量构建.*本批测试已覆盖相同目标和配置.*避免单独重复构建/);
+  assert.match(step, /仅在相关代码、依赖和环境未变时沿用已通过的检查/);
+  assert.match(step, /原始诊断.*不能仅凭文件未改动.*归因不明时保持步骤进行中/);
+  assert.match(step, /修复并提交本轮引入的问题.*只重跑失败或受影响的检查/);
+  assert.match(step, /已确认与本轮无关的历史问题.*报告依据.*不擅自修复/);
+  assert.match(step, /阻断必要验证.*标为 blocked.*必要验证未通过时不得完成本轮/);
+  assert.match(step, /验证通过后.*让原集成任务接手/);
+}
+
 test("composition preserves shared Store and explicit integration Git options", async () => {
   const { repositoryWorktreeIntegrationService: repository, worktreeIntegrationJobService: jobs, store, calls } = fixture();
   assert.equal(repository.store, store);
@@ -98,7 +111,7 @@ test("an existing plan reuses its Session and sends through the common execution
   const [, sessionId, prompt, source, options] = calls[1];
   assert.equal(sessionId, "session");
   assert.ok(prompt.includes("source-head"));
-  assert.match(prompt, /保持步骤进行中/);
+  assertConflictVerificationPolicy(prompt);
   assert.equal(source.type, "worktree-integration");
   assert.equal(source.localVisibility, "normal");
   assert.match(source.messageId, /^integration-conflict:/);
@@ -146,7 +159,7 @@ test("a new plan Session atomically starts with exactly one conflict prompt", as
   assert.equal(calls[1][1].dispatchInitialTurn, true);
   assert.equal(calls[1][1].providerId, "configured-provider");
   assert.ok(calls[1][1].initialPrompt.includes("source-head"));
-  assert.match(calls[1][1].initialPrompt, /让原集成任务接手/);
+  assertConflictVerificationPolicy(calls[1][1].initialPrompt);
   assert.equal(calls.filter(([kind]) => ["send", "admit"].includes(kind)).length, 0);
 });
 
@@ -212,6 +225,7 @@ test("retry recovers the original unstarted conflict Task and dedicated Worktree
   assert.equal(command.idempotencyKey, "integration-plan:worktree_integration:plan:start");
   assert.equal(command.workspace.path, "/integration");
   assert.match(command.initialPrompt, /本轮目标分支：parent/);
+  assertConflictVerificationPolicy(command.initialPrompt);
 });
 
 test("missing Project Chat fails before creating the conflict Task", async () => {
@@ -296,6 +310,7 @@ test("a plan startup whose first Turn failed resumes the same Task and startup o
   assert.equal(calls[0][1].sourceSessionId, "logical:source");
   assert.equal(calls[0][1].providerId, "persisted-provider");
   assert.ok(calls[0][1].initialPrompt.includes("source-head"));
+  assertConflictVerificationPolicy(calls[0][1].initialPrompt);
 });
 
 test("conflict plan recovery uses Task identity without a description", async () => {
@@ -310,6 +325,7 @@ test("conflict plan recovery uses Task identity without a description", async ()
   assert.equal(result.taskId, planTask.id);
   assert.equal(result.sessionId, "session");
   assert.deepEqual(calls.map(([kind]) => kind), ["update", "admit"]);
+  assertConflictVerificationPolicy(calls[1][2]);
 });
 
 test("deleted conflict replacements advance their identity without retired fields or contiguous history", async () => {
