@@ -64,14 +64,7 @@ final class FirstLayoutRestoringScrollView: NSScrollView {
     }
 }
 
-final class IntrinsicHeightTableView: NSTableView {
-    #if DEBUG
-    private(set) var fullReloadCount = 0
-    override func reloadData() {
-        fullReloadCount += 1
-        super.reloadData()
-    }
-    #endif
+class IntrinsicHeightTableView: NSTableView {
     var onLayout: (() -> Void)?
 
     override func layout() {

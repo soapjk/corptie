@@ -235,6 +235,7 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
     private var title = ""
     private var font = NSFont.systemFont(ofSize: 13, weight: .regular)
     private var renderedWidth: CGFloat = 0
+    private var renderedBounds: CGRect?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -283,12 +284,11 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
 
     func configure(title: String, fontSize: CGFloat, weight: ConsoleProjectTitleWeight) {
         let nextFont = NSFont.systemFont(ofSize: fontSize, weight: weight.native)
-        let contentChanged = title != self.title
-            || nextFont.pointSize != font.pointSize
-            || nextFont.fontName != font.fontName
-        self.title = title
-        self.font = nextFont
-        if contentChanged { updateTextMask() }
+        if title != self.title || nextFont != font {
+            self.title = title
+            self.font = nextFont
+            updateTextMask()
+        }
         layoutLayers()
     }
 
@@ -308,6 +308,8 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
     }
 
     private func layoutLayers() {
+        guard renderedBounds != bounds else { return }
+        renderedBounds = bounds
         let width = bounds.width
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -332,6 +334,13 @@ final class ProjectTitleFlowLayerView: ProjectActivityFlowView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         updateTextMask()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if let scale = window?.backingScaleFactor, textMask.contentsScale != scale {
+            textMask.contentsScale = scale
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {

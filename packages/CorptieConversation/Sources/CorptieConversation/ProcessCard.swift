@@ -77,13 +77,28 @@ public struct ProcessCardLayout<Content: View>: View {
         if expanded {
             content.frame(width: min(limit, MessageBubbleWidthPolicy.maximumProcessWidth), alignment: .leading)
         } else {
-            ViewThatFits(in: .horizontal) {
-                content.frame(minWidth: min(limit, MessageBubbleWidthPolicy.minimumWidth)).fixedSize(horizontal: true, vertical: false)
-                content
-            }
-            .frame(maxWidth: limit, alignment: .leading)
-            .fixedSize(horizontal: true, vertical: false)
+            CollapsedProcessLayout(limit: limit) { content }
         }
+    }
+}
+
+/// An intrinsic-height host can propose an unspecified width. The header must
+/// wrap at the actual lane boundary even during that first measurement.
+private struct CollapsedProcessLayout: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let card = subviews.first else { return .zero }
+        let natural = card.sizeThatFits(.unspecified)
+        let width = min(limit, max(MessageBubbleWidthPolicy.minimumWidth, ceil(natural.width)))
+        let height = natural.width <= width ? natural.height
+            : card.sizeThatFits(.init(width: width, height: nil)).height
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                             proposal: .init(width: bounds.width, height: nil))
     }
 }
 

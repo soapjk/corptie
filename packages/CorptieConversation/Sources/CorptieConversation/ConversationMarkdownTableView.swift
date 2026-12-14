@@ -20,7 +20,7 @@ public final class ConversationMarkdownTableLayout {
     public let textHeights: [[CGFloat]]
     public let viewportWidth: CGFloat
     public var contentWidth: CGFloat { columnWidths.reduce(0, +) }
-    public var height: CGFloat { rowHeights.reduce(0, +) + 12 }
+    public let height: CGFloat
     public static let horizontalInset: CGFloat = 8
     public static let verticalInset: CGFloat = 8
 
@@ -28,7 +28,10 @@ public final class ConversationMarkdownTableLayout {
         let typography: ConversationTypography
         let text: NSAttributedString
         let naturalWidth: CGFloat
-        var heights: [CGFloat: CGFloat] = [:]
+        private var heights: [(width: CGFloat, height: CGFloat)] = []
+        #if os(macOS)
+        lazy var resizeSource = ConversationTextMeasurement.Source(text)
+        #endif
         init(_ text: NSAttributedString, typography: ConversationTypography) {
             self.typography = typography
             self.text = text
@@ -40,15 +43,22 @@ public final class ConversationMarkdownTableLayout {
                 options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).width)
             #endif
         }
+        func cachedHeight(_ width: CGFloat) -> CGFloat? {
+            heights.last(where: { $0.width == width })?.height
+        }
+        func remember(_ height: CGFloat, width: CGFloat) {
+            guard cachedHeight(width) == nil else { return }
+            if heights.count == 8 { heights.removeFirst() }
+            heights.append((width, height))
+        }
         func height(width: CGFloat) -> CGFloat {
             // Bounding-rect natural width and TextKit wrapping are not identical
             // at glyph boundaries. Cache the actual container width, not a
             // clamped estimate that can alias two different line layouts.
             let key = max(1, width)
-            if let value = heights[key] { return value }
+            if let value = cachedHeight(key) { return value }
             let value = ConversationMarkdownTableLayout.textHeight(text, width: width)
-            if heights.count >= 8 { heights.removeAll(keepingCapacity: true) }
-            heights[key] = value
+            remember(value, width: key)
             return value
         }
     }
@@ -138,16 +148,7 @@ public final class ConversationMarkdownTableLayout {
             measurements: measurements, cells: cells, naturalWidths: naturalColumnWidths)
     }
 
-    private init(width: CGFloat, typography: ConversationTypography, measurements: [[CellMeasurement]],
-                 cells: [[NSAttributedString]], naturalWidths: [CGFloat]) {
-        self.typography = typography
-        self.measurements = measurements
-        self.cells = cells
-        self.naturalColumnWidths = naturalWidths
-        viewportWidth = width
-        guard !measurements.isEmpty else {
-            columnWidths = []; rowHeights = [44]; textHeights = []; return
-        }
+    private static func columns(_ naturalWidths: [CGFloat], fitting width: CGFloat) -> [CGFloat] {
         var widths = naturalWidths
         // Shrink spacious columns evenly, but never crush all columns merely
         // to avoid horizontal scrolling on a phone.
@@ -168,14 +169,81 @@ public final class ConversationMarkdownTableLayout {
             let share = spareWidth / CGFloat(widths.count)
             widths = widths.map { $0 + share }
         }
+        return widths
+    }
+
+    #if os(macOS)
+    /// Indices refer to the owning timeline's single batch. A plan is only
+    /// consumed with its original immutable layout and exact proposed width.
+    @MainActor public struct ResizePlan {
+        fileprivate let original: ConversationMarkdownTableLayout
+        fileprivate let width: CGFloat
+        fileprivate let columns: [CGFloat]
+        fileprivate let changed: [(row: Int, column: Int, request: Int)]
+        fileprivate let cached: [[CGFloat]]
+
+        public var changesColumns: Bool { columns != original.columnWidths }
+
+        public func resolve(heights: [CGFloat]) -> ConversationMarkdownTableLayout {
+            if original.viewportWidth == width { return original }
+            var sizes = cached
+            for entry in changed {
+                guard heights.indices.contains(entry.request) else { return original.resized(to: width) }
+                let value = max(14, heights[entry.request])
+                sizes[entry.row][entry.column] = value
+                original.measurements[entry.row][entry.column].remember(value,
+                    width: columns[entry.column] - ConversationMarkdownTableLayout.horizontalInset * 2)
+            }
+            return ConversationMarkdownTableLayout(width: width, typography: original.typography,
+                measurements: original.measurements, cells: original.cells, naturalWidths: original.naturalColumnWidths,
+                preparedColumns: columns, preparedHeights: sizes)
+        }
+    }
+
+    public func prepareResize(to proposedWidth: CGFloat, requests: inout [ConversationTextMeasurement.Request]) -> ResizePlan {
+        let width = proposedWidth.isFinite ? max(20, floor(proposedWidth)) : 320
+        let columns = Self.columns(naturalColumnWidths, fitting: width)
+        var sizes = textHeights
+        var changed: [(row: Int, column: Int, request: Int)] = []
+        for column in columns.indices where columns[column] != columnWidths[column] {
+            let textWidth = columns[column] - Self.horizontalInset * 2
+            for row in measurements.indices where measurements[row].indices.contains(column) {
+                let cell = measurements[row][column]
+                if let cached = cell.cachedHeight(textWidth) {
+                    sizes[row][column] = cached
+                } else if let source = cell.resizeSource {
+                    changed.append((row, column, requests.count))
+                    requests.append(.init(source, width: textWidth))
+                } else {
+                    sizes[row][column] = cell.height(width: textWidth)
+                }
+            }
+        }
+        return ResizePlan(original: self, width: width, columns: columns, changed: changed, cached: sizes)
+    }
+    #endif
+
+    private init(width: CGFloat, typography: ConversationTypography, measurements: [[CellMeasurement]],
+                 cells: [[NSAttributedString]], naturalWidths: [CGFloat],
+                 preparedColumns: [CGFloat]? = nil, preparedHeights: [[CGFloat]]? = nil) {
+        self.typography = typography
+        self.measurements = measurements
+        self.cells = cells
+        self.naturalColumnWidths = naturalWidths
+        viewportWidth = width
+        guard !measurements.isEmpty else {
+            columnWidths = []; rowHeights = [44]; textHeights = []; height = 56; return
+        }
+        let widths = preparedColumns ?? Self.columns(naturalWidths, fitting: width)
         columnWidths = widths
-        let textHeights = measurements.map { row in
+        let textHeights = preparedHeights ?? measurements.map { row in
             row.enumerated().map { column, cell in
                 cell.height(width: widths[column] - Self.horizontalInset * 2)
             }
         }
         self.textHeights = textHeights
         rowHeights = textHeights.map { max(26, ($0.max() ?? 0) + Self.verticalInset * 2) }
+        height = rowHeights.reduce(0, +) + 12
     }
 
     private static func textHeight(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
@@ -193,19 +261,24 @@ public final class ConversationMarkdownTableLayout {
 public struct ConversationMarkdownTableView: View {
     public let table: ConversationMarkdownTable
     public let layout: ConversationMarkdownTableLayout
+    // The scroll viewport can follow the message without changing its document.
+    private let viewportWidth: CGFloat
     public var allowsSelection: Bool
     @Environment(\.openURL) private var openURL
     public var openLink: ((URL) -> Void)?
     public var selectText: (() -> Void)?
 
     public init(table: ConversationMarkdownTable, layout: ConversationMarkdownTableLayout,
+                viewportWidth: CGFloat? = nil,
                 allowsSelection: Bool = true, openLink: ((URL) -> Void)? = nil,
                 selectText: (() -> Void)? = nil) {
         self.table = table; self.layout = layout
+        self.viewportWidth = viewportWidth ?? layout.viewportWidth
         self.allowsSelection = allowsSelection; self.openLink = openLink
         self.selectText = selectText
     }
 
+    #if !os(macOS)
     private var tableContent: some View {
         VStack(spacing: 0) {
             ForEach(layout.cells.indices, id: \.self) { row in
@@ -236,23 +309,25 @@ public struct ConversationMarkdownTableView: View {
         }
         .frame(width: layout.contentWidth)
     }
+    #endif
 
     public var body: some View {
         Group {
             if table.exceedsDisplayBudget {
                 Text("表格过大，暂不展开；可复制完整 Markdown 表格。")
                     .font(.caption).foregroundStyle(.secondary)
-                    .frame(width: layout.viewportWidth, height: layout.height, alignment: .leading)
+                    .frame(width: viewportWidth, height: layout.height, alignment: .leading)
             } else {
                 Group {
                 #if os(macOS)
-                ClickActivatedTableScroll(content: tableContent,
-                    contentSize: CGSize(width: layout.contentWidth, height: layout.height))
+                ClickActivatedTableScroll(table: table, layout: layout, allowsSelection: allowsSelection) { url in
+                    if let openLink { openLink(url) } else { openURL(url) }
+                }
                 #else
                 ScrollView(.horizontal) { tableContent }
                 #endif
                 }
-                .frame(width: layout.viewportWidth, height: layout.height, alignment: .topLeading)
+                .frame(width: viewportWidth, height: layout.height, alignment: .topLeading)
             }
         }
         .contextMenu {
@@ -297,10 +372,13 @@ final class ClickActivatedTableScrollView: NSScrollView {
     }
 }
 
-private struct ClickActivatedTableScroll<Content: View>: NSViewRepresentable {
+private struct ClickActivatedTableScroll: NSViewRepresentable {
     @Environment(\.detailScrollRouter) private var detailRouter
-    let content: Content
-    let contentSize: CGSize
+    let table: ConversationMarkdownTable
+    let layout: ConversationMarkdownTableLayout
+    let allowsSelection: Bool
+    let openLink: (URL) -> Void
+
     func makeNSView(context: Context) -> ClickActivatedTableScrollView {
         let scroll = ClickActivatedTableScrollView()
         scroll.drawsBackground = false
@@ -309,55 +387,106 @@ private struct ClickActivatedTableScroll<Content: View>: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.verticalScrollElasticity = .none
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        scroll.documentView = host
+        scroll.documentView = MarkdownTableDocument(frame: .zero)
         return scroll
     }
+
     func updateNSView(_ scroll: ClickActivatedTableScrollView, context: Context) {
         detailRouter?.register(scroll)
-        guard let host = scroll.documentView as? NSHostingView<Content> else { return }
-        host.rootView = content
-        if host.frame.size != contentSize { host.setFrameSize(contentSize) }
+        guard let document = scroll.documentView as? MarkdownTableDocument else { return }
+        document.openLink = openLink
+        document.apply(table, geometry: layout, selectable: allowsSelection)
     }
 }
-#endif
 
-#if os(macOS)
-private struct TableNativeText: NSViewRepresentable {
-    let text: NSAttributedString
-    let size: CGSize
-    let allowsSelection: Bool
-    let openLink: (URL) -> Void
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var openLink: (URL) -> Void = { _ in }
-        func textView(_ view: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-            let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
-            guard let url else { return false }
-            openLink(url)
-            return true
+/// Keep the native selectable text views and move them in one pass. Updating
+/// a nested hosting view for each new width used to lay out every stack,
+/// accessibility label, padding and divider a second time.
+private final class MarkdownTableDocument: NSView, NSTextViewDelegate {
+    override var isFlipped: Bool { true }
+    var openLink: (URL) -> Void = { _ in }
+    private var geometry: ConversationMarkdownTableLayout?
+    private var selectable = false
+    private var views: [[NSTextView]] = []
+    private var separators: [CGFloat] = []
+
+    func apply(_ table: ConversationMarkdownTable, geometry next: ConversationMarkdownTableLayout, selectable: Bool) {
+        guard geometry !== next || selectable != self.selectable else { return }
+        let old = geometry
+        geometry = next
+        self.selectable = selectable
+        let size = CGSize(width: next.contentWidth, height: next.height)
+        if frame.size != size { setFrameSize(size) }
+        let changedShape = views.count != next.cells.count ||
+            zip(views, next.cells).contains { $0.count != $1.count }
+        if changedShape {
+            for row in views { for view in row { view.removeFromSuperview() } }
+            views = next.cells.map { row in row.map { _ in makeTextView() } }
         }
+        let headersChanged = changedShape || old?.cells.first?.indices.contains {
+            old?.cells[0][$0] !== next.cells[0][$0]
+        } == true
+        let padX = ConversationMarkdownTableLayout.horizontalInset
+        let padY = ConversationMarkdownTableLayout.verticalInset
+        var y: CGFloat = 6
+        separators.removeAll(keepingCapacity: true)
+        for row in views.indices {
+            var x: CGFloat = 0
+            for column in views[row].indices {
+                let view = views[row][column]
+                let text = next.cells[row][column]
+                let updated = changedShape || old?.cells[row][column] !== text
+                let rect = CGRect(x: x + padX, y: y + padY,
+                                  width: next.columnWidths[column] - 2 * padX, height: next.textHeights[row][column])
+                if view.isSelectable != selectable { view.isSelectable = selectable }
+                if view.textContainer?.containerSize.width != rect.width {
+                    view.textContainer?.containerSize = CGSize(width: rect.width, height: .greatestFiniteMagnitude)
+                }
+                if updated { view.textStorage?.setAttributedString(text) }
+                if updated || headersChanged {
+                    view.setAccessibilityLabel("\(row == 0 ? "表头" : "第\(row)行")，\(table.rows[0][column].plainText)：\(table.rows[row][column].plainText)")
+                }
+                if view.frame != rect { view.frame = rect }
+                x += next.columnWidths[column]
+            }
+            y += next.rowHeights[row]
+            if row + 1 < views.count { separators.append(y) }
+        }
+        needsDisplay = true
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSTextView {
-        let storage = NSTextStorage(); let manager = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0; container.widthTracksTextView = false
+
+    private func makeTextView() -> NSTextView {
+        let storage = NSTextStorage()
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 1, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
         manager.usesFontLeading = true
-        manager.addTextContainer(container); storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
         let view = NSTextView(frame: .zero, textContainer: container)
-        view.isEditable = false; view.drawsBackground = false; view.textContainerInset = .zero
-        view.isHorizontallyResizable = false; view.isVerticallyResizable = false
-        view.delegate = context.coordinator
+        view.isEditable = false
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = false
+        view.delegate = self
+        addSubview(view)
         return view
     }
-    func updateNSView(_ view: NSTextView, context: Context) {
-        context.coordinator.openLink = openLink
-        view.isSelectable = allowsSelection
-        view.textContainer?.containerSize = CGSize(width: size.width, height: .greatestFiniteMagnitude)
-        if !view.attributedString().isEqual(to: text) { view.textStorage?.setAttributedString(text) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        for (index, y) in separators.enumerated() where y >= dirtyRect.minY && y - 0.5 <= dirtyRect.maxY {
+            NSColor.labelColor.withAlphaComponent(index == 0 ? 0.14 : 0.06).setFill()
+            NSRect(x: 0, y: y - 0.5, width: bounds.width, height: 0.5).fill()
+        }
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? { size }
+
+    func textView(_ view: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+        openLink(url)
+        return true
+    }
 }
 #else
 private struct TableNativeText: UIViewRepresentable {

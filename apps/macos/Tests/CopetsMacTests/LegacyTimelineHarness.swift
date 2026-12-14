@@ -4,6 +4,16 @@ import SwiftUI
 import CorptieConversation
 import CorptieClientCore
 
+// Count reloads only in the test harness, in both Debug and Release.
+final class InstrumentedTimelineTableView: IntrinsicHeightTableView {
+    private(set) var fullReloadCount = 0
+
+    override func reloadData() {
+        fullReloadCount += 1
+        super.reloadData()
+    }
+}
+
 @MainActor
 final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     static let columnIdentifier = NSUserInterfaceItemIdentifier("chat.timeline.column")
@@ -36,9 +46,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     private func rebuildRowIndexes() {
         memoryRowsBySource = nil
-        #if DEBUG
         rowIndexBuildCount += 1
-        #endif
         rowIndexesByID.removeAll(keepingCapacity: true)
         processGroupEndIndexes.removeAll(keepingCapacity: true)
         for (index, row) in rows.enumerated() {
@@ -118,12 +126,10 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var isAwaitingSessionRows = false
     private var userOwnsViewport = false
     private var isProcessingUserScrollEvent = false
-    #if DEBUG
     private(set) var rowIndexBuildCount = 0
     private(set) var resizeLayoutCommitCount = 0
     private(set) var sdkRowResetCount = 0
     private(set) var documentHeightSyncCount = 0
-    #endif
     private var lastReflowMeasurementWidth: CGFloat?
     private var topClearance: CGFloat = 0
     private var bottomClearance: CGFloat = 0
@@ -1260,9 +1266,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func synchronizeDocumentHeight(in tableView: NSTableView) {
-        #if DEBUG
         documentHeightSyncCount += 1
-        #endif
         tableView.layoutSubtreeIfNeeded()
         synchronizeDocumentExtent(in: tableView)
     }
@@ -1708,9 +1712,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         guard presentationActive, liveResizePhase != .reflowing else { return }
         if liveResizePhase == .awaitingLayout {
             liveResizePhase = .reflowing
-            #if DEBUG
             resizeLayoutCommitCount += 1
-            #endif
             withoutRowGeometryAnimation { synchronizeTableWidth(correctViewport: false) }
             if liveResizePhase == .reflowing { liveResizePhase = .laidOut }
         }
@@ -1744,9 +1746,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func commitContainerGeometry() {
-        #if DEBUG
         resizeLayoutCommitCount += 1
-        #endif
         // Read current geometry once; never replay queued intermediate widths.
         // The collapse handle is left alone during live resize: it is pinned
         // to the process card, not to the viewport.
@@ -1972,9 +1972,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             pendingSDKRowResetIDs.formUnion(indexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
             return
         }
-        #if DEBUG
         sdkRowResetCount += indexes.count
-        #endif
         // Replace only the affected SDK row containers, reusing their cached cells.
         withoutRowGeometryAnimation {
             tableView.beginUpdates()
@@ -2305,7 +2303,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 extension AppKitChatTimelineView {
     typealias Coordinator = AppKitChatTimelineCoordinator
     static func makeTableView() -> NSTableView {
-        let tableView = IntrinsicHeightTableView()
+        let tableView = InstrumentedTimelineTableView()
         // Modern macOS otherwise chooses the inset table style. That inset is
         // outside the column: a viewport-wide chat column is shifted right and
         // its trailing edge gets clipped. Cards own their spacing, so the table

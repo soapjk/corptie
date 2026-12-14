@@ -72,6 +72,23 @@ struct MessageBubbleWidthPolicyTests {
             #expect(abs(host.fittingSize.width - expected) < 1)
         }
     }
+
+    @Test @MainActor func collapsedSummaryMeasuresWrappedHeightInAnIntrinsicHost() {
+        for summary in ["处理中 1小时 2分钟 2秒 · 1 步", "Working for 1h 2m 2s · 1 step"] {
+            func size(_ lane: CGFloat) -> CGSize {
+                let host = NSHostingView(rootView: ProcessCardLayout(expanded: false, laneWidth: lane) {
+                    ProcessCard(summary: summary, symbol: "clock", tint: .secondary,
+                                expanded: false, toggle: {}) { EmptyView() }
+                })
+                return host.fittingSize
+            }
+            let wide = size(620)
+            let narrow = size(140)
+            #expect(wide.width < 616)
+            #expect(narrow.width <= 136)
+            #expect(narrow.height > wide.height + 6)
+        }
+    }
     #endif
 
     @Test("Collapsed process cards fit their summary without filling the lane")

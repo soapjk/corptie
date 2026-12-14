@@ -172,8 +172,12 @@ final class AppStateStore: ObservableObject {
     }
 
     func liveExecutionStatus(_ session: TaskSession) -> String? {
+        Self.runningTerminalKey(session).flatMap { liveTerminals[$0]?.status }
+    }
+
+    static func runningTerminalKey(_ session: TaskSession) -> String? {
         guard let turn = session.executionTurn, turn.processState == .running else { return nil }
-        return liveTerminals[Self.liveTerminalKey(session.id, turn.bindingId, turn.turnId)]?.status
+        return liveTerminalKey(session.id, turn.bindingId, turn.turnId)
     }
 
     private static func liveTerminalKey(_ session: String, _ binding: String, _ turn: String) -> String {

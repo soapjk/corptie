@@ -3694,8 +3694,12 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     /// Self-sizing tables can skip the fitting-size pass for those cells.
     open func shouldRemeasureAfterResize(_ cell: NSView) -> Bool { true }
 
+    /// A renderer that tracks the actual wrapping width of each mounted cell
+    /// can invalidate just those heights, including during live resize.
+    public var rendererManagesWidthChanges = false
+
     fileprivate func scheduleAutomaticHeightUpdate() {
-        guard !pendingAutomaticHeightUpdate, !tableView.inLiveResize else { return }
+        guard !rendererManagesWidthChanges, !pendingAutomaticHeightUpdate, !tableView.inLiveResize else { return }
         pendingAutomaticHeightUpdate = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -3709,31 +3713,51 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
             // stale containers, keeping their mounted content and selection.
             var stale = IndexSet()
             for index in visible.location..<NSMaxRange(visible) {
-                guard let item = self.optionalItem(at: index),
-                      let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false),
+                guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false),
                       self.shouldRemeasureAfterResize(cell),
                       abs(cell.fittingSize.height - cell.frame.height) > 1 else { continue }
                 stale.insert(index)
-                self.cellsDuringRemeasurement[ObjectIdentifier(item)] = (cell, cell.identifier)
-                // Don't let AppKit dequeue this cell for a different message.
-                cell.identifier = nil
             }
             guard !stale.isEmpty else { return }
-            defer {
-                for (cell, identifier) in self.cellsDuringRemeasurement.values { cell.identifier = identifier }
-                self.cellsDuringRemeasurement.removeAll(keepingCapacity: true)
-            }
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 context.allowsImplicitAnimation = false
-                table.beginUpdates()
-                table.removeRows(at: stale, withAnimation: [])
-                table.insertRows(at: stale, withAnimation: [])
-                table.endUpdates()
-                table.noteHeightOfRows(withIndexesChanged: stale)
-                table.layoutSubtreeIfNeeded()
+                self.updateAutomaticRowHeights(stale, resettingContainersAt: stale)
             }
         }
+    }
+
+    /// A renderer can supply its own measured rows without starting a second
+    /// layout pass over the viewport. Retain mounted cells across container resets.
+    public func updateAutomaticRowHeights(_ changed: IndexSet, resettingContainersAt stale: IndexSet) {
+        let table = tableView
+        guard table.usesAutomaticRowHeights, !changed.isEmpty else { return }
+        if stale.isEmpty {
+            table.noteHeightOfRows(withIndexesChanged: changed)
+            table.layoutSubtreeIfNeeded()
+            return
+        }
+        var reset = IndexSet()
+        for index in stale where changed.contains(index) {
+            guard let item = optionalItem(at: index),
+                  let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
+            reset.insert(index)
+            cellsDuringRemeasurement[ObjectIdentifier(item)] = (cell, cell.identifier)
+            // Don't let AppKit dequeue this cell for a different message.
+            cell.identifier = nil
+        }
+        defer {
+            for (cell, identifier) in cellsDuringRemeasurement.values { cell.identifier = identifier }
+            cellsDuringRemeasurement.removeAll(keepingCapacity: true)
+        }
+        if !reset.isEmpty {
+            table.beginUpdates()
+            table.removeRows(at: reset, withAnimation: [])
+            table.insertRows(at: reset, withAnimation: [])
+            table.endUpdates()
+        }
+        table.noteHeightOfRows(withIndexesChanged: changed)
+        table.layoutSubtreeIfNeeded()
     }
 
     /// Install before inserting items. Existing columnless TGUIKit tables retain their delegate sizing.
