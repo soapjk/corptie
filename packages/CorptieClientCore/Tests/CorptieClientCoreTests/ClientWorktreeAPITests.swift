@@ -3,6 +3,105 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite(.serialized) struct ClientWorktreeAPITests {
+    @Test func maintenanceBranchesCannotBeMergeSourcesEvenWithPendingChanges() {
+        let ahead = ClientBranchComparison(name: "release", ahead: 1, behind: 0)
+        #expect(!ahead.isMergeSource(for: "main", dirty: true, isProjectMaintenance: true))
+        #expect(!ahead.isMergeSource(for: "release", dirty: false, isProjectMaintenance: false))
+        #expect(ahead.isMergeSource(for: "main", dirty: false, isProjectMaintenance: false))
+        let clean = ClientBranchComparison(name: "main", ahead: 0, behind: 1)
+        #expect(!clean.isMergeSource(for: "release", dirty: false, isProjectMaintenance: false))
+        #expect(clean.isMergeSource(for: "release", dirty: true, isProjectMaintenance: false))
+    }
+
+    @Test func scopedConfirmationPreservesIdentityAndUsesTheReturnedReview() async throws {
+        let raw = #"{"id":"c","repositoryId":"repo","operationType":"sync","sourceWorktreeIds":["main"],"targetWorktreeId":"branch","planFingerprint":"fp","noWorkRequired":false,"plan":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[],"taskScope":{"version":1,"rootTaskId":"task","action":"sync_main","expectedHierarchyRevision":2,"expectedBindingRevision":3},"syncStrategy":"merge"}}"#
+        let candidate = try JSONDecoder().decode(ClientIntegrationCandidate.self, from: Data(raw.utf8))
+        let first = candidate.startRequest(decisions: [])
+        #expect(candidate.startRequest(decisions: [], retrying: first) == first)
+        let changed = candidate.startRequest(decisions: [
+            .init(worktreeId: "branch", decision: "exclude", neverRemind: false)
+        ], retrying: first)
+        #expect(changed.idempotencyKey != first.idempotencyKey)
+        #expect(changed.commitProtectionDecisions.first?.candidateFingerprint == "fp")
+
+        let replacement = raw.replacingOccurrences(of: #""fp""#, with: #""fp2""#)
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:1")!), data: { request in
+            #expect(request.url?.lastPathComponent == "integration-jobs")
+            let body = try JSONSerialization.jsonObject(with: #require(request.httpBody)) as? [String: Any]
+            let scope = body?["taskScope"] as? [String: Any]
+            #expect(scope?["rootTaskId"] as? String == "task")
+            #expect(scope?["expectedBindingRevision"] as? Int == 3)
+            #expect(body?["syncStrategy"] as? String == "merge")
+            #expect(body?["idempotencyKey"] as? String == first.idempotencyKey)
+            let error = #"{"code":"PLAN_REFRESH_REQUIRED","candidate":\#(replacement),"diff":{"addedWorktreeIds":["new"],"removedWorktreeIds":[],"changedWorktrees":[],"risks":{"changed":false,"before":[],"after":[]},"mergeOrder":{"changed":true,"before":[],"after":["new"]},"changed":true},"diagnosis":{"taskId":"task","reason":"changed"}}"#
+            return (Data(error.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw CancellationError() })
+        do {
+            _ = try await ClientWorktreeAPI(transport: transport).start(repository: "repo", request: first)
+            Issue.record("A stale candidate must not start a job")
+        } catch let error as ClientServiceFailure {
+            #expect(error.code == "PLAN_REFRESH_REQUIRED")
+            #expect(error.diagnosis?.taskId == "task")
+            #expect(error.candidateDiff?.addedWorktreeIds == ["new"])
+            #expect(error.candidateDiff?.mergeOrder.changed == true)
+            let current = try #require(error.candidate)
+            #expect(current.planFingerprint == "fp2")
+            #expect(current.startRequest(decisions: [], retrying: first).idempotencyKey != first.idempotencyKey)
+        }
+    }
+
+    @Test @MainActor func bothClientsResolveTheTargetBeforeDistinctSources() async throws {
+        var resolved: [String] = []
+        let request = try await ClientWorktreePlanRequest.branchIntegration(target: "release", sources: ["z", "a", "z"]) {
+            resolved.append($0)
+            return "tree:" + $0
+        }
+        #expect(resolved == ["release", "a", "z"])
+        #expect(request.sourceWorktreeIds == ["tree:a", "tree:z"])
+        #expect(request.targetWorktreeId == "tree:release")
+    }
+
+    @Test func branchMergeReviewsCandidateBeforeStartingJob() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WorktreeProtocol.self]
+        let api = ClientWorktreeAPI(transport: try BackendTransport(
+            endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:1")!), configuration: configuration))
+        let plan = #"{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]}"#
+        WorktreeProtocol.handler = { request in
+            #expect(request.url?.lastPathComponent == "integration-candidates")
+            let body = try JSONSerialization.jsonObject(with: requestBody(request)) as! [String: Any]
+            #expect(body["targetWorktreeId"] as? String == "release")
+            return #"{"candidate":{"id":"c","planFingerprint":"fp","repositoryId":"repo","operationType":"integrate","sourceWorktreeIds":["feature"],"targetWorktreeId":"release","noWorkRequired":false,"plan":\#(plan)}}"#
+        }
+        let candidate = try await api.candidate(repository: "repo", request:
+            ClientWorktreePlanRequest(operation: .integrate, sources: ["feature"], target: "release"))
+        WorktreeProtocol.handler = { request in
+            #expect(request.url?.lastPathComponent == "integration-jobs")
+            let body = try JSONSerialization.jsonObject(with: requestBody(request)) as! [String: Any]
+            #expect(body["candidateId"] as? String == "c")
+            #expect(body["candidateFingerprint"] as? String == "fp")
+            #expect(body["idempotencyKey"] as? String == "retry-key")
+            #expect(body["taskScope"] == nil)
+            #expect(body["syncStrategy"] == nil)
+            return #"{"job":{"id":"job","repositoryId":"repo","status":"queued","phase":"queued","planFingerprint":"fp","createdAt":"now","updatedAt":"now","plan":\#(plan),"progress":{"completed":0,"total":1,"fraction":0}}}"#
+        }
+        let job = try await api.start(candidate, decisions: [], idempotencyKey: "retry-key")
+        #expect(job.status == "queued")
+    }
+
+    @Test func integrationPlanDecodesBranchStepsForReview() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WorktreeProtocol.self]
+        let api = ClientWorktreeAPI(transport: try BackendTransport(
+            endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:1")!), configuration: configuration))
+        WorktreeProtocol.handler = { request in
+            #expect(request.url?.path == "/client/v1/worktrees/repositories/repo/integration-plans")
+            return #"{"job":{"id":"job","repositoryId":"repo","status":"awaiting_confirmation","phase":"preflight_complete","planFingerprint":"fp","createdAt":"now","updatedAt":"now","plan":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[],"orchestration":{"steps":[{"kind":"merge","sourceBranchNames":["a","b"],"targetBranchName":"main"},{"kind":"acceptance","targetBranchName":"parent"},{"label":"已有说明"}]}},"progress":{"completed":0,"total":2,"fraction":0}}}"#
+        }
+        let job = try await api.preparePlan(repositoryId: "repo")
+        #expect(job.plan.orchestration?.steps.map(\.label) == ["a, b → main", "验收已集成的父分支：parent", "已有说明"])
+    }
+
     @Test func missingCapabilitiesAreReadOnlyAndLegacyCompletionDoesNotInventEvidence() throws {
         var value = try JSONSerialization.jsonObject(with: Data(#"{"id":"job:legacy","repositoryId":"repo","status":"paused","phase":"unknown_future_phase","planFingerprint":"fp","createdAt":"now","updatedAt":"now","plan":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]},"progress":{"completed":0,"total":1,"fraction":0}}"#.utf8)) as! [String: Any]
         let legacy = try JSONDecoder().decode(ClientWorktreeJob.self, from: JSONSerialization.data(withJSONObject: value))

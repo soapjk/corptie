@@ -337,6 +337,16 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     /// Present for `task_*` / `project_*` management commands.
     public let entityResult: ClientEntityCommandResult?
 
+    public func matchesTaskCreation(_ input: ClientTaskCreation, sourceSessionID: String) -> Bool {
+        requestId == input.requestId && sessionId == sourceSessionID && kind == "create_task"
+    }
+
+    public func completedTask(in projectID: String) -> ClientTaskCreationResult? {
+        guard status == "completed", let taskResult, taskResult.projectId == projectID,
+              !taskResult.taskId.isEmpty, !taskResult.sessionId.isEmpty else { return nil }
+        return taskResult
+    }
+
     public func matchesSend(requestID: String, sessionID: String) -> Bool {
         schemaVersion == 1 && kind == "send" && requestId == requestID && sessionId == sessionID
     }
@@ -1023,20 +1033,10 @@ public struct ClientSessionAPI: Sendable {
         return try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sourceSessionId, "tasks"], query: query))
     }
     public func taskCreationSettings(providerId: String? = nil) async throws -> TaskCreationSettings {
-        let query = providerId.map { [URLQueryItem(name: "providerId", value: $0)] } ?? []
-        let value: TaskCreationSettings = try await read(transport.endpoint.request(
-            path: ["client", "v1", "provider-settings", "task-creation"], query: query))
-        guard value.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
-        return value
+        try await ClientTaskDefaultsAPI(transport: transport, paired: true).readTaskDefaults(providerId: providerId)
     }
     public func saveTaskCreationSettings(_ body: TaskCreationDefaults) async throws -> TaskCreationSettings {
-        var request = try transport.endpoint.request(path: ["client", "v1", "provider-settings", "task-creation"])
-        request.httpMethod = "PUT"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let value: TaskCreationSettings = try await read(request)
-        guard value.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
-        return value
+        try await ClientTaskDefaultsAPI(transport: transport, paired: true).saveTaskDefaults(body)
     }
     // MARK: Project / Task management (macOS outline context menus)
     public func taskManagement(logicalSessionID: String?) async throws -> ClientTaskManagement {
@@ -1083,18 +1083,25 @@ public struct ClientSessionAPI: Sendable {
     public func openProjectDiscussion(projectId: String, requestId: String, roleId: String, providerId: String) async throws -> String {
         struct Receipt: Decodable {
             struct Result: Decodable { let projectId: String; let sessionId: String }
+            let schemaVersion: Int
             let requestId: String
             let kind: String
             let status: String
             let discussionResult: Result?
+            let errorCode: String?
         }
         var request = try transport.endpoint.request(path: ["client", "v1", "projects", projectId, "discussion"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["requestId": requestId, "agentId": roleId, "providerId": providerId])
-        let receipt: Receipt = try await read(request)
-        guard receipt.requestId == requestId, receipt.kind == "open_project_discussion", receipt.status == "completed",
-              let result = receipt.discussionResult, result.projectId == projectId, !result.sessionId.isEmpty else {
+        let (data, response) = try await transport.data(for: request)
+        let receipt = try ClientDecodingDiagnostics.decode(Receipt.self, from: data, context: request.url?.path ?? "discussion")
+        guard receipt.schemaVersion == 1, receipt.requestId == requestId, receipt.kind == "open_project_discussion" else {
+            throw ClientConnectionError.invalidResponse
+        }
+        guard receipt.status == "completed", let result = receipt.discussionResult,
+              result.projectId == projectId, !result.sessionId.isEmpty else {
+            if let code = receipt.errorCode { throw ClientServiceFailure(statusCode: response.statusCode, code: code) }
             throw ClientConnectionError.invalidResponse
         }
         return result.sessionId
@@ -1122,10 +1129,20 @@ public struct ClientSessionAPI: Sendable {
     }
 
     public func createChat(_ body: ClientChatCreation) async throws -> ClientCommandReceipt {
-        try await post(path: ["client", "v1", "chats", "create"], body: body)
+        try await create("chats", body: body)
     }
     public func createProject(_ body: ClientProjectCreation) async throws -> ClientCommandReceipt {
-        try await post(path: ["client", "v1", "projects", "create"], body: body)
+        try await create("projects", body: body)
+    }
+
+    private func create<Body: Encodable>(_ entity: String, body: Body) async throws -> ClientCommandReceipt {
+        var request = try postRequest(path: ["client", "v1", entity, "create"], body: body)
+        request.setValue(ClientCreationReceipt.accept, forHTTPHeaderField: "Accept")
+        let (data, _) = try await transport.data(for: request)
+        let result = try ClientDecodingDiagnostics.decode(ClientCreationReceipt.self, from: data,
+            context: request.url?.path ?? "client-api")
+        guard result.receipt.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
+        return result.receipt
     }
     public func browseProjectDirectory(_ path: String?, checkProjectRoot: Bool = false) async throws -> ClientProjectDirectory {
         struct BrowseRequest: Encodable {
@@ -1162,11 +1179,14 @@ public struct ClientSessionAPI: Sendable {
         try await post(path: ["client", "v1", "sessions", sessionId, route], body: body)
     }
     private func post<Body: Encodable>(path: [String], body: Body) async throws -> ClientCommandReceipt {
+        try await read(postRequest(path: path, body: body))
+    }
+    private func postRequest<Body: Encodable>(path: [String], body: Body) throws -> URLRequest {
         var request = try transport.endpoint.request(path: path)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        return try await read(request)
+        return request
     }
     private func read<Value: Decodable>(_ request: URLRequest, supportedVersions: Set<Int> = [1]) async throws -> Value {
         let (data, _) = try await transport.data(for: request)

@@ -1147,6 +1147,22 @@ test("POST /projects rejects a Workspace without an actual directory", async () 
   } finally { await services.store.close(); await rm(services.directory, { recursive: true, force: true }); }
 });
 
+test("POST /projects returns the common result from the original creation", async () => {
+  const services = await createServices();
+  try {
+    const created = await callApi({ method: "POST", pathname: "/projects", body: { name: "Demo" },
+      headers: { accept: "application/json; profile=corptie-creation" }, ...services });
+    assert.equal(created.statusCode, 201);
+    assert.ok(created.body.project.id);
+    assert.equal(created.body.project.name, "Demo");
+    assert.equal(created.body.receipt, null);
+    assert.equal(services.store.listProjects().length, 1);
+  } finally {
+    await services.store.close();
+    await rm(services.directory, { recursive: true, force: true });
+  }
+});
+
 test("POST /projects → 创建，GET /projects → 列表", async () => {
   const services = await createServices();
   try {

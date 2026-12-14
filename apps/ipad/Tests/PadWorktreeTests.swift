@@ -184,16 +184,25 @@ struct PadWorktreeTests {
         #expect(legacy.contains("会话或 Git 操作"))
     }
 
-    @Test func simultaneousPlanRequestsOnlySendOnce() async throws {
+    @Test func simultaneousCandidateRequestsOnlySendOnce() async throws {
         let (store, connection) = try fixture()
-        let first = Task { await store.preparePlan(operation: .merge, sources: ["source"], target: "main", connection: connection) }
-        let second = Task { await store.preparePlan(operation: .merge, sources: ["source"], target: "main", connection: connection) }
-        await first.value
-        await second.value
-        #expect(WorktreeStateProtocol.calls.filter { $0.hasPrefix("POST") }.count == 1)
-        #expect(store.job?.id == "job:test")
+        let first = Task {
+            await store.prepareCandidate(connection: connection) {
+                try ClientWorktreePlanRequest(operation: .merge, sources: ["source"], target: "main")
+            }
+        }
+        let second = Task {
+            await store.prepareCandidate(connection: connection) {
+                try ClientWorktreePlanRequest(operation: .merge, sources: ["source"], target: "main")
+            }
+        }
+        let results = [await first.value, await second.value]
+        #expect(results.compactMap { $0?.id } == ["candidate:test"])
+        #expect(WorktreeStateProtocol.calls == [
+            "POST /client/v1/worktrees/repositories/repo:test/integration-candidates"
+        ])
+        #expect(store.job == nil)
         #expect(!store.planning)
-        UserDefaults.standard.removeObject(forKey: "corptie.worktree.job:\(connection.serverID):\(connection.address):repo:test")
     }
 
     @Test func disconnectedRepositoryReadRecoversWithoutReopening() async throws {
@@ -293,10 +302,23 @@ struct PadWorktreeTests {
         #expect(!store.loading)
     }
 
+    @Test func staleHierarchyStopsBeforeRequestingACandidate() async throws {
+        let (store, connection) = try fixture()
+        let candidate = await store.prepareCandidate(connection: connection) {
+            throw ClientServiceFailure(statusCode: 409, code: "WORKTREE_BINDING_CHANGED")
+        }
+        #expect(candidate == nil)
+        #expect(store.errorMessage?.contains("请刷新后重试") == true)
+        #expect(WorktreeStateProtocol.calls.isEmpty)
+        #expect(!store.planning)
+    }
+
     @Test func rejectedPlanKeepsConcreteErrorAndDoesNotRetry() async throws {
         let (store, connection) = try fixture()
         WorktreeStateProtocol.failPost = true
-        await store.preparePlan(operation: .merge, sources: ["source"], target: "main", connection: connection)
+        _ = await store.prepareCandidate(connection: connection) {
+            try ClientWorktreePlanRequest(operation: .merge, sources: ["source"], target: "main")
+        }
         #expect(store.errorMessage?.contains("BRANCH_OPERATION_INVALID") == true)
         #expect(WorktreeStateProtocol.calls.count == 1)
         #expect(!store.planning)
@@ -352,16 +374,17 @@ struct PadWorktreeTests {
         #expect(store.visibleJob == nil)
     }
 
-    @Test func freshMergePlanCancelsOnlyAnUnconfirmedDraftBeforePreparing() async throws {
+    @Test func newReviewKeepsExistingUnconfirmedDraft() async throws {
         let (store, connection) = try fixture()
         store.job = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(Self.job.utf8))
-        await store.preparePlan(replacingDraft: true, connection: connection)
-        #expect(WorktreeStateProtocol.calls.filter { $0.hasPrefix("POST") } == [
-            "POST /client/v1/worktrees/jobs/job:test/actions/cancel",
-            "POST /client/v1/worktrees/repositories/repo:test/integration-plans"
-        ])
-        #expect(store.errorMessage == nil)
-        UserDefaults.standard.removeObject(forKey: "corptie.worktree.job:\(connection.serverID):\(connection.address):repo:test")
+        let candidate = await store.prepareCandidate(connection: connection) {
+            try ClientWorktreePlanRequest(operation: .merge, sources: ["source"], target: "main")
+        }
+        #expect(candidate == nil)
+        #expect(store.job?.id == "job:test")
+        #expect(store.job?.status == "awaiting_confirmation")
+        #expect(store.errorMessage?.contains("待确认") == true)
+        #expect(WorktreeStateProtocol.calls.isEmpty)
     }
 
     nonisolated static let job = #"{"id":"job:test","repositoryId":"repo:test","status":"awaiting_confirmation","availableActions":["confirm","cancel"],"phase":"plan","planFingerprint":"fingerprint:one","createdAt":"now","updatedAt":"now","plan":{"repositoryId":"repo:test","mainWorktreeId":"main","mainPath":"/repo","mainHeadBefore":"abc","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]},"progress":{"completed":0,"total":1,"fraction":0}}"#
@@ -391,7 +414,7 @@ private final class WorktreeStateProtocol: URLProtocol, @unchecked Sendable {
         let json = status == 400 ? #"{"code":"BRANCH_OPERATION_INVALID","error":"invalid operation"}"#
             : status == 503 ? #"{"code":"READ_UNAVAILABLE","error":"unavailable"}"#
             : isRepository ? #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"inventory":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
-            : request.url!.path.hasSuffix("integration-plans") ? "{\"job\":\(PadWorktreeTests.job)}"
+            : request.url!.path.hasSuffix("integration-candidates") ? #"{"candidate":{"id":"candidate:test","repositoryId":"repo:test","operationType":"batch_merge","planFingerprint":"fp","sourceWorktreeIds":["source"],"targetWorktreeId":"main","noWorkRequired":false,"plan":{"repositoryId":"repo:test","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]}}}"#
             : request.url!.path.hasSuffix("/cancel")
                 ? "{\"job\":\(PadWorktreeTests.job.replacingOccurrences(of: "awaiting_confirmation", with: "canceled"))}"
                 : "{}"

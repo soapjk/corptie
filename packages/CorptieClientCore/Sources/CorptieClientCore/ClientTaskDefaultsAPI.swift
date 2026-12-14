@@ -1,31 +1,32 @@
 import Foundation
 
 public struct ClientTaskDefaultsAPI: Sendable {
-    private let baseURL: URL
-    public init(baseURL: URL) { self.baseURL = baseURL }
+    private let transport: BackendTransport
+    private let path: [String]
+
+    public init(transport: BackendTransport, paired: Bool) {
+        self.transport = transport
+        path = paired ? ["client", "v1", "provider-settings", "task-creation"] : ["settings", "task-creation"]
+    }
 
     public func readTaskDefaults(providerId: String? = nil) async throws -> TaskCreationSettings {
-        var url = baseURL.appending(path: "settings/task-creation")
-        if let providerId { url.append(queryItems: [URLQueryItem(name: "providerId", value: providerId)]) }
-        return try await perform(URLRequest(url: url))
+        let query = providerId.map { [URLQueryItem(name: "providerId", value: $0)] } ?? []
+        return try await perform(transport.endpoint.request(path: path, query: query))
     }
 
     public func saveTaskDefaults(_ value: TaskCreationDefaults) async throws -> TaskCreationSettings {
-        var request = URLRequest(url: baseURL.appending(path: "settings/task-creation"))
+        var request = try transport.endpoint.request(path: path)
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(value)
-        let result = try await perform(request)
-        return result
+        return try await perform(request)
     }
 
     private func perform(_ request: URLRequest) async throws -> TaskCreationSettings {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-        let value = try JSONDecoder().decode(TaskCreationSettings.self, from: data)
-        guard value.schemaVersion == 1 else { throw URLError(.cannotParseResponse) }
+        let (data, _) = try await transport.data(for: request)
+        let value = try ClientDecodingDiagnostics.decode(TaskCreationSettings.self, from: data,
+            context: request.url?.path ?? "task-creation")
+        guard value.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
         return value
     }
 }

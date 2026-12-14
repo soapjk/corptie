@@ -23,6 +23,11 @@ struct ClientSessionWorktreeTests {
         let root = try #require(parent.worktree?.hierarchy)
         #expect(root.integrationTarget(for: "sync_main", worktreeID: "task-tree") == "release-tree")
         #expect(root.integrationTarget(for: "promote_parent", worktreeID: "task-tree") == "release-tree")
+        let sync = try ClientWorktreePlanRequest.hierarchy(root, action: "sync_main", receiptID: nil,
+            worktreeID: "task-tree") { _ in [] }
+        #expect(sync.targetWorktreeId == "release-tree")
+        #expect(sync.sourceWorktreeIds == ["task-tree"])
+        #expect(sync.operationType == .synchronize && sync.syncStrategy == "merge")
         let child = try detail(role: "child", comparison: "parent-tree", name: "parent-task")
         #expect(child.targetBranch == "parent-task")
         let hierarchy = try #require(child.worktree?.hierarchy)
@@ -30,8 +35,23 @@ struct ClientSessionWorktreeTests {
         #expect(hierarchy.integrationTarget(for: "sync_children", worktreeID: "child-tree") == "parent-tree")
         #expect(hierarchy.integrationTarget(for: "merge_own_children", worktreeID: "child-tree") == "child-tree")
         #expect(hierarchy.integrationTarget(for: "promote_parent", worktreeID: "child-tree") == nil)
+        let delivery = try ClientWorktreePlanRequest.hierarchy(hierarchy, action: "merge_children", receiptID: "receipt",
+            worktreeID: "child-tree") { _ in ["sibling"] }
+        #expect(delivery.targetWorktreeId == "parent-tree")
+        #expect(delivery.sourceWorktreeIds == ["child-tree"])
+        #expect(delivery.taskScope?.acceptanceReceiptId == "receipt")
+        let own = try ClientWorktreePlanRequest.hierarchy(hierarchy, action: "merge_own_children", receiptID: nil,
+            worktreeID: "child-tree") { $0 == "a" ? ["grandchild"] : [] }
+        #expect(own.targetWorktreeId == "child-tree")
+        #expect(own.sourceWorktreeIds == ["grandchild"])
+        #expect(own.taskScope?.rootTaskId == "a" && own.taskScope?.action == "merge_children")
         let stale = try detail(role: "child", comparison: "release-tree", name: "release/2")
         #expect(stale.worktree?.hierarchy?.integrationTarget(for: "merge_children", worktreeID: "child-tree") == nil)
+        let changed = try #require(stale.worktree?.hierarchy)
+        #expect(throws: ClientServiceFailure(statusCode: 409, code: "WORKTREE_BINDING_CHANGED")) {
+            try ClientWorktreePlanRequest.hierarchy(changed, action: "merge_children", receiptID: nil,
+                worktreeID: "child-tree") { _ in [] }
+        }
         let old = try Self.detail()
         #expect(old.targetBranch == "develop")
     }

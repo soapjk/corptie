@@ -161,6 +161,20 @@ export async function clientProjectCreationOptions(api, identity) {
     agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
 }
 
+// Older clients read the bare entity or receipt. Select the representation on
+// the original request so a write never needs to be repeated for compatibility.
+export function wantsCreationResult(request) {
+  return request.headers?.accept === "application/json; profile=corptie-creation";
+}
+
+export function projectCreationResult(project, receipt) {
+  const result = receipt?.entityResult;
+  return {
+    project: project ?? (result?.projectId ? { id: result.projectId, name: result.name } : null),
+    receipt: receipt ?? null
+  };
+}
+
 export async function createClientProject(api, identity, input, revalidateIdentity) {
   const commands = requireSupport(api);
   if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);

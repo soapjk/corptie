@@ -24,14 +24,16 @@ enum PadWorktreeFailure {
                 "SOURCE_EQUALS_TARGET": "来源不能包含目标 Worktree。",
                 "TARGET_WORKTREE_REQUIRED": "请选择目标 Worktree。",
                 "TARGET_BRANCH_AMBIGUOUS": "目标 Worktree 没有可用的本地分支。",
+                "WORKTREE_BINDING_CHANGED": "Worktree 目标已变化，请刷新后重试。",
                 "WORKTREE_NOT_FOUND": "所选 Worktree 已不存在，请重新读取仓库。",
                 "ROUTE_NOT_AVAILABLE": "Mac 服务端不支持此接口。",
                 "INVALID_CREDENTIAL": "设备连接授权已失效，请重新连接。"]
             let reason = ClientWorktreeBusyContext.failureMessage(code: failure.code, context: failure.busyContext,
                 localize: { busyTranslations[$0] ?? $0 }) ?? reasons[failure.code] ?? "服务端返回错误。"
             let uncertain = mutation && failure.statusCode >= 500 ? "\n执行结果可能未确认，请先核对状态，不要重复提交。" : ""
+            let diagnosis = failure.diagnosis.map { "\n\($0.taskTitle ?? $0.taskId) · \($0.reason)" + ($0.recovery.map { "\n\($0)" } ?? "") } ?? ""
             let detail = failure.message.map { "\n\n\($0)" } ?? ""
-            return "\(stage)：\(reason)\n\(failure.code) · HTTP \(failure.statusCode)\(detail)\(uncertain)"
+            return "\(stage)：\(reason)\n\(failure.code) · HTTP \(failure.statusCode)\(detail)\(diagnosis)\(uncertain)"
         }
         let detail: String
         if (error as? CloudRelayTransportError) == .disconnected { detail = "Cloud 中继连接已断开。" }
@@ -343,50 +345,29 @@ final class PadWorktreeStore {
         }
     }
 
-    func preparePlan(operation: ClientWorktreePlanOperation? = nil, sources: [String]? = nil, target: String? = nil,
-                     taskScope: TaskHierarchyScope? = nil, syncStrategy: String? = nil,
-                     replacingDraft: Bool = false, connection: PadConnection) async {
-        guard let repositoryID = detail?.repository.id, !planning, !jobBusy else { return }
+    func prepareCandidate(connection: PadConnection,
+                          request: () throws -> ClientWorktreePlanRequest) async -> ClientIntegrationCandidate? {
+        guard let repositoryID = detail?.repository.id, !planning, !jobBusy else { return nil }
+        if visibleJob?.status == "awaiting_confirmation" {
+            errorMessage = "已有待确认的集成计划，请先查看或取消原计划。"
+            return nil
+        }
         let token = operationScope
-        planning = true; errorMessage = nil
+        planning = true
+        errorMessage = nil
         defer { if token == operationScope { planning = false } }
         do {
+            let selection = try request()
             let api = ClientWorktreeAPI(transport: try await connection.transport())
-            if replacingDraft, let existing = job, existing.status == "awaiting_confirmation" {
-                guard existing.plan.taskScope?.rootTaskId == taskScope?.rootTaskId else {
-                    throw ClientServiceFailure(statusCode:409,code:"TASK_HIERARCHY_BUSY")
-                }
-                let canceled = try await api.cancel(jobId: existing.id)
-                guard token == operationScope else { return }
-                replaceJob(canceled)
-            }
-            guard token == operationScope, !Task.isCancelled else { return }
-            let next = try await api.preparePlan(repositoryId: repositoryID, operationType: operation,
-                                            sources: sources, target: target, taskScope:taskScope,syncStrategy:syncStrategy)
-            guard token == operationScope, !Task.isCancelled else { return }
-            let key = "corptie.worktree.job:\(connection.serverID):\(connection.address):\(repositoryID)"
-            UserDefaults.standard.set(next.id, forKey: key)
-            replaceJob(next)
-            startPollingIfNeeded(repositoryID, connection: connection)
-        } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.preparePlan");
-            guard token == operationScope else { return }
-            errorMessage = PadWorktreeFailure.describe(error, stage: "生成集成计划", mutation: true)
+            guard token == operationScope, !Task.isCancelled else { return nil }
+            let candidate = try await api.candidate(repository: repositoryID, request: selection)
+            guard token == operationScope, !Task.isCancelled else { return nil }
+            return candidate
+        } catch {
+            guard token == operationScope else { return nil }
+            errorMessage = PadWorktreeFailure.describe(error, stage: "审查分支操作")
+            return nil
         }
-    }
-
-    func prepareHierarchy(_ tree: ClientManagedWorktree, action: String, receiptID: String? = nil, connection: PadConnection) async {
-        guard let h=tree.hierarchy, let inventory=detail?.inventory else { return }
-        let own = action == "merge_own_children" || action == "sync_own_children"
-        let normalized = action.replacingOccurrences(of: "_own_", with: "_")
-        let children=inventory.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
-        let sources=["merge_children","sync_children"].contains(normalized) ? (!own && h.role == "child" ? [tree.worktreeId] : children) : [tree.worktreeId]
-        guard let target = h.integrationTarget(for: action, worktreeID: tree.worktreeId) else {
-            errorMessage = "Worktree 目标已变化，请刷新后重试。"
-            return
-        }
-        await preparePlan(operation:["sync_children","sync_main"].contains(normalized) ? .synchronize : .merge,
-            sources:sources,target:target,taskScope:h.scope(action,receiptId:receiptID),syncStrategy:action == "sync_main" ? "merge" : nil,
-            replacingDraft:true,connection:connection)
     }
 
     @discardableResult func jobAction(_ action: String, decisions: [ClientWorktreeCommitDecision] = [], reviewedJob: ClientWorktreeJob? = nil,
@@ -625,6 +606,13 @@ final class PadWorktreeStore {
                 errorMessage = completed + PadWorktreeFailure.describe(failure.underlying, stage: failure.stage, mutation: true)
             } else { errorMessage = PadWorktreeFailure.describe(error, stage: "执行 Worktree 操作", mutation: true) }
         }
+    }
+
+    func acceptStartedIntegration(_ job: ClientWorktreeJob, connection: PadConnection) {
+        guard detail?.repository.id == job.repositoryId else { return }
+        PadOperationNotifications.shared.track(job.id, resourceName: detail?.repository.name)
+        replaceJob(job)
+        startPollingIfNeeded(job.repositoryId, connection: connection)
     }
 
     private func replaceJob(_ job: ClientWorktreeJob) {
