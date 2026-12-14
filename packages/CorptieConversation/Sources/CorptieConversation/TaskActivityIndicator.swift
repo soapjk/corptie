@@ -97,7 +97,12 @@ final class TaskRunningRingView: NSView {
     let ring = CAShapeLayer()
     var animates = true
     var color: NSColor = .systemBlue {
-        didSet { ring.strokeColor = color.cgColor }
+        didSet { if oldValue != color { ring.strokeColor = color.cgColor } }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        ring.strokeColor = color.cgColor
     }
 
     init() {
@@ -116,6 +121,9 @@ final class TaskRunningRingView: NSView {
 
     override func layout() {
         super.layout()
+        defer { synchronizeAnimation() }
+        guard ring.superlayer !== layer || ring.bounds.size != bounds.size ||
+              ring.position != CGPoint(x: bounds.midX, y: bounds.midY) || ring.path == nil else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if ring.superlayer !== layer {
@@ -125,7 +133,6 @@ final class TaskRunningRingView: NSView {
         ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
         ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: 1.75, dy: 1.75), transform: nil)
         CATransaction.commit()
-        synchronizeAnimation()
     }
 
     override func viewDidMoveToWindow() {

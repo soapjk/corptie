@@ -208,10 +208,43 @@ enum ConsoleSessionItemLayout {
     }
 }
 
+/// Subscribe only to the matching terminal and to role/catalog changes.
+/// SessionRowModel continues to own title, unread state and session metadata.
+struct ConsoleRowPresentation: Equatable {
+    struct Key: Equatable {
+        let identity: SessionTitleIdentity.Request
+        let terminal: String?
+
+        @MainActor init(_ session: TaskSession) {
+            identity = .init(session: session)
+            terminal = AppStateStore.runningTerminalKey(session)
+        }
+    }
+    let key: Key
+    let identity: SessionTitleIdentity
+    let status: String?
+
+    @MainActor static func updates(_ key: Key?, state: AppStateStore, catalog: ProviderCatalogStore)
+        -> AnyPublisher<Self?, Never> {
+        guard let key else { return Just(nil).eraseToAnyPublisher() }
+        let terminal = key.terminal.map { id in
+            state.$liveTerminals.map { $0[id]?.status }.removeDuplicates().eraseToAnyPublisher()
+        } ?? Just<String?>(nil).eraseToAnyPublisher()
+        let identity = state.$commitToken.map(\.roles).removeDuplicates()
+            .combineLatest(catalog.$agentProviders)
+            .map { _, providers in
+                SessionTitleIdentity.resolve(key.identity, roles: state.state.roles, providers: providers)
+            }.removeDuplicates()
+        return identity.combineLatest(terminal)
+            .map { identity, status -> Self? in Self(key: key, identity: identity, status: status) }
+            .removeDuplicates().eraseToAnyPublisher()
+    }
+}
+
 /// Shared interactive row in grouped and flat navigation. The container owns
 /// hierarchy disclosure, selection routing and resource-specific menus.
 struct ConsoleSessionListItem: View {
-    @ObservedObject private var liveState = AppStateStore.shared
+    @State private var presentation: ConsoleRowPresentation?
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     var showsHoverFeedback = true
     var inProjectOutline = false
@@ -225,9 +258,14 @@ struct ConsoleSessionListItem: View {
     let isActive: Bool
     let onOpen: () -> Void
 
+    private var current: ConsoleRowPresentation? {
+        guard let presentation, let session, presentation.key == .init(session) else { return nil }
+        return presentation
+    }
+
     private var sessionActivity: TaskSessionActivity {
         .resolve(hasBinding: session != nil,
-            sessionExecutionStatus: session.flatMap { liveState.liveExecutionStatus($0) } ?? session?.executionTaskStatus.rawValue,
+            sessionExecutionStatus: current?.status ?? session.flatMap { AppStateStore.shared.liveExecutionStatus($0) } ?? session?.executionTaskStatus.rawValue,
             taskExecutionStatus: nil)
     }
 
@@ -246,7 +284,7 @@ struct ConsoleSessionListItem: View {
     }
 
     private var identity: SessionTitleIdentity? {
-        session.map {
+        current?.identity ?? session.map {
             SessionTitleIdentity.resolve(.init(session: $0), roles: AppStateStore.shared.state.roles,
                                          providers: BackendClient.shared.modelCatalog.agentProviders)
         }
@@ -271,7 +309,7 @@ struct ConsoleSessionListItem: View {
                 .foregroundStyle(.secondary)
         }
         if session?.hasPendingScheduledWake == true || task?.hasPendingScheduledWake == true {
-            ConsoleScheduledWakeIcon()
+            ConsoleScheduledWakeIcon(isActive: isActive)
         }
         if (session?.mailboxPendingCount ?? 0) > 0 {
             Image(systemName: "envelope.badge").font(.caption2).foregroundStyle(.secondary)
@@ -356,6 +394,10 @@ struct ConsoleSessionListItem: View {
             }
         }
         .buttonStyle(SessionSelectionPressStyle())
+        .onReceive(ConsoleRowPresentation.updates(session.map { .init($0) }, state: .shared,
+                                                  catalog: BackendClient.shared.modelCatalog)) { next in
+            if presentation != next { presentation = next }
+        }
         .consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)
         .padding(.leading, inProjectOutline ? ConsoleSessionItemLayout.compactLeadingInset : 0)
         .disabled(task?.deletionStatus == "deleting")

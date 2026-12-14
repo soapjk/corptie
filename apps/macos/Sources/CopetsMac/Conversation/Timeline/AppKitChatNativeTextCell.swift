@@ -65,6 +65,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private let messageStatusButton = CornerStatusButton()
     private let withdrawnEditButton = NSButton()
     private let label = NativeTimelineTextView()
+    var hasSelectedBodyText: Bool { label.selectedRange().length > 0 }
     private let imageStack = NSStackView()
     private let rawStatusScrollView = IntrinsicTimelineRawStatusView()
     private let rawStatusTextView = NSTextView()

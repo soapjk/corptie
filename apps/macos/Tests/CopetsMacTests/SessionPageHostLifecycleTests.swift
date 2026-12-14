@@ -97,6 +97,25 @@ import class TGUIKit.TableView
 }
 
 @MainActor final class SessionPageRenderInputTests: XCTestCase {
+    func testSidebarPublicationOnlyTracksMatchingSessionBindingAndTurn() throws {
+        let (_, state, client, _) = makeInputs()
+        var running = session()
+        running.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self,
+            from: Data(#"{"turnId":"run","bindingId":"bound","status":"running"}"#.utf8))
+        var publications: [ConsoleRowPresentation?] = []
+        let observation = ConsoleRowPresentation.updates(.init(running), state: state, catalog: client.modelCatalog)
+            .sink { publications.append($0) }
+        defer { observation.cancel() }
+        XCTAssertEqual(publications.count, 1)
+        state.objectWillChange.send()
+        state.applyLiveTerminal(.init(sessionId: running.id, bindingId: "other", turnId: "run", status: "failed"))
+        state.applyLiveTerminal(.init(sessionId: running.id, bindingId: "bound", turnId: "old", status: "failed"))
+        XCTAssertEqual(publications.count, 1)
+        state.applyLiveTerminal(.init(sessionId: running.id, bindingId: "bound", turnId: "run", status: "completed"))
+        XCTAssertEqual(publications.count, 2)
+        XCTAssertEqual(publications[1]?.status, "completed")
+    }
+
     private func session(_ id: String = "page-a", task: String = "task-a") -> TaskSession {
         TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
             projectId: "project", taskId: task, status: .complete, progress: 0, summary: "",
@@ -135,7 +154,7 @@ import class TGUIKit.TableView
         for _ in 0..<10 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(40))
     }
-    func testLiveResizeCoalescesOnlyTranscriptAndFlushesLatestOnce() async {
+    func testLiveResizeCoalescesBurstsAndPublishesWhileDragging() async {
         let cache = SessionPresentationCache()
         let (inputs, _, client, timeline) = makeInputs(projection: cache.state(for: "page-a"))
         defer { inputs.retire() }
@@ -144,15 +163,18 @@ import class TGUIKit.TableView
         timeline.apply(detail(1)); await settle()
         let first = timeline.presentationRevision
         XCTAssertEqual(inputs.detailPresentationRevision, first, "Cold first content is immediately available")
+        let initialCount = inputs.refreshCount
         for n in 2...5 {
             let snapshot = detail(n)
             timeline.apply(snapshot)
             cache.store(makeDetailDisplayCache(for: snapshot, sessionId: "page-a", visibleMessageLimit: 7))
-            await settle()
-            inputs.resume() // The controller can re-present the same Session during the drag.
-            XCTAssertEqual(inputs.detailPresentationRevision, first)
-            XCTAssertNil(inputs.displayCache)
         }
+        await settle()
+        inputs.resume()
+        XCTAssertNotEqual(inputs.detailPresentationRevision, first)
+        XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
+        XCTAssertEqual(inputs.refreshCount, initialCount + 1)
+        XCTAssertNotNil(inputs.displayCache)
         client.sessionCommandController.setSendFailure("Delivery failed", sessionID: inputs.scope.sessionID)
         await settle()
         XCTAssertEqual(inputs.sendFailure, "Delivery failed")
@@ -163,7 +185,7 @@ import class TGUIKit.TableView
         XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
         XCTAssertNotNil(inputs.displayCache)
         inputs.setLiveResizing(false)
-        XCTAssertEqual(inputs.refreshCount, before + 1)
+        XCTAssertEqual(inputs.refreshCount, before)
 
         inputs.setLiveResizing(true)
         timeline.apply(detail(6))
@@ -180,7 +202,7 @@ import class TGUIKit.TableView
         XCTAssertNil(inputs.timelineSnapshot)
     }
 
-    func testResidentHostOnlyDefersItsOwnWindowAndDiscardsHeldWorkOnClose() async throws {
+    func testResidentHostPublishesDuringDragAndDiscardsHeldWorkOnClose() async throws {
         _ = NSApplication.shared
         let (inputs, _, _, timeline) = makeInputs()
         let fallback = ConsolePaneContent { Text("None") }
@@ -204,14 +226,16 @@ import class TGUIKit.TableView
         center.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         timeline.apply(detail(3)); await settle()
         center.post(name: NSWindow.didEndLiveResizeNotification, object: other)
-        XCTAssertEqual(inputs.detailPresentationRevision, first)
+        XCTAssertNotEqual(inputs.detailPresentationRevision, first)
+        XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
         center.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
         let last = inputs.detailPresentationRevision
         center.post(name: NSWindow.willStartLiveResizeNotification, object: window)
-        timeline.apply(detail(4)); await settle()
+        timeline.apply(detail(4))
         center.post(name: NSWindow.willCloseNotification, object: window)
         center.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        await settle()
         XCTAssertEqual(inputs.detailPresentationRevision, last)
         XCTAssertFalse(inputs.acceptsPresentationUpdates)
     }

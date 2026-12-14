@@ -255,11 +255,13 @@ struct TelegramTimeline: NSViewRepresentable {
             state?.scheduleRestore(in: table)
         }
         table.resizesRowFramesInPlace = true
-        table.useAutomaticRowHeights { item, nativeTable in
+        table.rendererManagesWidthChanges = true
+        table.useAutomaticRowHeights { [weak table] item, nativeTable in
             if let message = item as? TelegramTimelineItem {
                 let identifier = NSUserInterfaceItemIdentifier("chat.message")
                 let cell = nativeTable.makeView(withIdentifier: identifier, owner: nil) as? TelegramMessageCell ?? TelegramMessageCell()
                 cell.identifier = identifier
+                cell.timeline = table
                 cell.bind(message, width: nativeTable.tableColumns[0].width)
                 return cell
             }
@@ -291,6 +293,7 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         table.scrollDidUpdate = { [weak table, weak state] _ in
             guard let table else { return }
+            table.prepareEnteringRows()
             state?.scheduleLatestReport(in: table)
             state?.schedulePosition(in: table)
         }
@@ -298,6 +301,7 @@ struct TelegramTimeline: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ table: TableView, coordinator: Coordinator) {
+        (table as? TelegramTimelineTableView)?.cancelResize()
         table.scrollDidUpdate = nil
         table.changeCoordinator = nil
         table.afterSetupItem = nil
@@ -413,11 +417,16 @@ struct TelegramTimeline: NSViewRepresentable {
             input.searchRowID != nil && state.searchRevision != input.searchRowRevision ||
             input.scrollToTurnID != nil && state.turnRevision != input.scrollToTurnRevision)
         let needsHistoryTarget = state.remainingPrefix > 0 && navigating
+        if newSession || presentationChanged {
+            (table as? TelegramTimelineTableView)?.cancelResize()
+        } else if navigating || jump {
+            (table as? TelegramTimelineTableView)?.forgetReadingPosition()
+        }
         let rowsChanged = disclosureRevision != state.disclosureRevision || newSession || presentationChanged || needsHistoryTarget || input.contentRevision == nil || state.revision != input.contentRevision
         var appliedTail = false
         if rowsChanged, !newSession, !presentationChanged, !needsHistoryTarget,
            disclosureRevision == state.disclosureRevision, let revision = input.contentRevision,
-           revision == input.streamingTailRevision, let previous = state.revision, previous &+ 1 == revision,
+           let previous = state.revision, input.coversStreamingTail(after: previous, through: revision),
            let tail = input.rows.last, tail.nativeStyle == .agent, tail.processCount == nil,
            state.models.last?.id == tail.id, table.count > 1,
            table.item(at: 1).stableId == AnyHashable(tail.id), state.readingSpace != nil {
@@ -557,6 +566,7 @@ struct TelegramTimeline: NSViewRepresentable {
         // Apply explicit navigation after reading-space settlement. A merge
         // preserves the previous reading anchor, including for an empty diff.
         if (jump && !newSession) || submissionAnchor != nil {
+            (table as? TelegramTimelineTableView)?.forgetReadingPosition()
             // Resolve the user command against the merged rows and settled spacer.
             state.initialRestorePending = false
             state.pendingPosition = nil
@@ -597,11 +607,260 @@ struct TelegramTimeline: NSViewRepresentable {
     }
 }
 
-private final class TelegramTimelineTableView: TableView {
+final class TelegramTimelineTableView: TableView {
+    @MainActor private struct ResizeRequest {
+        weak var cell: TelegramMessageCell?
+        weak var model: TelegramTimelineItem?
+        let width: CGFloat
+        var waitsForEnd = false
+
+        var isCurrent: Bool {
+            guard let cell, let model else { return false }
+            return cell.model === model && model.mountedCell === cell && cell.window != nil
+        }
+    }
+
+    private var readingPosition: TimelineResizePosition?
+    private var pendingWidths: [ObjectIdentifier: ResizeRequest] = [:]
+    // A row can be waiting for visibility, the end of a drag, or both.
+    private var parkedWidths: [ObjectIdentifier: ResizeRequest] = [:]
+    private var scheduledResize = false
+    private var endingResize = false
+    private var resizeTask: Task<Void, Never>?
+    // A nil measurer uses exactly the same coalescing and geometry with
+    // native synchronous sizing. This keeps paired measurements comparable.
+    var resizeMeasurer: (@MainActor ([ConversationTextMeasurement.Request]) async -> [CGFloat])? = {
+        await ConversationTextMeasurement.shared.heights(for: $0)
+    }
+    private(set) var resizeCommits = 0
+    private(set) var measuredBatches = 0
+    private(set) var heightInvalidations = 0
+    var hasPendingResize: Bool { scheduledResize || resizeTask != nil || !pendingWidths.isEmpty }
+
+    func forgetReadingPosition() { readingPosition = nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        for name in [NSWindow.didEndLiveResizeNotification, ConsoleNativeSplitView.didEndDividerTracking] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(resizeDidEnd(_:)),
+                    name: name, object: window)
+            }
+        }
+    }
+
+    @objc private func resizeDidEnd(_ notification: Notification) {
+        // Let AppKit finish updating the lane. An in-flight prose batch will
+        // also drain parked rows when it returns, even without a new frame.
+        guard !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
+        endingResize = true
+        scheduleResize()
+    }
+
+    private var isResizing: Bool {
+        documentView?.inLiveResize == true || ConsoleNativeSplitView.isResizing(self)
+    }
+
+    func cancelResize() {
+        resizeTask?.cancel()
+        resizeTask = nil
+        pendingWidths.removeAll()
+        parkedWidths.removeAll()
+        endingResize = false
+        forgetReadingPosition()
+    }
+
+    fileprivate func requestResize(_ cell: TelegramMessageCell, model: TelegramTimelineItem) {
+        // Widths are taken from real cell frames, never speculative SwiftUI
+        // proposals. A reverse drag overwrites the target even at its origin.
+        let key = ObjectIdentifier(cell)
+        if (cell.content as? AppKitSharedMessageTextCell)?.canClipTableToLane == true, isResizing {
+            // Auto Layout already clips the leading-aligned table to this
+            // lane. No host update or automatic row measurement is needed.
+            pendingWidths.removeValue(forKey: key)
+            parkedWidths[key] = ResizeRequest(cell: cell, model: model, width: cell.laneWidth, waitsForEnd: true)
+            return
+        }
+        parkedWidths.removeValue(forKey: key)
+        pendingWidths[key] = ResizeRequest(cell: cell, model: model, width: cell.laneWidth)
+        scheduleResize()
+    }
+
+    fileprivate func deferTableResize(_ cell: TelegramMessageCell, model: TelegramTimelineItem) {
+        let key = ObjectIdentifier(cell)
+        // A newer frame already supersedes this sample. A streaming rebind
+        // can instead leave a request pointing at a previous row model.
+        guard pendingWidths[key]?.isCurrent != true, parkedWidths[key]?.isCurrent != true else { return }
+        parkedWidths[key] = ResizeRequest(cell: cell, model: model, width: cell.laneWidth, waitsForEnd: true)
+    }
+
+    private func scheduleResize() {
+        guard resizeTask == nil, !scheduledResize else { return }
+        scheduledResize = true
+        DispatchQueue.main.async { [weak self] in
+            self?.scheduledResize = false
+            self?.beginResize()
+        }
+    }
+
+    // NSTableView can keep several screens of cells attached. Only measure
+    // one short overscan strip. A cached cell moving back into view must be
+    // brought up to date even when AppKit reuses its existing frame.
+    func prepareEnteringRows() {
+        guard !parkedWidths.isEmpty, let list = documentView as? NSTableView else { return }
+        let live = isResizing
+        // Querying rows(in:) can synchronously trigger automatic row sizing.
+        // A parked table alone cannot become eligible while still dragging.
+        if live && !parkedWidths.values.contains(where: { !$0.waitsForEnd }) { return }
+        resumeRows(in: list.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32)), live: live)
+        if !pendingWidths.isEmpty { scheduleResize() }
+    }
+
+    private func resumeRows(in range: NSRange, live: Bool) {
+        for (key, request) in parkedWidths {
+            guard request.isCurrent, let model = request.model else {
+                parkedWidths.removeValue(forKey: key)
+                continue
+            }
+            if (!live || !request.waitsForEnd) && range.contains(model.index) {
+                pendingWidths[key] = request
+                parkedWidths.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func beginResize() {
+        guard resizeTask == nil, window != nil, !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
+        let live = isResizing
+        if live && pendingWidths.isEmpty { return }
+        let range = (documentView as? NSTableView)?.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32))
+        if !live, let range { resumeRows(in: range, live: false) }
+        var measureBatch = live || endingResize
+        endingResize = false
+        var targets: [ResizeRequest] = []
+        for (key, request) in pendingWidths where request.isCurrent {
+            guard let model = request.model else { continue }
+            let deferred = request.waitsForEnd || (request.cell?.content as? AppKitSharedMessageTextCell)?.hasDeferredTables == true
+            let outside = range?.contains(model.index) == false
+            if (live && request.waitsForEnd) || ((live || deferred) && outside) {
+                parkedWidths[key] = request
+            } else {
+                targets.append(request)
+                if deferred { measureBatch = true }
+            }
+        }
+        pendingWidths.removeAll(keepingCapacity: true)
+        guard !targets.isEmpty else { return }
+        // A one-off programmatic frame change must settle by the next
+        // AppKit layout pass, including a hidden window before presentation.
+        guard measureBatch, let measure = resizeMeasurer else {
+            commitResize(targets, plans: Array(repeating: nil, count: targets.count), heights: [], deferTables: live)
+            return
+        }
+        var measurements: [ConversationTextMeasurement.Request] = []
+        let plans = targets.map { request -> MessageResizePlan? in
+            guard let cell = request.cell?.content as? AppKitSharedMessageTextCell,
+                  let model = request.model else { return nil }
+            return cell.prepareResize(model.row, width: request.width, deferTables: live, requests: &measurements)
+        }
+        guard !measurements.isEmpty else {
+            commitResize(targets, plans: plans, heights: [], deferTables: live)
+            return
+        }
+        // One serial batch per timeline plus the newest target per mounted
+        // cell. Finish a sampled width as a whole, even when a newer one is
+        // waiting. Never apply its heights to a different card width.
+        measuredBatches += 1
+        resizeTask = Task(priority: .userInitiated) { [weak self, measurements] in
+            let heights = await ChatPerformanceTrace.measure("TimelineResizeMeasure") {
+                await measure(measurements)
+            }
+            guard !Task.isCancelled, let self else { return }
+            ChatPerformanceTrace.measure("TimelineResizeCommit") {
+                self.commitResize(targets, plans: plans, heights: heights, deferTables: live)
+            }
+            self.resizeTask = nil
+            self.beginResize()
+        }
+    }
+
+    private func commitResize(_ targets: [ResizeRequest], plans: [MessageResizePlan?], heights: [CGFloat],
+                              deferTables: Bool) {
+        guard window != nil, let list = documentView as? NSTableView else { return }
+        var dirty = IndexSet()
+        var nativeRows = IndexSet()
+        let live = isResizing
+        // A prose-only batch can finish after mouse-up. Conversely a new
+        // drag can start while the previous final widths are being measured.
+        let holdTables = deferTables || live
+        if let position = readingPosition, abs(position.expectedOrigin - clipView.bounds.minY) > 0.5 {
+            forgetReadingPosition()
+        }
+        for (request, plan) in zip(targets, plans) {
+            guard request.isCurrent, let model = request.model, let cell = request.cell,
+                  let content = cell.content, let index = index(of: model), optionalItem(at: index) === model else { continue }
+            if !live, request.width != cell.laneWidth { continue }
+            let shared = content as? AppKitSharedMessageTextCell
+            if live, shared?.canClipTableToLane == true {
+                // The next gesture began before a previous measurement returned.
+                deferTableResize(cell, model: model)
+                continue
+            }
+            defer {
+                if shared?.hasDeferredTables == true { deferTableResize(cell, model: model) }
+            }
+            if shared?.canKeepLayout(for: model.row, width: request.width, deferTables: holdTables) == true { continue }
+            if readingPosition == nil { readingPosition = TimelineResizePosition(in: self) }
+            let result: TimelineCellReflow
+            if let shared {
+                result = shared.reflow(model.row, availableWidth: request.width, plan: plan, heights: heights,
+                    deferTables: holdTables)
+            } else {
+                result = content.reflow(model.row, availableWidth: request.width)
+                // An intrinsic NSTextView can keep its taller cached row
+                // after a programmatic expansion. Limit the AppKit cache
+                // reset to resized native rows without a live selection.
+                if !live, result == .resized, let native = content as? AppKitChatNativeTextCell,
+                   !native.hasSelectedBodyText, list.rows(in: clipView.bounds).contains(index) {
+                    nativeRows.insert(index)
+                }
+            }
+            if result == .needsContent { cell.bind(model, width: cell.laneWidth) }
+            if result != .unchanged { dirty.insert(index) }
+        }
+        guard !dirty.isEmpty else { return }
+        resizeCommits += 1
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            list.layoutSubtreeIfNeeded()
+            if !nativeRows.isEmpty {
+                list.beginUpdates()
+                list.removeRows(at: nativeRows, withAnimation: [])
+                list.insertRows(at: nativeRows, withAnimation: [])
+                list.endUpdates()
+            }
+            let changed = nativeRows.union(IndexSet(dirty.subtracting(nativeRows).filter { index in
+                guard let cell = list.view(atColumn: 0, row: index, makeIfNecessary: false) else { return true }
+                return abs(ceil(cell.fittingSize.height) - list.rect(ofRow: index).height) >= 0.5
+            }))
+            if !changed.isEmpty {
+                heightInvalidations += changed.count
+                list.noteHeightOfRows(withIndexesChanged: changed)
+                list.layoutSubtreeIfNeeded()
+            }
+            didLayoutViewport?(self)
+            readingPosition?.restore(in: self)
+        }
+        if !live { forgetReadingPosition() }
+    }
+
     var didLayoutViewport: ((TableView) -> Void)?
     var wheelDidSettle: (() -> Void)?
     var onOlderWheelAtEdge: (() -> Void)?
     override func scrollWheel(with event: NSEvent) {
+        forgetReadingPosition()
         // An underfilled document has no bounds change. Animated line-wheel
         // scrolling also bypasses TableView's bounds-based pagination handler.
         defer {
@@ -636,6 +895,7 @@ private final class TelegramTimelineTableView: TableView {
 
     override func layout() {
         super.layout()
+        prepareEnteringRows()
         didLayoutViewport?(self)
     }
 }
@@ -735,11 +995,12 @@ private final class TelegramTimelineRow: TableRowView {
 /// NSTableView owns the row height. The mounted renderer supplies its natural
 /// height through its top and bottom constraints, including after text wraps.
 fileprivate final class TelegramMessageCell: NSTableCellView {
+    weak var timeline: TelegramTimelineTableView?
     fileprivate weak var model: TelegramTimelineItem?
     fileprivate var content: (NSTableCellView & AppKitChatRowRendering)?
     private var leading: NSLayoutConstraint?
     private var trailing: NSLayoutConstraint?
-    private var laneWidth: CGFloat = 0
+    fileprivate private(set) var laneWidth: CGFloat = 0
 
     func bind(_ model: TelegramTimelineItem, width: CGFloat) {
         if self.model?.mountedCell === self { self.model?.mountedCell = nil }
@@ -763,6 +1024,9 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         renderer.onImageGeometryChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
         laneWidth = lane.width
         updateLane(width: width)
+        if (renderer as? AppKitSharedMessageTextCell)?.hasDeferredTables == true {
+            timeline?.deferTableResize(self, model: model)
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -778,7 +1042,11 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         if trailing?.constant != end { trailing?.constant = end }
         if laneWidth != lane.width {
             laneWidth = lane.width
-            _ = content?.reflow(model.row, availableWidth: lane.width)
+            if let timeline {
+                timeline.requestResize(self, model: model)
+            } else {
+                _ = content?.reflow(model.row, availableWidth: lane.width)
+            }
         }
     }
 }

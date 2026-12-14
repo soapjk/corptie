@@ -111,6 +111,7 @@ final class SessionPageRenderInputs {
     @ObservationIgnored private var subscriptionGeneration: UInt64 = 0
     @ObservationIgnored private var pending: Changes = .all
     @ObservationIgnored private var liveResizing = false
+    @ObservationIgnored private var transcriptFlush: DispatchWorkItem?
     @ObservationIgnored private var active = false
     @ObservationIgnored private var scheduled = false
     @ObservationIgnored private(set) var refreshCount = 0
@@ -180,6 +181,8 @@ final class SessionPageRenderInputs {
     }
     private func stopSubscriptions() {
         subscriptionGeneration &+= 1
+        transcriptFlush?.cancel()
+        transcriptFlush = nil
         subscriptions.removeAll()
         scheduled = false
         pending = []
@@ -189,7 +192,26 @@ final class SessionPageRenderInputs {
     func setLiveResizing(_ resizing: Bool) {
         guard liveResizing != resizing else { return }
         liveResizing = resizing
-        if !resizing { flush() }
+        if !resizing {
+            transcriptFlush?.cancel()
+            transcriptFlush = nil
+            flush()
+        }
+    }
+
+    private func scheduleTranscript() {
+        guard transcriptFlush == nil else { return }
+        let generation = subscriptionGeneration
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.subscriptionGeneration == generation else { return }
+            self.transcriptFlush = nil
+            guard self.acceptsPresentationUpdates, self.validBinding() else { return }
+            self.flush(includingTranscript: true)
+        }
+        transcriptFlush = item
+        // Throttle from the first delta. Restarting on each token would starve
+        // the visible tail for the duration of a continuous stream.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16), execute: item)
     }
 
     /// Explicit navigation may have just replaced the history window, before
@@ -284,7 +306,10 @@ final class SessionPageRenderInputs {
             // Binding/permission invalidation is an intentional exception to
             // freezing: an invalid cached surface must become unusable at once.
             if !change.intersection([.metadata, .backend]).isEmpty, !self.validBinding() { self.retire(); return }
-            if self.liveResizing, self.timelineSnapshot != nil, change.isSubset(of: .transcript) { return }
+            if self.liveResizing, self.timelineSnapshot != nil, change.isSubset(of: .transcript) {
+                self.scheduleTranscript()
+                return
+            }
             guard self.active, !self.scheduled else { return }
             self.scheduled = true
             DispatchQueue.main.async { [weak self] in
@@ -296,8 +321,8 @@ final class SessionPageRenderInputs {
     }
     private func flush(includingTranscript: Bool = false) {
         guard active, !pending.isEmpty, !retired else { return }
-        // The repository keeps consuming events. Hold just two dirty bits;
-        // the first snapshot and explicit navigation still resolve immediately.
+        // A pending frame publishes transcript changes together. Other state,
+        // first content and explicit navigation need not wait for that frame.
         var changes = liveResizing && timelineSnapshot != nil && !includingTranscript
             ? pending.subtracting(.transcript) : pending
         guard !changes.isEmpty else { return }

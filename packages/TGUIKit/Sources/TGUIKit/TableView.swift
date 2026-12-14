@@ -3689,8 +3689,12 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     private var automaticColumn: NSTableColumn?
     private var pendingAutomaticHeightUpdate = false
 
+    /// A renderer that tracks the actual wrapping width of each mounted cell
+    /// can invalidate just those heights, including during live resize.
+    public var rendererManagesWidthChanges = false
+
     fileprivate func scheduleAutomaticHeightUpdate() {
-        guard !pendingAutomaticHeightUpdate, !tableView.inLiveResize else { return }
+        guard !rendererManagesWidthChanges, !pendingAutomaticHeightUpdate, !tableView.inLiveResize else { return }
         pendingAutomaticHeightUpdate = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
