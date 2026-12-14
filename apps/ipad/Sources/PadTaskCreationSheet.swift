@@ -470,7 +470,8 @@ struct PadConversationCreationPage: View {
             // Never scan the device-wide session inventory to resolve a project.
             if let projectID, let source = workspace.discussionsByProject[projectID]?.first?.id
                 ?? workspace.sessions.first(where: { $0.projectId == projectID })?.id {
-                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: source, connection: connection)
+                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: source, connection: connection,
+                                                 forConversation: true)
                 if state.result != nil { state.startAnother() }
                 if state.pending == nil {
                     state.selectParent(nil)
@@ -490,8 +491,7 @@ struct PadConversationCreationPage: View {
                 else { options = try await api.chatCreationOptions() }
                 guard !Task.isCancelled else { return }
                 chat = options; chatRole = options.roles.first?.id ?? ""
-                chatProvider = options.providers.first { $0.id == options.defaultProviderId && $0.available }?.id
-                    ?? options.providers.first(where: \.available)?.id ?? ""
+                chatProvider = options.preferredProvider ?? ""
                 if chatRole.isEmpty || chatProvider.isEmpty { issue = "没有可用的角色或 Provider。" }
             }
         } catch { if !Task.isCancelled { issue = PadConnection.explain(error) } }
@@ -514,7 +514,7 @@ struct PadConversationCreationPage: View {
         guard stillSelected() else {
             throw ClientConnectionError.invalidResponse
         }
-        let state = PadTaskCreationState(projectID: id, sourceSessionID: source, connection: device)
+        let state = PadTaskCreationState(projectID: id, sourceSessionID: source, connection: device, forConversation: true)
         if state.result != nil { state.startAnother() }
         taskState = state
         guard state.pending == nil, !state.recoveryBlocked else { return }
@@ -588,10 +588,11 @@ struct PadConversationCreationPage: View {
     private func completed(_ id: String?) {
         guard submitted, sendingTo == nil, let id, commands.matches(connection) else { return }
         sendingTo = id
+        let destination = taskState?.result?.deliverySessionID ?? id
         workspace.drafts[id] = prompt
         workspace.draftImages[id] = images
         Task {
-            await workspace.enqueueReliableMessage(connection, sessionID: id, displaySessionID: id, text: prompt,
+            await workspace.enqueueReliableMessage(connection, sessionID: destination, displaySessionID: id, text: prompt,
                 images: images, mentions: [], clearsDraft: true)
             if remote != nil { showingRemote = true } else { open(id) }
         }

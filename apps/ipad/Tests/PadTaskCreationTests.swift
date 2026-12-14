@@ -5,6 +5,29 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct PadTaskCreationTests {
+    @Test func conversationDoesNotReplaceAnExistingTaskDraft() async throws {
+        let (task, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        task.draft.title = "Parent's child"
+        task.draft.parentTaskId = "parent"
+        task.draft.parentLogicalSessionId = "logical:parent"
+        task.flush()
+        let conversation = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a",
+            connection: connection, defaults: defaults, forConversation: true)
+        conversation.selectParent(nil)
+        conversation.draft.title = "新任务_ABCDEF"
+        await conversation.loadOptions(connection)
+        CreationProtocol.mode = "unknown"
+        await conversation.submit(connection)
+        let restored = PadTaskCreationState(projectID: "project:a", sourceSessionID: "session:a",
+            connection: connection, defaults: defaults)
+        #expect(restored.draft.title == "Parent's child")
+        #expect(restored.draft.parentLogicalSessionId == "logical:parent")
+        #expect(restored.pending?.input.title == "新任务_ABCDEF")
+        #expect(restored.pending?.input.parentLogicalSessionId == nil)
+        #expect(CreationProtocol.posts == 1)
+    }
+
     @Test func savedFailureStaysOnOriginalTaskAndRecoveryIsDurableWithoutAnotherCreate() async throws {
         let (state, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }

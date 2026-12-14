@@ -188,6 +188,7 @@ public struct ClientRepositoryServiceStatus: Decodable, Equatable, Sendable {
 }
 
 public struct ClientGitCommitProtectionStatus: Decodable, Equatable, Sendable {
+    public var protectedPathsDigest: String? = nil
     public let repositoryRoot: String
     public let protectedPaths: [String]
     public let localSymlinkPaths: [String]?
@@ -383,6 +384,26 @@ public struct ClientWorktreePlan: Decodable, Equatable, Sendable {
     public struct Orchestration: Decodable, Equatable, Sendable {
         public struct Step: Decodable, Equatable, Sendable {
             public let label: String
+
+            private enum CodingKeys: String, CodingKey {
+                case label, kind, sourceBranchNames, targetBranchName
+            }
+
+            public init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                if let suppliedLabel = try fields.decodeIfPresent(String.self, forKey: .label) {
+                    label = suppliedLabel
+                    return
+                }
+                let kind = try fields.decode(String.self, forKey: .kind)
+                let target = try fields.decode(String.self, forKey: .targetBranchName)
+                if kind == "acceptance" {
+                    label = "验收已集成的父分支：\(target)"
+                } else {
+                    let sources = try fields.decode([String].self, forKey: .sourceBranchNames)
+                    label = "\(sources.joined(separator: ", ")) → \(target)"
+                }
+            }
         }
         public let steps: [Step]
     }
@@ -516,9 +537,16 @@ public struct ClientWorktreeConflictAutomation: Decodable, Equatable, Sendable {
 public struct ClientWorktreeCommitDecision: Encodable, Equatable, Sendable {
     public let worktreeId: String
     public let decision: String
+    public var candidateFingerprint: String?
+    public var protectedPathsDigest: String?
     public let neverRemind: Bool
-    public init(worktreeId: String, decision: String, neverRemind: Bool) {
-        self.worktreeId = worktreeId; self.decision = decision; self.neverRemind = neverRemind
+    public init(worktreeId: String, decision: String, neverRemind: Bool,
+                candidateFingerprint: String? = nil, protectedPathsDigest: String? = nil) {
+        self.worktreeId = worktreeId
+        self.decision = decision
+        self.neverRemind = neverRemind
+        self.candidateFingerprint = candidateFingerprint
+        self.protectedPathsDigest = protectedPathsDigest
     }
 }
 
@@ -536,6 +564,36 @@ public struct ClientWorktreePlanRequest: Encodable, Sendable {
     public let operationType: ClientWorktreePlanOperation
     public let sourceWorktreeIds: [String]
     public let targetWorktreeId: String
+    /// Both clients resolve the target first, then the selected sources in branch order.
+    @MainActor public static func branchIntegration(target: String, sources: [String],
+        resolveWorktree: (String) async throws -> String) async throws -> Self {
+        guard !sources.isEmpty else { throw ClientServiceFailure(statusCode: 400, code: "SOURCE_WORKTREE_REQUIRED") }
+        guard !sources.contains(target) else { throw ClientServiceFailure(statusCode: 400, code: "SOURCE_EQUALS_TARGET") }
+        let destination = try await resolveWorktree(target)
+        var ids: [String] = []
+        for branch in Set(sources).sorted() {
+            try Task.checkCancellation()
+            ids.append(try await resolveWorktree(branch))
+        }
+        return try Self(operation: .integrate, sources: ids, target: destination)
+    }
+
+    public static func hierarchy(_ hierarchy: WorktreeHierarchy, action: String, receiptID: String?,
+                                 worktreeID: String, children: (String) -> [String]) throws -> Self {
+        guard let target = hierarchy.integrationTarget(for: action, worktreeID: worktreeID) else {
+            throw ClientServiceFailure(statusCode: 409, code: "WORKTREE_BINDING_CHANGED")
+        }
+        let own = action == "merge_own_children" || action == "sync_own_children"
+        let normalized = action.replacingOccurrences(of: "_own_", with: "_")
+        let usesChildren = normalized == "merge_children" || normalized == "sync_children"
+        let sync = normalized == "sync_children" || normalized == "sync_main"
+        let sources = usesChildren && (own || hierarchy.role != "child")
+            ? children(own ? hierarchy.taskId : hierarchy.rootTaskId) : [worktreeID]
+        return try Self(operation: sync ? .synchronize : .merge, sources: sources, target: target,
+                        taskScope: hierarchy.scope(action, receiptId: receiptID),
+                        syncStrategy: action == "sync_main" ? "merge" : nil)
+    }
+
     public init(operation: ClientWorktreePlanOperation, sources: [String], target: String, taskScope: TaskHierarchyScope? = nil, syncStrategy: String? = nil) throws {
         self.taskScope=taskScope; self.syncStrategy=syncStrategy
         guard !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -556,6 +614,123 @@ public struct ClientWorktreePlanRequest: Encodable, Sendable {
 }
 
 extension ClientWorktreePlanOperation: Encodable {}
+
+public struct ClientIntegrationBranch: Decodable, Sendable {
+    public let name: String
+    public let worktreeId: String?
+    public let worktreePath: String?
+}
+
+public struct ClientBranchComparison: Decodable, Sendable {
+    public init(name: String, ahead: Int, behind: Int) {
+        self.name = name
+        self.ahead = ahead
+        self.behind = behind
+    }
+
+    public func isMergeSource(for target: String, dirty: Bool, isProjectMaintenance: Bool) -> Bool {
+        !isProjectMaintenance && name != target && (ahead > 0 || dirty)
+    }
+
+    public let name: String
+    public let ahead: Int
+    public let behind: Int
+}
+
+public struct ClientWorktreeDeliveryDiagnosis: Decodable, Equatable, Sendable {
+    public let taskId: String
+    public let parentTaskId: String?
+    public let worktreeId: String?
+    public let taskTitle: String?
+    public let sessionId: String?
+    public let reason: String
+    public let recovery: String?
+}
+
+public struct ClientWorktreeCandidateDiff: Decodable, Equatable, Sendable {
+    public struct FieldChange: Decodable, Equatable, Sendable {
+        public let field: String
+    }
+    public struct ChangedWorktree: Identifiable, Decodable, Equatable, Sendable {
+        public let worktreeId: String
+        public let changes: [FieldChange]
+        public var id: String { worktreeId }
+    }
+    public struct Risks: Decodable, Equatable, Sendable {
+        public let changed: Bool
+        public let before: [ClientWorktreeRisk]
+        public let after: [ClientWorktreeRisk]
+    }
+    public struct MergeOrder: Decodable, Equatable, Sendable {
+        public let changed: Bool
+        public let before: [String]
+        public let after: [String]
+    }
+    public let addedWorktreeIds: [String]
+    public let removedWorktreeIds: [String]
+    public let changedWorktrees: [ChangedWorktree]
+    public let risks: Risks
+    public let mergeOrder: MergeOrder
+    public let contextChanges: [FieldChange]?
+    public let reason: String?
+    public let changed: Bool
+    public var isEmpty: Bool { !changed }
+}
+
+public struct ClientWorktreeStartRequest: Encodable, Equatable, Sendable {
+    public let candidateId: String
+    public let candidateFingerprint: String
+    public let operationType: String?
+    public let sourceWorktreeIds: [String]?
+    public let targetWorktreeId: String?
+    public let taskScope: TaskHierarchyScope?
+    public let syncStrategy: String?
+    public let commitProtectionDecisions: [ClientWorktreeCommitDecision]
+    public private(set) var idempotencyKey: String
+
+    public init(candidateId: String, candidateFingerprint: String, operationType: String?,
+                sourceWorktreeIds: [String]?, targetWorktreeId: String?, taskScope: TaskHierarchyScope?,
+                syncStrategy: String?, decisions: [ClientWorktreeCommitDecision], retrying previous: Self? = nil,
+                idempotencyKey: String? = nil) {
+        self.candidateId = candidateId
+        self.candidateFingerprint = candidateFingerprint
+        self.operationType = operationType
+        self.sourceWorktreeIds = sourceWorktreeIds
+        self.targetWorktreeId = targetWorktreeId
+        self.taskScope = taskScope
+        self.syncStrategy = syncStrategy
+        self.commitProtectionDecisions = decisions
+        self.idempotencyKey = idempotencyKey ?? previous?.idempotencyKey ?? UUID().uuidString
+        // Only an unchanged confirmation may reuse the previous submission.
+        if idempotencyKey == nil, let previous, previous != self {
+            self.idempotencyKey = UUID().uuidString
+        }
+    }
+}
+
+public struct ClientIntegrationCandidate: Decodable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let repositoryId: String
+    public let planFingerprint: String
+    public let operationType: String?
+    public let sourceWorktreeIds: [String]
+    public let targetWorktreeId: String?
+    public let plan: ClientWorktreePlan
+    public let noWorkRequired: Bool
+    public func startRequest(decisions: [ClientWorktreeCommitDecision], retrying previous: ClientWorktreeStartRequest? = nil,
+                             idempotencyKey: String? = nil) -> ClientWorktreeStartRequest {
+        let bound = decisions.map { decision in
+            var result = decision
+            result.candidateFingerprint = planFingerprint
+            result.protectedPathsDigest = plan.items.first { $0.worktreeId == decision.worktreeId }?.commitProtection?.protectedPathsDigest
+            return result
+        }
+        return ClientWorktreeStartRequest(candidateId: id, candidateFingerprint: planFingerprint, operationType: operationType,
+            sourceWorktreeIds: sourceWorktreeIds, targetWorktreeId: targetWorktreeId,
+            taskScope: plan.taskScope, syncStrategy: plan.syncStrategy, decisions: bound,
+            retrying: previous, idempotencyKey: idempotencyKey)
+    }
+}
 
 public struct ClientWorktreeAPI: Sendable {
     private let transport: BackendTransport
@@ -585,12 +760,48 @@ public struct ClientWorktreeAPI: Sendable {
         try await get(["client", "v1", "worktrees", "repositories", repositoryId, "development-service"])
     }
 
+    public func branches(_ repository: String) async throws -> [ClientIntegrationBranch] {
+        struct Inventory: Decodable { let branches: [ClientIntegrationBranch] }
+        let result: Inventory = try await get(["client", "v1", "worktrees", "repositories", repository, "branches"])
+        return result.branches
+    }
+
+    public func compareBranches(_ repository: String, target: String) async throws -> [ClientBranchComparison] {
+        try await get(["client", "v1", "worktrees", "repositories", repository, "branches"],
+                      query: [URLQueryItem(name: "comparisonTarget", value: target)])
+    }
+
+    public func checkout(_ branch: String, repository: String) async throws -> String {
+        struct Checkout: Decodable { let worktreeId: String }
+        let result: Checkout = try await post(["client", "v1", "worktrees", "repositories", repository, "branches"],
+                                              ["action": "checkout", "branch": branch])
+        return result.worktreeId
+    }
+
+    public func candidate(repository: String, request: ClientWorktreePlanRequest) async throws -> ClientIntegrationCandidate {
+        struct Envelope: Decodable { let candidate: ClientIntegrationCandidate }
+        let response: Envelope = try await post(["client", "v1", "worktrees", "repositories", repository, "integration-candidates"], request)
+        guard response.candidate.repositoryId == repository else { throw ClientConnectionError.invalidResponse }
+        return response.candidate
+    }
+
+    public func start(_ candidate: ClientIntegrationCandidate, decisions: [ClientWorktreeCommitDecision],
+                      idempotencyKey: String) async throws -> ClientWorktreeJob {
+        try await start(repository: candidate.repositoryId,
+                        request: candidate.startRequest(decisions: decisions, idempotencyKey: idempotencyKey))
+    }
+
+    public func start(repository: String, request: ClientWorktreeStartRequest) async throws -> ClientWorktreeJob {
+        let response: JobEnvelope = try await post(["client", "v1", "worktrees", "repositories", repository, "integration-jobs"], request)
+        return response.job
+    }
+
     public func preparePlan(repositoryId: String, operationType: ClientWorktreePlanOperation? = nil,
                             sources: [String]? = nil, target: String? = nil, taskScope: TaskHierarchyScope? = nil, syncStrategy: String? = nil) async throws -> ClientWorktreeJob {
         let body = try operationType.map { try ClientWorktreePlanRequest(operation: $0, sources: sources ?? [], target: target ?? "", taskScope:taskScope,syncStrategy:syncStrategy) }
         let envelope: JobEnvelope = try await post(["client", "v1", "worktrees", "repositories", repositoryId,
                                                     "integration-plans"],
-                                                   body.map(PlanBody.explicit) ?? .automatic)
+                                                    body.map(ClientWorktreePlanBody.explicit) ?? .automatic)
         return envelope.job
     }
 
@@ -744,9 +955,9 @@ public struct ClientWorktreeAPI: Sendable {
 }
 
 private struct EmptyBody: Encodable {}
-private enum PlanBody: Encodable {
+public enum ClientWorktreePlanBody: Encodable, Sendable {
     case automatic, explicit(ClientWorktreePlanRequest)
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         switch self {
         case .automatic: try EmptyBody().encode(to: encoder)
         case .explicit(let request): try request.encode(to: encoder)

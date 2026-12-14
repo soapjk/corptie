@@ -225,7 +225,7 @@ struct WorktreeIntegrationCandidateTests {
         #expect(client.candidatePreparationError == nil)
         #expect(recorder.candidateBodies.count == 2)
         #expect(recorder.candidateBodies[1]["operationType"] as? String == "converge")
-        #expect(recorder.candidateBodies[1]["sourceWorktreeIds"] as? [String] == ["wt:feature"])
+        #expect(recorder.candidateBodies[1]["sourceWorktreeIds"] as? [String] == ["wt:main", "wt:feature"])
         #expect(recorder.candidateBodies[1]["targetWorktreeId"] as? String == "wt:main")
     }
 

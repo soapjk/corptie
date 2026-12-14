@@ -1,4 +1,5 @@
 import { deviceError } from "./clientDeviceAuthority.mjs";
+import { integrationCandidate, startIntegrationJob } from "./repositoryWorkspaceHttpApi.mjs";
 
 const WORKSPACE_ACTIONS = new Set([
   "commit", "commit-message", "commit-prepare", "merge", "push", "restart", "synchronize", "git-operation"
@@ -57,12 +58,24 @@ export class ClientWorktreeManagementAPI {
     return { job: await this.worktrees.preflight(validId(repositoryId, "INVALID_REPOSITORY_ID"), input) };
   }
 
+  async branches(repositoryId, target) {
+    const service = this.worktrees.repositoryBranches;
+    return target === null ? service.list(repositoryId) : service.compareToTarget(repositoryId, target);
+  }
+
+  async checkoutBranch(repositoryId, input) {
+    if (input?.action !== "checkout" || typeof input.branch !== "string") throw deviceError("INVALID_ACTION", 400);
+    const result = await this.worktrees.repositoryBranches.perform(repositoryId, { action: "checkout", branch: input.branch });
+    this.emit("WorktreeGitOperationChanged", { repositoryId, branch: input.branch, action: "checkout" });
+    return result;
+  }
+
   async createCandidate(repositoryId, input) {
-    return { candidate: await this.worktrees.createCandidate(validId(repositoryId, "INVALID_REPOSITORY_ID"), input) };
+    return integrationCandidate(this.worktrees, validId(repositoryId, "INVALID_REPOSITORY_ID"), input);
   }
 
   async startCandidate(repositoryId, input) {
-    return { job: await this.worktrees.startCandidate(validId(repositoryId, "INVALID_REPOSITORY_ID"), input) };
+    return startIntegrationJob(this.worktrees, validId(repositoryId, "INVALID_REPOSITORY_ID"), input);
   }
 
   async deleteWorktree(repositoryId, worktreeId, input = {}) {

@@ -282,8 +282,9 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(view.contains("\"converge\""))
         XCTAssertTrue(view.contains("Make all selected branches identical"))
         XCTAssertTrue(client.contains("func prepareBranchOperation("))
-        XCTAssertTrue(client.contains("\"sourceWorktreeIds\": sourceWorktreeIds"))
-        XCTAssertTrue(client.contains("\"targetWorktreeId\": targetWorktreeId"))
+        XCTAssertTrue(client.contains("ClientWorktreePlanRequest(operation: operation, sources: sourceWorktreeIds,"))
+        XCTAssertTrue(client.contains("target: targetWorktreeId, taskScope: taskScope, syncStrategy: syncStrategy"))
+        XCTAssertTrue(client.contains("ClientWorktreeStartRequest(candidateId: candidate.id"))
         XCTAssertTrue(models.contains("let operationType: String?"))
         XCTAssertTrue(models.contains("let convergenceStatus: String?"))
     }
@@ -343,7 +344,8 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(client.contains("repositories/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/merge"))
         XCTAssertTrue(client.contains("repositories/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/commit"))
         XCTAssertTrue(client.contains("func commitWorktreeChanges("))
-        XCTAssertTrue(client.contains("commitProtectionDecisions: commitProtectionDecisions"))
+        XCTAssertTrue(client.contains("decisions: commitProtectionDecisions.sorted { $0.worktreeId < $1.worktreeId }"))
+        XCTAssertTrue(client.contains("body: JSONEncoder().encode(submission)"))
         XCTAssertTrue(client.contains("await loadRepository(repositoryId, force: true, presentsLoadingState: false)\n            errorMessage = operationError"))
         XCTAssertTrue(client.contains("body: body"))
     }

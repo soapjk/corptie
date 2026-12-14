@@ -3,6 +3,100 @@ import Testing
 @testable import CorptieClientCore
 
 struct SessionAPITests {
+    @Test func taskCreationSharesBusinessFieldsAndKeepsSourceAndDestinationDistinct() throws {
+        var input = ClientTaskCreation(requestId: "task:1", projectId: "p", title: "Task", mainRoleId: "r", providerId: "provider")
+        input.parentTaskId = "task:parent"
+        #expect(throws: ClientServiceFailure.self) { try JSONEncoder().encode(input.directUserRequest) }
+        input.parentLogicalSessionId = "logical:parent"
+        input.model = "model"
+        func fields(_ value: some Encodable) throws -> [String: String] {
+            try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(value))
+        }
+        var paired = try fields(input)
+        var local = try fields(input.directUserRequest)
+        let requestID = paired.removeValue(forKey: "requestId")
+        let id = local.removeValue(forKey: "id")
+        let key = local.removeValue(forKey: "idempotencyKey")
+        #expect(requestID == "task:1")
+        #expect(id == requestID && key == requestID)
+        #expect(paired == local)
+        #expect(local["mainAgentId"] == "r")
+        #expect(local["parentLogicalSessionId"] == "logical:parent")
+        #expect(local["parentTaskId"] == nil)
+        let raw = #"{"schemaVersion":1,"requestId":"task:1","sessionId":"source","kind":"create_task","status":"completed","updatedAt":"now","taskResult":{"projectId":"p","taskId":"task:1","sessionId":"thread","logicalSessionId":"logical:created"}}"#
+        let receipt = try JSONDecoder().decode(ClientCommandReceipt.self, from: Data(raw.utf8))
+        #expect(receipt.matchesTaskCreation(input, sourceSessionID: "source"))
+        #expect(!receipt.matchesTaskCreation(input, sourceSessionID: "other"))
+        #expect(receipt.completedTask(in: "other") == nil)
+        var result = try #require(receipt.completedTask(in: "p"))
+        #expect(result.deliverySessionID == "logical:created")
+        result.logicalSessionId = nil
+        #expect(result.deliverySessionID == "thread")
+    }
+
+    @Test func creationAcceptsOriginalAndSharedRepliesAtTheSameEndpoint() async throws {
+        let receipt = #"{"schemaVersion":1,"requestId":"req","sessionId":"source","kind":"chat_create","status":"completed","updatedAt":"now","entityResult":{"sessionId":"created"}}"#
+        for reply in [receipt, #"{"receipt":\#(receipt),"session":null}"#] {
+            let api = ClientSessionAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+                #expect(request.url?.path == "/client/v1/chats/create")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "Accept") == "application/json; profile=corptie-creation")
+                let fields = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+                #expect(fields["agentId"] == "role")
+                return (Data(reply.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw CancellationError() }))
+            let result = try await api.createChat(.init(requestId: "req", title: "Chat", roleId: "role", providerId: "provider"))
+            #expect(result.entityResult?.sessionId == "created")
+        }
+        let project = #"{"id":"p","name":"Demo"}"#
+        for reply in [project, #"{"project":\#(project),"receipt":null}"#] {
+            let result = try JSONDecoder().decode(ClientCreatedProject<ClientTaskCreationOptions.Resource>.self, from: Data(reply.utf8))
+            #expect(result.project.id == "p")
+        }
+    }
+
+    @Test func searchAndTaskDefaultsKeepTheSameQueriesForBothRoutes() async throws {
+        for paired in [false, true] {
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://localhost")!), data: { request in
+                let url = try #require(request.url)
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let reply: String
+                if url.lastPathComponent == "search" {
+                    #expect(url.path == (paired ? "/client/v1/search" : "/search"))
+                    #expect(query.contains(URLQueryItem(name: "projectId", value: "p")))
+                    #expect(query.contains(URLQueryItem(name: "q", value: "abc")))
+                    reply = #"{"schemaVersion":1,"query":"abc","indexState":"ready","items":[]}"#
+                } else {
+                    #expect(url.path == (paired ? "/client/v1/provider-settings/task-creation" : "/settings/task-creation"))
+                    #expect(query == [URLQueryItem(name: "providerId", value: "provider")])
+                    reply = #"{"schemaVersion":1,"value":{},"providers":[],"models":[]}"#
+                }
+                return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw CancellationError() })
+            _ = try await ClientUnifiedSearchAPI(transport: transport, paired: paired).search(query: "abc", projectID: "p")
+            _ = try await ClientTaskDefaultsAPI(transport: transport, paired: paired).readTaskDefaults(providerId: "provider")
+        }
+    }
+
+    @Test func entityEditsOnlySendSuppliedFieldsAndKeepPairedRequestIdentity() throws {
+        func fields(_ value: some Encodable) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        }
+        var task = ClientTaskUpdate()
+        task.mainRoleId = "r"
+        task.lifecycleState = "active"
+        let local = try fields(task)
+        #expect(local["mainAgentId"] as? String == "r")
+        #expect(local["lifecycleState"] as? String == "active")
+        #expect(local["requestId"] == nil)
+        let project = try fields(ClientProjectUpdate(requestId: "edit", description: ""))
+        #expect(project["name"] == nil)
+        #expect(project["description"] as? String == "")
+        #expect(project["requestId"] as? String == "edit")
+        let archive = try fields(ClientTaskArchive(archived: false))
+        #expect(archive.count == 1 && archive["archived"] as? Bool == false)
+    }
+
     @Test func messageScheduleOnlyEncodesAnExplicitExpiration() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let end = start.addingTimeInterval(7200)

@@ -32,7 +32,10 @@ final class PadTaskCreationState {
     private let deviceID: String?
     private let defaults: UserDefaults
     private let storageKey: String
-    var draft = PadTaskDraft() { didSet { scheduleSave() } }
+    // The conversation composer shares pending commands, but must not save its
+    // generated title or parent selection over the task form's draft.
+    @ObservationIgnored private var preservedTaskDraft: PadTaskDraft?
+    var draft = PadTaskDraft() { didSet { if preservedTaskDraft == nil { scheduleSave() } } }
     private(set) var pending: Pending?
     private(set) var result: ClientTaskCreationResult?
     private(set) var failedLogicalSessionID: String?
@@ -48,7 +51,8 @@ final class PadTaskCreationState {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var optionsGeneration = 0
 
-    init(projectID: String, sourceSessionID: String, connection: PadConnection, defaults: UserDefaults = .standard) {
+    init(projectID: String, sourceSessionID: String, connection: PadConnection, defaults: UserDefaults = .standard,
+         forConversation: Bool = false) {
         self.projectID = projectID; self.sourceSessionID = sourceSessionID
         serverID = connection.serverID; address = connection.address; deviceID = connection.deviceID
         self.defaults = defaults
@@ -62,6 +66,7 @@ final class PadTaskCreationState {
                 notice = "无法读取本地创建记录。为避免重复创建，已停止提交，请保留记录并检查。"
             }
         }
+        if forConversation { preservedTaskDraft = draft }
     }
 
     func matches(_ connection: PadConnection) -> Bool {
@@ -206,8 +211,7 @@ final class PadTaskCreationState {
 
     private func accept(_ receipt: ClientCommandReceipt) {
         guard result == nil else { return }
-        guard let pending, receipt.requestId == pending.input.requestId, receipt.kind == "create_task",
-              receipt.sessionId == pending.sourceSessionID else {
+        guard let pending, receipt.matchesTaskCreation(pending.input, sourceSessionID: pending.sourceSessionID) else {
             notice = "创建回执不匹配，已保留原请求。"; return
         }
         if receipt.status == "rejected" {
@@ -222,8 +226,7 @@ final class PadTaskCreationState {
             notice = "Task 已保存，但会话未启动。请查看启动状态与恢复，不要重复创建。"
             return
         }
-        if receipt.status == "completed", let value = receipt.taskResult, value.projectId == projectID,
-           !value.taskId.isEmpty, !value.sessionId.isEmpty {
+        if let value = receipt.completedTask(in: projectID) {
             PadOperationNotifications.shared.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
                 expectedScope: "\(serverID)|\(address)")
@@ -246,7 +249,9 @@ final class PadTaskCreationState {
 
     func flush() {
         saveTask?.cancel(); saveTask = nil
-        guard !recoveryBlocked, let data = try? JSONEncoder().encode(Record(draft: draft, pending: pending, result: result)) else { return }
+        guard !recoveryBlocked, let data = try? JSONEncoder().encode(
+            Record(draft: preservedTaskDraft ?? draft, pending: pending, result: result)
+        ) else { return }
         defaults.set(data, forKey: storageKey)
     }
 

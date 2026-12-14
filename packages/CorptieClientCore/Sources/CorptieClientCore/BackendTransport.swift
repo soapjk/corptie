@@ -11,14 +11,22 @@ public struct ClientServiceFailure: LocalizedError, Equatable, Sendable {
     public let code: String
     public let message: String?
     public let busyContext: ClientWorktreeBusyContext?
+    public let candidate: ClientIntegrationCandidate?
+    public let candidateDiff: ClientWorktreeCandidateDiff?
+    public let diagnosis: ClientWorktreeDeliveryDiagnosis?
 
     public var errorDescription: String? { message.map { "\($0)（\(code)）" } ?? code }
 
-    public init(statusCode: Int, code: String, message: String? = nil, busyContext: ClientWorktreeBusyContext? = nil) {
+    public init(statusCode: Int, code: String, message: String? = nil, busyContext: ClientWorktreeBusyContext? = nil,
+                candidate: ClientIntegrationCandidate? = nil, candidateDiff: ClientWorktreeCandidateDiff? = nil,
+                diagnosis: ClientWorktreeDeliveryDiagnosis? = nil) {
         self.statusCode = statusCode
         self.code = code
         self.message = message == code ? nil : message
         self.busyContext = busyContext
+        self.candidate = candidate
+        self.candidateDiff = candidateDiff
+        self.diagnosis = diagnosis
     }
 }
 
@@ -117,6 +125,22 @@ public final class BackendTransport: Sendable {
         let error: String?
         let message: String?
         let busyContext: ClientWorktreeBusyContext?
+        let candidate: ClientIntegrationCandidate?
+        let diff: ClientWorktreeCandidateDiff?
+        let diagnosis: ClientWorktreeDeliveryDiagnosis?
+
+        private enum CodingKeys: String, CodingKey { case code, error, message, busyContext, candidate, diff, diagnosis }
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            code = try fields.decode(String.self, forKey: .code)
+            error = try fields.decodeIfPresent(String.self, forKey: .error)
+            message = try fields.decodeIfPresent(String.self, forKey: .message)
+            busyContext = try fields.decodeIfPresent(ClientWorktreeBusyContext.self, forKey: .busyContext)
+            // Optional Worktree detail must not hide the original service error.
+            candidate = code == "PLAN_REFRESH_REQUIRED" ? (try? fields.decode(ClientIntegrationCandidate.self, forKey: .candidate)) : nil
+            diff = candidate == nil ? nil : (try? fields.decodeIfPresent(ClientWorktreeCandidateDiff.self, forKey: .diff))
+            diagnosis = try? fields.decodeIfPresent(ClientWorktreeDeliveryDiagnosis.self, forKey: .diagnosis)
+        }
     }
     public typealias DataHandler = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
     public typealias ByteHandler = @Sendable (URLRequest) async throws -> (BackendByteStream, HTTPURLResponse)
@@ -247,7 +271,7 @@ public final class BackendTransport: Sendable {
         return request
     }
 
-    func httpResponse(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    func httpResponse(for request: URLRequest, logFailure: Bool = true) async throws -> (Data, HTTPURLResponse) {
         do {
             let prepared = try prepare(request)
             let result: (Data, HTTPURLResponse)
@@ -259,7 +283,7 @@ public final class BackendTransport: Sendable {
                 guard let http = response as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
                 result = (data, http)
             }
-            if result.1.statusCode >= 400 {
+            if logFailure, result.1.statusCode >= 400 {
                 let failure = Self.serviceFailure(result.0, status: result.1.statusCode)
                 ClientFailureDiagnostics.log(failure, operation: "BackendTransport.httpResponse")
             }
@@ -275,13 +299,15 @@ public final class BackendTransport: Sendable {
             return ClientConnectionError.httpStatus(status)
         }
         return ClientServiceFailure(statusCode: status, code: body.code, message: body.message ?? body.error,
-                                    busyContext: body.busyContext)
+                                    busyContext: body.busyContext, candidate: body.candidate,
+                                    candidateDiff: body.diff, diagnosis: body.diagnosis)
     }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await httpResponse(for: request)
+        let (data, response) = try await httpResponse(for: request, logFailure: false)
         guard (200..<300).contains(response.statusCode) else {
             let failure = Self.serviceFailure(data, status: response.statusCode)
+            ClientFailureDiagnostics.log(failure, operation: "BackendTransport.data")
             if dataHandler == nil, pairingOnly, let service = failure as? ClientServiceFailure {
                 throw DevicePairingFailure(code: service.code)
             }

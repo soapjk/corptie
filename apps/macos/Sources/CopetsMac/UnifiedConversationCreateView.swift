@@ -62,7 +62,7 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var messageID = "message:\(UUID().uuidString.lowercased())"
     @Published var deliveryID = "delivery:\(UUID().uuidString.lowercased())"
     @Published var remote: RemoteConversation?
-    @Published var remoteOptions: RemoteDiscussionOptions?
+    @Published var remoteOptions: ClientChatCreationOptions?
     @Published var remoteAgent = ""
     @Published var remoteProvider = ""
     @Published var remoteSessionID: String?
@@ -406,7 +406,7 @@ struct UnifiedConversationCreateView: View {
             if draftState.remote != nil {
                 if let options = draftState.remoteOptions {
                     CorptiePicker(L10n("角色"), selection: $draftState.remoteAgent) {
-                        ForEach(options.agents) { Text($0.name).tag($0.id) }
+                        ForEach(options.roles) { Text($0.name).tag($0.id) }
                     }.fixedSize().disabled(draftState.remoteSessionID != nil)
                 }
             } else {
@@ -488,7 +488,7 @@ struct UnifiedConversationCreateView: View {
         do {
             let options = try await remote.options()
             guard !Task.isCancelled, draftState.remote === remote else { return }
-            draftState.remoteAgent = options.agents.first?.id ?? ""
+            draftState.remoteAgent = options.roles.first?.id ?? ""
             draftState.remoteProvider = options.preferredProvider ?? ""
             draftState.remoteOptions = options
         } catch {

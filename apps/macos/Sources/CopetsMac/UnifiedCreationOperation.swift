@@ -197,24 +197,24 @@ final class UnifiedCreationService: UnifiedCreationServing {
             defer { observation.cancel() }
             if taskCreationAttempted { try await recoverTaskIfSafe(input) }
             taskCreationAttempted = true
-            var fields: [String: Any] = ["id": "task:\(input.requestID)", "projectId": projectID,
-                "title": input.initialTitle, "mainAgentId": input.roleID,
-                "providerId": input.providerID, "idempotencyKey": "task:\(input.requestID)"]
-            if !input.modelID.isEmpty { fields["model"] = input.modelID }
+            var inputBody = ClientTaskCreation(requestId: "task:\(input.requestID)", projectId: projectID,
+                title: input.initialTitle, mainRoleId: input.roleID, providerId: input.providerID)
+            inputBody.model = input.modelID.isEmpty ? nil : input.modelID
             if let parent = input.parentTaskID {
-                fields["parentLogicalSessionId"] = try ClientSessionOwnershipContract.requireLogicalID(EntityAPIClient.shared.task(parent)?.logicalSessionId)
+                inputBody.parentTaskId = parent
+                inputBody.parentLogicalSessionId = EntityAPIClient.shared.task(parent)?.logicalSessionId
             }
-            data = try await post("desktop/tasks/create", fields: fields, headers: [
-                "X-Corptie-Operation-Id": "task:\(input.requestID)"
-            ])
+            data = try await post("desktop/tasks/create", fields: inputBody.directUserRequest,
+                headers: ["X-Corptie-Operation-Id": inputBody.requestId])
             // The response already contains the committed Session. Waiting for
             // a full application snapshot here added a needless serial round trip.
             let result = try JSONDecoder().decode(CreatedTask.self, from: data)
             backend.acceptCreatedSession(result.session, selectImmediately: false)
             return result.session
         }
-        data = try await post("desktop/chats/create", fields: ["requestId": input.requestID,
-            "title": input.initialTitle, "agentId": input.roleID, "providerId": input.providerID, "model": input.modelID])
+        let chat = ClientChatCreation(requestId: input.requestID, title: input.initialTitle, roleId: input.roleID,
+                                      providerId: input.providerID, model: input.modelID.isEmpty ? nil : input.modelID)
+        data = try await post("desktop/chats/create", fields: chat, headers: ["Accept": ClientCreationReceipt.accept])
         let result = try JSONDecoder().decode(CreatedChat.self, from: data)
         guard result.receipt.status == "completed", let session = result.session else {
             throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
@@ -253,8 +253,8 @@ final class UnifiedCreationService: UnifiedCreationServing {
         }
     }
 
-    private func post(_ path: String, fields: [String: Any], headers: [String: String] = [:]) async throws -> Data {
-        try await request(path, fields: fields, headers: headers)
+    private func post<Body: Encodable>(_ path: String, fields: Body, headers: [String: String] = [:]) async throws -> Data {
+        try await request(path, fields: JSONEncoder().encode(fields), headers: headers)
     }
 
     /// Only an explicit retry enters recovery. Reuse the existing compensation
@@ -284,13 +284,13 @@ final class UnifiedCreationService: UnifiedCreationServing {
         throw BackendError.message(state.error?.code ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
     }
 
-    private func request(_ path: String, fields: [String: Any]?, headers: [String: String]) async throws -> Data {
+    private func request(_ path: String, fields: Data?, headers: [String: String]) async throws -> Data {
         var request = URLRequest(url: backend.baseURL.appending(path: path))
         request.httpMethod = fields == nil ? "GET" : "POST"
         request.timeoutInterval = 300
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        if let fields { request.httpBody = try JSONSerialization.data(withJSONObject: fields) }
+        request.httpBody = fields
         let (data, response) = try await urlSession.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
             throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("操作未确认，请重试原操作。"))

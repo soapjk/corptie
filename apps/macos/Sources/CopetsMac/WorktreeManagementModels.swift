@@ -405,15 +405,7 @@ struct WorktreeDeliveryNotice: Decodable, Equatable, Sendable, Identifiable {
     var id: String { taskId }
 }
 
-struct WorktreeDeliveryDiagnosis: Decodable, Equatable, Sendable {
-    let taskId: String
-    let parentTaskId: String?
-    let worktreeId: String?
-    let taskTitle: String?
-    let sessionId: String?
-    let reason: String
-    let recovery: String?
-}
+typealias WorktreeDeliveryDiagnosis = ClientWorktreeDeliveryDiagnosis
 
 struct WorktreeIntegrationCandidateReviewState: Equatable, Sendable {
     let candidate: WorktreeIntegrationCandidate?
@@ -430,82 +422,7 @@ struct WorktreeIntegrationCandidateReviewState: Equatable, Sendable {
     )
 }
 
-struct WorktreeIntegrationCandidateDiff: Decodable, Equatable, Sendable {
-    let addedWorktreeIds: [String]
-    let removedWorktreeIds: [String]
-    let changedWorktrees: [WorktreeIntegrationCandidateChangedWorktree]
-    let risks: WorktreeIntegrationCandidateRiskDiff
-    let mergeOrder: WorktreeIntegrationCandidateMergeOrderDiff
-    let contextChanges: [WorktreeIntegrationCandidateFieldChange]?
-    let reason: String?
-    let changed: Bool
-
-    var isEmpty: Bool { !changed }
-}
-
-struct WorktreeIntegrationCandidateChangedWorktree: Identifiable, Decodable, Equatable, Sendable {
-    let worktreeId: String
-    let changes: [WorktreeIntegrationCandidateFieldChange]
-
-    var id: String { worktreeId }
-}
-
-struct WorktreeIntegrationCandidateFieldChange: Decodable, Equatable, Sendable {
-    let field: String
-
-    private enum CodingKeys: String, CodingKey { case field }
-}
-
-struct WorktreeIntegrationCandidateRiskDiff: Decodable, Equatable, Sendable {
-    let changed: Bool
-    let before: [WorktreeIntegrationRisk]
-    let after: [WorktreeIntegrationRisk]
-}
-
-struct WorktreeIntegrationCandidateMergeOrderDiff: Decodable, Equatable, Sendable {
-    let changed: Bool
-    let before: [String]
-    let after: [String]
-}
-
-struct WorktreeIntegrationStartRequest: Sendable {
-    var taskScope: TaskHierarchyScope? = nil
-    var syncStrategy: String? = nil
-    let candidateId: String
-    let candidateFingerprint: String
-    let operationType: String?
-    let sourceWorktreeIds: [String]?
-    let targetWorktreeId: String?
-    let idempotencyKey: String
-    let commitProtectionDecisions: [WorktreeCommitProtectionDecision]
-
-    var payloadIdentity: String {
-        let data = try? JSONSerialization.data(withJSONObject: payloadBody, options: [.sortedKeys])
-        return data.map { String(decoding: $0, as: UTF8.self) } ?? candidateId
-    }
-
-    var body: [String: Any] {
-        var body = payloadBody
-        body["idempotencyKey"] = idempotencyKey
-        return body
-    }
-
-    private var payloadBody: [String: Any] {
-        var body: [String: Any] = [
-            "candidateId": candidateId,
-            "candidateFingerprint": candidateFingerprint,
-            "commitProtectionDecisions": commitProtectionDecisions
-                .sorted { $0.worktreeId < $1.worktreeId }
-                .map(\.body)
-        ]
-        if let operationType { body["operationType"] = operationType }
-        if let sourceWorktreeIds { body["sourceWorktreeIds"] = sourceWorktreeIds }
-        if let targetWorktreeId { body["targetWorktreeId"] = targetWorktreeId }
-        if let taskScope, let data=try? JSONEncoder().encode(taskScope), let object=try? JSONSerialization.jsonObject(with:data) { body["taskScope"]=object }
-        if let syncStrategy { body["syncStrategy"]=syncStrategy }
-        return body
-    }
-}
+typealias WorktreeIntegrationCandidateDiff = ClientWorktreeCandidateDiff
 
 struct WorktreeIntegrationStartEnvelope: Decodable, Sendable {
     let job: WorktreeIntegrationJob
@@ -928,24 +845,7 @@ struct WorktreeIntegrationCommitProtectionStatus: Decodable, Equatable, Sendable
     let requiresDecision: Bool
 }
 
-struct WorktreeCommitProtectionDecision: Equatable, Sendable {
-    let worktreeId: String
-    let decision: String
-    let neverRemind: Bool
-    let candidateFingerprint: String?
-    let protectedPathsDigest: String?
-
-    var body: [String: Any] {
-        var body: [String: Any] = [
-            "worktreeId": worktreeId,
-            "decision": decision,
-            "neverRemind": neverRemind
-        ]
-        if let candidateFingerprint { body["candidateFingerprint"] = candidateFingerprint }
-        if let protectedPathsDigest { body["protectedPathsDigest"] = protectedPathsDigest }
-        return body
-    }
-}
+typealias WorktreeCommitProtectionDecision = ClientWorktreeCommitDecision
 
 struct WorktreePersistedCommitProtectionDecision: Decodable, Equatable, Sendable {
     let decision: String

@@ -79,10 +79,12 @@ struct PadWorktreeManagementView: View {
     @State private var pendingGitOperation: PadPendingGitOperation?
     @State private var pendingSync: ClientManagedWorktree?
     @State private var pendingCleanup: [ClientManagedWorktree] = []
+    @State private var branchNames: [String] = []
     @State private var scannedMainRepository: ClientManagedGitRepository?
     @State private var scanningMainRepository = false
     @State private var planScope: PadWorktreePlanScope?
     @State private var showingJobReview = false
+    @State private var preparedCandidate: ClientIntegrationCandidate?
     @State private var planSheetDismissed = true
     @State private var reviewAfterPlanDismissal = false
     @State private var expandedParentWorktrees = Set<String>()
@@ -172,24 +174,27 @@ struct PadWorktreeManagementView: View {
                 showingJobReview = true
             }
         }) { scope in
-            if let inventory = scope == .main ? scannedMainRepository : manager.detail?.inventory {
+            if scope == .main, let inventory = scannedMainRepository {
+                PadBranchIntegrationFlow(inventory: inventory, branches: branchNames, connection: connection, manager: manager)
+            } else if let inventory = manager.detail?.inventory {
                 PadWorktreePlanSheet(inventory: inventory, scope: scope) { operation, sources, target in
                     Task {
-                        let previousJobID = manager.visibleJob?.id
-                        await manager.preparePlan(operation: operation, sources: sources,
-                                                  target: target, replacingDraft: true, connection: connection)
-                        if manager.visibleJob?.id != previousJobID, manager.visibleJob?.status == "awaiting_confirmation" {
-                            if planSheetDismissed { showingJobReview = true }
-                            else { reviewAfterPlanDismissal = true }
-                        }
+                        guard let candidate = await manager.prepareCandidate(connection: connection, request: {
+                            try ClientWorktreePlanRequest(operation: operation, sources: sources, target: target)
+                        }) else { return }
+                        preparedCandidate = candidate
+                        if planSheetDismissed { showingJobReview = true }
+                        else { reviewAfterPlanDismissal = true }
                     }
                 }
                 .onAppear { planSheetDismissed = false }
             }
         }
-        .sheet(isPresented: $showingJobReview) {
-            if let job = manager.visibleJob {
-                PadWorktreeJobReview(job: job,
+        .sheet(isPresented: $showingJobReview, onDismiss: { preparedCandidate = nil }) {
+            if let preparedCandidate {
+                PadCandidateReview(candidate: preparedCandidate, connection: connection, manager: manager)
+            } else if let job = manager.visibleJob {
+                PadWorktreeJobReview(plan: job.plan, canExecute: job.status == "awaiting_confirmation", cancelTitle: "取消计划",
                     confirm: { decisions in await manager.jobAction("confirm", decisions: decisions, reviewedJob: job, connection: connection) },
                     cancel: { await manager.jobAction("cancel", reviewedJob: job, connection: connection) })
             }
@@ -253,6 +258,8 @@ struct PadWorktreeManagementView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             if manager.loading || manager.planning { ProgressView().controlSize(.small) }
             Menu {
+                Button("其他分支操作…") { planScope = .custom }
+                    .disabled(manager.detail == nil || manager.planning || manager.jobBusy)
                 if let targets = manager.detail?.inventory.worktrees.filter({ $0.isStaleRegistration && deletionBlocker($0) == nil }), !targets.isEmpty {
                     Button("清理 \(targets.count) 个失效登记", systemImage: "trash", role: .destructive) { pendingCleanup = targets }
                 }
@@ -367,29 +374,29 @@ struct PadWorktreeManagementView: View {
                     do {
                         let api = ClientWorktreeAPI(transport: try await connection.transport())
                         let scanned = try await api.repository(repository.id, forceFresh: true)
+                        let branches = try await api.branches(repository.id)
                         guard manager.detail?.repository.id == scanned.repository.id else { return }
+                        let registered = Set(scanned.inventory.worktrees.compactMap(\.branchName))
+                        branchNames = scanned.inventory.worktrees.filter { $0.availability == "available" && !$0.isDetached }
+                            .compactMap(\.branchName) + branches.filter {
+                                $0.worktreeId == nil && $0.worktreePath == nil && !registered.contains($0.name)
+                            }.map(\.name)
                         scannedMainRepository = scanned.inventory
                         planScope = .main
                     } catch { manager.errorMessage = error.localizedDescription }
                 }
             } label: {
-                Label(scanningMainRepository ? "正在扫描工作树…" : "一键合并至 main", systemImage: "arrow.triangle.merge")
+                Label(scanningMainRepository ? "正在扫描工作树…" : "合并至目标分支", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.corptiePrimary)
             .disabled(scanningMainRepository || manager.planning || manager.jobBusy
-                || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
+                || (manager.visibleJob.map { $0.status != "completed" } ?? false))
             .accessibilityIdentifier("worktree.integrate.preflight")
 
-            HStack {
-                Text("\(inventory.pendingWorktreeCount) 个待合并 Worktree")
-                    .font(.footnote).foregroundStyle(.secondary)
-                Spacer()
-                Button("自选范围…") { planScope = .custom }.buttonStyle(.corptieAction)
-                    .font(.footnote)
-                    .disabled(manager.planning || manager.jobBusy)
-            }
-            Text("先生成审查计划，确认后才会依次本地合并；不会推送到远程。")
+            Text("\(inventory.pendingWorktreeCount) 个待合并 Worktree")
+                .font(.footnote).foregroundStyle(.secondary)
+            Text("选择来源和目标分支，审查后确认本地合并。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(14)
@@ -475,8 +482,16 @@ struct PadWorktreeManagementView: View {
                 ConversationHierarchyActions(hierarchy:hierarchy,api:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },prepare:{action,receipt in
-                    await manager.prepareHierarchy(worktree,action:action,receiptID:receipt,connection:connection)
-                    if manager.visibleJob?.status == "awaiting_confirmation" { showingJobReview=true }
+                    guard let inventory = manager.detail?.inventory else { return }
+                    if let candidate = await manager.prepareCandidate(connection: connection, request: {
+                        try ClientWorktreePlanRequest.hierarchy(hierarchy, action: action, receiptID: receipt,
+                            worktreeID: worktree.worktreeId) { parent in
+                            inventory.worktrees.compactMap { $0.hierarchy?.parentTaskId == parent ? $0.worktreeId : nil }
+                        }
+                    }) {
+                        preparedCandidate = candidate
+                        showingJobReview = true
+                    }
                 },openParent:openSession)
             }
             if worktree.isMaintenanceRoot {
@@ -956,11 +971,11 @@ private struct PadWorktreePlanSheet: View {
                     .corptiePickerStyle()
                 }
             }
-            .navigationTitle(scope == .main ? "选择合并至 main 的 Worktree" : "生成集成计划")
+            .navigationTitle(scope == .main ? "选择合并至 main 的 Worktree" : "分支操作")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("生成审查计划") { submit(operation, scope == .main ? sources.sorted() : sources, target); dismiss() }
+                    Button("审查分支操作") { submit(operation, scope == .main ? sources.sorted() : sources, target); dismiss() }
                         .buttonStyle(.corptieInline)
                         .disabled((try? ClientWorktreePlanRequest(operation: operation, sources: sources, target: target)) == nil
                             || sources.contains(target))
@@ -972,7 +987,10 @@ private struct PadWorktreePlanSheet: View {
 
 private struct PadWorktreeJobReview: View {
     @Environment(\.dismiss) private var dismiss
-    let job: ClientWorktreeJob
+    let plan: ClientWorktreePlan
+    let canExecute: Bool
+    let cancelTitle: String
+    var failure: String? = nil
     let confirm: ([ClientWorktreeCommitDecision]) async -> Bool
     let cancel: () async -> Bool
     @State private var decisions: [String: String] = [:]
@@ -981,44 +999,45 @@ private struct PadWorktreeJobReview: View {
     var body: some View {
         NavigationStack {
             List {
+                if let failure { Text(failure).foregroundStyle(.red) }
                 Section("计划") {
-                    LabeledContent("操作", value: job.plan.operationType ?? "merge")
-                    LabeledContent("目标", value: job.plan.targetBranchName ?? "—")
-                    if job.plan.taskScope != nil {
-                        let sources=job.plan.items.filter { job.plan.sourceWorktreeIds?.contains($0.worktreeId) == true }
+                    LabeledContent("操作", value: plan.operationType ?? "merge")
+                    LabeledContent("目标", value: plan.targetBranchName ?? "—")
+                    if plan.taskScope != nil {
+                        let sources=plan.items.filter { plan.sourceWorktreeIds?.contains($0.worktreeId) == true }
                             .compactMap(\.branchName).joined(separator:", ")
-                        let target=job.plan.targetBranchName ?? "—"
-                        Text(job.plan.operationType == "sync" ? "\(target) → \(sources)" : "\(sources) → \(target)")
-                        if job.plan.operationType == "sync" {
-                            Text("仅更新来源分支，基线分支保持不变。同步方式：\(job.plan.syncStrategy ?? "auto")")
+                        let target=plan.targetBranchName ?? "—"
+                        Text(plan.operationType == "sync" ? "\(target) → \(sources)" : "\(sources) → \(target)")
+                        if plan.operationType == "sync" {
+                            Text("仅更新来源分支，基线分支保持不变。同步方式：\(plan.syncStrategy ?? "auto")")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    LabeledContent("Worktree", value: "\(job.plan.items.count)")
+                    LabeledContent("Worktree", value: "\(plan.items.count)")
                     Text("仅执行本地操作，不会推送到远程。请检查来源、顺序及受保护文件，再确认。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if let steps = job.plan.orchestration?.steps, !steps.isEmpty {
+                if let steps = plan.orchestration?.steps, !steps.isEmpty {
                     Section("集成步骤") {
                         ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                             Text("\(index + 1). \(step.label)")
                         }
                     }
-                } else if !job.plan.mergeOrder.isEmpty {
+                } else if !plan.mergeOrder.isEmpty {
                     Section("执行顺序") {
-                        ForEach(Array(job.plan.mergeOrder.enumerated()), id: \.offset) { index, id in
-                            Text("\(index + 1). \(job.plan.items.first { $0.worktreeId == id }?.branchName ?? id)")
+                        ForEach(Array(plan.mergeOrder.enumerated()), id: \.offset) { index, id in
+                            Text("\(index + 1). \(plan.items.first { $0.worktreeId == id }?.branchName ?? id)")
                         }
                     }
                 }
-                if !job.plan.blockingRisks.isEmpty {
+                if !plan.blockingRisks.isEmpty {
                     Section("阻塞风险") {
-                        ForEach(job.plan.blockingRisks, id: \.code) { risk in
+                        ForEach(plan.blockingRisks, id: \.code) { risk in
                             Label(risk.message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         }
                     }
                 }
-                ForEach(job.plan.items) { item in
+                ForEach(plan.items) { item in
                     Section(item.branchName ?? item.path) {
                         Text(item.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         Text(item.statusSummary).font(.footnote)
@@ -1070,14 +1089,14 @@ private struct PadWorktreeJobReview: View {
             .navigationTitle("审查集成计划")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消计划") {
+                    Button(cancelTitle) {
                         submitting = true
                         Task { if await cancel() { dismiss() }; submitting = false }
-                    }.buttonStyle(.corptieInline).disabled(submitting || job.status != "awaiting_confirmation")
+                    }.buttonStyle(.corptieInline).disabled(submitting || !canExecute)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认并执行") {
-                        let selected = job.plan.items.compactMap { item -> ClientWorktreeCommitDecision? in
+                        let selected = plan.items.compactMap { item -> ClientWorktreeCommitDecision? in
                             guard item.commitProtection?.requiresDecision == true else { return nil }
                             return ClientWorktreeCommitDecision(worktreeId: item.worktreeId,
                                 decision: decisions[item.worktreeId] ?? "",
@@ -1086,15 +1105,15 @@ private struct PadWorktreeJobReview: View {
                         submitting = true
                         Task { if await confirm(selected) { dismiss() }; submitting = false }
                     }.buttonStyle(.corptieInline)
-                    .disabled(!job.plan.blockingRisks.isEmpty || job.status != "awaiting_confirmation"
-                               || submitting || job.plan.items.contains { item in
+                    .disabled(!plan.blockingRisks.isEmpty || !canExecute
+                               || submitting || plan.items.contains { item in
                                    item.commitProtection?.requiresDecision == true
                                        && !["ignore", "include"].contains(decisions[item.worktreeId] ?? "")
                                })
                 }
             }
         }
-        .interactiveDismissDisabled(job.status == "awaiting_confirmation")
+        .interactiveDismissDisabled(submitting || cancelTitle == "取消计划")
     }
 }
 
@@ -1120,6 +1139,203 @@ struct PadConflictProcessingPanel: View {
             let api = ClientSessionAPI(transport: try await connection.transport())
             let receipt = try await api.respondToUserInput(sessionId: target.sessionID, itemId: id, answers: answers, action: action)
             guard ["submitted", "cancelled"].contains(receipt.status) else { throw ClientConnectionError.invalidResponse }
+        }
+    }
+}
+
+private struct PadBranchIntegrationFlow: View {
+    let inventory: ClientManagedGitRepository
+    let branches: [String]
+    let connection: PadConnection
+    let manager: PadWorktreeStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var target: String
+    @State private var comparedTarget: String?
+    @State private var rows: [ClientBranchComparison] = []
+    @State private var selected: Set<String> = []
+    @State private var candidate: ClientIntegrationCandidate?
+    @State private var error: String?
+    @State private var busy = false
+    @State private var retry = 0
+
+    init(inventory: ClientManagedGitRepository, branches: [String], connection: PadConnection, manager: PadWorktreeStore) {
+        self.inventory = inventory
+        self.branches = branches
+        self.connection = connection
+        self.manager = manager
+        _target = State(initialValue: inventory.worktrees.first(where: \.isMain)?.branchName ?? inventory.mainBranch ?? "")
+    }
+
+    var body: some View {
+        Group {
+            if let candidate {
+                PadCandidateReview(candidate: candidate, connection: connection, manager: manager)
+            } else {
+                NavigationStack {
+                    Form {
+                        if let error { Text(error).foregroundStyle(.red) }
+                        Group {
+                            WorktreeTargetPicker(title: "目标分支", choices: branches, id: \.self, name: \.self,
+                                                 selection: $target) { _, _ in EmptyView() }
+                            Section("来源分支") {
+                                if comparedTarget != target {
+                                    if error == nil { ProgressView() }
+                                    else { Button("重试") { retry += 1 }.buttonStyle(.corptieAction) }
+                                } else if rows.isEmpty { Text("没有需要合并到此目标的分支。") }
+                                else {
+                                    HStack {
+                                        Button("全选") { selected = Set(rows.map(\.name)) }
+                                        Spacer()
+                                        Button("清空") { selected = [] }
+                                    }.buttonStyle(.corptieAction)
+                                    ForEach(rows, id: \.name) { row in
+                                        Toggle(isOn: Binding(get: { selected.contains(row.name) }, set: {
+                                            if $0 { selected.insert(row.name) } else { selected.remove(row.name) }
+                                        })) { Text(row.name); Text("↑ \(row.ahead)  ↓ \(row.behind)") }
+                                    }
+                                }
+                            }
+                            if ([target] + selected.sorted()).contains(where: { name in
+                                !inventory.worktrees.contains { $0.branchName == name }
+                            }) { Text("审查时会为尚未检出的所选分支创建 Worktree，关闭审查后会保留。") }
+                        }
+                    }
+                    .disabled(busy)
+                    .navigationTitle("合并至目标分支")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { dismiss() }.buttonStyle(.corptieInline).disabled(busy)
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            if busy { ProgressView() }
+                            else {
+                                Button("审查合并") { Task { await review() } }
+                                    .buttonStyle(.corptieInline)
+                                    .disabled(comparedTarget != target || selected.isEmpty)
+                            }
+                        }
+                    }
+                }
+                .task(id: [target, String(retry)]) { await compare() }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func compare() async {
+        let branch = target
+        comparedTarget = nil
+        selected = []
+        error = nil
+        guard !branch.isEmpty else { error = "请选择目标分支。"; return }
+        do {
+            let api = ClientWorktreeAPI(transport: try await connection.transport())
+            let comparisons = try await api.compareBranches(inventory.repositoryId, target: branch)
+            guard !Task.isCancelled, target == branch else { return }
+            let available = Set(branches)
+            let dirty = Set(inventory.worktrees.filter { $0.dirty == true }.compactMap(\.branchName))
+            let maintenance = Set(inventory.worktrees.compactMap { $0.isProjectMaintenance == true ? $0.branchName : nil })
+            rows = comparisons.filter {
+                available.contains($0.name) && $0.isMergeSource(for: branch, dirty: dirty.contains($0.name),
+                                                                isProjectMaintenance: maintenance.contains($0.name))
+            }
+            selected = Set(rows.map(\.name))
+            comparedTarget = branch
+        } catch {
+            if !Task.isCancelled { self.error = PadWorktreeFailure.describe(error, stage: "比较分支") }
+        }
+    }
+
+    private func review() async {
+        guard !busy, comparedTarget == target, !selected.isEmpty else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let api = ClientWorktreeAPI(transport: try await connection.transport())
+            func worktree(_ branch: String) async throws -> String {
+                if let tree = inventory.worktrees.first(where: { $0.branchName == branch && $0.availability == "available" }) {
+                    return tree.worktreeId
+                }
+                return try await api.checkout(branch, repository: inventory.repositoryId)
+            }
+            let request = try await ClientWorktreePlanRequest.branchIntegration(target: target,
+                sources: Array(selected), resolveWorktree: worktree)
+            candidate = try await api.candidate(repository: inventory.repositoryId, request: request)
+        } catch { self.error = PadWorktreeFailure.describe(error, stage: "审查合并") }
+    }
+}
+
+private struct PadCandidateReview: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var candidate: ClientIntegrationCandidate
+    let connection: PadConnection
+    let manager: PadWorktreeStore
+    @State private var submission: ClientWorktreeStartRequest?
+    @State private var failure: String?
+    @State private var invalidated = false
+    @State private var submitting = false
+
+    var body: some View {
+        if invalidated || candidate.noWorkRequired {
+            NavigationStack {
+                Text(invalidated ? "审查内容已失效，请关闭后重新选择。" : "所选分支已无待处理的改动。")
+                    .toolbar { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) }
+            }
+        } else {
+            PadWorktreeJobReview(plan: candidate.plan, canExecute: true, cancelTitle: "关闭", failure: failure,
+                confirm: { await start($0) }, cancel: { true })
+                .id(candidate.id + ":" + candidate.planFingerprint)
+                .interactiveDismissDisabled(submitting)
+        }
+    }
+
+    private func start(_ decisions: [ClientWorktreeCommitDecision]) async -> Bool {
+        let reviewed = candidate
+        guard !submitting else { return false }
+        guard manager.detail?.repository.id == reviewed.repositoryId else {
+            invalidated = true
+            return false
+        }
+        submitting = true
+        defer { submitting = false }
+        let request = reviewed.startRequest(decisions: decisions, retrying: submission)
+        submission = request
+        do {
+            let api = ClientWorktreeAPI(transport: try await connection.transport())
+            let job = try await api.start(repository: reviewed.repositoryId, request: request)
+            manager.acceptStartedIntegration(job, connection: connection)
+            return true
+        } catch let service as ClientServiceFailure where service.code == "PLAN_REFRESH_REQUIRED" {
+            submission = nil
+            guard let next = service.candidate, next.repositoryId == reviewed.repositoryId,
+                  next.plan.repositoryId == reviewed.repositoryId else {
+                invalidated = true
+                return false
+            }
+            candidate = next
+            var changes = ["分支状态已变化，请重新审查后确认。"]
+            if let diff = service.candidateDiff, !diff.isEmpty {
+                func labels(_ ids: [String]) -> String {
+                    ids.map { id in
+                        next.plan.items.first { $0.worktreeId == id }?.branchName
+                            ?? reviewed.plan.items.first { $0.worktreeId == id }?.branchName ?? id
+                    }.joined(separator: "、")
+                }
+                if !diff.addedWorktreeIds.isEmpty { changes.append("新增 \(labels(diff.addedWorktreeIds))") }
+                if !diff.removedWorktreeIds.isEmpty { changes.append("移除 \(labels(diff.removedWorktreeIds))") }
+                if !diff.changedWorktrees.isEmpty { changes.append("变更 \(labels(diff.changedWorktrees.map(\.worktreeId)))") }
+                if diff.risks.changed { changes.append("风险项 \(diff.risks.before.count) → \(diff.risks.after.count)") }
+                if diff.mergeOrder.changed { changes.append("合并顺序已变化") }
+                if let fields = diff.contextChanges, !fields.isEmpty {
+                    changes.append("变更字段 " + fields.map(\.field).joined(separator: "、"))
+                }
+            }
+            failure = changes.joined(separator: "\n")
+            return false
+        } catch {
+            failure = PadWorktreeFailure.describe(error, stage: "启动合并", mutation: true)
+            return false
         }
     }
 }

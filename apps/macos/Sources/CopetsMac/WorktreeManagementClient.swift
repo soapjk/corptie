@@ -40,9 +40,8 @@ final class WorktreeManagementClient: ObservableObject {
     private var detailGeneration = 0
     private var planPreparationId: UUID?
     private var lastBranchSelection: (project: ManagedGitRepository, sources: [String], target: String)?
-    private var lastCandidatePreparationBody: [String: Any]?
-    private var candidateIdempotencyKey: String?
-    private var candidateConfirmationPayloadIdentity: String?
+    private var lastCandidatePreparationBody: ClientWorktreePlanBody?
+    private var pendingStart: ClientWorktreeStartRequest?
     private var detailCache: [String: CachedRepositoryDetail] = [:]
     private var repositoryListMilliseconds = 0
     private var lastAutomaticRefreshAt: Date?
@@ -699,22 +698,20 @@ final class WorktreeManagementClient: ObservableObject {
         planPreparationId = preparation
         isPreparingPlan = true
         do {
-            var ids: [String: String] = [:]
-            for branch in [targetBranch] + sourceBranches {
-                guard planPreparationId == preparation, selection.repositoryId == repositoryID else { return }
+            let request = try await ClientWorktreePlanRequest.branchIntegration(target: targetBranch, sources: sourceBranches) { branch in
+                guard self.planPreparationId == preparation, self.selection.repositoryId == repositoryID else { throw CancellationError() }
                 if let tree = project.worktrees.first(where: { $0.branchName == branch && $0.availability == "available" }) {
-                    ids[branch] = tree.worktreeId
-                } else {
-                    let result: BranchActionResult = try await post(
-                        "worktree-management/repositories/\(repositoryID)/branches",
-                        body: ["branch": branch, "action": "checkout"]
-                    )
-                    guard let id = result.worktreeId else { throw URLError(.cannotParseResponse) }
-                    ids[branch] = id
+                    return tree.worktreeId
                 }
+                let result: BranchActionResult = try await self.post(
+                    "worktree-management/repositories/\(repositoryID)/branches",
+                    body: ["branch": branch, "action": "checkout"]
+                )
+                guard let id = result.worktreeId else { throw URLError(.cannotParseResponse) }
+                return id
             }
-            guard planPreparationId == preparation, selection.repositoryId == repositoryID, let targetID = ids[targetBranch] else { return }
-            await prepareBranchOperation(operationType: "integrate", sourceWorktreeIds: sourceBranches.compactMap { ids[$0] }, targetWorktreeId: targetID)
+            guard planPreparationId == preparation, selection.repositoryId == repositoryID else { return }
+            await prepareCandidate(body: .explicit(request))
         } catch {
             guard planPreparationId == preparation else { return }
             planPreparationId = nil
@@ -725,9 +722,9 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     func prepareFreshPlan() async {
-        guard let inventory = detail?.inventory else { await prepareCandidate(body: [:]); return }
+        guard let inventory = detail?.inventory else { await prepareCandidate(body: .automatic); return }
         let sources = inventory.worktrees.filter { !$0.isMaintenanceRoot && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
-        guard !sources.isEmpty else { await prepareCandidate(body: [:]); return }
+        guard !sources.isEmpty else { await prepareCandidate(body: .automatic); return }
         await prepareMainIntegration(sourceWorktreeIds: sources)
     }
 
@@ -742,28 +739,37 @@ final class WorktreeManagementClient: ObservableObject {
         targetWorktreeId: String,
         taskScope: TaskHierarchyScope? = nil, syncStrategy: String? = nil
     ) async {
-        var body: [String: Any] = [
-            "operationType": operationType,
-            "sourceWorktreeIds": sourceWorktreeIds,
-            "targetWorktreeId": targetWorktreeId
-        ]
-        if let taskScope, let data=try? JSONEncoder().encode(taskScope), let object=try? JSONSerialization.jsonObject(with:data) { body["taskScope"]=object }
-        if let syncStrategy { body["syncStrategy"]=syncStrategy }
-        await prepareCandidate(body:body)
+        do {
+            guard let operation = ClientWorktreePlanOperation(rawValue: operationType) else {
+                throw ClientServiceFailure(statusCode: 400, code: "BRANCH_OPERATION_INVALID")
+            }
+            let request = try ClientWorktreePlanRequest(operation: operation, sources: sourceWorktreeIds,
+                target: targetWorktreeId, taskScope: taskScope, syncStrategy: syncStrategy)
+            await prepareCandidate(body: .explicit(request))
+        } catch {
+            showSelectionFailure(error)
+        }
     }
 
     func prepareHierarchyOperation(_ tree: ManagedWorktree, action: String, receiptID: String? = nil) async {
-        guard let h=tree.hierarchy, let inventory=detail?.inventory else { return }
-        let own = action == "merge_own_children" || action == "sync_own_children"
-        let normalized = action.replacingOccurrences(of: "_own_", with: "_")
-        let children=inventory.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
-        let sources = ["merge_children","sync_children"].contains(normalized) ? (!own && h.role == "child" ? [tree.worktreeId] : children) : [tree.worktreeId]
-        guard let target = h.integrationTarget(for: action, worktreeID: tree.worktreeId) else {
-            errorMessage = L10n("Worktree 状态已变化，等待重新检查")
-            return
+        guard let hierarchy = tree.hierarchy, let inventory = detail?.inventory else { return }
+        do {
+            let request = try ClientWorktreePlanRequest.hierarchy(hierarchy, action: action, receiptID: receiptID,
+                worktreeID: tree.worktreeId) { parent in
+                inventory.worktrees.compactMap { $0.hierarchy?.parentTaskId == parent ? $0.worktreeId : nil }
+            }
+            await prepareCandidate(body: .explicit(request))
+        } catch {
+            showSelectionFailure(error)
         }
-        await prepareBranchOperation(operationType: ["sync_children","sync_main"].contains(normalized) ? "sync" : "merge",
-            sourceWorktreeIds:sources,targetWorktreeId:target,taskScope:h.scope(action,receiptId:receiptID),syncStrategy:action == "sync_main" ? "merge" : nil)
+    }
+
+    private func showSelectionFailure(_ error: Error) {
+        discardCandidateReview()
+        let message = (error as? ClientServiceFailure)?.code == "WORKTREE_BINDING_CHANGED"
+            ? L10n("Worktree 状态已变化，等待重新检查") : error.localizedDescription
+        setCandidateReview(WorktreeIntegrationCandidateReviewState(candidate: nil, refreshDiff: nil,
+            preparationError: message, wasRefreshed: false))
     }
 
     func retryCandidatePreparation() async {
@@ -787,8 +793,7 @@ final class WorktreeManagementClient: ObservableObject {
         lastBranchSelection = nil
         lastCandidatePreparationBody = nil
         setCandidateReview(.empty)
-        candidateIdempotencyKey = nil
-        candidateConfirmationPayloadIdentity = nil
+        pendingStart = nil
     }
 
     @discardableResult
@@ -800,38 +805,18 @@ final class WorktreeManagementClient: ObservableObject {
             return false
         }
         let repositoryId = candidate.repositoryId
-        var identityRequest = WorktreeIntegrationStartRequest(
-            candidateId: candidate.id,
-            candidateFingerprint: candidate.planFingerprint,
-            operationType: candidate.operationType,
-            sourceWorktreeIds: candidate.sourceWorktreeIds,
-            targetWorktreeId: candidate.targetWorktreeId,
-            idempotencyKey: "",
-            commitProtectionDecisions: commitProtectionDecisions
-        )
-        identityRequest.taskScope=candidate.plan.taskScope; identityRequest.syncStrategy=candidate.plan.syncStrategy
-        let payloadIdentity = identityRequest.payloadIdentity
-        if candidateConfirmationPayloadIdentity != payloadIdentity {
-            candidateConfirmationPayloadIdentity = payloadIdentity
-            candidateIdempotencyKey = UUID().uuidString
-        }
-        var request = WorktreeIntegrationStartRequest(
-            candidateId: candidate.id,
-            candidateFingerprint: candidate.planFingerprint,
-            operationType: candidate.operationType,
-            sourceWorktreeIds: candidate.sourceWorktreeIds,
-            targetWorktreeId: candidate.targetWorktreeId,
-            idempotencyKey: candidateIdempotencyKey ?? UUID().uuidString,
-            commitProtectionDecisions: commitProtectionDecisions
-        )
-        request.taskScope=candidate.plan.taskScope; request.syncStrategy=candidate.plan.syncStrategy
-        candidateIdempotencyKey = request.idempotencyKey
+        let submission = ClientWorktreeStartRequest(candidateId: candidate.id,
+            candidateFingerprint: candidate.planFingerprint, operationType: candidate.operationType,
+            sourceWorktreeIds: candidate.sourceWorktreeIds, targetWorktreeId: candidate.targetWorktreeId,
+            taskScope: candidate.plan.taskScope, syncStrategy: candidate.plan.syncStrategy,
+            decisions: commitProtectionDecisions.sorted { $0.worktreeId < $1.worktreeId }, retrying: pendingStart)
+        pendingStart = submission
         isMutating = true
         defer { isMutating = false }
         do {
-            let envelope: WorktreeIntegrationStartEnvelope = try await post(
+            let envelope: WorktreeIntegrationStartEnvelope = try await request(
                 "worktree-management/repositories/\(repositoryId)/integration-jobs",
-                body: request.body
+                method: "POST", body: JSONEncoder().encode(submission)
             )
             OperationNotificationManager.shared.track(jobID: envelope.job.id, resourceName: detail?.repository.name)
             if let notification = envelope.job.notification { OperationNotificationManager.shared.observe(notification) }
@@ -840,8 +825,7 @@ final class WorktreeManagementClient: ObservableObject {
             setCandidateReview(.empty)
             lastBranchSelection = nil
             lastCandidatePreparationBody = nil
-            candidateIdempotencyKey = nil
-            candidateConfirmationPayloadIdentity = nil
+            pendingStart = nil
             errorMessage = nil
             return true
         } catch let error as WorktreeManagementClientError
@@ -849,8 +833,7 @@ final class WorktreeManagementClient: ObservableObject {
             let refreshed = error.candidate!
             guard refreshed.repositoryId == repositoryId else {
                 setCandidateReview(.empty)
-                candidateIdempotencyKey = nil
-                candidateConfirmationPayloadIdentity = nil
+                pendingStart = nil
                 errorMessage = L10n("The refreshed integration plan belongs to a different repository. Generate a new plan.")
                 return false
             }
@@ -860,8 +843,7 @@ final class WorktreeManagementClient: ObservableObject {
                 preparationError: nil,
                 wasRefreshed: true
             ))
-            candidateIdempotencyKey = nil
-            candidateConfirmationPayloadIdentity = nil
+            pendingStart = nil
             errorMessage = nil
             return false
         } catch {
@@ -871,15 +853,14 @@ final class WorktreeManagementClient: ObservableObject {
         }
     }
 
-    private func prepareCandidate(body: [String: Any]) async {
+    private func prepareCandidate(body: ClientWorktreePlanBody) async {
         guard let repositoryId = selection.repositoryId else { return }
         let preparationId = UUID()
         planPreparationId = preparationId
         lastCandidatePreparationBody = body
         isPreparingPlan = true
         setCandidateReview(.empty)
-        candidateIdempotencyKey = nil
-        candidateConfirmationPayloadIdentity = nil
+        pendingStart = nil
         errorMessage = nil
         defer {
             if planPreparationId == preparationId {
@@ -888,9 +869,9 @@ final class WorktreeManagementClient: ObservableObject {
             }
         }
         do {
-            let envelope: WorktreeIntegrationCandidateEnvelope = try await post(
+            let envelope: WorktreeIntegrationCandidateEnvelope = try await request(
                 "worktree-management/repositories/\(repositoryId)/integration-candidates",
-                body: body
+                method: "POST", body: JSONEncoder().encode(body)
             )
             guard planPreparationId == preparationId,
                   selection.repositoryId == repositoryId else { return }
@@ -1447,13 +1428,13 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     private func post<Response: Decodable>(_ path: String, body: [String: Any]) async throws -> Response {
-        try await request(path, method: "POST", body: body)
+        try await request(path, method: "POST", body: JSONSerialization.data(withJSONObject: body))
     }
 
     private func request<Response: Decodable>(
         _ path: String,
         method: String,
-        body: [String: Any]?,
+        body: Data?,
         queryItems: [URLQueryItem] = []
     ) async throws -> Response {
         let pathURL = baseURL.appending(path: path)
@@ -1468,7 +1449,7 @@ final class WorktreeManagementClient: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let body { request.httpBody = try JSONSerialization.data(withJSONObject: body) }
+        request.httpBody = body
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             let envelope = try? decoder.decode(WorktreeManagementErrorEnvelope.self, from: data)
