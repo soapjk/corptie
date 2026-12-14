@@ -135,7 +135,6 @@ struct UnifiedConversationCreateView: View {
     @ObservedObject private var draftState: UnifiedCreationDraft
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
-    @State private var choosingProject = false
     @State private var choosingRole = false
     private var context: UnifiedCreationContext { draftState.context }
     private var parentTaskID: String? { draftState.parentTaskID }
@@ -320,10 +319,6 @@ struct UnifiedConversationCreateView: View {
                 .background(ComposerTransitionAnchor(sessionID: nil))
 
         } destination: {
-                if choosingProject {
-                    DesktopProjectChoices(draft: draftState, close: { choosingProject = false })
-                        .disabled(submissionStarted || busy)
-                }
                 creationDestination
                     .background(ComposerTransitionAnchor(sessionID: nil, decoration: "footer"))
         } notice: {
@@ -406,15 +401,7 @@ struct UnifiedConversationCreateView: View {
 
     private var creationDestination: some View {
         HStack(spacing: 18) {
-            Button { choosingProject.toggle() } label: {
-                Label(draftState.remote.map { $0.target.host.label + " / " + $0.target.name } ?? project?.name ?? L10n("选择项目"), systemImage: "folder")
-                    .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 220, alignment: .leading)
-            .fixedSize(horizontal: true, vertical: true)
-            .help(L10n("选择项目"))
+            DesktopProjectPicker(draft: draftState, projectName: project?.name)
             if draftState.remote != nil {
                 if let options = draftState.remoteOptions {
                     Picker(L10n("角色"), selection: $draftState.remoteAgent) {

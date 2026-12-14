@@ -48,60 +48,67 @@ final class DeviceProjectPages<Route> {
     }
 }
 
-public struct DeviceProjectGroup<Route>: View {
-    let name: String
-    let localize: (String) -> String
-    let fetch: @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>)
-    let choose: (Route, ClientProject) -> Void
-    @State private var pages: DeviceProjectPages<Route>
-    @State private var expanded: Bool
-    @State private var request = 0
+public struct ProjectPickerItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
 
-    public init(name: String, route: Route? = nil, items: [ClientProject] = [], cursor: String? = nil,
-                localize: @escaping (String) -> String = { $0 },
-                fetch: @escaping @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>),
-                choose: @escaping (Route, ClientProject) -> Void) {
+    public init(id: String, name: String) {
+        self.id = id
         self.name = name
-        self.localize = localize
-        self.fetch = fetch
-        self.choose = choose
-        _expanded = State(initialValue: route != nil)
-        _pages = State(initialValue: DeviceProjectPages(route: route, items: items, cursor: cursor))
     }
 
-    public var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            if let route = pages.route {
-                ForEach(pages.items) { project in
-                    Button(project.name) { choose(route, project) }
-                        .lineLimit(1).truncationMode(.middle)
-                }
-            }
-            if pages.loading {
-                ProgressView(localize("正在读取项目…"))
-            } else if let failure = pages.failure {
-                Text(failure).foregroundStyle(.secondary)
-                Button(localize("重试")) { request += 1 }
-            } else if pages.cursor != nil {
-                Button(localize("加载更多")) { request += 1 }
-            } else if pages.route != nil && pages.items.isEmpty {
-                Text(localize("暂无项目")).foregroundStyle(.secondary)
-            }
-        } label: {
-            Text(name).lineLimit(1).truncationMode(.middle)
+    init(_ project: ClientProject) {
+        self.init(id: project.id, name: project.name)
+    }
+}
+
+/// A local snapshot or one device's paged inventory. Resolving a remote route
+/// can open a connection, so only an explicit expansion should start a fetch.
+@MainActor
+public struct DeviceProjectGroup<Route>: Identifiable {
+    public let id: String
+    let name: String
+    let local: [ProjectPickerItem]?
+    let route: Route?
+    let items: [ClientProject]
+    let cursor: String?
+    let fetch: (@MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>))?
+    let choose: (Route?, ProjectPickerItem) -> Void
+
+    public init(id: String, name: String, local: [ProjectPickerItem], choose: @escaping (String) -> Void) {
+        self.id = id
+        self.name = name
+        self.local = local
+        route = nil
+        items = []
+        cursor = nil
+        fetch = nil
+        self.choose = { _, project in choose(project.id) }
+    }
+
+    public init(id: String, name: String, route: Route? = nil, items: [ClientProject] = [], cursor: String? = nil,
+                fetch: @escaping @MainActor (Route?, String?) async throws -> (Route, ClientInventoryPage<ClientProject>),
+                choose: @escaping (Route, ProjectPickerItem) -> Void) {
+        self.id = id
+        self.name = name
+        self.local = nil
+        self.route = route
+        self.items = items
+        self.cursor = cursor
+        self.fetch = fetch
+        self.choose = { route, project in
+            if let route { choose(route, project) }
         }
-        .onChange(of: expanded) { _, open in
-            if open {
-                if pages.route == nil { request += 1 }
-            } else {
-                pages.cancel()
-                request = 0
-            }
+    }
+
+    var isRemote: Bool { local == nil && route == nil }
+
+    func matches(_ query: String, pages: DeviceProjectPages<Route>?) -> [ProjectPickerItem] {
+        if let local {
+            return query.isEmpty ? local : local.filter { $0.name.localizedStandardContains(query) }
         }
-        .task(id: request) {
-            guard expanded, request > 0 else { return }
-            await pages.load(fetch)
-            if !Task.isCancelled { request = 0 }
+        return (pages?.items ?? items).compactMap {
+            query.isEmpty || $0.name.localizedStandardContains(query) ? ProjectPickerItem($0) : nil
         }
     }
 }
