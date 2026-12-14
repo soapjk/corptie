@@ -587,6 +587,168 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(textView(in: finalCell, identifier: "chat.timeline.body")?.string, rows.last?.nativeText)
     }
 
+    func testTelegramGrowingTailKeepsEarlierRowAtReadingEdge() async throws {
+        let earlier = row(id: "previous", text: String(repeating: "正在阅读上一条消息。", count: 140), showsHeader: false)
+        func page(_ revision: Int) -> some View {
+            var reply = row(id: "tail", revision: revision,
+                text: String(repeating: "追加正文。\n", count: revision == 0 ? 5 : 14), showsHeader: false)
+            reply.isStreamingReply = revision == 0
+            return AppKitChatTimelineView(sessionID: "two-visible-rows", rows: [earlier, reply],
+                scrollToBottomRevision: 0, contentRevision: UInt64(revision), streamingTailRevision: UInt64(revision),
+                followsLatest: .constant(false), onToggleExpansion: { _ in })
+                .frame(width: 420, height: 540)
+        }
+        let host = NSHostingView(rootView: page(0))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 540),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        func timeline(in view: NSView) -> TelegramTimelineTableView? {
+            if let table = view as? TelegramTimelineTableView { return table }
+            return view.subviews.lazy.compactMap { timeline(in: $0) }.first
+        }
+        let scroll = try XCTUnwrap(timeline(in: host))
+        let list = try XCTUnwrap(scroll.documentView as? NSTableView)
+        let clip = scroll.contentView
+        let tail = list.rect(ofRow: 1)
+        clip.scroll(to: NSPoint(x: 0, y: tail.minY + 32))
+        scroll.reflectScrolledClipView(clip)
+        await settleMainQueue()
+        XCTAssertFalse(scroll.isAtBottom)
+        XCTAssertTrue(clip.bounds.intersects(tail))
+        XCTAssertEqual(list.row(at: NSPoint(x: clip.bounds.midX, y: clip.bounds.maxY - 1)), 2)
+        let offset = list.rect(ofRow: 2).maxY - clip.bounds.maxY
+
+        host.rootView = page(1)
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        window.layoutIfNeeded()
+        XCTAssertGreaterThan(list.rect(ofRow: 1).height, tail.height)
+        XCTAssertEqual(list.rect(ofRow: 2).maxY - clip.bounds.maxY, offset, accuracy: 1)
+        await settleMainQueue()
+        XCTAssertEqual(list.rect(ofRow: 2).maxY - clip.bounds.maxY, offset, accuracy: 1)
+    }
+
+    func testTelegramReadingWithinOneScreenPinsTextThroughStreamingAndFinalAnswer() async throws {
+        let prefix = String(repeating: "正在阅读同一条回复的正文。", count: 64)
+        let start = prefix + "初稿"
+        var follows = true
+        let follow = Binding(get: { follows }, set: { follows = $0 })
+        func page(_ text: String, _ revision: Int, final: Bool = false) -> some View {
+            // Change another row mid-stream to force the ordinary diff path.
+            let previous = row(id: "previous", revision: revision < 6 ? 0 : 1,
+                               text: "问题", nativeStyle: .user, showsHeader: false)
+            var reply = row(id: "reading", revision: revision, text: text, showsHeader: false)
+            reply.isStreamingReply = !final
+            reply.isCommentary = !final
+            if final {
+                reply.replyIdentity = .init(roleID: "role", name: "助手", avatarPath: nil)
+                reply.showsReplyActions = true
+            }
+            return AppKitChatTimelineView(sessionID: "reading", rows: [previous, reply],
+                scrollToBottomRevision: 0, contentRevision: UInt64(revision),
+                streamingTailRevision: revision == 6 ? nil : UInt64(revision),
+                followsLatest: follow, onToggleExpansion: { _ in }, topClearance: 32, bottomClearance: 76)
+                .frame(width: 420, height: 320)
+        }
+        func findTable(_ view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            return view.subviews.lazy.compactMap { findTable($0) }.first
+        }
+        let host = NSHostingView(rootView: page(start, 0))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
+        let list = try XCTUnwrap(findTable(host))
+        let scroll = try XCTUnwrap(list.enclosingScrollView)
+        let clip = scroll.contentView
+        func body() throws -> NSTextView {
+            let cell = try XCTUnwrap(list.view(atColumn: 0, row: 1, makeIfNecessary: false))
+            return try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+        }
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+            wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+        try await Task.sleep(for: .milliseconds(240))
+        await settleMainQueue()
+        let viewport = clip.bounds
+        let firstRow = list.rect(ofRow: 1)
+        XCTAssertFalse(follows)
+        XCTAssertGreaterThan(viewport.minY, 1)
+        XCTAssertLessThan(viewport.minY, viewport.height)
+        let original = try body()
+        let manager = try XCTUnwrap(original.layoutManager)
+        let container = try XCTUnwrap(original.textContainer)
+        let point = original.convert(NSPoint(x: viewport.midX, y: viewport.midY), from: clip)
+        let glyph = manager.glyphIndex(for: NSPoint(x: point.x - original.textContainerOrigin.x,
+            y: point.y - original.textContainerOrigin.y), in: container)
+        let character = manager.characterIndexForGlyph(at: glyph)
+        func marker() throws -> (layout: CGFloat, presentation: CGFloat?) {
+            let view = try body()
+            let layout = try XCTUnwrap(view.layoutManager)
+            let glyph = layout.glyphIndexForCharacter(at: character)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let point = NSPoint(x: line.midX, y: view.textContainerOrigin.y + line.minY)
+            let y = view.convert(point, to: host).y
+            guard let layer = view.layer?.presentation(), let root = host.layer?.presentation() else { return (y, nil) }
+            return (y, layer.convert(point, to: root).y)
+        }
+        let baseline = try marker()
+        XCTAssertTrue(host.bounds.contains(NSPoint(x: host.bounds.midX, y: baseline.layout)))
+        var layerSamples = 0
+        var visibleSamples = 0
+        func checkMarker(_ revision: Int) throws {
+            let value = try marker()
+            XCTAssertEqual(value.layout, baseline.layout, accuracy: 1, "layout revision \(revision)")
+            if let current = value.presentation, let initial = baseline.presentation {
+                layerSamples += 1
+                if window.occlusionState.contains(.visible) { visibleSamples += 1 }
+                XCTAssertEqual(current, initial, accuracy: 1, "layer revision \(revision)")
+            }
+        }
+        var text = start
+        for revision in 1...12 {
+            text += String(repeating: "屏幕下方连续换行。", count: 8)
+            host.rootView = page(text, revision)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            XCTAssertEqual(try body().string, start)
+            XCTAssertEqual(list.rect(ofRow: 1), firstRow)
+            XCTAssertEqual(clip.bounds, viewport)
+            try await Task.sleep(for: .milliseconds(16))
+            try checkMarker(revision)
+        }
+        // Suffix corrections must reach the mounted view. Finishing also
+        // inserts a header above the marker, which a row-edge anchor misses.
+        for revision in 13...18 {
+            let oldHeight = list.rect(ofRow: 1).height
+            if revision < 18 {
+                text = prefix + "改写第\(revision)版" + String(repeating: "连续重排。", count: revision * 8)
+            }
+            host.rootView = page(text, revision, final: revision == 18)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            window.layoutIfNeeded()
+            XCTAssertEqual(try body().string, text)
+            if revision == 18 { XCTAssertGreaterThan(list.rect(ofRow: 1).height, oldHeight) }
+            for _ in 0..<4 {
+                try await Task.sleep(for: .milliseconds(16))
+                try checkMarker(revision)
+            }
+        }
+        XCTAssertFalse(follows)
+        XCTAssertGreaterThan(list.rect(ofRow: 1).height, firstRow.height)
+        print("STREAM_NEAR wheelOffset=\(viewport.minY) layerSamples=\(layerSamples) visibleSamples=\(visibleSamples)")
+    }
+
     func testTelegramLongReplyRevealsLatestOnScrollJumpAndRewrite() async throws {
         let start = String(repeating: "长回复前半段阅读位置不变。", count: 160)
         let more = String(repeating: "继续追加。", count: 80)
@@ -640,21 +802,30 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(try displayed(), start + more + more)
         XCTAssertEqual(list.rect(ofRow: 1).maxY - clip.bounds.minY, anchor, accuracy: 1)
 
-        await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
+        // Inside the prefetch distance, only movement towards newer text
+        // should release the pending append, never a scroll further up.
+        let withinScreen = list.rect(ofRow: 1).minY + 80
+        await move(to: withinScreen)
         await show(start + more + more + more, 3)
+        await move(to: withinScreen + 20)
         XCTAssertEqual(try displayed(), start + more + more)
+        await move(to: withinScreen + 10)
+        XCTAssertEqual(try displayed(), start + more + more + more)
+        await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
+        await show(start + more + more + more + more, 4)
+        XCTAssertEqual(try displayed(), start + more + more + more)
         let rewritten = "修正开头。" + start
-        await show(rewritten, 4)
+        await show(rewritten, 5)
         XCTAssertEqual(try displayed(), rewritten)
-        await show(rewritten + more, 5)
+        await show(rewritten + more, 6)
         XCTAssertEqual(try displayed(), rewritten)
-        await show(rewritten + more, 5, jump: 1)
+        await show(rewritten + more, 6, jump: 1)
         XCTAssertEqual(try displayed(), rewritten + more)
         XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
 
         await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
-        await show(rewritten + more + more, 6, jump: 1)
-        await show("另一条会话", 6, jump: 1, session: "other")
+        await show(rewritten + more + more, 7, jump: 1)
+        await show("另一条会话", 7, jump: 1, session: "other")
         XCTAssertEqual(try displayed(), "另一条会话")
     }
 

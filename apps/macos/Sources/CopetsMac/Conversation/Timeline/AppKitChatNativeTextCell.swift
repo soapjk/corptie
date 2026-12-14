@@ -760,13 +760,17 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         let sameStyle = measuredTypography == typography && measuredSkin == skin
         if sameStyle, renderedWidth == availableWidth { return .unchanged }
         renderedWidth = availableWidth
-        if sameStyle, let measuredLayout,
-           NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: availableWidth, skin: skin,
-                typography: typography, metrics: measuredLayout.naturalWidthMetrics) == measuredLayout.cardWidth {
-            return .unchanged
+        var resolvedWidth: CGFloat?
+        if sameStyle, let measuredLayout {
+            let width = NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: availableWidth, skin: skin,
+                typography: typography, metrics: measuredLayout.naturalWidthMetrics, imageGeometries: representedImageGeometries,
+                previousCardWidth: measuredLayout.cardWidth)
+            if width == measuredLayout.cardWidth { return .unchanged }
+            resolvedWidth = width
         }
         measuredSkin = skin
-        let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin, reusing: measuredLayout)
+        let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin,
+            reusing: measuredLayout, resolvedCardWidth: resolvedWidth, imageGeometries: representedImageGeometries)
         if measuredTypography != layout.typography {
             let selection = label.selectedRanges
             label.replaceMessageText(layout.attributedText, animateAppend: false)
@@ -887,7 +891,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             $0.removeFromSuperview()
         }
         let visible = Array(images.prefix(4))
-        representedImageGeometries = images.map(\.resolvedGeometry)
+        representedImageGeometries = visible.map(\.resolvedGeometry)
         representedImageLayout = galleryLayout
         let frames = galleryLayout.frames
         imageStack.isHidden = visible.isEmpty
@@ -929,7 +933,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
                     systemSymbolName: "exclamationmark.triangle",
                     accessibilityDescription: "Image is missing"
                 )
-                if self.representedImageGeometries != images.map(\.resolvedGeometry) { self.onImageGeometryChanged?() }
+                if self.representedImageGeometries != images.prefix(4).map(\.resolvedGeometry) { self.onImageGeometryChanged?() }
             }
         }
     }

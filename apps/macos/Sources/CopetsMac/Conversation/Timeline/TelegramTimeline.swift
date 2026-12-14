@@ -96,48 +96,51 @@ struct TelegramTimeline: NSViewRepresentable {
         var nearTop: ((TableView) -> Void)?
         var reportLatest: ((Bool) -> Void)?
         private var latestReportScheduled = false
-        fileprivate var deferredTail: TelegramTimelineItem?
+        fileprivate var deferredTail: (item: TelegramTimelineItem, distance: CGFloat)?
 
-        // The table grows upwards. A visible row can contain several screens
-        // of text below the reader. Keep one screen of rendered text ahead.
-        private func readingAboveTail(in table: TableView) -> Bool {
-            guard !table.isAtBottom, table.count > 1 else { return false }
+        // Coordinate zero is the latest edge. The composer obscures the bottom
+        // of the clip, and its clearance is already included in the spacer.
+        private func distanceToTail(in table: TableView) -> CGFloat? {
+            guard !table.isAtBottom, table.count > 1 else { return nil }
             let viewport = table.clipView.bounds
             let reply = table.rectOf(index: 1)
-            return viewport.height > 0 && reply.intersects(viewport)
-                && viewport.minY - reply.minY > viewport.height
+            guard viewport.height > 0, reply.intersects(viewport) else { return nil }
+            return viewport.minY + bottom.clearance - reply.minY
         }
 
-        fileprivate func applyStreamingItem(_ item: TableRowItem, at index: Int, in table: TableView) {
-            if index == 1, let next = item as? TelegramTimelineItem,
-               next.row.nativeStyle == .agent, next.row.processCount == nil,
-               let shown = table.optionalItem(at: 1) as? TelegramTimelineItem,
-               shown.row.isStreamingReply, shown.row.id == next.row.id, shown.row.sessionID == next.row.sessionID,
-               shown.row.contentSurfaceRole == .assistant, next.row.contentSurfaceRole == .assistant,
-               shown.row.isCommentary == next.row.isCommentary, shown.row.isExpanded == next.row.isExpanded,
-               shown.row.replyIdentity == next.row.replyIdentity, shown.row.showsHeader == next.row.showsHeader,
-               shown.row.images.isEmpty, next.row.images.isEmpty,
-               readingAboveTail(in: table) || (deferredTail != nil && table.clipView.isAnimateScrolling),
-               next.row.nativeText.utf8.count > shown.row.nativeText.utf8.count,
-               next.row.nativeText.hasPrefix(shown.row.nativeText) {
-                // Keep models current. Leave the mounted TextKit storage,
-                // selection and scroll origin untouched until the reader nears the end.
-                deferredTail = next
-                // Finalizing a long reply can add several screens at once.
-                // Reconcile outside the enclosing SwiftUI layout pass, just
-                // like a scroll-driven reveal, so AppKit can settle the row
-                // before ChatReadingSpace restores its top edge.
-                if !next.row.isStreamingReply { scheduleLatestReport(in: table) }
-                return
+        fileprivate func deferTail(_ item: TelegramTimelineItem, in table: TableView) -> Bool {
+            let next = item.row
+            guard next.nativeStyle == .agent, next.processCount == nil,
+                  let shown = (table.optionalItem(at: 1) as? TelegramTimelineItem)?.row,
+                  shown.isStreamingReply, shown.id == next.id, shown.sessionID == next.sessionID,
+                  shown.contentSurfaceRole == .assistant, next.contentSurfaceRole == .assistant,
+                  shown.isExpanded == next.isExpanded, shown.showsHeader == next.showsHeader,
+                  shown.images.isEmpty, next.images.isEmpty else { return false }
+            if next.isStreamingReply {
+                guard shown.isCommentary == next.isCommentary, shown.replyIdentity == next.replyIdentity,
+                      next.nativeText.utf8.count > shown.nativeText.utf8.count else { return false }
             }
-            if index == 1 { deferredTail = nil }
-            readingSpace?.replaceStreamingItem(item, at: index)
+            let scrollingDistance = table.clipView.isAnimateScrolling ? deferredTail?.distance : nil
+            guard let distance = distanceToTail(in: table) ?? scrollingDistance, distance > 1,
+                  next.nativeText.hasPrefix(shown.nativeText) else { return false }
+            // Keep the live model current without changing the mounted text.
+            // Preserve the previous distance until the queued scroll report:
+            // an append can arrive after a wheel event but before that report.
+            deferredTail = (item, deferredTail?.distance ?? distance)
+            // A partial message can become a final answer with different
+            // presentation flags. Commit it outside the SwiftUI layout pass.
+            if !next.isStreamingReply { scheduleLatestReport(in: table) }
+            return true
         }
 
         func revealTailIfNeeded(in table: TableView, navigating: Bool = false) {
-            guard let item = deferredTail,
-                  navigating || (!table.clipView.isAnimateScrolling
-                    && (!item.row.isStreamingReply || !readingAboveTail(in: table))) else { return }
+            guard let (item, previous) = deferredTail, navigating || !table.clipView.isAnimateScrolling else { return }
+            if !navigating, item.row.isStreamingReply, let distance = distanceToTail(in: table), distance > 1 {
+                // Prefetch one screen only when moving towards the end. A
+                // stationary reader half a screen away needs no new layout.
+                if distance > previous { deferredTail?.distance = distance }
+                guard distance <= table.clipView.bounds.height, distance < previous - 0.5 else { return }
+            }
             deferredTail = nil
             guard table.optionalItem(at: 1)?.stableId == item.stableId else { return }
             readingSpace?.replaceStreamingItem(item, at: 1)
@@ -276,6 +279,10 @@ struct TelegramTimeline: NSViewRepresentable {
         _ = table.addItem(item: bottom)
         let reading = ChatReadingSpace(table: table, spacerId: bottom.stableId,
             base: { bottom.clearance }, apply: { bottom.readingHeight = $0 })
+        reading.captureStreamingOrigin = { table in
+            guard let position = TimelineResizePosition(in: table) else { return nil }
+            return { position.textOrigin(in: $0) }
+        }
         state.readingSpace = reading
         table.instantRowGeometry = true
         table.changeCoordinator = { [weak reading] change in
@@ -431,7 +438,10 @@ struct TelegramTimeline: NSViewRepresentable {
            state.models.last?.id == tail.id, table.count > 1,
            table.item(at: 1).stableId == AnyHashable(tail.id), state.readingSpace != nil {
             let item = TelegramTimelineItem(row: tail, width: max(1, table.bounds.width), input: input, skin: skin)
-            state.applyStreamingItem(item, at: 1, in: table)
+            if !state.deferTail(item, in: table) {
+                state.deferredTail = nil
+                state.readingSpace?.replaceStreamingItem(item, at: 1)
+            }
             state.models[state.models.count - 1] = tail
             state.revision = revision
             appliedTail = true
@@ -512,7 +522,17 @@ struct TelegramTimeline: NSViewRepresentable {
             }
             // Telegram numbers the bottom spacer zero, then messages newest first.
             // Corptie projects its rows oldest first. Translate each edit once.
-            state.deferredTail = nil
+            let preservingHistory = !newSession && !atBottom && !jump && !needsHistoryTarget
+                && disclosureRevision == state.disclosureRevision && !presentationChanged
+            // A simultaneous process-row edit must not force the accumulated
+            // append into a visible reply. Keep the other edits in the merge.
+            if preservingHistory, !navigating, old.last?.id == next.last?.id,
+               let (index, tail) = updated.last, index == next.count - 1,
+               let tail = tail as? TelegramTimelineItem, state.deferTail(tail, in: table) {
+                updated.removeLast()
+            } else {
+                state.deferredTail = nil
+            }
             if newSession { state.readingSpace?.reset() }
             let removals = deleted.reversed().map { old.count - $0 }
             let additions = inserted.reversed().map { (next.count - $0.0, $0.1) }
@@ -522,11 +542,9 @@ struct TelegramTimeline: NSViewRepresentable {
                     && removals.isEmpty && additions.isEmpty && updated.allSatisfy { index, _ in
                         next[index].isStreamingReply || old[index].isStreamingReply
                     }
-                let preservingHistory = !newSession && !atBottom && !jump && !needsHistoryTarget
-                    && disclosureRevision == state.disclosureRevision && !presentationChanged
                 if streamingOnly, replacements.count == 1, let (index, item) = replacements.first,
                    state.readingSpace != nil {
-                    state.applyStreamingItem(item, at: index, in: table)
+                    state.readingSpace?.replaceStreamingItem(item, at: index)
                 } else if streamingOnly || preservingHistory, let reading = state.readingSpace {
                     reading.performStreamingUpdate {
                         table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements, state: .none(nil)))
@@ -614,10 +632,12 @@ final class TelegramTimelineTableView: TableView {
         let width: CGFloat
         var waitsForEnd = false
 
-        var isCurrent: Bool {
+        var isBound: Bool {
             guard let cell, let model else { return false }
-            return cell.model === model && model.mountedCell === cell && cell.window != nil
+            return cell.model === model && model.mountedCell === cell
         }
+
+        var isCurrent: Bool { isBound && cell?.window != nil }
     }
 
     private var readingPosition: TimelineResizePosition?
@@ -627,10 +647,13 @@ final class TelegramTimelineTableView: TableView {
     private var scheduledResize = false
     private var endingResize = false
     private var resizeTask: Task<Void, Never>?
+    private var measurement: ConversationTextMeasurement?
+    private var measuringTargets: [ResizeRequest] = []
+    private var resizeActive = false
     // A nil measurer uses exactly the same coalescing and geometry with
     // native synchronous sizing. This keeps paired measurements comparable.
-    var resizeMeasurer: (@MainActor ([ConversationTextMeasurement.Request]) async -> [CGFloat])? = {
-        await ConversationTextMeasurement.shared.heights(for: $0)
+    var resizeMeasurer: (@MainActor (ConversationTextMeasurement, [ConversationTextMeasurement.Request]) async -> [CGFloat])? = {
+        await $0.heights(for: $1)
     }
     private(set) var resizeCommits = 0
     private(set) var measuredBatches = 0
@@ -639,18 +662,44 @@ final class TelegramTimelineTableView: TableView {
 
     func forgetReadingPosition() { readingPosition = nil }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window != nil, window !== newWindow { pauseResize() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        for name in [NSWindow.didEndLiveResizeNotification, ConsoleNativeSplitView.didEndDividerTracking] {
+        for name in [NSWindow.didEndLiveResizeNotification, ConsoleNativeSplitView.didEndDividerTracking,
+                     NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
             if let window {
-                NotificationCenter.default.addObserver(self, selector: #selector(resizeDidEnd(_:)),
+                NotificationCenter.default.addObserver(self, selector: #selector(resizeWindowChanged(_:)),
                     name: name, object: window)
             }
         }
+        resumeResize()
     }
 
-    @objc private func resizeDidEnd(_ notification: Notification) {
+    override func viewDidHide() {
+        super.viewDidHide()
+        pauseResize()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        resumeResize()
+    }
+
+    @objc private func resizeWindowChanged(_ notification: Notification) {
+        switch notification.name {
+        case NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification:
+            pauseResize()
+            return
+        case NSWindow.didDeminiaturizeNotification:
+            resumeResize()
+            return
+        default: break
+        }
         // Let AppKit finish updating the lane. An in-flight prose batch will
         // also drain parked rows when it returns, even without a new frame.
         guard !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
@@ -662,13 +711,40 @@ final class TelegramTimelineTableView: TableView {
         documentView?.inLiveResize == true || ConsoleNativeSplitView.isResizing(self)
     }
 
-    func cancelResize() {
+    private func pauseResize() {
+        resizeActive = false
+        // Detaching a resident page may interrupt the only sample for a row.
+        // Reuse the pending slots at the latest actual width, even if AppKit
+        // won't send another frame on reattachment.
+        for request in measuringTargets where request.isBound {
+            if let cell = request.cell, let model = request.model {
+                requestResize(cell, model: model)
+            }
+        }
+        stopMeasurement()
+    }
+
+    private func resumeResize() {
+        guard let window, !window.isMiniaturized, !isHiddenOrHasHiddenAncestor else { return }
+        resizeActive = true
+        guard !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
+        endingResize = true
+        scheduleResize()
+    }
+
+    private func stopMeasurement() {
         resizeTask?.cancel()
         resizeTask = nil
+        measurement = nil
+        measuringTargets = []
+        forgetReadingPosition()
+    }
+
+    func cancelResize() {
+        stopMeasurement()
         pendingWidths.removeAll()
         parkedWidths.removeAll()
         endingResize = false
-        forgetReadingPosition()
     }
 
     fileprivate func requestResize(_ cell: TelegramMessageCell, model: TelegramTimelineItem) {
@@ -696,7 +772,7 @@ final class TelegramTimelineTableView: TableView {
     }
 
     private func scheduleResize() {
-        guard resizeTask == nil, !scheduledResize else { return }
+        guard resizeActive, resizeTask == nil, !scheduledResize else { return }
         scheduledResize = true
         DispatchQueue.main.async { [weak self] in
             self?.scheduledResize = false
@@ -708,7 +784,7 @@ final class TelegramTimelineTableView: TableView {
     // one short overscan strip. A cached cell moving back into view must be
     // brought up to date even when AppKit reuses its existing frame.
     func prepareEnteringRows() {
-        guard !parkedWidths.isEmpty, let list = documentView as? NSTableView else { return }
+        guard resizeActive, !parkedWidths.isEmpty, let list = documentView as? NSTableView else { return }
         let live = isResizing
         // Querying rows(in:) can synchronously trigger automatic row sizing.
         // A parked table alone cannot become eligible while still dragging.
@@ -731,40 +807,43 @@ final class TelegramTimelineTableView: TableView {
     }
 
     private func beginResize() {
-        guard resizeTask == nil, window != nil, !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
+        guard resizeActive, resizeTask == nil, window != nil, !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
         let live = isResizing
         if live && pendingWidths.isEmpty { return }
         let range = (documentView as? NSTableView)?.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32))
         if !live, let range { resumeRows(in: range, live: false) }
-        var measureBatch = live || endingResize
+        let measureBatch = live || endingResize
         endingResize = false
         var targets: [ResizeRequest] = []
+        var plans: [MessageResizePlan?] = []
+        var measurements: [ConversationTextMeasurement.Request] = []
         for (key, request) in pendingWidths where request.isCurrent {
             guard let model = request.model else { continue }
-            let deferred = request.waitsForEnd || (request.cell?.content as? AppKitSharedMessageTextCell)?.hasDeferredTables == true
+            let shared = request.cell?.content as? AppKitSharedMessageTextCell
+            let deferred = request.waitsForEnd || shared?.hasDeferredTables == true
             let outside = range?.contains(model.index) == false
-            if (live && request.waitsForEnd) || ((live || deferred) && outside) {
+            if (live && request.waitsForEnd) || ((measureBatch || deferred) && outside) {
                 parkedWidths[key] = request
-            } else {
-                targets.append(request)
-                if deferred { measureBatch = true }
+                continue
             }
+            var plan: MessageResizePlan?
+            if let shared, !shared.prepareResize(model.row, width: request.width, deferTables: live,
+                measure: resizeMeasurer != nil && (measureBatch || deferred), plan: &plan, requests: &measurements) {
+                if shared.hasDeferredTables {
+                    var parked = request
+                    parked.waitsForEnd = true
+                    parkedWidths[key] = parked
+                }
+                continue
+            }
+            targets.append(request)
+            plans.append(plan)
         }
         pendingWidths.removeAll(keepingCapacity: true)
         guard !targets.isEmpty else { return }
         // A one-off programmatic frame change must settle by the next
         // AppKit layout pass, including a hidden window before presentation.
-        guard measureBatch, let measure = resizeMeasurer else {
-            commitResize(targets, plans: Array(repeating: nil, count: targets.count), heights: [], deferTables: live)
-            return
-        }
-        var measurements: [ConversationTextMeasurement.Request] = []
-        let plans = targets.map { request -> MessageResizePlan? in
-            guard let cell = request.cell?.content as? AppKitSharedMessageTextCell,
-                  let model = request.model else { return nil }
-            return cell.prepareResize(model.row, width: request.width, deferTables: live, requests: &measurements)
-        }
-        guard !measurements.isEmpty else {
+        guard !measurements.isEmpty, let measure = resizeMeasurer else {
             commitResize(targets, plans: plans, heights: [], deferTables: live)
             return
         }
@@ -772,11 +851,16 @@ final class TelegramTimelineTableView: TableView {
         // cell. Finish a sampled width as a whole, even when a newer one is
         // waiting. Never apply its heights to a different card width.
         measuredBatches += 1
+        let worker = measurement ?? ConversationTextMeasurement()
+        measurement = worker
+        measuringTargets = targets
         resizeTask = Task(priority: .userInitiated) { [weak self, measurements] in
+            guard !Task.isCancelled else { return }
             let heights = await ChatPerformanceTrace.measure("TimelineResizeMeasure") {
-                await measure(measurements)
+                await measure(worker, measurements)
             }
             guard !Task.isCancelled, let self else { return }
+            self.measuringTargets = []
             ChatPerformanceTrace.measure("TimelineResizeCommit") {
                 self.commitResize(targets, plans: plans, heights: heights, deferTables: live)
             }
@@ -798,7 +882,7 @@ final class TelegramTimelineTableView: TableView {
         }
         for (request, plan) in zip(targets, plans) {
             guard request.isCurrent, let model = request.model, let cell = request.cell,
-                  let content = cell.content, let index = index(of: model), optionalItem(at: index) === model else { continue }
+                  let content = cell.content, let index = timelineIndex(of: model) else { continue }
             if !live, request.width != cell.laneWidth { continue }
             let shared = content as? AppKitSharedMessageTextCell
             if live, shared?.canClipTableToLane == true {
@@ -809,7 +893,6 @@ final class TelegramTimelineTableView: TableView {
             defer {
                 if shared?.hasDeferredTables == true { deferResizeUntilEnd(cell, model: model) }
             }
-            if shared?.canKeepLayout(for: model.row, width: request.width, deferTables: holdTables) == true { continue }
             if readingPosition == nil { readingPosition = TimelineResizePosition(in: self) }
             let result: TimelineCellReflow
             if let shared {
@@ -824,7 +907,9 @@ final class TelegramTimelineTableView: TableView {
                     deferResizeUntilEnd(cell, model: model)
                 }
             }
-            if result == .needsContent { cell.bind(model, width: cell.laneWidth) }
+            // bind derives the reading lane from the full column, including
+            // its gutters. Passing the reduced lane would inset it twice.
+            if result == .needsContent { cell.bind(model, width: cell.frame.width) }
             let checkHeight = !live && shouldRemeasureAfterResize(cell)
             if result != .unchanged || checkHeight { dirty.insert(index) }
         }
@@ -1013,8 +1098,10 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
     weak var timeline: TelegramTimelineTableView?
     fileprivate weak var model: TelegramTimelineItem?
     fileprivate var content: (NSTableCellView & AppKitChatRowRendering)?
-    private var leading: NSLayoutConstraint?
-    private var trailing: NSLayoutConstraint?
+    private var laneCenter: NSLayoutConstraint?
+    private var laneSpan: NSLayoutConstraint?
+    private var fixedSpan = false
+    private static let fullLaneThreshold = WorkbenchStyle.readingWidth + 2 * WorkbenchStyle.readingInset
     fileprivate private(set) var laneWidth: CGFloat = 0
     fileprivate var needsHeightCheck = false
 
@@ -1026,42 +1113,57 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         let lane = model.readingLane(viewportWidth: width)
         let renderer = model.cell(width: max(1, lane.width), reusing: content)
         if renderer !== content {
-            content?.releaseRenderingResources()
             content?.removeFromSuperview()
+            content?.releaseRenderingResources()
             content = renderer
             renderer.translatesAutoresizingMaskIntoConstraints = false
             addSubview(renderer)
-            let left = renderer.leadingAnchor.constraint(equalTo: leadingAnchor)
-            let right = renderer.trailingAnchor.constraint(equalTo: trailingAnchor)
-            leading = left
-            trailing = right
-            NSLayoutConstraint.activate([left, right, renderer.topAnchor.constraint(equalTo: topAnchor),
+            let center = renderer.centerXAnchor.constraint(equalTo: centerXAnchor)
+            laneCenter = center
+            laneSpan = nil
+            NSLayoutConstraint.activate([center, renderer.topAnchor.constraint(equalTo: topAnchor),
                                          renderer.bottomAnchor.constraint(equalTo: bottomAnchor)])
         }
         renderer.onImageGeometryChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
         laneWidth = lane.width
-        updateLane(width: width)
+        updateLane(lane, width: width, model: model)
         if (renderer as? AppKitSharedMessageTextCell)?.hasDeferredTables == true {
             timeline?.deferResizeUntilEnd(self, model: model)
         }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let previousWidth = frame.width
         super.setFrameSize(newSize)
-        updateLane(width: newSize.width)
+        let width = frame.width
+        guard width != previousWidth, width > 0,
+              !fixedSpan || width < Self.fullLaneThreshold, let model else { return }
+        updateLane(model.readingLane(viewportWidth: width), width: width, model: model)
     }
 
-    private func updateLane(width: CGFloat) {
-        guard width > 0, let model else { return }
-        let lane = model.readingLane(viewportWidth: width)
-        if leading?.constant != lane.minX { leading?.constant = lane.minX }
-        let end = lane.maxX - width
-        if trailing?.constant != end { trailing?.constant = end }
+    private func updateLane(_ lane: CGRect, width: CGFloat, model: TelegramTimelineItem) {
+        guard let content else { return }
+        // The leading and trailing gutters can be asymmetric. In the wide
+        // range AppKit can center a constant span without updating either
+        // gutter per row. Otherwise the span tracks the column directly.
+        let offset = lane.midX - width / 2
+        if laneCenter?.constant != offset { laneCenter?.constant = offset }
+        let fixed = model.centersReadingLane && width >= Self.fullLaneThreshold
+        let span = fixed ? lane.width : lane.width - width
+        if let laneSpan, fixedSpan == fixed {
+            if laneSpan.constant != span { laneSpan.constant = span }
+        } else {
+            laneSpan?.isActive = false
+            fixedSpan = fixed
+            laneSpan = fixed ? content.widthAnchor.constraint(equalToConstant: span)
+                             : content.widthAnchor.constraint(equalTo: widthAnchor, constant: span)
+            laneSpan?.isActive = true
+        }
         if laneWidth != lane.width {
             laneWidth = lane.width
             if let timeline, timeline.rendererManagesWidthChanges {
                 timeline.requestResize(self, model: model)
-            } else if content?.reflow(model.row, availableWidth: lane.width) == .resized {
+            } else if content.reflow(model.row, availableWidth: lane.width) == .resized {
                 // Keep a pending synchronous height check across width proposals.
                 needsHeightCheck = true
             }

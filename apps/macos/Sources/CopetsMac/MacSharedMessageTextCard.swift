@@ -890,7 +890,9 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     var onImageGeometryChanged: (() -> Void)?
     private var representedImageGeometries: [MessageImageGeometry?] = []
     private var host: NSHostingView<MacSharedMessageTextCard>?
-    private var hostConstraints: [NSLayoutConstraint] = []
+    private enum HostAlignment { case leading, trailing, fill }
+    private var hostAlignment: HostAlignment?
+    private var hostEdges: [NSLayoutConstraint] = []
     private var skin = ConversationSkin.codexFlat
     private var row: AppKitChatTimelineRow?
     private var measuredLayout: NativeTimelineLayoutCache.Layout?
@@ -926,8 +928,9 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         // another delegate call; only fully detached offscreen cells can be
         // stripped without risking a blank row.
         guard window == nil, superview == nil else { return }
-        NSLayoutConstraint.deactivate(hostConstraints)
-        hostConstraints.removeAll(keepingCapacity: true)
+        NSLayoutConstraint.deactivate(hostEdges)
+        hostEdges.removeAll(keepingCapacity: true)
+        hostAlignment = nil
         host?.removeFromSuperview()
         host = nil
         invalidateResizeSources()
@@ -985,7 +988,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         self.onToggleExpansion = onToggleExpansion
         self.onAction = onAction
         measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
-            skin: skin, holdingTablesFrom: keepTables ? measuredLayout : nil)
+            skin: skin, holdingTablesFrom: keepTables ? measuredLayout : nil, imageGeometries: representedImageGeometries)
         measuredWidth = availableWidth
         contentConfigurationCount += 1
         configureContextMenu(for: row)
@@ -996,25 +999,31 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         reflow(row, availableWidth: availableWidth, plan: nil, heights: [])
     }
 
-    func canKeepLayout(for row: AppKitChatTimelineRow, width: CGFloat, deferTables: Bool = false) -> Bool {
-        guard deferTables || !hasDeferredTables, self.row?.id == row.id, self.row?.sessionID == row.sessionID,
-              self.row?.contentRevision == row.contentRevision, let layout = measuredLayout,
-              row.coordinationProgress == nil, representedImageGeometries == row.imageGeometries,
-              NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: width, skin: skin,
-                typography: layout.typography, metrics: layout.naturalWidthMetrics) == layout.cardWidth else { return false }
-        measuredWidth = width
-        return true
+    private func resizeWidth(for row: AppKitChatTimelineRow, lane: CGFloat, layout: NativeTimelineLayoutCache.Layout) -> CGFloat {
+        NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: lane, skin: skin,
+            typography: layout.typography, metrics: layout.naturalWidthMetrics, imageGeometries: representedImageGeometries,
+            previousCardWidth: layout.cardWidth)
     }
 
-    func prepareResize(_ row: AppKitChatTimelineRow, width: CGFloat, deferTables: Bool = false,
-                       requests: inout [ConversationTextMeasurement.Request]) -> MessageResizePlan? {
-        guard let layout = measuredLayout, row.nativeStyle != .process, row.scheduledTrigger == nil else { return nil }
-        let card = NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: width, skin: skin,
-            typography: layout.typography, metrics: layout.naturalWidthMetrics)
+    /// Return false when position alone changed. In that case no plan, row
+    /// lookup, reading anchor, measurement or height notification is needed.
+    func prepareResize(_ row: AppKitChatTimelineRow, width: CGFloat, deferTables: Bool, measure: Bool,
+                       plan output: inout MessageResizePlan?, requests: inout [ConversationTextMeasurement.Request]) -> Bool {
+        guard let layout = measuredLayout, self.row?.id == row.id, self.row?.sessionID == row.sessionID,
+              self.row?.contentRevision == row.contentRevision,
+              representedImageGeometries == row.imageGeometries else { return true }
+        let settleTables = !deferTables && layout.hasDeferredTables
+        if !settleTables, measuredWidth == width { return false }
+        let card = resizeWidth(for: row, lane: width, layout: layout)
         let resizeProse = card != layout.cardWidth
-        guard resizeProse || (!deferTables && layout.hasDeferredTables) else { return nil }
-        let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
+        if !resizeProse, !settleTables, row.coordinationProgress == nil {
+            measuredWidth = width
+            return false
+        }
         var plan = MessageResizePlan(generation: resizeGeneration, cardWidth: card)
+        defer { output = plan }
+        guard measure, row.nativeStyle != .process, row.scheduledTrigger == nil else { return true }
+        let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
         func append(_ text: NSAttributedString) -> Int? {
             guard text.length > 0 else { return nil }
             let key = ObjectIdentifier(text)
@@ -1034,7 +1043,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             case .chart: break
             }
         }
-        return plan
+        return true
     }
 
     func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat,
@@ -1049,19 +1058,49 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         let settleTables = !deferTables && hasDeferredTables
         if sameStyle, !settleTables, measuredWidth == availableWidth { return .unchanged }
         measuredWidth = availableWidth
-        if sameStyle, !settleTables, let measuredLayout,
-           NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: availableWidth, skin: skin,
-                typography: typography, metrics: measuredLayout.naturalWidthMetrics) == measuredLayout.cardWidth {
-            // This one card wraps directly against the host, rather than cardWidth.
-            return row.coordinationProgress == nil ? .unchanged : .resized
+        let prepared = sameStyle && plan?.generation == resizeGeneration ? plan : nil
+        var resolvedWidth: CGFloat?
+        if sameStyle, let measuredLayout {
+            let width = prepared?.cardWidth ?? resizeWidth(for: row, lane: availableWidth, layout: measuredLayout)
+            if !settleTables, width == measuredLayout.cardWidth {
+                // The progress view wraps directly against its host.
+                return row.coordinationProgress == nil ? .unchanged : .resized
+            }
+            resolvedWidth = width
         }
         measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
             skin: skin, reusing: measuredLayout, holdingTablesFrom: deferTables ? measuredLayout : nil,
-            resize: plan?.generation == resizeGeneration ? plan : nil, heights: heights)
+            resize: prepared, heights: heights, resolvedCardWidth: resolvedWidth, imageGeometries: representedImageGeometries)
         widthLayoutUpdateCount += 1
         ChatPerformanceRecorder.shared.increment(.appKitRowWidthUpdates)
         mountedLayout.value = measuredLayout
         return .resized
+    }
+
+    // The card already proposes its own width. Let the host hug that width
+    // while the surrounding lane moves. The opposite edge still bounds long
+    // titles and text during a resize, including before a new layout arrives.
+    private func alignHost(_ host: NSView, row: AppKitChatTimelineRow, layout: NativeTimelineLayoutCache.Layout) {
+        let alignment: HostAlignment
+        if layout.timeSeparatorHeight > 0 || row.coordinationProgress != nil {
+            alignment = .fill
+        } else if layout.naturalWidthMetrics?.fullWidth == false && layout.richBlocks.isEmpty {
+            alignment = row.nativeStyle == .user ? .trailing : .leading
+        } else if !row.isExpanded, row.processState != .running, MacSharedMessageTextCard.supportsProcess(row) {
+            alignment = .leading
+        } else {
+            alignment = .fill
+        }
+        guard alignment != hostAlignment else { return }
+        NSLayoutConstraint.deactivate(hostEdges)
+        hostEdges = [
+            alignment == .trailing ? host.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor)
+                : host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            alignment == .leading ? host.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
+                : host.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ]
+        NSLayoutConstraint.activate(hostEdges)
+        hostAlignment = alignment
     }
 
     private func updateHost(needsLayout: Bool = true) {
@@ -1084,28 +1123,29 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         } else {
             SessionSwitchTrace.shared.recordCell(.hostCreated, sessionID: row.sessionID, rowID: row.id)
             let host = NSHostingView(rootView: root)
+            // The transcript and its scroll view already own the window insets.
+            // A row only needs its lane, even when partly outside the viewport.
+            host.safeAreaRegions = []
             host.sizingOptions = [.intrinsicContentSize]
             host.translatesAutoresizingMaskIntoConstraints = false
             host.setContentHuggingPriority(.required, for: .vertical)
             host.setContentCompressionResistancePriority(.required, for: .vertical)
             addSubview(host)
-            let constraints = [
-                host.leadingAnchor.constraint(equalTo: leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            NSLayoutConstraint.activate([
                 host.topAnchor.constraint(equalTo: topAnchor),
                 host.bottomAnchor.constraint(equalTo: bottomAnchor)
-            ]
-            NSLayoutConstraint.activate(constraints)
-            hostConstraints = constraints
+            ])
             self.host = host
         }
-        self.host?.menu = menu
+        guard let host else { return }
+        alignHost(host, row: row, layout: measuredLayout)
+        host.menu = menu
         // Reconcile the new width/content proposal before NSTableView asks
         // its SDK-owned row height. Invalidate the host, not a second height
         // cache; only a mounted cell's tree participates in this transaction.
         if needsLayout {
-            host?.needsLayout = true
-            host?.invalidateIntrinsicContentSize()
+            host.needsLayout = true
+            host.invalidateIntrinsicContentSize()
             invalidateIntrinsicContentSize()
         }
 

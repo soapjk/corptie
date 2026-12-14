@@ -329,7 +329,8 @@ final class NativeTimelineLayoutCache {
     static let shared = NativeTimelineLayoutCache()
 
     func cardWidth(for row: AppKitChatTimelineRow, columnWidth: CGFloat, skin: ConversationSkin,
-                   typography: ConversationTypography, metrics: ChatBubbleWidthPolicy.NaturalWidthMetrics?) -> CGFloat {
+                   typography: ConversationTypography, metrics: ChatBubbleWidthPolicy.NaturalWidthMetrics?,
+                   imageGeometries: [MessageImageGeometry?]? = nil, previousCardWidth: CGFloat? = nil) -> CGFloat {
         let width = columnWidth - ReplyLeadingLayout.additionalCardInset(for: row, skin: skin)
         // The live title can grow without another row projection. Give its intrinsic
         // layout an explicit lane even when AppKit asks for an unconstrained row height.
@@ -343,7 +344,8 @@ final class NativeTimelineLayoutCache {
         } else if row.userInput != nil || row.executionPlan != nil {
             return min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))
         } else {
-            let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography, prepared: metrics)
+            let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography,
+                prepared: metrics, imageGeometries: imageGeometries, previousCardWidth: previousCardWidth)
             let resolved = row.messageHandlers?.isEmpty == false ? max(natural, min(280, max(120, width - 8))) : natural
             guard row.nativeStyle == .user else { return resolved }
             // A split view can propose zero width before the first layout.
@@ -354,7 +356,8 @@ final class NativeTimelineLayoutCache {
     func intrinsicContent(for row: AppKitChatTimelineRow, columnWidth: CGFloat,
                           skin: ConversationSkin, reusing previous: Layout? = nil,
                           holdingTablesFrom held: Layout? = nil,
-                          resize: MessageResizePlan? = nil, heights: [CGFloat] = []) -> Layout {
+                          resize: MessageResizePlan? = nil, heights: [CGFloat] = [],
+                          resolvedCardWidth: CGFloat? = nil, imageGeometries: [MessageImageGeometry?]? = nil) -> Layout {
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         let identity = AppKitChatRowReuseIdentity(id: row.id, contentRevision: row.contentRevision)
         let reusable = previous.flatMap {
@@ -362,8 +365,10 @@ final class NativeTimelineLayoutCache {
         }
         let naturalWidthMetrics = ChatBubbleWidthPolicy.prepareWidth(for: row, typography: typography,
             reusing: reusable?.naturalWidthMetrics)
-        let cardWidth = self.cardWidth(for: row, columnWidth: columnWidth, skin: skin,
-            typography: typography, metrics: naturalWidthMetrics)
+        let geometry = imageGeometries ?? row.imageGeometries
+        let cardWidth = (reusable == nil ? nil : resolvedCardWidth) ?? self.cardWidth(
+            for: row, columnWidth: columnWidth, skin: skin, typography: typography,
+            metrics: naturalWidthMetrics, imageGeometries: geometry)
         let textWidth = max(20, cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
         let prepared = reusable != nil && resize?.cardWidth == cardWidth ? resize : nil
         func height(_ index: Int?) -> CGFloat {
@@ -449,7 +454,7 @@ final class NativeTimelineLayoutCache {
             ? NSAttributedString(string: "")
             : NativeMarkdownTextCache.shared.value(text: row.nativeText, style: row.nativeStyle, typography: typography))
         var content = Layout(typography: typography,
-            imageLayout: MessageImageGalleryLayout.layout(geometries: row.imageGeometries, width: textWidth),
+            imageLayout: MessageImageGalleryLayout.layout(geometries: geometry, width: textWidth),
             attributedText: text, richBlocks: rich, processBlocks: processBlocks,
             cardWidth: cardWidth, textHeight: sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
             rawStatusHeight: 0, rowHeight: 0)
