@@ -52,3 +52,21 @@ test("a missing replacement cannot recurse into endless automatic reconstruction
   const result = await probe.verify("session:1");
   assert.equal(result.ready, false); assert.equal(calls, 1);
 });
+
+test("first-send eligibility requires adapter proof, an unsent delivery and no known turn", async () => {
+  for (const [proof, delivery, turn, eligible] of [
+    [{ canRecreateUnprompted: true, dispatchState: "not_sent" }, "delivery", null, true],
+    [{ canRecreateUnprompted: true, dispatchState: "not_sent" }, "delivery", { turnId: "prior" }, false],
+    [{ canRecreateUnprompted: true, dispatchState: "not_sent" }, null, null, false],
+    [{ dispatchState: "not_sent" }, "delivery", null, false]
+  ]) {
+    const current = { ...reference(), metadata: { session: { executionTurn: turn } } };
+    const recover = createAutomaticSessionRecovery({ resolveReference: () => current,
+      recover: input => {
+        assert.equal(input.missingBindingId, eligible ? current.bindingId : undefined);
+        return { state: "committed" };
+      }
+    });
+    await recover({ reference: current, triggerDeliveryId: delivery, error: Object.assign(missing(), proof) });
+  }
+});

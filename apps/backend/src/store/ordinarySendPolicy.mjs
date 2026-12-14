@@ -73,7 +73,7 @@ register("mcpUpdateAssignment coordinationCoreRegisterAgent", ([input]) => [reso
 register("coordinationCoreRegisterRole", ([input]) => [resource("agent", input?.roleId)]);
 register("recordSessionForkTarget beginSessionForkFinalization", ([, target]) => [resource("session", target)]);
 register("commitSessionFork", ([, , target]) => [resource("session", target)]);
-register("commitSessionRecoveryBinding", ([input]) => [resource("binding", input?.expectedSourceBindingId)]);
+register("commitUnpromptedBinding commitSessionRecoveryBinding", ([input]) => [resource("binding", input?.expectedSourceBindingId)]);
 register("commitWorkspaceTransition", ([, binding]) => [resource("logical", binding?.logicalSessionId)]);
 register("coordinationRequestCancel coordinationRequestRetry", ([, request]) => [resource("request", request)]);
 register("coordinationRequestCancelForMain coordinationShadowRevise", id("delegationOwner"));

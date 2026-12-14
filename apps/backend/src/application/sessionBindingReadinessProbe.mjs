@@ -195,7 +195,7 @@ export class SessionBindingReadinessProbe {
     const prepared = await this.#prepareMessage(sessionId, options);
     // A page can skip speculative work. An actual delivery still uses the
     // ordinary verification/recovery contract for that binding.
-    if (prepared.skipped || prepared.needsRecovery) return this.#prepareMessage(sessionId, options);
+    if (prepared.skipped || (prepared.needsRecovery && options.triggerDeliveryId)) return this.#prepareMessage(sessionId, options);
     return prepared;
   }
 
@@ -224,7 +224,9 @@ export class SessionBindingReadinessProbe {
     // VERIFYING until the probe settles.
     if (!options.warming && (cachedReadiness !== null
         || this.states.get(logicalSessionId)?.stamp !== stamp)) {
-      this.#set(reference, bindingId, VERIFYING);
+      // The queued message already exposes preparation. Publishing transient
+      // probe changes would persist a session revision at each step.
+      this.#set(reference, bindingId, VERIFYING, !options.triggerDeliveryId);
     }
     const attempt = { reference, bindingId, cancelled: false, promise: null };
     const operation = this.#verify(reference, bindingId, attempt, options).finally(() => {
@@ -275,6 +277,7 @@ export class SessionBindingReadinessProbe {
   }
 
   async #verify(reference, bindingId, attempt, options) {
+    const notify = !options.warming && !options.triggerDeliveryId;
     try {
       const outcome = await this.probe(reference.sessionId, {
         purpose: "binding-readiness-probe",
@@ -295,26 +298,32 @@ export class SessionBindingReadinessProbe {
           "SESSION_BINDING_CHANGED",
           "The Provider Session binding changed while it was being verified. Please retry."
         );
-        if (!options.warming) this.#set(current, currentBindingId, readiness);
+        if (!options.warming) this.#set(current, currentBindingId, readiness, notify);
         return Object.freeze({ ready: false, readiness });
       }
       if (outcome?.ready === false) {
         const readiness = unavailable(outcome.reasonCode ?? "PROVIDER_RESUME_OUTCOME_UNKNOWN",
           "The previous Provider operation cannot yet be confirmed. No message was resent.");
-        if (!options.warming) this.#set(reference, bindingId, readiness);
+        if (!options.warming) this.#set(reference, bindingId, readiness, notify);
         return Object.freeze({ ready: false, readiness, outcome: outcome ?? null });
       }
-      this.#set(current, bindingId, null, !options.warming);
+      this.#set(current, bindingId, null, notify);
       return Object.freeze({ ready: true, readiness: null, outcome: outcome ?? null });
     } catch (error) {
       if (attempt.cancelled) return supersededVerification();
       if (options.warming && isMissingProviderSession(error))
         return { ready: false, needsRecovery: true };
+      if (!options.triggerDeliveryId && error?.canRecreateUnprompted && !reference.metadata?.session?.executionTurn &&
+          isMissingProviderSession(error)) {
+        const readiness = unavailable(error.code, "首次发送时将重新检查会话。");
+        this.#set(reference, bindingId, readiness);
+        return { ready: false, needsRecovery: true, readiness };
+      }
       if (!options.recoveryAttempted && this.recoverMissing && isMissingProviderSession(error)) {
-        this.#set(reference, bindingId, unavailable("BINDING_RECOVERING", "原执行线程已丢失，正在根据历史上下文自动恢复。"));
+        this.#set(reference, bindingId, unavailable("BINDING_RECOVERING", "正在准备会话。"), notify);
         try {
-          await this.recoverMissing({ reference, error, triggerDeliveryId: options.triggerDeliveryId ?? null });
-          const current = await this.resolveReference(reference.sessionId);
+          const recovered = await this.recoverMissing({ reference, error, triggerDeliveryId: options.triggerDeliveryId ?? null });
+          const current = recovered ?? await this.resolveReference(reference.sessionId);
           const nextBindingId = current.bindingId ?? current.providerBindingId ?? current.providerSessionId;
           if (nextBindingId === bindingId) throw Object.assign(new Error("恢复未产生新的会话绑定。"), { code: "SESSION_RECOVERY_INCOMPLETE" });
           const result = await this.#verifyResolved(reference.sessionId, { ...options, recoveryAttempted: true, reconcileOnly: false });
@@ -332,9 +341,9 @@ export class SessionBindingReadinessProbe {
         const id = reference.logicalSessionId ?? reference.sessionId;
         if (this.readiness(id, bindingId) === VERIFYING) {
           this.#forget(id);
-          this.onChanged(reference.sessionId);
+          if (notify) this.onChanged(reference.sessionId);
         }
-      } else if (!options.warming) this.#set(reference, bindingId, readiness);
+      } else if (!options.warming) this.#set(reference, bindingId, readiness, notify);
       return Object.freeze({ ready: false, readiness });
     }
   }

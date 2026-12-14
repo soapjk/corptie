@@ -140,7 +140,7 @@ export class CodexProviderRuntime {
         || (error.code === -32603 && error.data?.details === `no rollout found for thread id ${sessionId}`);
       if (sessionId && !fork && missing) {
         throw Object.assign(new Error("Codex session is missing", { cause: error }),
-          { code: "PROVIDER_SESSION_UNAVAILABLE", safeToRetry: true, dispatchState: "not_sent" });
+          { code: "PROVIDER_SESSION_UNAVAILABLE", safeToRetry: true, dispatchState: "not_sent", canRecreateUnprompted: true });
       }
       if (sessionId && error.code === -32603 && typeof error.data?.details === "string") {
         const ancestor = /^invalid paginated history lineage for ([a-f0-9-]{36}): missing source rollout$/i.exec(error.data.details);

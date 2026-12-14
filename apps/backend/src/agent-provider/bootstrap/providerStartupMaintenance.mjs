@@ -8,7 +8,7 @@ import { ensureCorptieOpenClackyRuntime as prepareOpenClackyRuntime } from "../.
 export function createProviderStartupMaintenance({
   projectSessionStartupCoordinator, recoverSandboxTurns = async () => {}, projectToolsetInitializer,
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
-  codexRuntime, openClackyManager, emptyCodexBindingPreflight,
+  codexRuntime, openClackyManager,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
@@ -44,13 +44,6 @@ export function createProviderStartupMaintenance({
           console.warn(`[codex-runtime] repaired migrated rollout paths count=${runtime.rolloutPathRepair.repairedCount} backups=${runtime.rolloutPathRepair.backups.length}`);
         }
         console.log(`[codex-runtime] ready home=${runtime.codexHome} auth=${runtime.authAvailable ? "available" : "missing"} agents=${runtime.agentsAvailable ? "ready" : "missing"} mcp=${runtime.mcpAvailable ? "ready" : "missing"} skills=gateway`);
-        // Candidate discovery is deliberately post-listen and happens while the
-        // Provider is still globally Not Ready. This preserves immediate App ↔
-        // Backend connection without exposing zero-Turn bindings as sendable.
-        const preparation = await emptyCodexBindingPreflight.prepare();
-        if (preparation.candidates > 0) {
-          console.info(`[empty-binding-preflight] pending=${preparation.candidates}`);
-        }
         setProviderRuntimeReadiness("codex-app-server", { state: "ready" });
         return runtime;
       }, "codex-app-server"),
@@ -70,19 +63,7 @@ export function createProviderStartupMaintenance({
       }, "openclacky")
     ]);
     const operations = [
-      runContainedStartupOperation("active-session-binding-preflight", async () => {
-        // Active empty bindings are proactively warmed after Backend readiness.
-        // Complete this pass before the broader Tool bootstrap scan so both
-        // verification passes never race the same Provider binding. Neither
-        // pass may replace a route; replacement requires explicit Recovery.
-        const emptyBindingSummary = await emptyCodexBindingPreflight.run();
-        if (emptyBindingSummary?.scanned > 0) {
-          console.info(`[empty-binding-preflight] ${JSON.stringify({
-            scanned: emptyBindingSummary.scanned,
-            ready: emptyBindingSummary.ready,
-            failed: emptyBindingSummary.failed
-          })}`);
-        }
+      runContainedStartupOperation("tool-bootstrap-preflight", async () => {
         const toolBootstrapSummary = await toolBootstrapBindingPreflight.run();
         if (toolBootstrapSummary?.scanned > 0) {
           console.info(`[tool-bootstrap-preflight] ${JSON.stringify(toolBootstrapSummary)}`);

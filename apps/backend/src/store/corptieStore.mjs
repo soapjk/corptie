@@ -891,10 +891,6 @@ export class CorptieStore {
     return this.sessionMutationRepository.deleteSession(id, options);
   }
 
-  listEmptyActiveProviderBindings(providerId) {
-    return this.sessionReadRepository.listEmptyActiveProviderBindings(providerId);
-  }
-
   /// Wake the revisioned Session projection when a runtime-only dependency
   /// changes without rewriting conversation ordering timestamps. The legacy
   /// column name predates its broader projection-dependency role.
