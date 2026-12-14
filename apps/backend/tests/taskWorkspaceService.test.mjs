@@ -69,9 +69,11 @@ test("project maintenance checkout seeds new Tasks, while a routed Task keeps it
     getWorktreeProjectId: () => binding.projectId,
     listProjectGitBindings: () => [binding]
   });
-  await service.ensure({ task: scopedTask });
+  const onDirectoryReady = () => assert.fail("Only the Git checkout may signal a reserved directory");
+  await service.ensure({ task: scopedTask, onDirectoryReady });
   assert.deepEqual(calls, [["access", "/wt:release"], ["ensure", { repositoryId: binding.repositoryId,
-    projectId: binding.projectId, projectGitBinding: binding, workingDirectory: "/wt:release", taskId: task.id }]]);
+    projectId: binding.projectId, projectGitBinding: binding, workingDirectory: "/wt:release", taskId: task.id,
+    onDirectoryReady }]]);
   Object.assign(binding, { worktreeId: "wt:next", branchName: "next", revision: 2 });
   const result = await service.ensure({ task: scopedTask, session: { id: "session:one" } });
   assert.equal(result.path, "/existing");

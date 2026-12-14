@@ -13,12 +13,13 @@ export function createStartupTiming({ startupOperationId, taskId, providerId, at
   now = () => performance.now()
 } = {}) {
   const identity = { startupOperationId, taskId, providerId, attempt, dispatchId, parentTaskId, runStartedAt: new Date().toISOString() };
+  const origin = now();
   let sequence = 0;
   const publish = record => { try { emit({ ...identity, ...record }); } catch { /* Diagnostics cannot change startup outcome. */ } };
   const scope = parentSpanId => ({
     async measure(stage, operation) {
       const spanId = ++sequence, started = now();
-      publish({ stage, spanId, parentSpanId, event: "start" });
+      publish({ stage, spanId, parentSpanId, event: "start", offsetMs: Math.round((started - origin) * 1000) / 1000 });
       try {
         const child = scope(spanId);
         const value = await activeTiming.run(child, operation, child);

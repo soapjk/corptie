@@ -1,3 +1,4 @@
+import { codexCollaborationFeatures } from "../../adapters/collaborationProviderOptions.mjs";
 import { createNativeAcpProvider } from "../providers/nativeAcpProvider.mjs";
 import { nativeAcpAgents } from "../providers/antigravityProvider.mjs";
 import { createAgentProviderRuntimeRegistry } from "./agentProviderBootstrap.mjs";
@@ -9,7 +10,7 @@ export function createProviderRuntimeRegistryComposition({
   store, claudeProviderRuntime, codexRuntime, openClackyManager,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
-  createCodexProviderSession, forkCodexSession, resumeCodexProviderSession,
+  createCodexProviderSession, resolvedNewCodexRuntimeConfig, forkCodexSession, resumeCodexProviderSession,
   probeCodexProviderBinding, prepareCodexProviderExecution,
   stabilizeCodexRecoverySession, deleteCodexProviderSession,
   restartCodexProviderSession, renameCodexProviderSession, loadCodexModels,
@@ -44,7 +45,13 @@ export function createProviderRuntimeRegistryComposition({
         }
       } : {}),
       prepareSessionInput: prepareCodexProviderSessionInput,
-      warmSessionRuntime: () => codexRuntime.initialize(),
+      async warmSessionRuntime(input) {
+        const { cwd, signal } = input;
+        const effort = input.reasoningLevel || (await resolvedNewCodexRuntimeConfig(input)).reasoningLevel;
+        return codexRuntime.warmSessionRuntime({ cwd, signal, config: {
+          features: codexCollaborationFeatures, ...(effort ? { model_reasoning_effort: effort } : {})
+        } });
+      },
       createSession: createCodexProviderSession,
       forkSession: forkCodexSession,
       resumeSession: resumeCodexProviderSession,

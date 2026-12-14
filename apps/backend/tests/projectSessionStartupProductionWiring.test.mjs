@@ -9,7 +9,7 @@ import { ProjectSessionStartApplicationService } from "../src/application/projec
 import { ProjectSessionStartupCoordinator } from "../src/application/projectSessionStartupCoordinator.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { SessionCollaborationService } from "../src/application/sessionCollaborationService.mjs";
-import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
+import { AsyncCollaborationCore } from "../src/application/asyncCoordinationServices.mjs";
 import { handleCollaborationHttpRequest } from "../src/collaboration/collaborationHttpApi.mjs";
 import {
   callCollaborationDynamicTool
@@ -28,10 +28,11 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
   });
   let server;
   try {
-    await store.initialize();
-    const core = new CollaborationCore(store);
+    await store.initialize({ resolveDataPath: false });
+    store.testDefaultProviderId = "test-provider";
     const port = projectWorkspaceTestStore(store);
-    const projectService = new ProjectApplicationService({ store:port });
+    const core = new AsyncCollaborationCore({ store: port });
+    const projectService = new ProjectApplicationService({ store: port });
     const agent = store.createAgent({
       id: "agent:worker", name: "Worker", role: "independentContributor"
     });
@@ -63,9 +64,10 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     store.createLogicalSessionRoute({
       logicalSessionId: "session:source", legacySessionId: "provider:source",
       providerThreadId: "thread:source", providerSessionId: "provider:source",
-      providerId: "test-provider", boundCwd: directory, sessionName: "Project Chat", projectId:project.id, sessionKind:"projectChat"
+      providerId: "test-provider", boundCwd: directory, sessionName: "Project Chat",
+      projectId: project.id, sessionKind: "projectChat"
     });
-    core.bindSession({ agentId: agent.agentId, sessionId: "provider:source" });
+    await core.bindSession({ agentId: agent.agentId, sessionId: "provider:source" });
     const sourceLogical = store.getLogicalSession("session:source");
     const creationMessage = store.createUserMessageDelivery({
       deliveryId: "delivery:create-task",
@@ -89,9 +91,10 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     };
 
     let applicationService;
+    let workerSessionId;
     const calls = { create: 0, bind: 0, activate: 0 };
     const coordinator = new ProjectSessionStartupCoordinator({
-      store:port,
+      store: port,
       authorizeStart: (command) => applicationService.authorize(command),
       prepareWorktree: async ({ startupOperationId }) => ({
         repositoryId: "repository:one", worktreeId: "worktree:one",
@@ -106,17 +109,19 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
         createSession: async ({ taskId, assigneeAgentId, providerId, workspace, reservedSessionId, taskTitle }) => {
           calls.create += 1;
           assert.ok(reservedSessionId);
+          workerSessionId = reservedSessionId;
           store.upsertSession({
-            id: reservedSessionId, title: taskTitle, status:"completed", provider: providerId,
+            id: reservedSessionId, title: taskTitle, status: "completed", provider: providerId,
             agentId: assigneeAgentId, sessionKind: "worker", projectId: project.id,
             taskId, cwd: workspace.canonicalWorktreePath, deferTaskProjection: true
           });
           store.createLogicalSessionRoute({
             logicalSessionId: "session:worker", legacySessionId: reservedSessionId,
             providerThreadId: "thread:worker", providerSessionId: "provider:worker",
-            providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: taskTitle, sessionKind:"worker",projectId:project.id
+            providerId, boundCwd: workspace.canonicalWorktreePath, sessionName: taskTitle,
+            sessionKind: "worker", projectId: project.id
           });
-          core.bindSession({ agentId: assigneeAgentId, sessionId: reservedSessionId });
+          await core.bindSession({ agentId: assigneeAgentId, sessionId: reservedSessionId });
           return store.getSession(reservedSessionId);
         },
         inspectBinding: async () => {
@@ -145,7 +150,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
             [receipt.startupOperationId]
           ).state, "ready");
           store.appendSessionEvent({
-            eventId: "event:initial-turn", sessionId: "provider:worker", type: "SessionUserMessageCreated",
+            eventId: "event:initial-turn", sessionId: workerSessionId, type: "SessionUserMessageCreated",
             producer: "corptie", surface: true, payload: { text: "Initial Turn" }
           });
         },
@@ -155,10 +160,10 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     });
     const providerRegistry = { supports: () => true };
     applicationService = new ProjectSessionStartApplicationService({
-      store:port, coordinator, providerRegistry, resolveProviderId: (value) => value
+      store: port, coordinator, providerRegistry, resolveProviderId: (value) => value
     });
     const collaborationService = new SessionCollaborationService({
-      store:port, projectService, collaborationCore: core,
+      store: port, projectService, collaborationCore: core,
       projectSessionStartApplicationService: applicationService,
       defaultProviderId: "test-provider"
     });
@@ -176,7 +181,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     const client = new CollaborationHttpClient({
       baseUrl: `http://127.0.0.1:${address.port}`,
       roleId: agent.agentId,
-      sessionScope: { sessionId: "session:source", projectId: project.id }
+      sessionScope: { sessionId: "session:source", projectId: project.id, providerBindingId: sourceLogical.activeBinding.bindingId }
     });
     const started = await callCollaborationDynamicTool(client, "corptie_collaboration_tasks_create", {
       title: "ProductionWiring",
@@ -192,6 +197,7 @@ test("Dynamic Tool and real HTTP wiring create one deferred bound Worker Session
     const task = store.getTask(started.task.id);
     assert.equal(task.main_agent_id, agent.agentId);
     const worker = store.getLogicalSession("session:worker");
+    assert.equal(worker.legacySessionId, workerSessionId);
     assert.equal(task.current_session_id, worker.legacySessionId);
     assert.equal(worker.activeBinding.providerSessionId, "provider:worker");
     assert.equal(task.lifecycle_state, "in_progress");

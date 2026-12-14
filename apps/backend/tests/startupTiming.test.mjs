@@ -20,6 +20,7 @@ test("startup spans correlate nested inclusive timings without paths, output or 
   assert.equal(result.status, "ready");
   assert.equal(records.length, 4);
   assert.equal(records[1].parentSpanId, records[0].spanId);
+  assert.equal(records[1].offsetMs, 2);
   assert.equal(records[2].durationMs, 7);
   assert.equal(records[3].durationMs, 12);
   assert.equal(records[3].startupStatus, "ready");

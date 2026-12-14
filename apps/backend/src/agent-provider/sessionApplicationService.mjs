@@ -92,14 +92,8 @@ export class SessionApplicationService {
     };
   }
 
-  async createSession(providerId, input = {}, context = {}) {
-    // Diagnostics are in-process only; never expose or persist them through
-    // Provider, Tool Host, configuration, or binding contracts.
-    const startupTiming = context.startupTiming;
-    if (Object.hasOwn(context, "startupTiming")) {
-      const { startupTiming: _timing, ...providerContext } = context;
-      context = providerContext;
-    }
+  // Keep process-local objects out of the Tool Host, policy and Store contracts.
+  async createSession(providerId, input = {}, { startupTiming, runtimeWarmup, ...context } = {}) {
     // Rebinding/recovery reuses an existing product title; it is not a rename.
     if (context.deferSessionBinding !== true && input.title !== undefined) {
       validateEntityName(input.title, "title", "Chat");
@@ -124,14 +118,14 @@ export class SessionApplicationService {
     const operationId = needsStartupGateway ? randomUUID() : null;
     const ticket = operationId && issueStartupGateway(operationId);
     try {
-      return await this.#createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket);
+      return await this.#createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket, runtimeWarmup);
     } catch (error) {
       if (operationId) revokeStartupGateway(operationId);
       throw error;
     }
   }
 
-  async #createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket) {
+  async #createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket, runtimeWarmup) {
     const hasPreparedToolHost = Object.prototype.hasOwnProperty.call(context, "preparedToolHost");
     if (hasPreparedToolHost && context.deferSessionBinding !== true) {
       throw new TypeError("A prepared Tool Host attachment is only valid for an internal route transition.");
@@ -158,7 +152,7 @@ export class SessionApplicationService {
       providerId,
       forkSource ? AGENT_PROVIDER_CAPABILITIES.SESSION_FORK : AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
       toolHost ? { ...preparedInput, toolHost } : preparedInput,
-      context
+      runtimeWarmup && !forkSource ? { ...context, runtimeWarmup } : context
     ));
     let reference = null;
     try {

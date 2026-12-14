@@ -2,7 +2,7 @@ import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs
 import { drainChildEffects } from "./helpers/drainChildEffects.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, readdir, mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -1318,16 +1318,15 @@ test("ensures one deterministic Task Worktree and reuses it on retry", async () 
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
-    const created = await manager.ensureTaskWorktreeForRepository({
-      repositoryId: fixture.repositoryId,
-      workingDirectory: fixture.repository,
-      taskId: "task:one"
-    });
-    const retried = await manager.ensureTaskWorktreeForRepository({
-      repositoryId: fixture.repositoryId,
-      workingDirectory: fixture.repository,
-      taskId: "task:one"
-    });
+    const directories = [];
+    const options = {
+      repositoryId: fixture.repositoryId, workingDirectory: fixture.repository, taskId: "task:one",
+      onDirectoryReady: path => directories.push({ path, contents: readdir(path) })
+    };
+    const created = await manager.ensureTaskWorktreeForRepository(options);
+    const retried = await manager.ensureTaskWorktreeForRepository(options);
+    assert.deepEqual(directories.map(entry => entry.path), [created.path]);
+    assert.deepEqual(await directories[0].contents, []);
 
     assert.equal(created.branchName, "task/one");
     assert.equal(created.reused, false);
@@ -2747,8 +2746,22 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
         activeBinding: { worktreeId: feature.worktreeId, boundCwd: f.activeWorktree } })
     };
     const manager = new GitWorkspaceManager({ store, taskWorktreesRoot: join(f.directory, "tasks") });
-    const created = await manager.ensureTaskWorktreeForRepository({ repositoryId: f.repositoryId,
-      workingDirectory: f.repository, taskId: "task:short" });
+    const taskInput = { repositoryId: f.repositoryId, workingDirectory: f.repository, taskId: "task:short" };
+    // A maintenance change after reservation must still fence the actual Git write.
+    let reservedPath;
+    await assert.rejects(manager.ensureTaskWorktreeForRepository({
+      ...taskInput,
+      onDirectoryReady(path) {
+        reservedPath = path;
+        binding.revision++;
+      }
+    }), /项目维护分支已变更/);
+    assert.ok(reservedPath);
+    await assert.rejects(lstat(reservedPath), { code: "ENOENT" });
+    assert.equal(await gitOutput(["branch", "--list", "task/short"], f.repository), "");
+
+    const created = await manager.ensureTaskWorktreeForRepository(taskInput);
+    assert.equal(created.path, reservedPath);
     assert.equal(created.headOid, release.headOid);
     const status = await manager.repositoryStatus("logical:one");
     assert.equal(status.mainBranch, "release/2");
@@ -2773,7 +2786,7 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
     { code: "PROJECT_MAINTENANCE_WORKTREE" });
     const draft = join(f.activeWorktree, "draft.txt");
     await writeFile(draft, "keep me");
-    Object.assign(binding, { worktreeId: physical.worktreeId, branchName: physical.branchName, revision: 2 });
+    Object.assign(binding, { worktreeId: physical.worktreeId, branchName: physical.branchName, revision: 3 });
     await assert.rejects(manager.mergeWorktreeIntoMain(input), { code: "PROJECT_GIT_BINDING_CHANGED" });
     const updated = await manager.repositoryStatus("logical:one");
     assert.equal(updated.mainBranch, "main");
@@ -3055,4 +3068,24 @@ test("standalone sync merges divergent main without moving main or stashing edit
   assert.equal(await manager.integrationOperationState(f.activeWorktree),"merge");
   assert.equal(await readFile(join(f.activeWorktree,"feature.txt"),"utf8"),"keep edit");
   assert.equal((await gitOutput(["stash","list"],f.repository)).trim(),"");
+});
+
+test("failed checkout releases only the empty directory reserved by that attempt", async t => {
+  const { createGitWorktree } = await import("../src/utils/createGitWorktree.mjs");
+  const root = await mkdtemp(join(tmpdir(), "corptie-checkout-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const targetPath = join(root, "task");
+  const options = { targetPath, newBranch: "task", baseRef: "HEAD" };
+  let calls = 0;
+  const ready = () => { calls++; };
+  const failure = new Error("checkout rejected");
+  await assert.rejects(createGitWorktree(async () => { throw failure; }, root, options, ready), failure);
+  await assert.rejects(lstat(targetPath), { code: "ENOENT" });
+  await assert.rejects(createGitWorktree(async () => {
+    await writeFile(join(targetPath, "keep"), "preserve");
+    throw failure;
+  }, root, options, ready), failure);
+  await assert.rejects(createGitWorktree(assert.fail, root, options, ready), /already exists/);
+  assert.equal(calls, 2);
+  assert.equal(await readFile(join(targetPath, "keep"), "utf8"), "preserve");
 });
