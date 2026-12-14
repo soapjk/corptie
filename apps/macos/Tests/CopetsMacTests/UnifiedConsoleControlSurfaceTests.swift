@@ -346,9 +346,17 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(contents.contains("try await Task.sleep(for: .milliseconds(600))"))
             #expect(contents.contains("ClientQuickMessageDiagnostics.failure(error)"))
         }
-        let api = try source(named: "Backend/BackendClientInteractions.swift")
-        #expect(api.contains("return try result.validated()"))
-        #expect(!api.contains("items.count <= 6"))
+        let backend = try source(named: "Backend/BackendClientInteractions.swift")
+        #expect(backend.contains(".quickMessages(sessionId: sessionID)"))
+        #expect(mobile.contains(".quickMessages(sessionId: routedID)"))
+        // Both callers delegate response validation to the same session API.
+        let api = try source(named: "../../../../packages/CorptieClientCore/Sources/CorptieClientCore/ClientSessionAPI.swift")
+        let start = try #require(api.range(of: "public func quickMessages(sessionId:"))
+        let end = try #require(api.range(of: "\n    }", range: start.upperBound..<api.endIndex))
+        let quickMessages = api[start.upperBound..<end.lowerBound]
+        #expect(quickMessages.contains("return try result.validated()"))
+        #expect(!quickMessages.contains("items.count <= 6"))
+        #expect(!backend.contains("items.count <= 6"))
     }
 
     @Test
