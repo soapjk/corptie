@@ -349,3 +349,12 @@ test("child Sessions can read collaboration and manage existing descendants with
     assert.equal(authorizeCollaborationTool({tool:"corptie_collaboration_tasks_get",metadata}),true);
   }
 });
+
+test("a retired or rejected request is never described as pushed", async () => {
+  for (const status of ["failed", "rejected"]) {
+    const failure = status === "failed" ? { code: "CHANNEL_CONFIRMATION_RETIRED", message: "Not sent" } : null;
+    await assert.rejects(callCollaborationDynamicTool({ post: async () => ({ request: { requestId: "old", status, failure } }) },
+      "corptie_collaboration_channel_open", { recipient_session_id: "b", body: "old", idempotency_key: "old" }),
+      { code: failure?.code ?? "CHANNEL_REQUEST_REJECTED" });
+  }
+});

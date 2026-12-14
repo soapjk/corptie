@@ -488,7 +488,7 @@ struct ConversationNativeRowBuilder {
     private func nativeTimelineActions(for item: CodexThreadItem) -> [AppKitChatTimelineRow.Action] {
         if ConversationPresentationKind.resolve(
             type: item.type, presentationRole: item.presentationRole) == .collaborationConfirmation,
-           (item.collaborationConfirmationStatus ?? item.status ?? "pending").lowercased() == "pending",
+           item.displayedConfirmationStatus == "pending",
            let confirmationID = item.collaborationConfirmationId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !confirmationID.isEmpty {
             return [

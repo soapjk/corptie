@@ -1332,9 +1332,10 @@
 "Choose a recovery action for every Markdown file." = "Choose a recovery action for every Markdown file.";
 "A previous Markdown decision left %d uncommitted Ignore change(s). Resolve each file before integration continues." = "A previous Markdown decision left %d uncommitted Ignore change(s). Resolve each file before integration continues.";
 "The merge commit completed but left these target Worktree changes uncommitted. Review or preserve them, make the target clean, then retry." = "The merge commit completed but left these target Worktree changes uncommitted. Review or preserve them, make the target clean, then retry.";
-"首次授权并发送" = "Authorize and send for the first time";
+"未发送" = "Not sent";
+"创建会话并发送" = "Create Session and Send";
 "正在提交…" = "Submitting…";
-"首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session。" = "This is the first Channel to this Session, or the previous Channel was revoked. Authorization applies only to these two Sessions.";
+"确认后将创建新任务和会话，并发送这条消息。" = "Confirm to create a new task and session and send this message.";
 
 "本机执行引擎" = "Local Execution Engines";
 "欢迎开始" = "Welcome";

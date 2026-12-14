@@ -141,7 +141,7 @@ export const collaborationDynamicTools = Object.freeze([
   tool("corptie_services_describe", "Describe a service, its owner, endpoint, version, metadata, and consumers.", {
     service_id: { type: "string", minLength: 1 }
   }, ["service_id"]),
-  tool("corptie_collaboration_channel_open", "Send a first or follow-up message directly to an exact @Session name, opening or reusing its durable Channel. Pass recipient_session_name immediately without pre-discovery; the server resolves exact names and aliases (with or without @). Only if it returns structured not-found or ambiguity details should you discover Sessions and retry with recipient_session_id. Current direct parent/child Sessions in the same Project auto-authorize in BOTH directions, including child-first contact: call normally without asking for separate approval. The server checks current bindings and respects revocation; unrelated pairs retain ordinary authorization. A missing target may be created only through explicit user confirmation. Messages are stored directly in the recipient mailbox.", {
+  tool("corptie_collaboration_channel_open", "Send a first or follow-up message directly to an exact @Session name, opening or reusing its durable Channel. Pass recipient_session_name immediately without pre-discovery; the server resolves exact names and aliases (with or without @). Only if it returns structured not-found or ambiguity details should you discover Sessions and retry with recipient_session_id. Existing Sessions send directly across Projects and Providers without first-message confirmation. Revoked Channels stay blocked. A missing target may be created only through explicit user confirmation. Messages are stored directly in the recipient mailbox.", {
     recipient_session_name: { type: "string", minLength: 1, description: "Exact Session name or alias, optionally prefixed with @. Prefer this direct route before Session discovery." },
     recipient_session_id: sessionIdSchema,
     session_agent_id: { ...agentIdSchema, description: "Agent resource used only when Corptie must create the target Worker Session." },
@@ -299,6 +299,11 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
 }
 
 function requireChannelRequestReceipt(value) {
+  if (["failed", "rejected"].includes(value?.request?.status)) {
+    const error = new Error(value.request.failure?.message ?? "This Channel request did not send a message.");
+    error.code = value.request.failure?.code ?? "CHANNEL_REQUEST_REJECTED";
+    throw error;
+  }
   if (value?.request?.status === "sent" && value.request.channel?.channelId) return value;
   if (typeof value?.request?.requestId === "string" && value.request.requestId.trim()) return value;
   const error = new Error("Corptie Channel request did not return a durable receipt.");

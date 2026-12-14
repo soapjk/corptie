@@ -88,9 +88,9 @@ const knowledge = createKnowledgeDomainBundle(store);
 let terminal;
 const coordination = createCoordinationDatabaseDomain(store, { productEvents: {
   recordProductEvent(input) {
-    const isDispatchProgress = input.type === "TaskChanged" && input.payload?.action === "coordination-state"
-      || input.type === "SessionCoordinationMilestone";
-    return (isDispatchProgress ? workProductEvents : productEvents).recordProductEvent(input);
+    const publishAfterCommit = input.type === "TaskChanged" && input.payload?.action === "coordination-state"
+      || input.type === "SessionCoordinationMilestone" || input.type === "SessionChannelMessageSent";
+    return (publishAfterCommit ? workProductEvents : productEvents).recordProductEvent(input);
   }
 }, artifactDomain: knowledge.artifactDomain,
   settleTerminal: args => terminal.settleProviderTerminal(args),

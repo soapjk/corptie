@@ -309,7 +309,9 @@ export function handleCollaborationHttpRequest({
         const result = (await sessionChannelService.sendMessage({
           channelId: decodeURIComponent(channelMessagesMatch[1]),
           senderSessionId: sessionMetadata.sessionId,
-          ...input
+          providerBindingId: sessionMetadata.providerBindingId,
+          body: input.body, messageKind: input.messageKind, deliveryIntent: input.deliveryIntent,
+          inReplyToMessageId: input.inReplyToMessageId, idempotencyKey: input.idempotencyKey
         }));
         announceChannelMessage(onChannelMessageCreated, result);
         return sendJson(response, 201, result);
@@ -321,7 +323,7 @@ export function handleCollaborationHttpRequest({
         const input = await readJson(request);
         return sendJson(response, 200, { channel: (await sessionChannelService.revokeChannel(
           decodeURIComponent(channelRevokeMatch[1]), sessionMetadata.sessionId, input.reason,
-          { type: "authenticated_session" }
+          { type: "authenticated_session" }, sessionMetadata.providerBindingId
         )) });
       }
 
@@ -357,6 +359,7 @@ export function handleCollaborationHttpRequest({
         const channelRequest = (await sessionChannelService.requestChannel({
           ...input,
           requestingSessionId: sourceCapabilities.sourceSessionId,
+          providerBindingId: sessionMetadata.providerBindingId,
           recipientSessionId
         }));
         if (channelRequest.status === "sent") {

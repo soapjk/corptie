@@ -20,7 +20,7 @@ import { CollaborationHttpClient } from "../src/mcp/collaborationHttpClient.mjs"
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 for (const sessionKind of ["assistantChat", "projectChat", "worker"]) {
-test(`${sessionKind}: catalog-to-HTTP Channel routing confirms, reuses, and rejects invalid targets`, async () => {
+test(`${sessionKind}: catalog-to-HTTP Channel routing sends directly, reuses, and rejects invalid targets`, async () => {
   const value = await fixture(sessionKind);
   try {
     const direct = await measuredOpen(value, {
@@ -31,14 +31,11 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing confirms, reuses, and reje
     assert.equal(direct.calls, 1);
     assert.equal(direct.aliasLookups, 1);
     assert.ok(direct.durationMs < 500, `direct alias route took ${direct.durationMs}ms`);
-    assert.equal(direct.result.request.status, "pending");
-    assert.equal(direct.result.request.requestedRecipientSessionId, "logical:automation");
-    assert.equal(value.staged.length, 1);
-
-    const confirmed = value.channels.confirmRequest(direct.result.request.requestId, {
-      recipientSessionId: "logical:automation"
-    }, { type: "direct_user" });
-    assert.equal(confirmed.status, "confirmed");
+    assert.equal(direct.result.request.status, "sent");
+    assert.equal(direct.result.request.message.recipientSessionId, "logical:automation");
+    assert.equal(direct.result.coordination.requiresUserAction, false);
+    assert.equal(value.staged.length, 0);
+    const confirmed = direct.result.request.channel;
 
     const reused = await measuredOpen(value, {
       recipient_session_name: "automation工具维护",
@@ -97,7 +94,9 @@ test("bundled Skill and runtime instruction use exact-alias-first routing", asyn
   assert.match(skill, /do not pre-discover Sessions or Agents/);
   assert.match(skill, /Only after `RECIPIENT_SESSION_NOT_FOUND` or `RECIPIENT_SESSION_ALIAS_AMBIGUOUS`/);
   assert.match(skill, /requires the direct user's explicit confirmation/);
-  assert.match(skill, /target Project and Agent resources/);
+  assert.match(skill, /target Work and Agent resources/);
+  assert.match(skill, /Send directly between existing Sessions/);
+  assert.doesNotMatch(runtimeInstructions, /first-message confirmation setting/);
   assert.match(runtimeInstructions, /corptie_collaboration_channel_open.*recipient_session_name without pre-discovering/s);
 });
 
@@ -192,7 +191,7 @@ async function fixture(sessionKind = "worker") {
     taskId: sessionKind === "worker" ? "task:source" : null };
   const client = new CollaborationHttpClient({
     baseUrl: `http://127.0.0.1:${server.address().port}`,
-    agentId: source.agentId,
+    roleId: source.agentId,
     sessionScope: metadata,
     fetch: (...args) => { calls += 1; return fetch(...args); }
   });

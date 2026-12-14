@@ -21,9 +21,6 @@ export class AsyncCoordinationPort {
       }
       throw Object.assign(new Error(value.error.message), value.error);
     }
-    if (operation.service === "channels" && operation.serviceMethod === "taskLineage" && value) {
-      return { ...value, ancestors: new Set(value.ancestors) };
-    }
     return value;
   }
 }
@@ -75,7 +72,9 @@ export class AsyncSessionChannelService extends AsyncCoordinationPort {
   }
 
   async requestChannel(input) {
-    if (!this.publishSessionItem) return this.invoke(coordinationDomainOperations.sessionChannelRequestChannel, [input]);
+    if (input.recipientSessionId || !this.publishSessionItem) {
+      return this.invoke(coordinationDomainOperations.sessionChannelRequestChannel, [input]);
+    }
     const key = JSON.stringify([input.requestingSessionId,input.idempotencyKey]);
     const pending = this.pendingChannelRequests.get(key);
     if (pending) {
@@ -95,7 +94,7 @@ export class AsyncSessionChannelService extends AsyncCoordinationPort {
     const operation = coordinationDomainOperations.sessionChannelRequestChannel;
     if (!preview?.sessionId) return this.invoke(operation, [args]);
     const { sessionId, item, requestingSessionId, createdAt } = preview;
-    const committed = Promise.resolve().then(() => this.invoke(operation, [{ ...args, requiresExplicitConfirmation: true }]));
+    const committed = Promise.resolve().then(() => this.invoke(operation, [args]));
     this.rememberPendingRequest({ requestId, requestingSessionId, createdAt, creation: committed });
     this.publishSessionItem(sessionId,item);
     try {

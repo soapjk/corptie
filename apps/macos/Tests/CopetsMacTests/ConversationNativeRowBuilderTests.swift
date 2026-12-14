@@ -597,6 +597,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                         "id": "collaboration", "type": "userMessage", "presentationRole": "collaboration",
                         "text": "Authored collaboration message", "presentationText": NSNull(),
                         "collaborationDirection": direction, "collaborationChannelId": "channel:one",
+                        "collaborationProcessingStatus": direction == "outbound" ? "sent" : "running",
                         "collaborationInitiatorSessionId": "logical:source", "collaborationInitiatorSessionTitle": "Source",
                         "collaborationRecipientSessionId": "logical:target", "collaborationRecipientSessionTitle": "Target",
                         "collaborationInitiatorSessionKind": sourceKind, "collaborationRecipientSessionKind": targetKind,
@@ -612,6 +613,10 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                     XCTAssertEqual(row.copyText, "Authored collaboration message")
                     XCTAssertFalse(MacSharedMessageTextCard.supports(row))
                     XCTAssertTrue(row.metadata.contains(L10n(direction == "inbound" ? "收到" : "发出")))
+                    if direction == "outbound" {
+                        XCTAssertTrue(row.metadata.contains(L10n("已发送")))
+                        XCTAssertTrue(row.actions.isEmpty)
+                    }
                     let route = try XCTUnwrap(row.collaborationRoute)
                     XCTAssertEqual(route.destinationKind, .existingSession)
                     if sourceKind == "assistantChat" { XCTAssertEqual(route.sourceProject, "Project · " + L10n("未关联项目")) }
@@ -670,6 +675,12 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                 XCTAssertFalse(row.nativeText.contains(L10n("将创建新的 CorptieTask")))
             }
         }
+        let retired = try item(["type": "collaborationConfirmation", "presentationRole": "collaboration_confirmation",
+            "collaborationAuthorizationKind": "session_channel", "collaborationRecipientSessionId": "session:target",
+            "status": "pending", "collaborationConfirmationId": "confirmation:old"])
+        let row = builder().nativeAppKitRow(.init(kind: .message(retired)), expandedTurnIds: [])
+        XCTAssertTrue(row.actions.isEmpty)
+        XCTAssertTrue(row.metadata.contains(L10n("未发送")))
         let pending = try item(["type": "userMessage", "presentationRole": "collaboration_confirmation",
             "status": "pending", "collaborationConfirmationId": "confirmation:one"])
         XCTAssertEqual(builder().nativeAppKitRow(.init(kind: .message(pending)), expandedTurnIds: []).actions.count, 2)

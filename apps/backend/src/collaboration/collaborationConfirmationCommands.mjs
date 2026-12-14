@@ -25,6 +25,7 @@ export function createCollaborationConfirmationCommands({
       error.code = "CHANNEL_REQUEST_NOT_FOUND";
       throw error;
     }
+    if (!approved && before.status !== "pending") return before;
     if (!approved) {
       const rejected = await sessionChannelService.rejectRequest(requestId, source);
       emitEvent("SessionChannelRequestResolved", {

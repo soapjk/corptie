@@ -53,3 +53,18 @@ for (const failed of [false, true]) {
     assert.equal(service.pendingRequestForSession("logical").requestId, "A");
   });
 }
+
+test("direct sends use one database command with no preview read and no pending route", async () => {
+  let commands = 0;
+  const service = new AsyncSessionChannelService({ store: {
+    query() { assert.fail("unexpected preview query"); },
+    command(method) {
+      assert.equal(method, "sessionChannelRequestChannel");
+      commands++;
+      return { requestId: "resolved", status: "sent" };
+    }
+  }, publishSessionItem() { assert.fail("unexpected confirmation card"); } });
+  await service.requestChannel({ requestingSessionId: "a", recipientSessionId: "b", idempotencyKey: "direct" });
+  assert.equal(commands, 1);
+  assert.equal(service.pendingRequestForSession("a"), null);
+});

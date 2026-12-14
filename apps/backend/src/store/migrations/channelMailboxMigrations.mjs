@@ -31,3 +31,21 @@ export function migrateChannelMailbox({ db, ensureColumn }) {
   db.run(`CREATE INDEX IF NOT EXISTS idx_session_channel_mailbox
     ON session_collaboration_deliveries(recipient_session_id, status, created_at)`);
 }
+
+// A pending first contact has no committed message. Never dispatch it on
+// upgrade. Requests to provision a new target still require a user decision.
+export function retireFirstContactPrompts(db) {
+  db.run(`UPDATE session_items SET status='failed', turn_status='failed',
+    raw_metadata_json=json_set(CASE WHEN json_valid(raw_metadata_json) THEN raw_metadata_json ELSE '{}' END,
+      '$.collaborationConfirmationStatus','failed','$.status','failed','$.turnStatus','failed')
+    WHERE (session_id,id) IN (
+      SELECT l.legacy_session_id,'session-channel-authorization:' || r.request_id
+      FROM session_collaboration_channel_requests r
+      JOIN logical_sessions l ON l.logical_session_id=r.requesting_session_id
+      WHERE r.status='pending' AND r.requested_recipient_session_id IS NOT NULL
+    ) AND type='collaborationConfirmation' AND status='pending'`);
+  db.run(`UPDATE session_collaboration_channel_requests
+    SET status='failed', resolved_at=CURRENT_TIMESTAMP,
+        failure_json=json_object('code','CHANNEL_CONFIRMATION_RETIRED','message','首次发送确认已停用，原消息未发送。')
+    WHERE status='pending' AND requested_recipient_session_id IS NOT NULL`);
+}

@@ -491,6 +491,22 @@ struct ConversationTimelineTests {
             "process:one:process-segment:1", "message:a", "message:u2"])
     }
 
+    @Test func concurrentSuperModeCardsStayWithTheirOwnRequestInHistory() throws {
+        let items = try [
+            message("u1", "userMessage", turn: "request:one"),
+            message("u2", "userMessage", turn: "request:two"),
+            message("card2", "userMessage", role: "collaboration", turn: "request:two",
+                    status: "completed", direction: "outbound"),
+            message("card1", "userMessage", role: "collaboration", turn: "request:one",
+                    status: "completed", direction: "outbound"),
+            message("a2", "agentMessage", role: "final_answer", turn: "request:two", status: "completed"),
+            message("a1", "agentMessage", role: "final_answer", turn: "request:one", status: "completed")
+        ]
+        #expect(ConversationTimeline.makeEntries(from: items).map(\.id) == [
+            "message:u1", "message:card1", "message:a1", "message:u2", "message:card2", "message:a2"
+        ])
+    }
+
     @Test func completedHistoryRetainsTheSameCollaborationBoundaryAsLiveExecution() throws {
         let items = try [message("u", "userMessage", status: "completed"),
             message("t1", "mcpToolCall", status: "completed"),

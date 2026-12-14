@@ -77,7 +77,7 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const client = new CollaborationHttpClient({
       baseUrl: `http://127.0.0.1:${server.address().port}`,
-      agentId: source.agentId,
+      roleId: source.agentId,
       sessionScope: {
         sessionId: "provider:channel-source", projectId: sourceProject.id, taskId: sourceTask.id
       }
@@ -94,12 +94,12 @@ test("Channel HTTP routing opens a request to an exact peer Project Chat Session
       idempotencyKey: "channel:exact-project-chat"
     });
 
-    assert.equal(result.request.status, "pending");
-    assert.equal(result.request.requestedRecipientSessionId, "logical:channel-target");
-    assert.equal(staged.length, 1);
+    assert.equal(result.request.status, "sent");
+    assert.equal(result.request.message.recipientSessionId, "logical:channel-target");
+    assert.equal(staged.length, 0);
     const failing = await channels.requestChannel({
-      requestingSessionId: "logical:channel-source", recipientSessionId: "logical:channel-target",
-      body: "Second pending request", idempotencyKey: "channel:failure-test"
+      requestingSessionId: "logical:channel-source", targetProjectId: targetProject.id, sessionAgentId: target.agentId,
+      body: "Create a target", idempotencyKey: "channel:failure-test"
     });
     const failingCommands = createCollaborationConfirmationCommands({
       sessionChannelService: channels, emitEvent() {},

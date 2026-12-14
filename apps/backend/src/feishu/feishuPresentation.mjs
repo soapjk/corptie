@@ -359,7 +359,9 @@ export function buildApprovalCard({ sessionId, sessionTitle = "", item }) {
 
 export function buildCollaborationConfirmationCard({ sessionId, sessionTitle = "", item }) {
   const status = collaborationConfirmationStatus(item) || "pending";
-  const pending = status === "pending" && item?.collaborationAuthorizationKind === "session_channel";
+  const pending = status === "pending" && item?.collaborationAuthorizationKind === "session_channel"
+    && !optionalText(item?.collaborationRecipientSessionId);
+  const unsent = status === "failed" || status === "pending" ? "未发送" : "已取消";
   const confirmed = status === "confirmed";
   const sourceSession = readableCollaborationName(
     item?.collaborationInitiatorSessionTitle,
@@ -383,7 +385,7 @@ export function buildCollaborationConfirmationCard({ sessionId, sessionTitle = "
   );
   const hasTargetSession = Boolean(optionalText(item?.collaborationRecipientSessionId));
   const taskTitle = optionalText(item?.collaborationRequestTitle);
-  const instruction = optionalText(item?.presentationText) || "等待授权并发送通道消息。";
+  const instruction = optionalText(item?.presentationText) || "协作消息正文不可用。";
   const elements = [
     { tag: "markdown", content: `**来源会话 → 目标会话**\n${escapeCardMarkdown(sourceSession)} → ${escapeCardMarkdown(hasTargetSession ? targetSession : "确认后创建新的 Task 和目标会话")}` },
     { tag: "markdown", content: `**来源项目 → 目标项目**\n${escapeCardMarkdown(sourceProject)} → ${escapeCardMarkdown(targetProject)}` },
@@ -406,14 +408,14 @@ export function buildCollaborationConfirmationCard({ sessionId, sessionTitle = "
   } else {
     elements.push({
       tag: "markdown",
-      content: confirmed ? "<font color='green'>已确认发送</font>" : "<font color='grey'>已取消</font>"
+      content: confirmed ? "<font color='green'>已确认发送</font>" : `<font color='grey'>${unsent}</font>`
     });
   }
   return cardShell({
-    title: optionalText(sessionTitle) || "授权并发送通道消息",
-    subtitle: pending ? "Corptie · 授权并发送通道消息" : (confirmed ? "Corptie · 通道消息已发送" : "Corptie · 通道消息已取消"),
+    title: optionalText(sessionTitle) || "跨会话协作",
+    subtitle: pending ? "Corptie · 创建会话并发送" : `Corptie · 通道消息${confirmed ? "已发送" : unsent}`,
     template: pending ? "orange" : (confirmed ? "green" : "grey"),
-    summary: pending ? `确认从 ${sourceSession} 向 ${hasTargetSession ? targetSession : targetProject} 发起协作` : (confirmed ? "通道消息已确认发送" : "通道消息已取消"),
+    summary: pending ? `确认在 ${targetProject} 创建新会话并发送消息` : `通道消息${confirmed ? "已确认发送" : unsent}`,
     elements
   });
 }
@@ -443,7 +445,8 @@ export function buildCollaborationMessageCard({ sessionTitle = "", item }) {
   const body = optionalText(item?.presentationText) || optionalText(item?.text) || "收到一条跨会话协作消息。";
   return cardShell({
     title: optionalText(sessionTitle) || "跨会话协作",
-    subtitle: `Corptie · 来自 ${sourceSession}`,
+    subtitle: item?.collaborationDirection === "outbound"
+      ? `Corptie · 已发送至 ${targetSession}` : `Corptie · 来自 ${sourceSession}`,
     template: "turquoise",
     summary: taskTitle || plainTextSummary(body),
     elements: [
