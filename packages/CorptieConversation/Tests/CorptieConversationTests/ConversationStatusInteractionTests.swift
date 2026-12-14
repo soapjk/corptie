@@ -228,12 +228,25 @@ struct ConversationStatusInteractionTests {
         func scrolls(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrolls($0) }
         }
+        // A cancellation mutates the fixture before the client receives the refreshed queue.
+        // Wait for that revision before pressing the next control, even if the pill stays visible.
+        func waitForQueue(revision: Int, reads: Int) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            repeat {
+                try await settle(host)
+            } while (state.summary?.revision != revision || service.reads < reads) && ContinuousClock.now < deadline
+            try #require(state.summary?.revision == revision)
+            #expect(state.summary == service.summary)
+            #expect(service.reads == reads)
+        }
         func toggle() async throws {
+            let revision = service.revision + 1
+            let reads = service.reads + (service.ids.isEmpty ? 0 : 1)
             let buttons = controls(host).filter { $0.identifier == "message-queue-toggle" }
             try #require(buttons.count == 1)
             let button: AnyObject = buttons[0].element
             try #require(button.accessibilityPerformPress?() == true)
-            try await settle(host)
+            try await waitForQueue(revision: revision, reads: reads)
         }
         // ScrollView's lazy document isn't in the SwiftPM host's AX tree.
         // Use a local mouse event in its visible first row. The handler
@@ -246,8 +259,10 @@ struct ConversationStatusInteractionTests {
             let bounds = area.documentVisibleRect
             try #require(bounds.height >= CGFloat(service.ids.count * 20) && bounds.height <= 220)
             let point = NSPoint(x: bounds.maxX - 32, y: document.isFlipped ? bounds.minY + 17 : bounds.maxY - 17)
+            let revision = service.revision + 1
+            let reads = service.reads + 1
             try click(document, in: window, point: point)
-            try await settle(host)
+            try await waitForQueue(revision: revision, reads: reads)
         }
         try await settle(host)
         #expect(service.reads == 0)
@@ -255,8 +270,7 @@ struct ConversationStatusInteractionTests {
         let collapsedAreas = scrolls(host).count
         // Click the only pill in the 26 pt strip above its 4 pt bottom inset.
         try click(host, in: window, point: .init(x: 24, y: host.isFlipped ? host.bounds.maxY - 17 : 17))
-        try await settle(host)
-        #expect(service.reads == 1)
+        try await waitForQueue(revision: service.revision, reads: 1)
         #expect(scrolls(host).count == collapsedAreas + 1)
         try await toggle()
         #expect(state.summary?.paused == true && service.paused)
