@@ -875,7 +875,7 @@ struct UnifiedConsoleView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(WorkbenchTypography.font(for: .navigationHeading))
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
             .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10)
@@ -914,7 +914,7 @@ struct UnifiedConsoleView: View {
                                     : Color.clear)
                         }
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
             }
         }
         .padding(2)

@@ -114,7 +114,7 @@ struct CopyTextButton: View {
                 .frame(width: 22, height: 22)
                 .foregroundStyle(CorptiePalette.secondaryText)
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieCircle)
         .background(copyButtonBackground, in: Circle())
         .shadow(color: Color.black.opacity(0.10), radius: 4, y: 2)
         .opacity(isVisible ? 1 : 0)

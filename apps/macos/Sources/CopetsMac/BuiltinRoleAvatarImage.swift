@@ -61,7 +61,7 @@ struct RoleAvatarPicker: View {
                                 }
                             }
                     }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieShaped)
                     .accessibilityLabel(avatarLabel(for: id))
                     .accessibilityIdentifier("role-avatar-choice-\(id)")
                     .accessibilityAddTraits(BuiltinRoleAvatarCatalog.id(from: selectedPath) == id ? .isSelected : [])

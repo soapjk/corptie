@@ -154,7 +154,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                             }
                             .padding(6).contentShape(Rectangle())
                         }
-                        .buttonStyle(CorptieInlineButtonStyle(selected: target == provider.id))
+                        .buttonStyle(.corptieRow(selected: target == provider.id))
                         .accessibilityAddTraits(target == provider.id ? .isSelected : [])
                         .disabled(!provider.matches(context.provider) && context.session?.canSwitchProviderNow == false)
                     }

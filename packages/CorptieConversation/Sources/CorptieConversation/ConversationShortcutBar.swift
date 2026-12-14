@@ -106,7 +106,8 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         HStack(spacing: 6) {
             ForEach(tools, id: \.self) { tool in
                 shortcutButton(tool)
-                    .buttonStyle(ShortcutPillStyle())
+                    // Keep the capsule and its shadow fixed while the label responds to input.
+                    .buttonStyle(.corptieShaped)
                     .shortcutCardBackground(Capsule())
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.94)))
             }
@@ -226,19 +227,6 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
             .keyboardShortcut(.cancelAction)
     }
 
-}
-
-/// Leave the capsule and its shadow fixed while the label responds to input.
-private struct ShortcutPillStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.isFocused) private var isFocused
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .underline(isFocused)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.45)
-            .focusEffectDisabled()
-    }
 }
 
 extension View {

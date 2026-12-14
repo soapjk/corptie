@@ -288,7 +288,7 @@ extension UnifiedConsoleView {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .consoleHoverFeedback()
         .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
     }

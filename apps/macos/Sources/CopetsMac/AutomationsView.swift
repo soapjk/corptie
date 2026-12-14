@@ -193,7 +193,7 @@ struct AutomationsView: View {
                         .padding(.vertical, 2)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
                 .accessibilityIdentifier("automations.category.\(item.rawValue)")
                 .accessibilityAddTraits(category == item ? .isSelected : [])
                 .listRowInsets(EdgeInsets())

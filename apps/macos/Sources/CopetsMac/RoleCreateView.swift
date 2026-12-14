@@ -190,7 +190,7 @@ struct RoleCreateView: View {
             .padding(.vertical, 5)
             .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.23) : Color(nsColor: .quaternaryLabelColor).opacity(0.4)))
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieShaped)
     }
 
     private func selectBaseRole(_ id: String?) {

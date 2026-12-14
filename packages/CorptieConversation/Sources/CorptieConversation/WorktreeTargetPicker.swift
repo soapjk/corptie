@@ -49,9 +49,9 @@ public struct WorktreeTargetPicker<Choice, Details: View>: View {
                                 Text(verbatim: choice[keyPath: name]).fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 if selection == choice[keyPath: id] { Image(systemName: "checkmark") }
-                            }.contentShape(Rectangle())
+                            }
                         }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieRow)
                         .disabled(reason != nil)
                         if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                         details(choice) { expanded = false }

@@ -25,7 +25,7 @@ struct CorptieTaskAcceptanceReviewView: View {
                             .font(.system(size: 18, weight: .semibold))
                             .symbolRenderingMode(.hierarchical)
                     }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieShaped)
                     .accessibilityLabel(L10n("关闭"))
                     .disabled(isRejecting)
                     Spacer()

@@ -442,7 +442,7 @@ struct ConsoleRowDisclosureButton: View {
             .frame(minWidth: 24, minHeight: 24)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .consoleHoverFeedback()
         .accessibilityLabel(L10n(isExpanded ? "收起" : "展开"))
     }

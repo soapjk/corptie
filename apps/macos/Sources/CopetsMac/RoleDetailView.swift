@@ -176,7 +176,7 @@ struct RoleDetailView: View {
                         .padding(4)
                         .background(Circle().fill(Color.black.opacity(0.55)))
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieShaped)
                 .help(L10n("设置头像"))
                 .accessibilityIdentifier("role-edit-avatar-picker")
                 .conversationCard(isPresented: $showsAvatarPicker) {

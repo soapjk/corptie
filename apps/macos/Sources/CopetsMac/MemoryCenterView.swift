@@ -255,7 +255,7 @@ struct MemoryCenterView: View {
                         }
                     }.listRowBackground(owner == item ? Color.primary.opacity(0.07) : .clear)
                 }
-            }.listStyle(.sidebar).scrollContentBackground(.hidden).buttonStyle(.corptieInline)
+            }.listStyle(.sidebar).scrollContentBackground(.hidden).buttonStyle(.corptieContainer)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("memory.scopes")
@@ -441,7 +441,7 @@ struct MemoryCenterView: View {
                             }
                             Button { selected = row; compactDetail = true; actionError = nil } label: {
                                 MemoryCenterListRow(row: row)
-                            }.buttonStyle(.corptieInline).accessibilityIdentifier("memory.row.\(row.id)")
+                            }.buttonStyle(.corptieContainer).accessibilityIdentifier("memory.row.\(row.id)")
                         }
                         .padding(.vertical, 4)
                         .tag(row.id)
@@ -640,7 +640,7 @@ private struct MemoryCenterDetail: View {
                 if let rationale = row.memory.structured?.extraction?.scopeRationale { Text(rationale).foregroundStyle(.secondary) }
                 if let session = row.memory.sourceSessionId {
                     Button { AppTabRouter.shared.openSession(session, source: .userSelection) } label: { Label(session, systemImage: "arrow.up.forward") }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieLink)
                         .font(WorkbenchTypography.font(for: .technical))
                 }
                 DisclosureGroup(L10n("Technical details")) {

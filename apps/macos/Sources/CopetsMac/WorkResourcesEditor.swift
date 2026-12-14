@@ -220,7 +220,7 @@ struct ProjectResourcesEditor: View {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
         }
         .padding(.vertical, 1)
     }

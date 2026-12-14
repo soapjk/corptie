@@ -222,7 +222,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
 
     func testComposerAndSettingsControlsInBothAppearances() async throws {
         _ = NSApplication.shared
-        let panel = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 520, height: 216),
+        let panel = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 520, height: 344),
                              styleMask: .borderless, backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         defer { panel.contentView = nil; panel.close() }
@@ -242,12 +242,21 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                 } stop: {
                     ComposerStopControl(disabled: false, stopping: false) {}
                 } send: {
-                    ComposerSendControl(disabled: true, busy: false) {}
+                    ComposerSendControl(disabled: false, busy: false) {}
                         .background(BoundsProbe(view: send))
                 }
             }
-            let sample = VStack(alignment: .leading, spacing: 26) {
+            let sample = VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    ConversationShortcutBar(checklistBadge: "2/5", childCount: 3, runningChildren: false,
+                        noticeCount: 1, showsQuickMessages: true, quickMessages: { _ in EmptyView() },
+                        panel: { _, _ in EmptyView() })
+                    ConversationJumpToLatestButton(label: "跳转最新消息", unread: false) {}
+                }
+                .environment(\.solidConversationChrome, true)
                 controls.frame(maxWidth: .infinity, alignment: .trailing)
+                ConversationModelRow("6.3 Astra", selected: true) {}
+                WorktreeManagementView.mergeButton("一键合并至目标分支") {}
                 VStack(spacing: 16) {
                     HStack {
                         Text("设置").font(.headline)
@@ -259,15 +268,15 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                         }.labelsHidden()
                     }
                     HStack {
-                        Button("移除", role: .destructive) {}.buttonStyle(.corptieDestructive)
+                        Button("后台模型设置") {}.buttonStyle(.corptieLink)
                         Spacer()
-                        Button("取消") {}.buttonStyle(.corptieAction)
+                        Button("放弃更改") {}.buttonStyle(.corptieAction)
                         Button("保存设置") {}.buttonStyle(.corptiePrimary)
                     }
                 }
                 .padding(16).corptieFormPanel()
             }
-            .padding(24).frame(width: 520, height: 216)
+            .padding(24).frame(width: 520, height: 344)
             .background(scheme == .dark ? Color(white: 0.1) : .white)
             .environment(\.colorScheme, scheme)
             let host = NSHostingView(rootView: sample)

@@ -369,7 +369,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         revoked: artifact["status"].text == "revoked",
                         required: references.contains { $0["required"].flag },
                         pendingVersion: references.contains { $0["pendingVersion"] != .null })
-                }.buttonStyle(.corptieInline).disabled(focus == nil)
+                }.buttonStyle(.corptieContainer).disabled(focus == nil)
             }
             if allArtifacts, let offset = (nextArtifactOffset ?? section("artifacts")["nextOffset"]).number {
                 Button("加载更多 Artifact") { Task { await loadMoreArtifacts(offset) } }.buttonStyle(.corptieAction)

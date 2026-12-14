@@ -12,7 +12,7 @@ public struct SessionSelectionPressStyle: PrimitiveButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         Button(configuration)
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieContainer)
             .highPriorityGesture(
                 LongPressGesture(minimumDuration: 0)
                     .onEnded { _ in
@@ -61,7 +61,7 @@ public struct ProjectDiscussionButton: View {
 #if os(macOS)
         .buttonStyle(SessionSelectionPressStyle())
 #else
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
 #endif
         .fixedSize()
         .onHover { isHovering = $0 }

@@ -276,7 +276,7 @@ public struct ResourceBrowser: View {
                                 }.font(.caption2).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                                 .background(focus?.id == item.id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                        }.buttonStyle(.corptieInline).id(item.id)
+                        }.buttonStyle(.corptieContainer).id(item.id)
                     }
                     if store.cursor != nil {
                         if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围").font(.caption) }

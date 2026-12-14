@@ -167,7 +167,7 @@ struct FormAssistPanel: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                         }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieShaped)
                         .foregroundStyle(.secondary)
                         .help(L10n("清除，使用默认角色"))
                     }

@@ -1,5 +1,33 @@
 import SwiftUI
 
+/// Keep pointer state on the individual control. List rows use their existing
+/// selection and hover owners instead of installing an observer per row.
+private struct ControlHover<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    let content: (Bool) -> Content
+
+    var body: some View {
+        content(hovering)
+            .onHover { inside in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                    hovering = inside
+                }
+            }
+    }
+}
+
+#if os(macOS)
+/// Opaque even when floating over text, and distinct from the conversation canvas.
+struct ConversationControlFill: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        let dark = environment.colorScheme == .dark
+        let highContrast = environment.colorSchemeContrast == .increased
+        return Color(white: dark ? (highContrast ? 0.28 : 0.19) : (highContrast ? 0.87 : 0.94))
+    }
+}
+#endif
+
 /// Style only the control that owns the action. A container-wide override would
 /// change the behavior of buttons in lists, toolbars and native menu content.
 public struct CorptieButtonStyle: ButtonStyle {
@@ -11,34 +39,43 @@ public struct CorptieButtonStyle: ButtonStyle {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     fileprivate init(_ kind: Kind) { self.kind = kind }
 
     public func makeBody(configuration: Configuration) -> some View {
+        ControlHover { hovered in
+            surface(configuration, hovered: enabled && hovered)
+        }
+    }
+
+    private func surface(_ configuration: Configuration, hovered: Bool) -> some View {
         let prominent = kind == .primary
         let destructive = configuration.role == .destructive || kind == .destructive
         let compact = size == .small || size == .mini
         let inset: CGFloat = kind == .embedded ? 0 : (compact ? 5 : (kind == .attribute ? 6 : 8))
         let vertical: CGFloat = kind == .embedded ? 0 : (compact ? 2 : 3)
         let dark = scheme == .dark
-        let pressed = configuration.isPressed
+        let pressed = enabled && configuration.isPressed
         let strong = contrast == .increased
         let ink: Color
         let fill: Color
         if destructive {
             ink = dark ? Color(red: 1, green: 0.69, blue: 0.68) : Color(red: 0.64, green: 0.11, blue: 0.12)
-            let tint = pressed ? 0.74 : (focused ? 0.82 : 0.92)
+            let tint = pressed ? 0.74 : (focused ? 0.82 : (hovered ? 0.87 : 0.92))
             fill = dark ? Color(red: 1.2 - tint, green: 0.13, blue: 0.15)
                         : Color(red: 1, green: tint, blue: tint)
         } else if prominent {
             ink = dark ? .black : .white
-            let level = pressed ? 0.30 : (focused ? 0.22 : 0.10)
+            let rest = strong ? 0.17 : 0.31
+            let level = pressed ? 0.39 : (focused ? 0.10 : (hovered ? rest - 0.06 : rest))
             fill = Color(white: dark ? 1 - level : level)
         } else {
             ink = .primary
             let rest = dark ? (strong ? 0.28 : 0.21) : (strong ? 0.88 : 0.94)
-            let active = dark ? (pressed ? 0.37 : 0.32) : (pressed ? 0.76 : 0.83)
-            fill = Color(white: pressed || focused ? active : rest)
+            let active = dark ? (pressed ? 0.39 : 0.34) : (pressed ? 0.76 : 0.82)
+            let level = hovered ? rest + (dark ? 0.05 : -0.04) : rest
+            fill = Color(white: pressed || focused ? active : level)
         }
 
         return configuration.label
@@ -50,6 +87,9 @@ public struct CorptieButtonStyle: ButtonStyle {
                     .fill(fill)
                     .shadow(color: .black.opacity(enabled && !pressed ? (dark ? 0.24 : 0.10) : 0),
                             radius: 1.5, y: 1)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1)) { content in
+                content.scaleEffect(prominent && pressed && !reduceMotion ? 0.98 : 1)
             }
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.45)
@@ -66,32 +106,28 @@ public extension ButtonStyle where Self == CorptieButtonStyle {
     static var corptieEmbedded: Self { Self(.embedded) }
 }
 
-/// No per-row tracking, animations or idle background on an unselected row.
-/// Keep selection independent of keyboard focus and transient press feedback.
+/// Inline tools can reveal a surface. Links, self-drawn shapes and cards
+/// must never acquire a second background from their button style.
 public struct CorptieInlineButtonStyle: ButtonStyle {
-    fileprivate enum Kind { case label, row, link }
+    enum Kind { case label, link, shaped, circle, row, container }
     private let selected: Bool
     private let kind: Kind
 
     public init(selected: Bool = false) {
-        self.selected = selected
-        self.kind = .label
+        self.init(.label, selected: selected)
     }
 
-    fileprivate init(_ kind: Kind) {
-        self.selected = false
+    fileprivate init(_ kind: Kind, selected: Bool = false) {
         self.kind = kind
+        self.selected = selected
     }
 
-    @ViewBuilder
-    private func label(_ configuration: Configuration) -> some View {
+    @ViewBuilder private func label(_ configuration: Configuration) -> some View {
         if kind == .row {
             configuration.label
                 .foregroundStyle(configuration.role == .destructive ? Color.red : .primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-        } else if kind == .link {
-            configuration.label.underline(color: .secondary)
         } else if configuration.role == .destructive {
             configuration.label.foregroundStyle(.red)
         } else {
@@ -101,7 +137,7 @@ public struct CorptieInlineButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         label(configuration)
-            .modifier(CorptieInlineFeedback(pressed: configuration.isPressed, selected: selected))
+            .modifier(CorptieInlineFeedback(pressed: configuration.isPressed, selected: selected, kind: kind))
     }
 }
 
@@ -110,27 +146,76 @@ public struct CorptieInlineButtonStyle: ButtonStyle {
 struct CorptieInlineFeedback: ViewModifier {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let pressed: Bool
     let selected: Bool
+    var kind: CorptieInlineButtonStyle.Kind = .row
     var cornerRadius: CGFloat = 5
 
     func body(content: Content) -> some View {
-        content
-            .background {
-                if pressed || focused || selected {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(Color.primary.opacity(pressed ? 0.17 : (focused ? 0.12 : 0.07)))
-                }
-            }
+        feedback(content, pressed: enabled && pressed)
             .opacity(enabled ? 1 : 0.45)
             .focusEffectDisabled()
+    }
+
+    @ViewBuilder
+    private func feedback(_ content: Content, pressed: Bool) -> some View {
+        let emphasis = pressed ? 0.17 : (focused ? 0.12 : (selected ? 0.07 : 0))
+        switch kind {
+        case .label:
+            ControlHover { hovered in
+                content
+                    .background {
+                        if emphasis > 0 || (hovered && enabled) {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(Color.primary.opacity(emphasis > 0 ? emphasis : 0.06))
+                                .transition(.opacity)
+                        }
+                    }
+            }
+        case .link:
+            ControlHover { hovered in
+                content
+                    .underline(color: focused ? .primary : .secondary)
+                    .opacity(pressed ? 0.55 : (focused || (hovered && enabled) ? 1 : 0.78))
+            }
+        case .shaped:
+            // The label owns the entire silhouette, including any material.
+            ControlHover { hovered in
+                content
+                    .opacity(pressed ? 0.70 : (focused ? 0.78 : (hovered && enabled ? 0.88 : 1)))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.1)) { content in
+                        content.scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
+                    }
+            }
+        case .circle:
+            // Interactive glass owns hover and motion. Tint only its circular interior.
+            content
+                .background {
+                    if emphasis > 0 { Circle().fill(Color.primary.opacity(emphasis)) }
+                }
+        case .row:
+            content.background {
+                if emphasis > 0 {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.primary.opacity(emphasis))
+                }
+            }
+        case .container:
+            // Keep the card's selection, hover shape, and intrinsic layout intact.
+            content.opacity(pressed ? 0.72 : (focused ? 0.80 : 1))
+        }
     }
 }
 
 public extension ButtonStyle where Self == CorptieInlineButtonStyle {
     static var corptieInline: Self { Self() }
-    static var corptieRow: Self { Self(.row) }
     static var corptieLink: Self { Self(.link) }
+    static var corptieShaped: Self { Self(.shaped) }
+    static var corptieCircle: Self { Self(.circle) }
+    static var corptieRow: Self { Self(.row) }
+    static func corptieRow(selected: Bool) -> Self { Self(.row, selected: selected) }
+    static var corptieContainer: Self { Self(.container) }
 }
 
 /// The shadow belongs to the shape alone. Text and nested controls stay crisp.

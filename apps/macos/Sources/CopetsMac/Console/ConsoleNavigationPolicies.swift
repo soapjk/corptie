@@ -297,7 +297,7 @@ struct HoverRevealHeaderAction<Header: View>: View {
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .consoleHoverFeedback()
             .focused($isFocused)
             .opacity(isHovering || isFocused ? 1 : 0)
@@ -375,7 +375,7 @@ struct ConsoleProjectOutlineHeader: View {
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .consoleHoverFeedback()
             .focused($isCreateTaskFocused)
             .opacity(isHovering || isCreateTaskFocused ? 1 : 0)

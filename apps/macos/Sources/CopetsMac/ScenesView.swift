@@ -543,7 +543,7 @@ struct SceneCreationSheet: View {
             }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(template.id == selectedTemplate ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
-        }.buttonStyle(.corptieInline).disabled(!supported || pending)
+        }.buttonStyle(.corptieContainer).disabled(!supported || pending)
             .accessibilityAddTraits(template.id == selectedTemplate ? .isSelected : [])
     }
     private var hasChanges: Bool {
