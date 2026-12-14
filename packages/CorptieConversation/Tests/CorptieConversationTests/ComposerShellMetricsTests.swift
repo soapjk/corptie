@@ -25,7 +25,7 @@ struct ComposerShellMetricsTests {
             noticeCount: 2, showsQuickMessages: true, quickMessages: { _ in EmptyView() },
             panel: { _, _ in EmptyView() })
         for width: CGFloat in [240, 760] {
-            // The 26 pt buttons start at (16, 16). A gray canvas reveals both shadows and white overflow.
+            // The 26 pt buttons start 4 pt inside the bar. Gray reveals shadows and white overflow.
             let host = NSHostingView(rootView: bar.frame(width: width).padding(16)
                 .background(Color(white: 0.8)).environment(\.colorScheme, scheme)
                 .environment(\.layoutDirection, .leftToRight))
@@ -44,12 +44,20 @@ struct ComposerShellMetricsTests {
                 return try #require(pixel?.usingColorSpace(.deviceRGB)).redComponent
             }
             let canvas = try intensity(4, 4)
-            #expect(try intensity(22, 29) > canvas)
-            #expect(try intensity(15, 29) < canvas)
-            #expect(try intensity(40, 15) < canvas)
-            #expect(try intensity(40, 42) < canvas)
-            #expect(try intensity(host.bounds.width - 4, 29) == canvas)
+            #expect(try intensity(22, 33) > canvas)
+            #expect(try intensity(15, 33) < canvas)
+            #expect(try intensity(40, 19) < canvas)
+            #expect(try intensity(40, 46) < canvas)
+            #expect(try intensity(host.bounds.width - 4, 33) == canvas)
+            if width == 760 { #expect(try intensity(host.bounds.width - 32, 33) == canvas) }
         }
+    }
+
+    @Test @MainActor func emptyShortcutsReserveNoSpace() {
+        let bar = ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: false, quickMessages: { _ in EmptyView() },
+            panel: { _, _ in EmptyView() })
+        #expect(NSHostingView(rootView: bar.frame(width: 320)).fittingSize.height == 0)
     }
 
     @Test @MainActor func collapsedQueueAndAllShortcutsFitNarrowWidthsWithoutFetchingRows() throws {
@@ -65,7 +73,7 @@ struct ComposerShellMetricsTests {
             let host = NSHostingView(rootView: bar.frame(width: width))
             host.layoutSubtreeIfNeeded()
             #expect(host.fittingSize.width == width)
-            #expect(host.fittingSize.height == 30)
+            #expect(host.fittingSize.height == 34)
         }
     }
 
@@ -91,11 +99,11 @@ struct ComposerShellMetricsTests {
         } panel: { _, _ in EmptyView() })
         host.frame = NSRect(x: 0, y: 0, width: 320, height: 600)
         host.layoutSubtreeIfNeeded()
-        #expect(host.fittingSize.height == 30)
+        #expect(host.fittingSize.height == 34)
         for width in [240.0, 480.0, 320.0] {
             host.setFrameSize(NSSize(width: width, height: 600))
             host.layoutSubtreeIfNeeded()
-            #expect(host.fittingSize.height == 30)
+            #expect(host.fittingSize.height == 34)
         }
     }
     #endif

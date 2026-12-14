@@ -742,8 +742,8 @@ struct ConversationView: View {
         SessionConversationPage(jumpAlignment: .bottomTrailing) {
             conversationHeader
                 .zIndex(1)
-        } timeline: {
-            conversationContent
+        } timeline: { actionsHeight in
+            conversationContent(actionsHeight: actionsHeight)
         } jump: {
             jumpToLatestControl
         } actions: {
@@ -761,14 +761,14 @@ struct ConversationView: View {
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    private var conversationContent: some View {
+    private func conversationContent(actionsHeight: CGFloat) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
         let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
             versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
             savedPosition: readingScope == nativeScope ? savedNativePosition
                 : workspace.readingPosition(serverID: nativeScope[0], deviceID: nativeScope[1], sessionID: nativeScope[2]),
             jumpRevision: explicitJumpRevision, keyboard: keyboardViewport, handle: nativeTimeline,
-            topOverlayHeight: 0,
+            bottomOverlayHeight: actionsHeight,
             imageStore: messageImages,
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
@@ -795,7 +795,7 @@ struct ConversationView: View {
             guard items.count == 1, let text = items[0].acceptedText(
                 scope: quickMessageDragScope, enabled: canSendQuickMessage, location: location,
                 viewport: quickMessageDropViewport, topInset: 0,
-                bottomInset: 0) else { return false }
+                bottomInset: actionsHeight) else { return false }
             sendQuickMessage(text)
             return true
         }

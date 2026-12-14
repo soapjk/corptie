@@ -71,30 +71,38 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         let tools = visibleShortcuts
         VStack(alignment: .leading, spacing: 6) {
             if let selected, tools.contains(selected) { card(selected) }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(tools, id: \.self) { tool in
-                        shortcutButton(tool)
-                            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.94)))
-                    }
+            if !tools.isEmpty {
+                // Leave the gaps and unused width available to the transcript underneath.
+                ViewThatFits(in: .horizontal) {
+                    buttons(tools)
+                    ScrollView(.horizontal, showsIndicators: false) { buttons(tools) }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .scrollClipDisabled()
+                        .clipShape(Rectangle().inset(by: -8))
                 }
-                .animation(ConversationShortcut.changeAnimation(reduceMotion: reduceMotion), value: tools)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.caption.weight(.medium))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text("快捷按钮", bundle: .module))
+                .accessibilityIdentifier("conversation-shortcut-strip")
             }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .fixedSize(horizontal: false, vertical: true)
-            #if os(macOS)
-            // Give the capsule shadows room to fade while keeping offscreen shortcuts out of the gutters.
-            .scrollClipDisabled()
-            .clipShape(Rectangle().inset(by: -8))
-            #endif
-            .onChange(of: tools) { _, visible in
-                if let selected, !visible.contains(selected) { self.selected = nil }
-            }
-            .font(.caption.weight(.medium))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(Text("快捷按钮", bundle: .module))
         }
-        .padding(.bottom, 4)
+        .padding(.vertical, tools.isEmpty ? 0 : 4)
+        .onChange(of: tools) { _, visible in
+            if let selected, !visible.contains(selected) { self.selected = nil }
+        }
+    }
+
+    private func buttons(_ tools: [ConversationShortcut]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(tools, id: \.self) { tool in
+                shortcutButton(tool)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+        .fixedSize()
+        .animation(ConversationShortcut.changeAnimation(reduceMotion: reduceMotion), value: tools)
     }
 
     @ViewBuilder
@@ -128,12 +136,14 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
             }
             .fixedSize().padding(.horizontal, 9).frame(height: 26)
             .foregroundStyle(selected == tool ? Color.accentColor : .primary)
-            .shortcutCardBackground(Capsule())
+            .contentShape(Capsule())
             #if os(macOS)
             .environment(\.colorScheme, .light)
             #endif
         }
         .buttonStyle(.plain)
+        // Keep the capsule and its shadow outside the label's pressed-state effect.
+        .shortcutCardBackground(Capsule())
         .accessibilityAddTraits(selected == tool ? .isSelected : [])
     }
 

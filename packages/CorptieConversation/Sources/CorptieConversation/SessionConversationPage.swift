@@ -1,20 +1,21 @@
 import SwiftUI
 
-/// The transcript receives the remaining space. Its native scroll container never
-/// owns the editor, so replacing empty content or restoring history preserves focus.
+/// The transcript draws down to the editor. Reserve the measured actions height
+/// inside the scrolling content so the last message clears the floating controls.
 public struct SessionConversationPage<Header: View, Timeline: View, Jump: View, Actions: View, Editor: View>: View {
     private let header: Header
-    private let timeline: Timeline
+    private let timeline: (CGFloat) -> Timeline
     private let jump: Jump
     private let actions: Actions
     private let editor: Editor
     private let jumpAlignment: Alignment
+    @State private var actionsHeight: CGFloat = 0
 
     public init(jumpAlignment: Alignment = .bottom, @ViewBuilder header: () -> Header,
-                @ViewBuilder timeline: () -> Timeline, @ViewBuilder jump: () -> Jump,
+                @ViewBuilder timeline: @escaping (CGFloat) -> Timeline, @ViewBuilder jump: () -> Jump,
                 @ViewBuilder actions: () -> Actions, @ViewBuilder editor: () -> Editor) {
         self.header = header()
-        self.timeline = timeline()
+        self.timeline = timeline
         self.jump = jump()
         self.actions = actions()
         self.editor = editor()
@@ -24,9 +25,14 @@ public struct SessionConversationPage<Header: View, Timeline: View, Jump: View, 
     public var body: some View {
         VStack(spacing: 0) {
             header
-            timeline.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                .overlay(alignment: jumpAlignment) { jump }
-            actions
+            timeline(actionsHeight)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .clipped()
+                .overlay(alignment: jumpAlignment) { jump.padding(.bottom, actionsHeight) }
+                .overlay(alignment: .bottom) {
+                    actions.frame(maxWidth: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionsHeight = $0 }
+                }
             editor
         }
         .background(WorkbenchCanvasSurface.color)

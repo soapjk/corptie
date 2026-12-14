@@ -167,6 +167,43 @@ struct ConversationStatusInteractionTests {
         #expect(ConversationShortcut.changeAnimation(reduceMotion: true) == nil)
     }
 
+    @Test func shortcutShadowStaysFixedThroughPressAndSelection() async throws {
+        let bar = ConversationShortcutBar(checklistBadge: "1/4", childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: true, quickMessages: { _ in EmptyView() },
+            panel: { _, _ in Text("Checklist item") })
+        let host = NSHostingView(rootView: bar.frame(width: 320, height: 160, alignment: .bottomLeading)
+            .padding(.horizontal, 16).background(Color(white: 0.8))
+            .environment(\.layoutDirection, .leftToRight).environment(\.accessibilityEnabled, true))
+        let window = mount(host)
+        window.setContentSize(host.fittingSize)
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+
+        // Sample the canvas, shadow and white padding along the first pill's centerline.
+        let y = host.isFlipped ? host.bounds.maxY - 17 : 17
+        let band = NSRect(x: 0, y: y - 4, width: 24, height: 8)
+        func surface() throws -> [CGFloat] {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: band))
+            host.cacheDisplay(in: band, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / band.width
+            return try [4, 15, 22].map { x in
+                let pixel = bitmap.colorAt(x: Int(CGFloat(x) * scale), y: bitmap.pixelsHigh / 2)
+                return try #require(pixel?.usingColorSpace(.deviceRGB)).redComponent
+            }
+        }
+        let initial = try surface()
+        try #require(initial[1] < initial[0] && initial[0] < initial[2])
+        let location = host.convert(NSPoint(x: 22, y: y), to: nil)
+        for open in [true, false] {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                try sendMouseEvent(type, in: window, at: location)
+                try await settle(host)
+                #expect(try surface() == initial)
+            }
+            #expect(controls(host).contains { $0.text.contains("Checklist item") } == open)
+        }
+    }
+
     @Test func rapidQueueTransitionsKeepTheChecklistOpenAndClickable() async throws {
         let queue = ClientMessageQueueState(sessionID: "shortcuts")
         let bar = ConversationShortcutBar(checklistBadge: "1/4", childCount: 0, runningChildren: false,
@@ -288,12 +325,15 @@ struct ConversationStatusInteractionTests {
 
     private func click(_ view: NSView, in window: NSWindow, point: NSPoint? = nil) throws {
         let location = view.convert(point ?? NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-            window.sendEvent(event)
-        }
+        try sendMouseEvent(.leftMouseDown, in: window, at: location)
+        try sendMouseEvent(.leftMouseUp, in: window, at: location)
+    }
+
+    private func sendMouseEvent(_ type: NSEvent.EventType, in window: NSWindow, at location: NSPoint) throws {
+        let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+        window.sendEvent(event)
     }
 
     @Test func compactStatusStaysReadableAndDropsItsCardOnRecovery() async throws {

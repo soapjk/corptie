@@ -359,7 +359,7 @@ struct ConsoleProjectOutlineHeader: View {
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ProjectOutlineTitleButtonStyle())
             .accessibilityLabel(project.name)
             .accessibilityValue(accessibilityValue)
             .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))

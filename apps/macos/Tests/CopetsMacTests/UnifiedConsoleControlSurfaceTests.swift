@@ -233,8 +233,8 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @MainActor
-    @Test
-    func projectHeaderBlankAreaClicksOnlyToggleDisclosure() throws {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func projectHeaderClicksOnlyToggleDisclosureWithoutFillingBackground(_ scheme: ColorScheme) throws {
         _ = NSApplication.shared
         var toggles = 0
         var taskCreates = 0
@@ -244,17 +244,30 @@ struct UnifiedConsoleControlSurfaceTests {
         let host = NSHostingView(rootView: ConsoleProjectOutlineHeader(project: project,
             isExpanded: false, isSelected: false, isWorking: false, hasUnread: false,
             toggleExpanded: { toggles += 1 },
-            createTask: { taskCreates += 1 }))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 28),
+            createTask: { taskCreates += 1 })
+            .background(Color(white: 0.5))
+            .environment(\.colorScheme, scheme)
+            .environment(\.layoutDirection, .leftToRight))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: 600, height: 28),
             styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
         window.orderBack(nil)
         defer { window.orderOut(nil) }
         host.layoutSubtreeIfNeeded()
 
-        // Click near the top, middle and bottom of the flexible blank region.
-        for y in [CGFloat(2), CGFloat(14), CGFloat(26)] {
-            let point = NSPoint(x: 400, y: y)
+        func background(at x: CGFloat) throws -> CGFloat {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let pixel = Int(x * CGFloat(bitmap.pixelsWide) / host.bounds.width)
+            let color = try #require(bitmap.colorAt(x: pixel, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            return color.redComponent
+        }
+
+        // Sample the 7pt gap between the 18pt icon and the title, then the blank hit area.
+        let baseline = try background(at: 400)
+        for point in [NSPoint(x: 21, y: 14), NSPoint(x: 400, y: 2),
+                      NSPoint(x: 400, y: 14), NSPoint(x: 400, y: 26)] {
             let up = try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: point,
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0))
@@ -262,11 +275,16 @@ struct UnifiedConsoleControlSurfaceTests {
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             window.sendEvent(down)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            let pressed = try background(at: point.x)
             window.sendEvent(up)
             // SwiftUI completes the gesture after receiving the mouse up.
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            let released = try background(at: point.x)
+            #expect(abs(pressed - baseline) < 0.01)
+            #expect(abs(released - baseline) < 0.01)
         }
-        #expect(toggles == 3)
+        #expect(toggles == 4)
         #expect(taskCreates == 0)
     }
 
@@ -278,6 +296,8 @@ struct UnifiedConsoleControlSurfaceTests {
         let header = String(desktop[headerStart.lowerBound..<headerEnd.lowerBound])
         #expect(header.components(separatedBy: "Button(action: toggleExpanded)").count == 2)
         #expect(header.contains("ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded)"))
+        let titleStyle = ".buttonStyle(ProjectOutlineTitleButtonStyle())"
+        #expect(header.contains(titleStyle))
         #expect(!header.contains("project-header-empty-"))
         #expect(header.contains(".opacity(isHovering || isCreateTaskFocused ? 1 : 0)"))
         #expect(header.contains(".contentShape(Rectangle())"))
@@ -292,6 +312,7 @@ struct UnifiedConsoleControlSurfaceTests {
             .appendingPathComponent("ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
         #expect(mobile.contains("ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle)"))
+        #expect(mobile.components(separatedBy: titleStyle).count == 3) // Local and paired host titles.
         #expect(!mobile.contains("project-header-empty-"))
         #expect(mobile.contains("ViewThatFits(in: .horizontal)"))
         #expect(mobile.contains("minimumHitHeight: 44"))
@@ -300,6 +321,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(shared.contains("title.layoutPriority(1)"))
         #expect(shared.contains("Spacer(minLength: 4).layoutPriority(-1)"))
         #expect(shared.contains(".background {"))
+        #expect(shared.contains(titleStyle))
+        #expect(shared.contains(".focusable(false)"))
         #expect(shared.contains(".accessibilityHidden(true)"))
         #expect(!shared.contains("GeometryReader"))
         #expect(!shared.contains(".onTapGesture"))
@@ -623,7 +646,7 @@ struct UnifiedConsoleControlSurfaceTests {
     func jumpToLatestFloatsAboveChecklistWithConditionalSpacingInBaseLiquidGlass() throws {
         let conversation = try source(named: "Conversation/SessionConversationContent.swift")
         let page = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/SessionConversationPage.swift")
-        #expect(page.contains(".overlay(alignment: jumpAlignment) { jump }"))
+        #expect(page.contains(".overlay(alignment: jumpAlignment) { jump.padding(.bottom, actionsHeight) }"))
         #expect(page.contains(".platformGlassSurface(in: Circle(), interactive: true, variant: .regular)"))
         #expect(conversation.contains(".padding(.bottom, floatingJumpGap)"))
         #expect(conversation.contains("action: jumpToLatest"))
@@ -641,7 +664,9 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(entry.contains("} actions: {"))
             #expect(entry.contains("} editor: {"))
         }
-        #expect(shared.contains("            actions\n            editor"))
+        #expect(shared.contains("timeline(actionsHeight)"))
+        #expect(shared.contains(".overlay(alignment: .bottom)"))
+        #expect(shared.contains("            editor\n"))
         #expect(!shared.contains("sessionKind"))
         #expect(!mac.contains("centersAssistantComposer"))
         let console = try source(named: "UnifiedConsoleView.swift")

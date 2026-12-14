@@ -662,8 +662,10 @@ public final class ChatReadingSpace {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cancelGlides()
-        if let index = stableIndex, let (id, previous) = readingAnchor,
-           table.optionalItem(at: index)?.stableId == id, !table.clipView.isAnimateScrolling {
+        // A taller viewport can include both the growing tail and an earlier
+        // row at the reading edge. Pin that row as soon as the document resizes.
+        if stableIndex != nil, let (id, previous) = readingAnchor,
+           let index = table.item(stableId: id)?.index, !table.clipView.isAnimateScrolling {
             table.pendingReadingAnchor = { [weak table] in
                 guard let table else { return }
                 guard !table.clipView.isAnimateScrolling, table.optionalItem(at: index)?.stableId == id,

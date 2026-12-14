@@ -3695,7 +3695,9 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pendingAutomaticHeightUpdate = false
-            guard !self.tableView.inLiveResize else { return }
+            // The window can still be tracking a resize between native table
+            // layout passes. Keep the visible message cells and spacer mounted.
+            guard !self.tableView.inLiveResize, self.window?.inLiveResize != true else { return }
             let table = self.tableView
             table.layoutSubtreeIfNeeded()
             let visible = table.rows(in: table.visibleRect)

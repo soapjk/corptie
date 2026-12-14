@@ -297,6 +297,7 @@ final class PadTimelineVisibilityAudit {
 
 enum PadTimelineLayoutMetrics {
     static let rowSpacing: CGFloat = 12
+    static let bottomMessageGap: CGFloat = 8
     static let verticalPadding: CGFloat = 12
     static let tailClearance: CGFloat = rowSpacing + 1 + verticalPadding
     static let horizontalMargin: CGFloat = 16
