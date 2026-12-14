@@ -232,7 +232,7 @@ public struct ResourceBrowser: View {
                 .buttonStyle(.corptieInline)
                 .controlSize(.small)
             TextField("搜索标题、摘要、标签", text: $query)
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
                 .accessibilityIdentifier("resources.catalog.search")
             CorptiePicker("项目", selection: $project) {
                 Text("全部项目").tag("")

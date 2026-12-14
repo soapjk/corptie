@@ -194,15 +194,15 @@ struct ProviderRuntimeSettingsView: View {
 
     private var connectionFields: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField(L10n("服务地址"), text: $editor.endpoint).textFieldStyle(.roundedBorder)
+            TextField(L10n("服务地址"), text: $editor.endpoint).corptieTextField()
                 .accessibilityLabel(L10n("服务地址"))
             CorptiePicker(L10n("认证方式"), selection: $editor.authType) {
                 Text("Bearer Token").tag("authToken")
                 Text("API Key").tag("apiKey")
             }
             SecureField(L10n(canReuseCredential ? "留空保留当前密钥" : "密钥"), text: $editor.credential)
-                .textFieldStyle(.roundedBorder).accessibilityLabel(L10n("密钥"))
-            TextField(L10n("模型名称"), text: $editor.model).textFieldStyle(.roundedBorder)
+                .corptieTextField().accessibilityLabel(L10n("密钥"))
+            TextField(L10n("模型名称"), text: $editor.model).corptieTextField()
                 .accessibilityLabel(L10n("模型名称"))
             HStack {
                 Button(L10n("取消")) { editor.showConnection = false; editor.credential = "" }

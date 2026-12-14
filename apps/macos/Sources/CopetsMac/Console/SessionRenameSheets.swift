@@ -39,11 +39,7 @@ struct RenameSessionSheet: View {
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                )
+                .corptieFieldBackground(cornerRadius: 12)
                 .onSubmit {
                     save()
                 }
@@ -115,11 +111,7 @@ struct RenameCorptieTaskSheet: View {
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                )
+                .corptieFieldBackground(cornerRadius: 12)
                 .onSubmit(save)
 
             Toggle(L10n("自动更新 Task 标题"), isOn: $autoTitleEnabled)

@@ -250,8 +250,6 @@ struct PadComposer<Header: View>: View {
                                             onSelect: selectMention)
                             .frame(width: layout.width, height: layout.height)
                             .background(ComposerPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.black.opacity(0.10), lineWidth: 1))
                             .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
                             .offset(y: layout.offsetY)
                             .accessibilityIdentifier("conversation-composer-mention-menu")
@@ -591,7 +589,7 @@ private struct PadModelMenu: View {
                 showsSurface: false
             )
         }
-        .buttonStyle(.corptieEmbedded)
+        .buttonStyle(.corptieInline)
         .accessibilityLabel(currentModelLabel)
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")

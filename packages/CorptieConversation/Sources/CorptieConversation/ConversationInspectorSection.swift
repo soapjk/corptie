@@ -213,12 +213,7 @@ public struct ConversationDetailCardSurface: ViewModifier {
             .clipShape(shape)
             .background {
                 if enabled {
-                    shape.fill(Color.primary.opacity(0.025))
-                }
-            }
-            .overlay {
-                if enabled {
-                    shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                    shape.fill(Color.primary.opacity(0.055))
                 }
             }
     }

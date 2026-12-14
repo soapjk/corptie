@@ -83,7 +83,7 @@ struct AssistantConversationView: View {
     private var inputBar: some View {
         HStack(spacing: 8) {
             TextField("告诉 Corptie 要做什么…", text: $draft)
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
                 .onSubmit(send)
             Button(action: send) {
                 if isSending {

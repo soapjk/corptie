@@ -178,7 +178,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
         for model in [event, ordinary, event] {
             cell.setContent(model, availableWidth: 400, onToggleExpansion: { _ in })
             XCTAssertEqual(surface.layer?.backgroundColor?.alpha == 0, !model.showsHeader)
-            XCTAssertEqual(surface.layer?.borderWidth, model.showsHeader ? 0.5 : 0)
+            XCTAssertEqual(surface.layer?.borderWidth, 0)
         }
     }
 

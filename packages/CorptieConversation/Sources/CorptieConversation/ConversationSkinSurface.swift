@@ -7,29 +7,22 @@ public struct ConversationSkinSurface: ViewModifier {
     private let role: ConversationSurfaceRole
     private let radius: CGFloat
     private let legacyFill: Color
-    private let legacyBorder: Color
-    private let legacyBorderWidth: CGFloat
 
-    public init(role: ConversationSurfaceRole, radius: CGFloat,
-                legacyFill: Color = .clear, legacyBorder: Color = .clear,
-                legacyBorderWidth: CGFloat = 1) {
-        self.role = role; self.radius = radius
-        self.legacyFill = legacyFill; self.legacyBorder = legacyBorder
-        self.legacyBorderWidth = legacyBorderWidth
+    public init(role: ConversationSurfaceRole, radius: CGFloat, legacyFill: Color = .clear) {
+        self.role = role
+        self.radius = radius
+        self.legacyFill = legacyFill
     }
 
     public func body(content: Content) -> some View {
         let style = skin.surface(for: role)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content.background {
-            if style == .legacy { shape.fill(legacyFill) }
-            else if style == .bubble || style == .neutral { shape.fill(Color.primary.opacity(0.06)) }
-        }.overlay {
             if style == .legacy {
-                shape.strokeBorder(legacyBorder, lineWidth: legacyBorderWidth).allowsHitTesting(false)
-            } else if style == .neutral || (style == .bubble && contrast == .increased) {
-                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.45 : 0.10), lineWidth: 1)
-                    .allowsHitTesting(false)
+                shape.fill(legacyFill)
+            } else if style == .bubble || style == .neutral {
+                shape.fill(Color.primary.opacity(ConversationContentSurfacePolicy.neutralFillOpacity(
+                    increasedContrast: contrast == .increased)))
             }
         }
     }

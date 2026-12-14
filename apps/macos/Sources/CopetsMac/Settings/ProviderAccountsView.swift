@@ -91,11 +91,9 @@ struct ProviderSelectionDropdown<Rows: View>: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, compact ? 6 : 8)
-            .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieEmbedded)
         .accessibilityLabel(title)
         .accessibilityValue(value)
         .conversationCard(isPresented: $isPresented, above: true) {

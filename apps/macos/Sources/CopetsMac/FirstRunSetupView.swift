@@ -654,14 +654,10 @@ struct FirstRunProviderCard: View {
                        height: presentation.expanded ? nil : 136, alignment: .topLeading)
                 .background {
                     RoundedRectangle(cornerRadius: 14)
-                        .fill(Color(nsColor: .controlBackgroundColor))
+                        .fill(summaryHovered && !presentation.expanded
+                            ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
                         // Card padding belongs to the editor, not the page's dismissal area.
                         .onTapGesture { }
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(summaryHovered && !presentation.expanded
-                            ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.12), lineWidth: 1)
                 }
                 .clipped()
             } else {
@@ -670,11 +666,8 @@ struct FirstRunProviderCard: View {
                     configurationFields
                 }
                 .padding(compact ? 10 : 20)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: compact ? 10 : 16))
-                .overlay {
-                    RoundedRectangle(cornerRadius: compact ? 10 : 16)
-                        .strokeBorder(available && displayEnabled ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: 1)
-                }
+                .background(available && displayEnabled ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor),
+                            in: RoundedRectangle(cornerRadius: compact ? 10 : 16))
             }
         }
         .font(compact ? .system(size: 12) : .body)

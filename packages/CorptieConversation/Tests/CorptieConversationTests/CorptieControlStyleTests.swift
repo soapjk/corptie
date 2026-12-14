@@ -27,6 +27,32 @@ struct CorptieControlStyleTests {
         }
     }
 
+    @Test func raisedButtonsHaveAnEvenFillAllTheWayToTheEdge() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            for style in [CorptieButtonStyle.corptieAction, .corptiePrimary, .corptieAttribute,
+                          .corptieEmbedded, .corptieDestructive] {
+                let button = Button {} label: { Color.clear.frame(width: 48, height: 24) }
+                    .buttonStyle(style)
+                    .environment(\.colorScheme, scheme)
+                let renderer = ImageRenderer(content: button)
+                renderer.scale = 2
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                let y = bitmap.pixelsHigh / 2
+                func sample(_ x: Int) throws -> NSColor {
+                    try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                }
+                let center = try sample(bitmap.pixelsWide / 2)
+                #expect(center.alphaComponent > 0.99)
+                for x in [0, bitmap.pixelsWide - 1] {
+                    let edge = try sample(x)
+                    #expect(abs(edge.redComponent - center.redComponent) < 0.02)
+                    #expect(abs(edge.greenComponent - center.greenComponent) < 0.02)
+                    #expect(abs(edge.blueComponent - center.blueComponent) < 0.02)
+                }
+            }
+        }
+    }
+
     @Test func emphasisAndDisabledFeedbackChangePixelsWithoutMovingTheLabel() throws {
         for scheme in [ColorScheme.light, .dark] {
             func render(_ style: CorptieButtonStyle, disabled: Bool = false) throws -> NSImage {

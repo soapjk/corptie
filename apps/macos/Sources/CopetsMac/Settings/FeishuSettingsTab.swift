@@ -118,10 +118,10 @@ struct FeishuSettingsTab: View {
                         .pickerStyle(.segmented)
                         if feishuAddMode == "credentials" {
                             TextField(L10n("Feishu App ID"), text: $newFeishuAppId)
-                                .textFieldStyle(.roundedBorder)
+                                .corptieTextField()
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                             SecureField(L10n("Feishu App Secret"), text: $newFeishuAppSecret)
-                                .textFieldStyle(.roundedBorder)
+                                .corptieTextField()
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                         } else if availableFeishuProfiles.isEmpty {
                             Text(L10n("No unused lark-cli Profiles are available. Add a Profile in lark-cli or remove its existing Gateway bot first."))

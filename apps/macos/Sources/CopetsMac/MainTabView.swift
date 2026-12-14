@@ -30,10 +30,8 @@ enum MainWindowPageLayoutMetrics {
     static let sidebarHeaderRowSpacing: CGFloat = 4
     static let sidebarHeaderBottomInset: CGFloat = 0
     static let cardCornerRadius: CGFloat = 10
-    static let cardBorderOpacity = 0.10
-    static let increasedContrastCardBorderOpacity = 0.40
-    static let cardBorderWidth: CGFloat = 0.5
-    static let increasedContrastCardBorderWidth: CGFloat = 1
+    static let cardShadowOpacity = 0.09
+    static let cardShadowRadius: CGFloat = 4
 
     static var halfColumnSpacing: CGFloat { columnSpacing / 2 }
 }
@@ -44,47 +42,23 @@ enum MainWindowPageCardAppearance: Equatable {
 }
 
 private struct MainWindowPageCardModifier: ViewModifier {
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let appearance: MainWindowPageCardAppearance
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if appearance == .lightweight {
-            card(content: content, material: .ultraThinMaterial)
-        } else {
-            card(content: content, material: .regularMaterial)
-                .shadow(
-                    color: Color.black.opacity(0.045),
-                    radius: 5,
-                    x: 0,
-                    y: 1
-                )
-        }
-    }
-
-    private func card(content: Content, material: Material) -> some View {
-        let increasedContrast = colorSchemeContrast == .increased
-        let shape = RoundedRectangle(
-            cornerRadius: MainWindowPageLayoutMetrics.cardCornerRadius,
-            style: .continuous
-        )
-
-        return content
+        let shape = RoundedRectangle(cornerRadius: MainWindowPageLayoutMetrics.cardCornerRadius, style: .continuous)
+        let dark = scheme == .dark
+        let lightweight = appearance == .lightweight
+        let level = dark ? (lightweight ? 0.145 : 0.17) : (lightweight ? 0.97 : 1.0)
+        let opacity = contrast == .increased || dark ? 0.22 : MainWindowPageLayoutMetrics.cardShadowOpacity
+        content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .clipShape(shape)
-            .background(material, in: shape)
-            .overlay {
-                shape.strokeBorder(
-                    Color.primary.opacity(
-                        increasedContrast
-                            ? MainWindowPageLayoutMetrics.increasedContrastCardBorderOpacity
-                            : MainWindowPageLayoutMetrics.cardBorderOpacity
-                    ),
-                    lineWidth: increasedContrast
-                        ? MainWindowPageLayoutMetrics.increasedContrastCardBorderWidth
-                        : MainWindowPageLayoutMetrics.cardBorderWidth
-                )
-                .allowsHitTesting(false)
+            .background {
+                shape.fill(Color(white: level))
+                    .shadow(color: .black.opacity(opacity),
+                            radius: lightweight ? 2 : MainWindowPageLayoutMetrics.cardShadowRadius, y: 1)
             }
     }
 }
@@ -504,14 +478,7 @@ private struct MainWindowChromeControls: View {
             .frame(width: 24, height: 22)
             .background {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isActive ? Color.accentColor.opacity(0.16) : Color.clear)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(
-                        isActive ? Color.accentColor.opacity(0.45) : Color.clear,
-                        lineWidth: 1
-                    )
+                    .fill(isActive ? Color.accentColor.opacity(0.22) : Color.clear)
             }
             .contentShape(Rectangle())
     }

@@ -178,7 +178,7 @@ struct FoundationModelSettingsView: View {
                     .foregroundStyle(draft.failed ? Color.red : Color.secondary)
             }
         }
-        .textFieldStyle(.roundedBorder)
+        .corptieTextField()
         .disabled(draft.busy)
         .task { await draft.load() }
         .task(id: draft.value.mode + ":" + draft.value.providerId) { await draft.loadModels() }

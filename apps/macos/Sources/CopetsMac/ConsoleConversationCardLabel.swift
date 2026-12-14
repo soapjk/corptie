@@ -39,10 +39,7 @@ struct ConsoleConversationCardLabel<Summary: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .padding(10)
-        .background(isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8)
-            .strokeBorder(Color.accentColor.opacity(isSelected ? 0.85 : 0.22), lineWidth: isSelected ? 1.5 : 1)
-            .allowsHitTesting(false))
+        .background(isSelected ? Color.accentColor.opacity(0.19) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
     }
 }

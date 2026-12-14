@@ -46,7 +46,6 @@ public struct ConversationAutomationReceiptCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(ConversationContentSurface(cornerRadius: 14, tint: .secondary, tintOpacity: 0.045,
                                              isMessage: true, role: .interaction))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.secondary.opacity(0.14)) }
         .accessibilityElement(children: .contain)
     }
 

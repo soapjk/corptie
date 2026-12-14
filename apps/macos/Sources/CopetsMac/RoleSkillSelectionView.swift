@@ -72,8 +72,7 @@ struct RoleInstalledSkillsView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                .corptieFormPanel(cornerRadius: 6)
             }
         }
     }
@@ -144,7 +143,7 @@ struct RoleSkillPickerView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextField(L10n("搜索 Skill"), text: $query)
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
 
             if skills.isEmpty {
                 ContentUnavailableView(
@@ -165,8 +164,7 @@ struct RoleSkillPickerView: View {
                         }
                     }
                 }
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                .corptieFormPanel(cornerRadius: 6)
             }
 
             HStack {
@@ -291,8 +289,7 @@ struct RoleSkillSelectionView: View {
                     }
                 }
                 .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15), lineWidth: 1))
+                .corptieFieldBackground()
             }
         }
     }

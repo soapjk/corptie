@@ -37,14 +37,7 @@ struct ProxyProfileEditor: View {
             }
         }
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.025))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-        )
+        .corptieFormPanel()
     }
 
     private func proxyField(_ label: String, text: Binding<String>, placeholder: String) -> some View {
@@ -53,7 +46,7 @@ struct ProxyProfileEditor: View {
                 .font(WorkbenchTypography.font(for: .technical))
                 .foregroundStyle(CorptiePalette.secondaryText)
             TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
                 .font(WorkbenchTypography.font(for: .technical))
         }
     }
@@ -105,7 +98,7 @@ struct ParserModelPicker: View {
 
             if modelCatalog.codexModels.isEmpty {
                 TextField(defaultModel.isEmpty ? L10n("Automatic") : defaultModel, text: $selection)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
             } else {
                 CorptiePicker(L10n(""), selection: normalizedSelection) {

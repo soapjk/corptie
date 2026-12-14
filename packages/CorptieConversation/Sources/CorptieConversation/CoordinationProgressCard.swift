@@ -464,7 +464,7 @@ private extension View {
     func coordinationCardSurface() -> some View {
         padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
             .modifier(ConversationSkinSurface(role: .structured, radius: 12,
-                legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
+                legacyFill: WorkbenchCanvasSurface.defaultColor))
     }
 }
 

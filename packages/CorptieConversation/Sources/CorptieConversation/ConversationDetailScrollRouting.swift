@@ -195,10 +195,8 @@ struct DetailCardProbe: NSViewRepresentable {
         }
         override func draw(_ dirtyRect: NSRect) {
             guard isActive else { return }
-            NSColor.controlAccentColor.withAlphaComponent(0.65).setStroke()
-            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 18, yRadius: 18)
-            border.lineWidth = 1
-            border.stroke()
+            NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 18, yRadius: 18).fill()
         }
     }
 }

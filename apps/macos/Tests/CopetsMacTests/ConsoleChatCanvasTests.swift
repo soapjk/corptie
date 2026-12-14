@@ -3,23 +3,24 @@ import Testing
 @testable import CorptieMac
 
 struct ConsoleChatCanvasTests {
-    @Test func discussionBorderUsesOwnSessionAndIsolatesAnimation() throws {
+    @Test func discussionIndicatorUsesOwnSessionAndIsolatesAnimation() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CopetsMac")
         let canvas = try String(contentsOf: root.appendingPathComponent("ConsoleCardWorkspace.swift"), encoding: .utf8)
-        let border = try String(contentsOf: root.appendingPathComponent("../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift"), encoding: .utf8)
+        let indicator = try String(contentsOf: root.appendingPathComponent("../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift"), encoding: .utf8)
         #expect(canvas.contains("isChatRunning: runningDiscussionProjectIDs.contains(project.id)"))
         #expect(canvas.contains("session.executionTaskStatus == .running ? session.projectId : nil"))
         #expect(canvas.contains("session.archived != true && session.resolvedSessionKind == .projectChat"))
         #expect(canvas.contains("isChatSelected: discussionSessionIDByProject[project.id].map { selectedSessionID == $0 } ?? false"))
         #expect(canvas.contains("isChatSelected ? Color.accentColor : Color.secondary"))
         #expect(canvas.contains("isChatSelected ? Color.accentColor.opacity(0.16)"))
-        #expect(canvas.contains("ConsoleDiscussionActivityBorder(isRunning: isChatRunning, isActive: isActive)"))
-        #expect(border.contains("paused: !isVisible || !isActive || reduceMotion"))
-        #expect(border.contains(".allowsHitTesting(false)"))
-        #expect(border.contains(".strokeBorder(AngularGradient("))
-        let borderBody = try #require(border.range(of: "public struct ConsoleDiscussionActivityBorder"))
-        #expect(!border[borderBody.lowerBound...].contains("GeometryReader"))
+        #expect(canvas.contains("ConsoleDiscussionActivityIndicator(isRunning: isChatRunning, isActive: isActive)"))
+        #expect(indicator.contains("paused: !isVisible || !isActive || reduceMotion"))
+        #expect(indicator.contains(".allowsHitTesting(false)"))
+        #expect(indicator.contains(".fill(AngularGradient("))
+        let indicatorBody = try #require(indicator.range(of: "public struct ConsoleDiscussionActivityIndicator"))
+        #expect(!indicator[indicatorBody.lowerBound...].contains("GeometryReader"))
+        #expect(!indicator[indicatorBody.lowerBound...].contains(".strokeBorder("))
         #expect(ConsoleProjectFlowingGradientPolicy.progress(at: Date(timeIntervalSinceReferenceDate: 0.5))
             != ConsoleProjectFlowingGradientPolicy.progress(at: Date(timeIntervalSinceReferenceDate: 1)))
     }

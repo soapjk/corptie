@@ -21,7 +21,7 @@ struct RolePickerView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField(L10n("搜索 角色 名称"), text: $searchText)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                 if allowedAgentIds == nil {
                     Button {
                         showCreate = true

@@ -190,8 +190,7 @@ struct ProjectCreateView: View {
                             .frame(height: 70)
                             .scrollContentBackground(.hidden)
                             .padding(6)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                            .corptieFieldBackground()
                     }
                     Divider()
 

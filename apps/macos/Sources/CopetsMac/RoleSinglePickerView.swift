@@ -22,7 +22,7 @@ struct RoleSinglePickerView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField(L10n("搜索 角色 名称"), text: $searchText)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                 Button {
                     showCreate = true
                 } label: {

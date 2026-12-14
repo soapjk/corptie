@@ -212,7 +212,7 @@ struct ScheduledTaskEditorSheet: View {
                 Text(L10n("计划任务标题"))
                     .font(.system(size: 11, weight: .semibold))
                 TextField(L10n("例如：检查构建结果"), text: $draft.title)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                     .accessibilityIdentifier(ScheduledSessionAccessibilityID.editorTitle)
             }
 
@@ -224,8 +224,7 @@ struct ScheduledTaskEditorSheet: View {
                     .scrollContentBackground(.hidden)
                     .padding(7)
                     .frame(minHeight: 88)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: .separatorColor)))
+                    .corptieFieldBackground(cornerRadius: 8)
                     .accessibilityIdentifier(ScheduledSessionAccessibilityID.editorMessage)
             }
 

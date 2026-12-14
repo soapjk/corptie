@@ -327,7 +327,7 @@ private struct SceneComposer: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(checklist ? SceneText("Item name") : SceneText("Metric name")).font(WorkbenchTypography.font(for: .help))
             TextField(checklist ? SceneText("What needs to be done?") : SceneText("For example, body weight"), text: $draft.title)
-                .textFieldStyle(.roundedBorder).focused($inputFocused)
+                .corptieTextField().focused($inputFocused)
                 .accessibilityLabel(checklist ? SceneText("Item name") : SceneText("Metric name"))
                 .accessibilityIdentifier(checklist ? "scenes.checklist.new-item" : "scenes.measurement.metric")
                 .onSubmit { send() }.disabled(!editable)
@@ -337,14 +337,14 @@ private struct SceneComposer: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(SceneText("Value")).font(WorkbenchTypography.font(for: .help))
             TextField("68" + (locale.decimalSeparator ?? ".") + "4", text: $draft.value)
-                .textFieldStyle(.roundedBorder).accessibilityLabel(SceneText("Value"))
+                .corptieTextField().accessibilityLabel(SceneText("Value"))
                 .accessibilityIdentifier("scenes.measurement.value").onSubmit { send() }.disabled(!editable)
         }
     }
     private var unitField: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(SceneText("Unit")).font(WorkbenchTypography.font(for: .help))
-            TextField("kg", text: $draft.unit).textFieldStyle(.roundedBorder).accessibilityLabel(SceneText("Unit"))
+            TextField("kg", text: $draft.unit).corptieTextField().accessibilityLabel(SceneText("Unit"))
                 .accessibilityIdentifier("scenes.measurement.unit").onSubmit { send() }.disabled(!editable)
         }
     }
@@ -478,7 +478,7 @@ struct SceneCreationSheet: View {
                     if let inventoryError = client.inventoryError { Text(inventoryError).font(.callout) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(SceneText("Name")).font(WorkbenchTypography.font(for: .help))
-                        TextField(SceneText("Scene name"), text: $draft.name).textFieldStyle(.roundedBorder)
+                        TextField(SceneText("Scene name"), text: $draft.name).corptieTextField()
                             .focused($nameFocused).accessibilityLabel(SceneText("Name"))
                             .accessibilityIdentifier("scenes.creation.name")
                         if !draft.name.isEmpty && !SceneInput.validText(draft.name, maximum: 120) {
@@ -487,7 +487,7 @@ struct SceneCreationSheet: View {
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(SceneText("Time Zone")).font(WorkbenchTypography.font(for: .help))
-                        TextField("Asia/Shanghai", text: $draft.timezone).textFieldStyle(.roundedBorder)
+                        TextField("Asia/Shanghai", text: $draft.timezone).corptieTextField()
                             .accessibilityLabel(SceneText("Time Zone"))
                         Text(SceneText("Uses your local IANA time zone by default, for example Asia/Shanghai."))
                             .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)

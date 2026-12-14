@@ -133,24 +133,12 @@ struct ComposerGlassActionBackground: View {
             Circle()
                 .fill(.clear)
                 .glassEffect(.clear.tint(tint.opacity(0.11)), in: .circle)
-                .overlay {
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                }
-                .overlay {
-                    Circle()
-                        .strokeBorder(tint.opacity(0.2), lineWidth: 0.6)
-                }
         } else {
             Circle()
                 .fill(.ultraThinMaterial)
                 .overlay {
                     Circle()
                         .fill(tint.opacity(0.07))
-                }
-                .overlay {
-                    Circle()
-                        .strokeBorder(tint.opacity(0.2), lineWidth: 0.6)
                 }
         }
     }

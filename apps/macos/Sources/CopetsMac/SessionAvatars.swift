@@ -22,11 +22,6 @@ struct AgentAvatarView: View {
             .background(Color.white.opacity(0.16))
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay {
-            if showsChrome {
-                Circle().strokeBorder(Color.white.opacity(0.26), lineWidth: 1)
-            }
-        }
         .shadow(color: Color.black.opacity(showsChrome ? 0.08 : 0), radius: showsChrome ? 6 : 0, y: showsChrome ? 3 : 0)
     }
 

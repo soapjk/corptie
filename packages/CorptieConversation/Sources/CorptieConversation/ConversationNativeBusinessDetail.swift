@@ -242,8 +242,8 @@ private struct NativeBusinessCard: View {
             } else { content }
             if addingReference, let action = card.actions.first(where: { $0.operation == "reference.add" }) {
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("网页地址", text: $locator).textFieldStyle(.roundedBorder)
-                    TextField("名称（可选）", text: $displayName).textFieldStyle(.roundedBorder)
+                    TextField("网页地址", text: $locator).corptieTextField()
+                    TextField("名称（可选）", text: $displayName).corptieTextField()
                     Text("添加后服务器会读取该网页").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button("添加") { perform(action, ["locator": .string(locator), "displayName": .string(displayName)]) }

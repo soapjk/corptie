@@ -454,10 +454,6 @@ struct RepositoryWorktreeManagerView: View {
         }
         .padding(12)
         .background(CorptiePalette.amber.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(CorptiePalette.amber.opacity(0.22), lineWidth: 0.75)
-        )
     }
 
     private func handleIntegrationEntry(_ state: RepositoryWorktreeIntegrationEntryState) {
@@ -596,10 +592,6 @@ struct RepositoryWorktreeManagerView: View {
         }
         .padding(12)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-        )
     }
 
     @ViewBuilder
@@ -702,10 +694,6 @@ struct RepositoryWorktreeManagerView: View {
         }
         .padding(12)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-        )
     }
 
     @ViewBuilder

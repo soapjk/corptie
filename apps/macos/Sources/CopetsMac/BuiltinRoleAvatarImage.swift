@@ -52,7 +52,14 @@ struct RoleAvatarPicker: View {
                         }
                             .frame(width: 40, height: 40).clipShape(Circle())
                             .padding(2)
-                            .overlay(Circle().strokeBorder(BuiltinRoleAvatarCatalog.id(from: selectedPath) == id ? Color.accentColor : .clear, lineWidth: 2))
+                            .overlay(alignment: .bottomTrailing) {
+                                if BuiltinRoleAvatarCatalog.id(from: selectedPath) == id {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.accentColor)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                     }
                     .buttonStyle(.corptieInline)
                     .accessibilityLabel(avatarLabel(for: id))

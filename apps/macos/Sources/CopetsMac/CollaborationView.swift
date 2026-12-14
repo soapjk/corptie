@@ -223,6 +223,7 @@ private struct SessionChannelDetailView: View {
                     if let value = channel.authorizedAt { LabeledContent(L10n("Authorized at"), value: value) }
                     if let value = channel.revocationReason { LabeledContent(L10n("Revocation reason"), value: value) }
                 }
+                .groupBoxStyle(CorptieGroupBoxStyle())
                 HStack {
                     Text(L10n("Messages")).font(.headline)
                     if pendingCount > 0 { Text("\(L10n("Pending")) · \(pendingCount)").font(.caption).foregroundStyle(.secondary) }

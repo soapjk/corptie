@@ -647,7 +647,7 @@ struct SettingsView: View {
                             .disabled(draft.isReadOnly)
                             .focused($dataRootFocused)
                             .accessibilityIdentifier("settings.dataRoot")
-                            .textFieldStyle(.roundedBorder)
+                            .corptieTextField()
                             .font(WorkbenchTypography.font(for: .technical))
 
                         Button {
@@ -714,6 +714,7 @@ struct SettingsView: View {
                 ProviderEnvironmentSettingsView(defaultProviderId: backendClient.settings?.newSessionDefaults?.taskCreation?.providerId, draft: draft.providerDraft)
                     .disabled(draft.isReadOnly)
             }
+            .groupBoxStyle(CorptieGroupBoxStyle())
             .padding(.trailing, 8)
         }
     }

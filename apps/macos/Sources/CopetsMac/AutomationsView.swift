@@ -132,7 +132,7 @@ struct AutomationsView: View {
                             .accessibilityLabel(L10n("Automations"))
                         }
                         TextField(L10n("搜索自动化名称、消息或会话"), text: $searchText)
-                            .textFieldStyle(.roundedBorder)
+                            .corptieTextField()
                             .accessibilityIdentifier("automations.search")
                         Picker(L10n("视图"), selection: $showsCards) {
                             Text(L10n("列表")).tag(false)
@@ -290,7 +290,8 @@ struct AutomationsView: View {
                             .id(automation.id)
                             .overlay {
                                 if focusedAutomationID == automation.id {
-                                    RoundedRectangle(cornerRadius: 14).stroke(.tint, lineWidth: 2)
+                                    RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.12))
+                                        .allowsHitTesting(false)
                                 }
                             }
                         }
@@ -454,7 +455,6 @@ private struct AutomationCard: View {
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color(nsColor: .separatorColor).opacity(0.55)))
     }
 
     private var listBody: some View {

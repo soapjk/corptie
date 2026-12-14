@@ -182,11 +182,6 @@ struct ThreadItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CorptiePalette.collaborationSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(CorptiePalette.collaborationBorder.opacity(0.62), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
         .animation(.easeInOut(duration: 0.16), value: isCollaborationConfirmationExpanded)
         .onChange(of: collaborationConfirmationStatus) { _, status in
             if status != "pending" {
@@ -376,11 +371,6 @@ struct ThreadItemView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CorptiePalette.collaborationSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(CorptiePalette.collaborationBorder.opacity(0.62), lineWidth: 1)
-                .allowsHitTesting(false)
-        )
         .onHover { isHovering = $0 }
         .animation(.spring(response: 0.30, dampingFraction: 0.86, blendDuration: 0.08), value: isCollaborationExpanded)
         .accessibilityElement(children: .contain)
@@ -567,10 +557,6 @@ struct ThreadItemView: View {
                         }
                         .buttonStyle(.corptieInline)
                         .background(optionBackground(for: option), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(optionBorder(for: option), lineWidth: 1)
-                        )
                         .help(option.label)
                     }
                 }
@@ -588,10 +574,6 @@ struct ThreadItemView: View {
         // 气泡本身采用共享策略算出的明确内容宽度；外层 frame 只负责左右定位。
         // 不能用 maxWidth 模拟 CSS w-fit：Markdown 会接受宽度提议并把短消息撑到上限。
         .background(itemBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(itemBorder, lineWidth: 1)
-        )
         .overlay(alignment: .bottomLeading) {
             if let outgoingStatus { UserMessageStatusIcon(status: outgoingStatus) }
         }
@@ -835,11 +817,7 @@ struct ThreadItemView: View {
         .font(.system(size: 11, weight: .medium))
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.black.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.06), lineWidth: 1)
-        )
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .animation(.easeInOut(duration: 0.18), value: isActivityExpanded)
     }
 
@@ -908,27 +886,6 @@ struct ThreadItemView: View {
             return Color(red: 0.952, green: 0.961, blue: 0.941)
         }
         return item.type == "choice" ? Color(nsColor: NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.91, alpha: 1)) : Color.white
-    }
-
-    private var itemBorder: Color {
-        if isCollaborationItem {
-            return CorptiePalette.collaborationBorder.opacity(0.62)
-        }
-        // 会话页：用户/Agent 消息气泡的细边框
-        if !isLiquidGlass {
-            if item.type == "userMessage" {
-                return .clear
-            }
-            if item.type == "agentMessage" {
-                return .clear
-            }
-            if item.type == "choice" {
-                return CorptiePalette.amber.opacity(0.32)
-            }
-            return Color.clear
-        }
-        if item.type == "agentMessage" { return .clear }
-        return item.type == "choice" ? CorptiePalette.amber.opacity(0.32) : Color.black.opacity(0.08)
     }
 
     private var itemColor: Color {
@@ -1045,9 +1002,4 @@ struct ThreadItemView: View {
             : CorptiePalette.connected.opacity(0.14)
     }
 
-    private func optionBorder(for option: CodexApprovalOption) -> Color {
-        option.role?.localizedCaseInsensitiveContains("deny") == true
-            ? Color.red.opacity(0.24)
-            : CorptiePalette.connected.opacity(0.34)
-    }
 }

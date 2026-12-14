@@ -47,7 +47,7 @@ struct ComposerPermissionMenu: View {
             .font(.system(size: 12))
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
         }
-        .menuStyle(.button).buttonStyle(.corptieEmbedded).menuIndicator(.hidden)
+        .corptieIconMenuStyle().menuIndicator(.hidden)
         .fixedSize().disabled(disabled)
         .help(selection.title)
         .accessibilityLabel(L10n("Permission"))

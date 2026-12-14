@@ -36,38 +36,52 @@ struct ComposerModelPickerButton<Picker: View>: View {
     var compact = false
     @ViewBuilder let picker: () -> Picker
     @State private var showsPicker = false
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        trigger(highlighted: showsPicker || (hovering && enabled))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
+            .onHover { hovering = $0 }
+            .conversationCard(isPresented: $showsPicker, above: true, content: picker)
+    }
+
+    func trigger(highlighted: Bool) -> some View {
         Button { showsPicker.toggle() } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 if ComposerServiceTier.isFast(serviceTier) {
                     Image(systemName: "bolt.fill").accessibilityLabel("Fast")
                 }
-                if let icon = ProviderBrandIcon.menuImage(for: currentProvider,
-                    providers: providers) {
-                    Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
-                        .frame(width: 14, height: 14).accessibilityHidden(true)
-                } else {
-                    Image(systemName: "cpu").frame(width: 14, height: 14).accessibilityHidden(true)
-                }
+                providerLogo
+                    .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
+                    .accessibilityHidden(true)
                 if !compact {
                     ComposerModelMenuLabel(
                         modelLabel: currentModelLabel,
                         reasoningShortLabel: reasoning,
                         isBusy: busy,
-                        maxWidth: max(0, maxWidth - 18),
-                        showsSurface: false, presentation: .regular,
-                        showsDisclosureIndicator: true
+                        maxWidth: maxWidth,
+                        showsSurface: false, presentation: .regular
                     )
                     .transition(.opacity)
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
+            .padding(.horizontal, compact ? 0 : 7)
+            .frame(maxWidth: maxWidth)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(height: ComposerShellMetrics.modelMenuHeight)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieEmbedded)
-        .conversationCard(isPresented: $showsPicker, above: true, content: picker)
+        .buttonStyle(CorptieInlineButtonStyle(selected: highlighted))
+    }
 
+    @ViewBuilder private var providerLogo: some View {
+        if let icon = ProviderBrandIcon.image(for: currentProvider, providers: providers) {
+            Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
+        } else {
+            Image(systemName: "cpu")
+        }
     }
 }
 

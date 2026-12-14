@@ -214,10 +214,6 @@ private struct GitHubPushConfirmationView: View {
             }
             .padding(12)
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
-            )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -404,7 +400,7 @@ struct CommitMessageEditor: View {
                 .disabled(isGenerating)
             }
             TextField(L10n("Enter a commit message"), text: $message)
-                .textFieldStyle(.roundedBorder)
+                .corptieTextField()
                 .font(.system(size: 12, design: .monospaced))
             Text(helpText)
                 .font(.system(size: 10.5))

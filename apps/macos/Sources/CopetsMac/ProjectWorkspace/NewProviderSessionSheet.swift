@@ -64,11 +64,7 @@ struct NewPtyAgentTaskSheet: View {
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                    )
+                    .corptieFieldBackground(cornerRadius: 12)
                 EntityNameValidationMessage(value: title)
             }
 
@@ -84,11 +80,7 @@ struct NewPtyAgentTaskSheet: View {
                         .disabled(isBindingExistingSession)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(Color.white.opacity(isBindingExistingSession ? 0.06 : 0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(isBindingExistingSession ? 0.08 : 0.14), lineWidth: 1)
-                        )
+                        .corptieFieldBackground(cornerRadius: 12)
                         .foregroundStyle(isBindingExistingSession ? CorptiePalette.mutedText : CorptiePalette.primaryText)
 
                     Button {
@@ -170,11 +162,7 @@ struct NewPtyAgentTaskSheet: View {
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
-                                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                                )
+                                .corptieFieldBackground(cornerRadius: 12)
                                 .help(L10n("Enter an existing Codex session id to resume it in Corptie"))
                                 .onChange(of: existingSessionId) { _, value in
                                     scheduleSessionLookup(value)
@@ -355,11 +343,7 @@ struct NewPtyAgentTaskSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
-                    )
+                    .corptieFieldBackground(cornerRadius: 12)
             } else if modelCatalog.isLoadingCodexModels && modelCatalog.codexModels.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -733,7 +717,6 @@ private struct PresetButton: View {
         .buttonStyle(.corptieInline)
         .foregroundStyle(isSelected ? Color.black : CorptiePalette.primaryText)
         .background(isSelected ? CorptiePalette.softBlue.opacity(0.72) : Color.white.opacity(isDisabled ? 0.07 : 0.13), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(isSelected ? 0.28 : 0.16), lineWidth: 1))
         .disabled(isDisabled)
     }
 }
@@ -755,10 +738,6 @@ struct SheetPanelBackground: View {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(CorptiePalette.glassVeilFocused)
                         .opacity(0.46)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         } else {

@@ -163,8 +163,7 @@ public struct PlatformTabSelectionIndicator: View {
     public var body: some View {
         Group {
             if reduceTransparency {
-                Capsule().fill(.background)
-                    .overlay { Capsule().strokeBorder(Color.primary.opacity(0.22), lineWidth: 1) }
+                Capsule().fill(Color.primary.opacity(0.18))
             } else {
                 #if os(macOS)
                 Capsule().fill(Color.primary.opacity(0.12))

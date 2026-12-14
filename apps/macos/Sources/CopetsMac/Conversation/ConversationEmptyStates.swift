@@ -76,10 +76,6 @@ struct QuickReplyField: View {
         .frame(height: 26)
         .simultaneousGesture(TapGesture().onEnded(onInteract))
         .background(isFocused.wrappedValue ? CorptiePalette.inputFillFocused : CorptiePalette.inputFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(isFocused.wrappedValue ? CorptiePalette.inputBorderFocused : CorptiePalette.inputBorder, lineWidth: isFocused.wrappedValue ? 1.25 : 1)
-        )
     }
 
     private func sendIfPossible() {
@@ -155,10 +151,6 @@ struct SessionNotReadyComposerSurface: View {
             Color.orange.opacity(0.07),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.2), lineWidth: 1)
-        }
     }
 
     /// Keep a reason visible while automatic preparation is in flight.
@@ -195,11 +187,7 @@ struct ReadOnlyComposer: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-        )
+        .corptieFormPanel(cornerRadius: 12)
     }
 }
 
@@ -236,11 +224,7 @@ struct WorkspaceMissingComposer: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
-        )
+        .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -287,10 +271,6 @@ struct BackendDisconnectedSessionView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.3), lineWidth: 1)
-        )
     }
 }
 

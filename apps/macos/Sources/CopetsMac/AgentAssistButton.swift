@@ -69,8 +69,7 @@ struct AgentAssistButton: View {
                         .frame(height: 120)
                         .scrollContentBackground(.hidden)
                         .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                        .corptieFieldBackground()
 
                     HStack {
                         Spacer()
@@ -99,8 +98,7 @@ struct AgentAssistButton: View {
                         .frame(height: 80)
                         .scrollContentBackground(.hidden)
                         .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                        .corptieFieldBackground()
 
                     // 指定生成 Agent（单选）；不选则用默认 provider。
                     HStack(spacing: 6) {

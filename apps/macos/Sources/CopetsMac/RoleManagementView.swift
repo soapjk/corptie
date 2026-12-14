@@ -730,14 +730,11 @@ struct RoleCard: View {
         }
         .frame(width: expanded ? expandedWidth : 136, height: expanded ? nil : 136, alignment: .topLeading)
         .background {
-            RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 14)
+                .fill(focusedRoleID == agent.id
+                      ? Color.accentColor.opacity(contrast == .increased ? 0.32 : 0.16)
+                      : Color(nsColor: .controlBackgroundColor))
                 .onTapGesture { }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 14).strokeBorder(
-                focusedRoleID == agent.id ? Color.accentColor : Color(nsColor:
-                    contrast == .increased ? .separatorColor : .quaternaryLabelColor), lineWidth: 1)
-                .allowsHitTesting(false)
         }
         .clipped()
         .geometryGroup()

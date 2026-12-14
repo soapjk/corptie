@@ -25,7 +25,7 @@ struct DevicePairingQRCodeView: View {
         VStack(alignment: .leading, spacing: 10) {
             if invite.address == nil {
                 TextField("iPad 可访问的 HTTPS 地址（含端口）", text: $address)
-                    .textFieldStyle(.roundedBorder)
+                    .corptieTextField()
                 Button("显示配对二维码") { generate() }.buttonStyle(.corptieAction)
             }
             if let image {

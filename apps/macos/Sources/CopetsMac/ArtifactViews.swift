@@ -248,7 +248,8 @@ private struct ArtifactCreateView: View {
             TextEditor(text: $content)
                 .font(.system(.body, design: .monospaced))
                 .frame(minHeight: 220)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
+                .scrollContentBackground(.hidden)
+                .corptieFieldBackground()
             if taskId != nil {
                 CorptiePicker(L10n("Relation"), selection: $relation) {
                     ForEach(["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"], id: \.self) { Text($0).tag($0) }
@@ -458,7 +459,7 @@ private struct ArtifactDetailView: View {
                     ?? (artifact.visibility == .repositoryTracked ? artifact.repositoryLocator ?? "" : L10n("Loading…"))
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.primary.opacity(0.12)))
+            .corptieFormPanel(cornerRadius: 7)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

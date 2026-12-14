@@ -648,7 +648,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
             XCTAssertNotEqual(collaborationColor, userColor)
             if let classicColor { XCTAssertEqual(collaborationColor, classicColor) }
             else { classicColor = collaborationColor }
-            XCTAssertEqual(surface.layer?.borderWidth, 0.5)
+            XCTAssertEqual(surface.layer?.borderWidth, 0)
             XCTAssertNil(partial.messageStatus)
         }
     }

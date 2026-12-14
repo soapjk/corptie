@@ -669,7 +669,7 @@ struct WorktreeManagementView: View {
                 Task { await client.loadRepositories(forceSelectedReload: true) }
             }
             TextField(L10n("Search repositories"), text: $repositoryQuery)
-                .textFieldStyle(.roundedBorder).padding(.horizontal, 12).padding(.vertical, 6)
+                .corptieTextField().padding(.horizontal, 12).padding(.vertical, 6)
                 .accessibilityIdentifier("worktree.repository.search")
             if client.repositories.isEmpty && client.isLoading {
                 ProgressView(L10n("Loading repositories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -727,7 +727,7 @@ struct WorktreeManagementView: View {
                 Task { await client.refreshSelected() }
             }
             HStack {
-                TextField(L10n("Search branches and Worktrees"), text: $worktreeQuery).textFieldStyle(.roundedBorder)
+                TextField(L10n("Search branches and Worktrees"), text: $worktreeQuery).corptieTextField()
                 CorptiePicker(L10n("Status"), selection: $statusFilter) {
                     ForEach(WorktreeStatusFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.labelsHidden().frame(maxWidth: 140).disabled(client.detail == nil)
@@ -923,15 +923,19 @@ struct WorktreeManagementView: View {
         }
     }
 
+    static func mergeButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "arrow.triangle.merge")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.corptieAction)
+    }
+
     private func batchActionBar(_ inventory: ManagedGitRepository) -> some View {
         HStack(spacing: 8) {
-            Button {
+            Self.mergeButton(L10n("Merge Into…")) {
                 presentBatchOperation(.merge, inventory: inventory)
-            } label: {
-                Label(L10n("Merge Into…"), systemImage: "arrow.triangle.merge")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.corptiePrimary)
             .disabled(selectedWorktreeIds.isEmpty || client.isMutating)
             Button {
                 presentBatchOperation(.synchronize, inventory: inventory)
@@ -1340,7 +1344,7 @@ struct WorktreeManagementView: View {
         let stale = inventory.worktrees.filter { $0.isStaleRegistration && ManagedWorktreeDeletionPolicy.blocker(for: $0) == nil }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Button {
+                Self.mergeButton(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge into Target Branch")) {
                     integrationSources = nil
                     selectionNotice = nil
                     scanningIntegrationSources = true
@@ -1352,11 +1356,7 @@ struct WorktreeManagementView: View {
                         } catch is CancellationError { }
                         catch { if client.selection.repositoryId == inventory.repositoryId { selectionNotice = error.localizedDescription } }
                     }
-                } label: {
-                    Label(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge into Target Branch"), systemImage: "arrow.triangle.merge")
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.corptiePrimary)
                 .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJob != nil)
                 .accessibilityIdentifier("worktree.integrate.preflight")
 
@@ -1414,7 +1414,6 @@ struct WorktreeManagementView: View {
             }
         }
         .padding(12)
-        .background(Color.primary.opacity(0.035))
     }
 
     private func requestDeletion(of worktree: ManagedWorktree) {
@@ -2226,7 +2225,7 @@ private struct IndividualWorktreeOperationView: View {
                         .accessibilityIdentifier("worktree.operation.auto-fill-commit-message")
                     }
                     TextField(L10n("Enter a commit message"), text: $commitMessage)
-                        .textFieldStyle(.roundedBorder)
+                        .corptieTextField()
                         .font(.body.monospaced())
                     Text(L10n("Enter your own message, or choose Auto Fill to generate one."))
                         .font(.caption)

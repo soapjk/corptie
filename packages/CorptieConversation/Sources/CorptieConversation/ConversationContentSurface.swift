@@ -42,8 +42,8 @@ public enum ConversationContentSurfacePolicy {
         return dark ? 0.28 : 0.18
     }
 
-    public static func borderWidth(increasedContrast: Bool) -> CGFloat {
-        increasedContrast ? 1 : 0.5
+    public static func neutralFillOpacity(increasedContrast: Bool) -> Double {
+        increasedContrast ? 0.17 : 0.06
     }
 }
 
@@ -115,14 +115,8 @@ public struct ConversationContentSurface: ViewModifier {
                     shape.fill(tint.opacity(tintOpacity))
                 }
             } else if style == .bubble || style == .neutral {
-                shape.fill(Color.primary.opacity(0.06))
-            }
-        }
-        .overlay {
-            if style == .legacy || style == .neutral || (style == .bubble && increasedContrast) {
-                shape.strokeBorder(Color.primary.opacity(increasedContrast ? 0.40 : 0.10),
-                    lineWidth: ConversationContentSurfacePolicy.borderWidth(increasedContrast: increasedContrast))
-                    .allowsHitTesting(false)
+                shape.fill(Color.primary.opacity(ConversationContentSurfacePolicy.neutralFillOpacity(
+                    increasedContrast: increasedContrast)))
             }
         }
     }

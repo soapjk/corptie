@@ -1956,12 +1956,7 @@ private struct PadApprovalCard: View {
         .frame(maxWidth: 560, alignment: .leading)
         .padding(14)
         .modifier(ConversationContentSurface(cornerRadius: 14,
-            tint: requiresAttention ? .orange : .secondary, tintOpacity: requiresAttention ? 0.065 : 0.04, isMessage: true))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(requiresAttention ? Color.orange.opacity(0.36) : Color.secondary.opacity(0.12),
-                              lineWidth: 1)
-        }
+            tint: requiresAttention ? .orange : .secondary, tintOpacity: requiresAttention ? 0.105 : 0.055, isMessage: true))
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-approval")
@@ -2104,11 +2099,7 @@ private struct PadCollaborationCard: View {
         .frame(maxWidth: 560, alignment: .leading)
         .modifier(ConversationContentSurface(cornerRadius: 14,
             tint: presentation?.isConfirmation == true ? .orange : MessageTextCardPalette.background(for: .collaboration, dark: colorScheme == .dark),
-            tintOpacity: presentation?.isConfirmation == true ? 0.065 : ConversationContentSurfacePolicy.tintOpacity, isMessage: true))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.orange.opacity(0.34), lineWidth: 1)
-        }
+            tintOpacity: presentation?.isConfirmation == true ? 0.105 : ConversationContentSurfacePolicy.tintOpacity, isMessage: true))
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(presentation?.isConfirmation == true
@@ -2221,7 +2212,6 @@ private struct PadSpecialEventCard: View {
         .padding(14)
         .frame(maxWidth: 560, alignment: .leading)
         .modifier(ConversationContentSurface(cornerRadius: 14, tint: .secondary, tintOpacity: 0.045, isMessage: true, role: .interaction))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.secondary.opacity(0.14)) }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(isSystemEvent ? "conversation-system-event" : "conversation-special-event")
@@ -2295,10 +2285,6 @@ private struct PadExecutionPlanTimelineCard: View {
         .padding(14)
         .frame(maxWidth: laneWidth > 0 ? min(560, laneWidth) : 560, alignment: .leading)
         .modifier(ConversationContentSurface(cornerRadius: 14, tint: .secondary, tintOpacity: 0.06))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.secondary.opacity(0.2), lineWidth: 1)
-        }
     }
 }
 

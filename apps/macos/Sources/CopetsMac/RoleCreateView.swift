@@ -83,8 +83,7 @@ struct RoleCreateView: View {
                             .frame(height: 90)
                             .scrollContentBackground(.hidden)
                             .padding(6)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
+                            .corptieFieldBackground()
                     }
 
                     // 高级选项：整行可点击展开/折叠（替代 DisclosureGroup，避免 macOS 下只能点小三角才能展开）。
@@ -189,8 +188,7 @@ struct RoleCreateView: View {
             .font(.callout)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.18) : Color(nsColor: .quaternaryLabelColor).opacity(0.4)))
-            .overlay(Capsule().strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1))
+            .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.23) : Color(nsColor: .quaternaryLabelColor).opacity(0.4)))
         }
         .buttonStyle(.corptieInline)
     }

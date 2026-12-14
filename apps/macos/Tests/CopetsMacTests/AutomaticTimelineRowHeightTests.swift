@@ -233,7 +233,7 @@ private struct SDKProbeMessageRow: View {
             case .plan:
                 ExecutionPlanChecklist(plan: plan).padding(14)
                     .modifier(ConversationSkinSurface(role: .plan, radius: 14,
-                        legacyFill: Color.secondary.opacity(0.06), legacyBorder: Color.secondary.opacity(0.2)))
+                        legacyFill: Color.secondary.opacity(0.06)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

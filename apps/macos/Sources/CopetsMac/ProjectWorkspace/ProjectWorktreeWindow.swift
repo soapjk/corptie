@@ -20,10 +20,7 @@ struct RepositoryWorktreeStatusChip: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background {
-            if showsSurface { Capsule().fill(Color.white.opacity(0.06)) }
-        }
-        .overlay {
-            if showsSurface { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75) }
+            if showsSurface { Capsule().fill(Color.primary.opacity(0.065)) }
         }
     }
 
