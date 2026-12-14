@@ -36,23 +36,58 @@ final class SDKProductionCardTests: XCTestCase {
     }
 
     func testProductionAutomationReceiptIsVisibleAndBoundsLongLiteralContent() async throws {
-        func makeRow(_ lines: Int) throws -> AppKitChatTimelineRow {
-            let plan = ["message": String(repeating: "raw instruction\n", count: lines), "original": #"{"expiresAt":null}"#]
+        func makeRow(_ lines: Int, diagnosticLines: Int = 1) throws -> AppKitChatTimelineRow {
+            let plan: [String: Any] = [
+                "triggerType": "condition", "timezone": "Asia/Shanghai",
+                "createdAt": "2026-12-13T14:47:50.353Z", "expiresAt": "2026-12-13T15:22:50.353Z",
+                "misfire": "fireOnce", "maxRetries": 5, "timeoutSeconds": 3600,
+                "message": Array(repeating: "读取本次验证结果，结合已采集的调用栈继续分析。如果该批次已经处理，请勿重复运行或汇报。",
+                                 count: lines).joined(separator: "\n"),
+                "original": String(repeating: "internal diagnostics\n", count: diagnosticLines)
+            ]
             let data = try JSONSerialization.data(withJSONObject: [
                 "schemaVersion": 1, "revision": "r\(lines)", "plan": plan
             ] as [String: Any])
+            let receipt = try JSONDecoder().decode(ConversationAutomationReceipt.self, from: data)
+            let card = receipt.presentation(title: "新建页缩放对照验证完成后分析",
+                words: ConversationEventText(languageCode: "zh-Hans"), conditionInterval: 8)
             var row = message("")
-            row.contentRevision = lines
-            row.scheduledTrigger = .init(text: "", isExpanded: false, expansionID: "trigger",
-                receipt: try JSONDecoder().decode(ConversationAutomationReceipt.self, from: data))
+            row.contentRevision = lines + diagnosticLines
+            row.scheduledTrigger = .init(text: "", isExpanded: false, expansionID: "trigger", receipt: card)
             return row
         }
+        _ = NSApplication.shared
+        let row = try makeRow(1)
+        let card = try XCTUnwrap(row.scheduledTrigger?.receipt)
+        for (width, scheme) in [(CGFloat(480), ColorScheme.light), (CGFloat(280), ColorScheme.dark)] {
+            let renderer = ImageRenderer(content: ConversationAutomationReceiptCard(card)
+                .frame(width: width).background(scheme == .light ? Color.white : Color.black)
+                .environment(\.colorScheme, scheme))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            XCTAssertEqual(image.width, Int(width * renderer.scale))
+            XCTAssertGreaterThan(image.height, 200)
+            if let directory = ProcessInfo.processInfo.environment["CORPTIE_RECEIPT_SNAPSHOT_DIRECTORY"] {
+                let url = URL(fileURLWithPath: directory).appendingPathComponent("receipt-\(Int(width)).png")
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            }
+        }
         for skin in ConversationSkin.allCases {
-            let harness = ProductionSDKHarness(row: try makeRow(1), skin: skin)
+            let harness = ProductionSDKHarness(row: row, skin: skin)
             defer { harness.window.contentView = nil }
             await harness.settle()
             let short = harness.height
             XCTAssertGreaterThan(short, 100)
+            XCTAssertLessThan(short, 280)
+            try await harness.replace(makeRow(1, diagnosticLines: 1000))
+            XCTAssertEqual(harness.height, short, accuracy: 2)
+            let hostUpdates = harness.cell.hostUpdateCount
+            await harness.resize(width: 300)
+            XCTAssertGreaterThan(harness.height, short)
+            await harness.resize(width: 620)
+            XCTAssertEqual(harness.height, short, accuracy: 2)
+            XCTAssertEqual(harness.cell.hostUpdateCount, hostUpdates)
             try await harness.replace(makeRow(100))
             let long = harness.height
             XCTAssertGreaterThan(long, short)

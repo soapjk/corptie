@@ -339,13 +339,14 @@ struct NativeSpecialEventCardPresentation: Equatable {
     let bodyMarkdown: String
     let messageText: String
     var detailsMarkdown: String? = nil
+    var receipt: ConversationAutomationReceipt.Presentation? = nil
 }
 
 struct ScheduledTriggerPresentation: Equatable {
     let text: String
     let isExpanded: Bool
     let expansionID: String
-    var receipt: ConversationAutomationReceipt? = nil
+    var receipt: ConversationAutomationReceipt.Presentation? = nil
     static func expansionID(for itemID: String) -> String { "scheduled-trigger:" + itemID }
 }
 
@@ -487,17 +488,17 @@ func nativeCollaborationCardPresentation(
 func nativeAutomationCardPresentation(for item: CodexThreadItem) -> NativeSpecialEventCardPresentation? {
     guard ConversationPresentationKind.resolve(type: item.type, presentationRole: item.presentationRole) == .automationEvent else { return nil }
     let eventType = item.automationEventType ?? ""
-    let name = nonEmptyPresentationValue(item.automationName)
-        ?? ConversationEventText(languageCode: AppLanguageController.shared.languageCode).automationTitle
+    let words = ConversationEventText(languageCode: AppLanguageController.shared.languageCode)
+    let name = nonEmptyPresentationValue(item.automationName) ?? words.automationTitle
     if let receipt = item.automationReceipt {
-        let words = ConversationEventText(languageCode: AppLanguageController.shared.languageCode)
-        return NativeSpecialEventCardPresentation(title: name, metadata: receipt.statusLabel(words),
-            bodyMarkdown: "", messageText: [receipt.plan.message, receipt.plan.original, receipt.execution?.original]
-                .compactMap { $0 }.joined(separator: "\n\n"), detailsMarkdown: "")
+        let content = receipt.presentation(title: name, words: words,
+            conditionInterval: item.automationConditionCheckIntervalSeconds,
+            processInterval: item.automationProcessPollIntervalSeconds)
+        return NativeSpecialEventCardPresentation(title: content.title, metadata: content.status,
+            bodyMarkdown: "", messageText: content.copyText, detailsMarkdown: "", receipt: content)
     }
     let message = [item.presentationText, item.text].compactMap { $0 }
         .first { nonEmptyPresentationValue($0) != nil } ?? ""
-    let words = ConversationEventText(languageCode: AppLanguageController.shared.languageCode)
     let state = item.automationRunId == nil ? automationEventLabel(eventType) : words.runStatus(item.automationRunStatus)
     var lines = ["**\(L10n("事件类型"))**  \(state)"]
     if item.automationRunError != nil {
