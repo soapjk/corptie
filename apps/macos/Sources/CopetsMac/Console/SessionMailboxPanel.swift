@@ -214,7 +214,7 @@ struct SessionMailboxPanel: View {
                             }
                             Text(message.preview).font(.callout).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.corptieInline)
+                    }.buttonStyle(.corptieContainer)
                     Text(stateName(message)).font(.caption).foregroundStyle(.secondary)
                     if let full = model.expanded[message.id] {
                         Text(full.body ?? full.preview).font(.callout).textSelection(.enabled)

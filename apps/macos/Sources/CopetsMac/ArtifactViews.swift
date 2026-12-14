@@ -152,7 +152,7 @@ struct ArtifactSectionView: View {
                         pendingVersion: artifact.references.contains { $0.pendingVersion != nil && $0.revokedAt == nil })
                     .detailRailReferenceRowStyle()
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
                 .disabled(artifact.status == "revoked" || (taskId != nil && focus.referenceId == nil))
             }
         }

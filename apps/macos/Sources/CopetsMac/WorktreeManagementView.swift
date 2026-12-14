@@ -1983,7 +1983,7 @@ struct WorktreeManagementView: View {
             Button { operationChoice = nil; pendingOperation = worktree } label: {
                 statusBadge(state.label, color: state.color)
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
             .help(L10n("Open Worktree operations"))
             .disabled(
                 client.isMutating

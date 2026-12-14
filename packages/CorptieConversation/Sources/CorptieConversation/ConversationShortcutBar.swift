@@ -94,12 +94,14 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
             }
             .fixedSize().padding(.horizontal, 9).frame(height: 26)
             .foregroundStyle(selected == tool ? Color.accentColor : .primary)
-            .shortcutCardBackground(Capsule())
             #if os(macOS)
-            .environment(\.colorScheme, .light)
+            // Inside the horizontal scroller a card shadow would be clipped at the pill edges.
+            .background(ConversationControlFill(), in: Capsule())
+            #else
+            .shortcutCardBackground(Capsule())
             #endif
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieShaped)
         .accessibilityAddTraits(selected == tool ? .isSelected : [])
         .onDisappear { if selected == tool { selected = nil } }
     }

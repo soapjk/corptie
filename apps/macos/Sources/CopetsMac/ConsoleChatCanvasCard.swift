@@ -21,7 +21,7 @@ struct ConsoleChatCanvasCard: View {
                     Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
                         .frame(width: 20, height: 18)
                 }
-                .buttonStyle(.corptieInline).consoleHoverFeedback().focused($createFocused)
+                .buttonStyle(.corptieContainer).consoleHoverFeedback().focused($createFocused)
                 .opacity(isHovering || createFocused ? 1 : 0)
                 .accessibilityLabel(L10n("New Chat"))
                 .help(L10n("New Chat"))
@@ -58,7 +58,7 @@ private struct ConsoleChatCanvasRow: View {
                 Text(text).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(4).help(text)
             }
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .consoleHoverFeedback()
         .contextMenu { SessionContextMenuContent(session: session, isRenaming: $isRenaming) }
         .sheet(isPresented: $isRenaming) {

@@ -53,7 +53,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                                     Text(L10n(notice.name))
                                     Text(notice.summary).foregroundStyle(.secondary).lineLimit(2)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.buttonStyle(.corptieInline)
+                            }.buttonStyle(.corptieRow)
                             Divider()
                         }
                     }
@@ -111,7 +111,7 @@ private struct ConversationChildList: View {
                 Spacer()
                 Text(status).foregroundStyle(.secondary)
             }
-        }.buttonStyle(.corptieInline)
+        }.buttonStyle(.corptieRow)
     }
 
     private func refresh() { children = entities.tasks.filter { $0.parentTaskId == parent.id } }

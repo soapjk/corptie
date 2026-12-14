@@ -123,7 +123,7 @@ struct AgentAssistButton: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.corptieInline)
+                            .buttonStyle(.corptieShaped)
                             .help(L10n("清除，使用默认角色"))
                         }
                     }

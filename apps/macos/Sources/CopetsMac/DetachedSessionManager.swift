@@ -1260,7 +1260,7 @@ private struct DetachedReplyPreviewBubble: View {
                     .frame(width: 16, height: 16)
                     .foregroundStyle(CorptiePalette.secondaryText)
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieCircle)
             .background(Color.black.opacity(0.06), in: Circle())
             .padding(7)
             .help(L10n("Dismiss"))
@@ -1318,7 +1318,7 @@ private struct DetachedReplyComposerCard: View {
                         .frame(width: 16, height: 16)
                         .foregroundStyle(CorptiePalette.secondaryText)
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieCircle)
                 .background(Color.black.opacity(0.06), in: Circle())
                 .help(L10n("Dismiss"))
 
@@ -1469,7 +1469,7 @@ private struct DetachedOptionButton: View {
                 .padding(.horizontal, 9)
                 .frame(height: 28)
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { hovering in
             isHovering = hovering

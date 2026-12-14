@@ -589,7 +589,7 @@ struct WorkspaceView: View {
                     .frame(width: 44, height: 44)
                     .padGlassSurface(in: Circle(), interactive: true)
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieCircle)
             .accessibilityLabel("返回聊天")
             .accessibilityIdentifier("conversation-detail-back")
             Spacer(minLength: 0)
@@ -1270,7 +1270,7 @@ struct ConversationView: View {
                                     .padGlassSurface(in: Capsule(), interactive: true,
                                                      fallbackUsesMaterial: false)
                                 }
-                                .buttonStyle(.corptieInline)
+                                .buttonStyle(.corptieContainer)
                                 .accessibilityIdentifier("command-suggestion-\(cmd.name)")
                             }
                         }
@@ -2554,7 +2554,7 @@ private struct MobileMessageBubble: View {
                     } label: {
                         MessageImageThumbnail(state: thumbnailState(attachment), index: index,
                             size: frame.size, fits: true, extraCount: index == 3 ? max(0, count - 4) : 0)
-                    }.buttonStyle(.corptieInline)
+                    }.buttonStyle(.corptieContainer)
                         .offset(x: frame.minX, y: frame.minY)
                         .accessibilityIdentifier("message-attachment-\(index)")
                         .onAppear { images.ensure(sessionID: resourceSessionID, managedPath: attachment.managedPath, connection: connection, pin: attachment.pin, localPreview: localPreview(attachment)) }
@@ -2567,7 +2567,7 @@ private struct MobileMessageBubble: View {
                     } label: {
                         MessageImageThumbnail(state: resourceThumbnail(resource), index: index,
                             size: frame.size, fits: true, extraCount: index == 3 ? max(0, count - 4) : 0)
-                    }.buttonStyle(.corptieInline).offset(x: frame.minX, y: frame.minY)
+                    }.buttonStyle(.corptieContainer).offset(x: frame.minX, y: frame.minY)
                         .onAppear { images.ensure(sessionID: resourceSessionID, managedPath: path, connection: connection, itemID: message.id) }
                 }
             }

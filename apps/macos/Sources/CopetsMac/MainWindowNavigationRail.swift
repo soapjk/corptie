@@ -50,7 +50,7 @@ struct MainWindowNavigationRail: View {
                         in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .help(tab.title)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(selection == tab ? .isSelected : [])

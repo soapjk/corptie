@@ -312,7 +312,7 @@ struct SessionConversationHeaderSurface: View {
                         .foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieLink)
                     .help(L10nFormat("Copy full workspace path: %@", cwd))
                 }
                 if let status = displayedRepositoryStatus {

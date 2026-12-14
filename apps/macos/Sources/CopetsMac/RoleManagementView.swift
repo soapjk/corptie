@@ -811,7 +811,7 @@ struct FlowTags: View {
                             .padding(.horizontal, 4).padding(.vertical, 3).background(
                                 .quaternary, in: Capsule())
                     }
-                    .buttonStyle(.corptieInline).help(L10n("查看全部标签")).accessibilityLabel(L10n("查看全部标签"))
+                    .buttonStyle(.corptieShaped).help(L10n("查看全部标签")).accessibilityLabel(L10n("查看全部标签"))
                     .conversationCard(isPresented: $isShowingAllTags, above: true) { allTagsPopover }
                 }
             }

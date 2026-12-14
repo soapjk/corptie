@@ -689,7 +689,7 @@ private struct PadSettingsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieContainer)
                     .listRowBackground(selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
                     .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
                     .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])

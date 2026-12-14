@@ -376,7 +376,7 @@ struct PadWorktreeManagementView: View {
                 Label(scanningMainRepository ? "正在扫描工作树…" : "一键合并至 main", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.corptiePrimary)
+            .buttonStyle(.corptieAction)
             .disabled(scanningMainRepository || manager.planning || manager.jobBusy
                 || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
             .accessibilityIdentifier("worktree.integrate.preflight")
@@ -443,7 +443,7 @@ struct PadWorktreeManagementView: View {
                             Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                         }
                     }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieRow)
                     .disabled(association.sessionId == nil)
                 }
             }
@@ -748,7 +748,7 @@ struct PadWorktreeManagementView: View {
                 .frame(minHeight: 32)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieShaped)
         .accessibilityHint("打开 Worktree 操作")
         .disabled(!manager.busyWorktreeIDs.isEmpty || manager.planning
                   || worktree.availability != "available" || worktree.operationState != nil)

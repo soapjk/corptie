@@ -293,7 +293,7 @@ struct CorptieTaskDetailView: View {
                         .padding(.vertical, 5)
                         .background(Color.green.opacity(0.12), in: Capsule())
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieShaped)
                 .accessibilityLabel(L10n("自动验收已通过"))
                 .accessibilityHint(L10n("查看自动验收情况"))
             case .manuallyRejected:
@@ -633,7 +633,7 @@ struct CorptieTaskDetailView: View {
                     .frame(width: 24, height: 24)
                     .background(Color.accentColor, in: Circle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
             .disabled(isLaunchingExecution)
             .help(L10n("Resume"))
         } else if isRunning {
@@ -646,7 +646,7 @@ struct CorptieTaskDetailView: View {
                     .frame(width: 24, height: 24)
                     .background(Color.red, in: Circle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
             .help(L10n("Stop run and pause message queue"))
         }
     }

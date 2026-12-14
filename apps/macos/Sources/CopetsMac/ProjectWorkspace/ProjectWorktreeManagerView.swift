@@ -762,7 +762,7 @@ struct RepositoryWorktreeManagerView: View {
             } label: {
                 worktreeStatusBadge(worktreeStateLabel(worktree), color: worktreeStateColor(worktree))
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
             .help(worktree.isMain ? L10n("Commit uncommitted changes") : L10n("Open Worktree operations"))
         }
     }
@@ -775,7 +775,7 @@ struct RepositoryWorktreeManagerView: View {
             } label: {
                 worktreeStatusBadge(worktreeSyncLabel(worktree), color: worktreeSyncColor(worktree))
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieShaped)
             .disabled(backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId))
             .help(L10n("Synchronize this Worktree with main"))
         } else {

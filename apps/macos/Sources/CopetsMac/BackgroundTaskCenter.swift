@@ -283,7 +283,7 @@ struct BackgroundTaskStatusBar: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieShaped)
                 .help(L10n("关闭"))
                 .accessibilityLabel(L10n("关闭"))
             }

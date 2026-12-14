@@ -248,7 +248,7 @@ public struct ConversationWorktreeCard: View {
                         .font(WorkbenchTypography.font(for: .cardTitle)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(minHeight: headerHeight).contentShape(Rectangle())
-                }.buttonStyle(.corptieInline).accessibilityValue(localize(expanded ? "已展开" : "已收起"))
+                }.buttonStyle(.corptieRow).accessibilityValue(localize(expanded ? "已展开" : "已收起"))
                 if detail?.worktree?.dirty == true {
                     Button { Task { await prepareCommit() } } label: { ConversationDetailHeaderIcon(systemName: "checkmark.circle") }
                         .buttonStyle(.corptieInline).foregroundStyle(Color.accentColor).disabled(loading || mutating)

@@ -54,10 +54,13 @@ public struct ConversationJumpToLatestButton: View {
                 .font(.system(size: diameter * 0.4, weight: .bold))
                 .foregroundStyle(unread ? Color.accentColor : Color.primary)
                 .frame(width: diameter, height: diameter)
-                .platformGlassSurface(in: Circle(), interactive: true, variant: .regular)
                 .contentShape(Circle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieCircle)
+        .platformGlassSurface(in: Circle(), interactive: true, variant: .regular)
+        #if os(macOS)
+        .backgroundStyle(ConversationControlFill())
+        #endif
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier("conversation-jump-to-latest")

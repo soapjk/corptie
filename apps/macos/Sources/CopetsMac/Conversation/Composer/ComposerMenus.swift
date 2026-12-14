@@ -36,14 +36,11 @@ struct ComposerModelPickerButton<Picker: View>: View {
     var compact = false
     @ViewBuilder let picker: () -> Picker
     @State private var showsPicker = false
-    @State private var hovering = false
-    @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        trigger(highlighted: showsPicker || (hovering && enabled))
+        trigger(highlighted: showsPicker)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
-            .onHover { hovering = $0 }
             .conversationCard(isPresented: $showsPicker, above: true, content: picker)
     }
 
@@ -335,7 +332,7 @@ private struct ComposerMentionResultRow: View {
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.corptieInline)
+                            .buttonStyle(.corptieContainer)
                             .accessibilityLabel("\(candidate.mention.displayName), \(candidate.detail)")
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
         }

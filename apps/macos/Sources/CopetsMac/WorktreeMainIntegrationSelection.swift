@@ -211,7 +211,7 @@ struct WorktreeTargetPicker: View {
                                     Spacer()
                                     if selection == choice.id { Image(systemName: "checkmark") }
                                 }.contentShape(Rectangle())
-                            }.buttonStyle(.corptieInline)
+                            }.buttonStyle(.corptieRow)
                             WorktreeSessionLinks(associations: choice.worktree?.associations ?? []) {
                                 expanded = false
                                 beforeOpeningSession()

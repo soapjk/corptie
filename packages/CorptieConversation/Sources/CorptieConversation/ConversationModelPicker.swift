@@ -56,34 +56,14 @@ public struct ConversationModelRow: View {
 
     public var body: some View {
         Button(action: action) {
-            ChoiceLabel(title: title, selected: selected)
-        }
-        // Keep the unadorned platform press path in this lazy list. The label
-        // owns the custom appearance, so an idle row needs no button chrome.
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private struct ChoiceLabel: View {
-        @Environment(\.isFocused) private var focused
-        let title: String
-        let selected: Bool
-
-        var body: some View {
             HStack {
                 Text(title).lineLimit(2)
                 Spacer()
                 if selected { Image(systemName: "checkmark") }
             }
             .padding(5)
-            .contentShape(Rectangle())
-            .background {
-                if focused || selected {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(focused ? 0.12 : 0.07))
-                }
-            }
         }
+        .buttonStyle(.corptieRow(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

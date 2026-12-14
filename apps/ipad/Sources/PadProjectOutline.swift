@@ -416,6 +416,7 @@ struct PadProjectOutline: View {
                     isSearching = false
                     searchFocused = false
                 } label: { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.corptieShaped)
                 .accessibilityLabel("关闭搜索")
             }
             .padding(8)
@@ -450,7 +451,7 @@ struct PadProjectOutline: View {
                 .padding(.vertical, headerPadding)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .accessibilityLabel("聊天")
             .accessibilityValue(isChatExpanded || hasSearch ? "已展开" : "已折叠")
             .accessibilityIdentifier("outline-chat-header")
@@ -534,7 +535,7 @@ struct PadProjectOutline: View {
             .padding(.vertical, rowPadding)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .accessibilityValue(showsPersistentSelection && workspace.selection == session.id ? "已选中" : "")
         .accessibilityIdentifier("outline-session-\(session.id)")
     }
@@ -600,7 +601,7 @@ struct PadProjectOutline: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .accessibilityLabel(project.name)
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             .accessibilityIdentifier("project-header-\(project.id)")
@@ -984,7 +985,7 @@ struct PadPairedHostProjects: View {
                                 if !grouped { Text(address).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }
                         }
-                    }.buttonStyle(.corptieInline)
+                    }.buttonStyle(.corptieContainer)
                 } discussion: { EmptyView() } actions: {
                     Menu {
                         Button("打开项目") { openedProject = project }
@@ -1239,7 +1240,7 @@ private struct PadSharedHostProjects: View {
                         if !grouped { Text(host.name).font(.caption2).foregroundStyle(.secondary) }
                     }
                     }.frame(minHeight: 44)
-                }.buttonStyle(.corptieInline).disabled(!host.canOperate)
+                }.buttonStyle(.corptieContainer).disabled(!host.canOperate)
             }
         }
         .sheet(item: $selectedProject, onDismiss: { revision += 1 }) { project in

@@ -229,7 +229,7 @@ struct PadComposer<Header: View>: View {
             Button { editor.focus() } label: {
                 Color.clear.contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .accessibilityHidden(true)
         }
         .task(id: "\(sessionID):\(mentionQuery != nil && connection.connected && scenePhase == .active)") {
@@ -589,7 +589,7 @@ private struct PadModelMenu: View {
                 showsSurface: false
             )
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(CorptieInlineButtonStyle(selected: isPresented))
         .accessibilityLabel(currentModelLabel)
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
@@ -608,7 +608,7 @@ private struct PadModelMenu: View {
                         Text(choice.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6).contentShape(Rectangle())
                     }
-                    .buttonStyle(CorptieInlineButtonStyle(selected: target == choice.id))
+                    .buttonStyle(.corptieRow(selected: target == choice.id))
                     .accessibilityAddTraits(target == choice.id ? .isSelected : [])
                     .disabled(choice.id != provider.id && (!choice.available || !provider.canSelect))
                 }

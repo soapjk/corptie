@@ -105,7 +105,7 @@ public struct ComposerSendControl: View {
             .background(disabled ? Color.primary.opacity(0.06) : Color.accentColor, in: Circle())
             .contentShape(Circle().inset(by: expandedHitArea ? -8 : 0))
         }
-        .buttonStyle(.corptieInline).disabled(disabled)
+        .buttonStyle(.corptieShaped).disabled(disabled)
         .accessibilityLabel("发送")
         .accessibilityIdentifier("conversation-composer-send")
     }
@@ -132,7 +132,7 @@ public struct ComposerStopControl: View {
                 .background(tint.opacity(0.12), in: Circle())
                 .contentShape(Circle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieShaped)
         .disabled(disabled)
         .accessibilityLabel(Text("停止当前运行并暂停消息队列", bundle: .module))
         .accessibilityIdentifier("conversation-stop")

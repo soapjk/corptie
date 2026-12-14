@@ -37,7 +37,7 @@ public struct CoordinationProgressCard: View {
         if progress.replyItemId != nil, let item = progress.items.first {
             if progress.total > 1 {
                 Button { showingAll = true } label: { compactRow(item, interactive: true) }
-                    .buttonStyle(.corptieInline)
+                    .buttonStyle(.corptieContainer)
                     .accessibilityHint(Text("子任务进展", bundle: .module))
                     .sheet(isPresented: $showingAll) {
                         CoordinationProgressList(batches: [progress], api: api, openSession: openSession, openArtifact: openArtifact)
@@ -75,11 +75,11 @@ public struct CoordinationProgressCard: View {
             label
         case .session(let id):
             Button { openSession(id) } label: { label }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
                 .accessibilityHint(Text("打开子会话", bundle: .module))
         case .details:
             Button { selection = item } label: { label }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
                 .accessibilityHint(Text("查看任务详情", bundle: .module))
                 #if os(macOS)
                 .conversationCard(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
@@ -235,7 +235,7 @@ public struct CoordinationProgressStrip: View {
                 .background(Color.primary.opacity(focused ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline).focused($focused)
+            .buttonStyle(.corptieContainer).focused($focused)
             .accessibilityIdentifier("coordination-progress-strip")
             .accessibilityHint(Text("子任务进展", bundle: .module))
             #if os(macOS)
@@ -295,7 +295,7 @@ private struct CoordinationProgressRows: View {
                 switch progress.destination(for: item, hasAPI: api != nil) {
                 case .session(let id):
                     Button { openSession(id) } label: { CoordinationProgressRow(item: item) }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieContainer)
                 case .details:
                     NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
                         label: { CoordinationProgressRow(item: item) }
@@ -369,7 +369,7 @@ private struct CoordinationProgressItemDetail: View {
                 }
                 if let session = item.sessionId {
                     Button { dismiss(); openSession(session) } label: { Text("打开子会话", bundle: .module) }
-                        .font(.caption).buttonStyle(.corptieInline)
+                        .font(.caption).buttonStyle(.corptieLink)
                 }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -487,7 +487,7 @@ public struct CoordinationFailureCard<Item: ConversationTimelineItem>: View {
             VStack(alignment: .leading, spacing: MessageCardMetrics.contentSpacing) {
                 if records.count > 1 {
                     Button(action: toggle) { header(latest) }
-                        .buttonStyle(.corptieInline).focused($focused).focusEffectDisabled()
+                        .buttonStyle(.corptieContainer).focused($focused).focusEffectDisabled()
                         .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
                         .accessibilityIdentifier("coordination-failures.disclosure")
                 } else {
@@ -615,7 +615,7 @@ public struct CoordinationSummaryCard: View {
             HStack(spacing: 8) {
                 if content.canExpand {
                     Button(action: toggleBody) { heading }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieContainer)
                         .accessibilityLabel(Text(expanded ? "收起汇总" : "展开汇总", bundle: .module))
                         .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
                 } else { heading }

@@ -786,7 +786,7 @@ private struct MacMessageImageThumbnail: View {
             MessageImageThumbnail(state: loadedImage.map { .loaded(Image(nsImage: $0)) } ?? (loadFailed ? .missing : .loading),
                 index: index, size: size, fits: fits, extraCount: extraCount)
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .help("打开图片")
         .accessibilityLabel("附加图片 \(index + 1)")
         .task(id: MessageImageLoadKey(url: displayURL, retry: retry)) {

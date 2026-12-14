@@ -71,7 +71,7 @@ struct ThreadItemView: View {
                 .frame(height: 32)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .help(isCollaborationConfirmationExpanded ? "收起发送详情" : "展开发送详情")
@@ -297,7 +297,7 @@ struct ThreadItemView: View {
                 .frame(height: 32)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .help(isCollaborationExpanded ? "收起协作消息" : "展开跨会话协作消息")
@@ -555,7 +555,7 @@ struct ThreadItemView: View {
                                 .frame(maxWidth: item.type == "agentMessage" ? .infinity : nil, minHeight: 28, alignment: .leading)
                                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieContainer)
                         .background(optionBackground(for: option), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .help(option.label)
                     }
@@ -928,7 +928,7 @@ struct ThreadItemView: View {
                     .padding(.vertical, 5)
                     .background(Color.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
 
                 if isActivityExpanded {
                     Text(parsed.activity)

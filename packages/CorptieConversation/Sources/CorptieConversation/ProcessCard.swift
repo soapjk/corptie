@@ -162,7 +162,7 @@ public struct ProcessCard<Details: View>: View {
                 Button(action: toggle) {
                     header
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
                 .accessibilityLabel([summary, progressLabel, secondary].compactMap { $0 }.joined(separator: "，"))
                 .accessibilityValue(expanded ? "已展开" : "已收起")
                 .accessibilityHint(expanded ? "收起执行详情" : "展开执行详情")
@@ -248,7 +248,7 @@ public struct ExecutionPhaseButton: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieRow)
         .accessibilityValue(language.hasPrefix("zh") ? (expanded ? "已展开" : "已收起") : (expanded ? "Expanded" : "Collapsed"))
     }
 }

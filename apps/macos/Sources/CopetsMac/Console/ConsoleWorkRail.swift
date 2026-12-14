@@ -26,7 +26,7 @@ struct ConsoleProjectRail: View {
                     hasUnread: unreadSummary.hasUnreadAssistantSessions
                 )
             }
-            .buttonStyle(.corptieInline)
+            .buttonStyle(.corptieContainer)
 
             Divider()
                 .padding(.horizontal, 10)
@@ -56,7 +56,7 @@ struct ConsoleProjectRail: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.corptieInline)
+                            .buttonStyle(.corptieContainer)
                             .id(project.id)
                         }
                     }

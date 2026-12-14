@@ -191,7 +191,7 @@ struct UnifiedSearchResultsView: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             .background(selectedID == hit.id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
-        }.buttonStyle(.corptieInline).disabled(opening)
+        }.buttonStyle(.corptieContainer).disabled(opening)
     }
     private func highlight(_ text: String) -> AttributedString {
         var result = AttributedString(text)

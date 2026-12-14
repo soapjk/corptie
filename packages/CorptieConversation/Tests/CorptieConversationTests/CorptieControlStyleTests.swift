@@ -73,6 +73,100 @@ struct CorptieControlStyleTests {
         }
     }
 
+    @Test func jumpToLatestFeedbackStaysInsideItsCircle() throws {
+        let appearances: [(CGFloat, ColorScheme)] = [
+            (ConversationJumpToLatestButton.standardDiameter, .light), (36, .dark)
+        ]
+        for (diameter, scheme) in appearances {
+            var jumps = 0
+            let button = ConversationJumpToLatestButton(diameter: diameter, label: "Jump", unread: true) { jumps += 1 }
+                // Isolate the button's own feedback from system glass reflections.
+                .environment(\.solidConversationChrome, true)
+            try checkFeedback(button, size: NSSize(width: diameter, height: diameter), scheme: scheme)
+            #expect(jumps == 1)
+        }
+    }
+
+    @Test func composerFeedbackPreservesFilledCirclesAndCapsules() throws {
+        let edge = ComposerShellMetrics.actionHitEdge
+        let size = NSSize(width: edge, height: edge)
+        var sent = 0, stopped = 0, opened = 0
+        let send = ComposerSendControl(disabled: false, busy: false, expandedHitArea: true) { sent += 1 }
+        let stop = ComposerStopControl(disabled: false, stopping: false) { stopped += 1 }
+        let pill = Button { opened += 1 } label: {
+            Text("清单").frame(width: 96, height: 26)
+                .background(Color.primary.opacity(0.4), in: Capsule())
+        }.buttonStyle(.corptieShaped)
+        try checkFeedback(send, size: size, scheme: .light)
+        try checkFeedback(stop, size: size, scheme: .dark)
+        try checkFeedback(pill, size: NSSize(width: 96, height: 26), scheme: .light)
+        #expect(sent == 1 && stopped == 1 && opened == 1)
+    }
+
+    @Test func linksAndCardsChangeContentWithoutPaintingASecondBackground() throws {
+        for style in [CorptieInlineButtonStyle.corptieLink, .corptieContainer] {
+            let button = Button {} label: {
+                Color.primary.frame(width: 12, height: 12)
+                    .frame(width: 96, height: 28).contentShape(Rectangle())
+            }.buttonStyle(style)
+            try checkFeedback(button, size: NSSize(width: 96, height: 28), scheme: .light, contentOnly: true)
+        }
+    }
+
+    private func checkFeedback(_ control: some View, size: NSSize, scheme: ColorScheme,
+                               contentOnly: Bool = false) throws {
+        _ = NSApplication.shared
+        let button = control.background(scheme == .light ? Color.white : Color.black)
+            .environment(\.colorScheme, scheme)
+        let host = NSHostingView(rootView: button)
+        #expect(host.fittingSize == size)
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        func samples() throws -> [CGFloat] {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            host.layoutSubtreeIfNeeded()
+            let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            let scale = CGFloat(image.pixelsWide) / size.width
+            let edge = Int(2 * scale)
+            let right = image.pixelsWide - 1 - edge, bottom = image.pixelsHigh - 1 - edge
+            let midY = image.pixelsHigh / 2
+            // The corners sit inside a generic 5pt rounded rect but outside the true surface.
+            var points = [(edge, edge), (edge, bottom), (right, edge), (right, bottom), (Int(4 * scale), midY)]
+            if contentOnly { points.append((image.pixelsWide / 2, midY)) }
+            return try points.map { x, y in
+                let pixel = try #require(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                return pixel.redComponent + pixel.greenComponent + pixel.blueComponent
+            }
+        }
+
+        let center = NSPoint(x: size.width / 2, y: size.height / 2)
+        let idle = try samples()
+        try sendMouse(.leftMouseDown, to: window, at: center)
+        let pressed = try samples()
+        try sendMouse(.leftMouseUp, to: window, at: center)
+        let released = try samples()
+        for index in idle.indices.dropLast() {
+            #expect(abs(pressed[index] - idle[index]) < 0.01)
+            #expect(abs(released[index] - idle[index]) < 0.01)
+        }
+        let interior = idle.count - 1
+        #expect(abs(idle[interior] - idle[0]) > 0.03)
+        #expect(abs(pressed[interior] - idle[interior]) > 0.03)
+    }
+
+    private func sendMouse(_ type: NSEvent.EventType, to window: NSWindow, at point: NSPoint) throws {
+        let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+        window.sendEvent(event)
+    }
+
     @Test func styledButtonActivatesOnceAndRespectsDisabledState() throws {
         _ = NSApplication.shared
         var count = 0
@@ -90,10 +184,7 @@ struct CorptieControlStyleTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let point = host.convert(CGPoint(x: host.bounds.midX, y: host.bounds.midY), to: nil)
-                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-                window.sendEvent(event)
+                try sendMouse(type, to: window, at: point)
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
             #expect(count == 1)

@@ -250,7 +250,7 @@ struct DeliveryArtifactLinks: View {
                 let label = Label("\(file.title) v\(file.version)", systemImage: "doc")
                 if let openArtifact {
                     Button { openArtifact(file.focus) } label: { label }
-                        .buttonStyle(.corptieInline).font(.caption)
+                        .buttonStyle(.corptieLink).font(.caption)
                 } else {
                     label.font(.caption).foregroundStyle(.secondary)
                 }

@@ -396,7 +396,7 @@ struct PadConversationCreationPage: View {
             }
             .corptieMenuStyle()
             Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44) }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieShaped)
                 .accessibilityLabel("发送").disabled(!canSubmit)
         }
     }

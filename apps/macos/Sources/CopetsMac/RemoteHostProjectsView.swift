@@ -160,7 +160,7 @@ struct RemoteDirectoryPicker: View {
                     if let listing { browse((listing.path as NSString).appendingPathComponent(name)) }
                 } label: {
                     Label(name, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.corptieInline)
+                }.buttonStyle(.corptieRow)
             }.disabled(loading)
             HStack {
                 Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)

@@ -587,7 +587,7 @@ private struct CompactProjectCard<Content: View>: View {
                         .frame(width: 20, height: 18)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.corptieInline)
+                .buttonStyle(.corptieContainer)
                 .consoleHoverFeedback()
                 .focused($isCreateTaskFocused)
                 .opacity(isHovering || isCreateTaskFocused ? 1 : 0)
