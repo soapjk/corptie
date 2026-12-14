@@ -95,7 +95,7 @@ struct ProviderSelectionDropdown<Rows: View>: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityLabel(title)
         .accessibilityValue(value)
         .conversationCard(isPresented: $isPresented, above: true) {
@@ -213,7 +213,7 @@ struct ProviderAccountsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .padding(.vertical, compact ? 4 : 7)
             .disabled(projection.activeLogin != nil)
     }
@@ -248,12 +248,12 @@ struct ProviderAccountsView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .disabled(!account.canSelect && !(account.origin == "native" && projection.sourceKinds.contains("directory")))
             if editing == account.id {
-                Button(L10n("保存")) { rename(account) }
+                Button(L10n("保存")) { rename(account) }.buttonStyle(.corptiePrimary)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button(L10n("取消")) { editing = nil }
+                Button(L10n("取消")) { editing = nil }.buttonStyle(.corptieInline)
             } else {
                 Menu {
                     Button(L10n("改名")) { name = account.name; editing = account.id }
@@ -268,7 +268,7 @@ struct ProviderAccountsView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle").accessibilityLabel(L10n("账号操作"))
                 }
-                .menuStyle(.borderlessButton)
+                .corptieIconMenuStyle()
                 .fixedSize()
             }
         }
@@ -295,7 +295,7 @@ struct ProviderAccountsView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .padding(.vertical, compact ? 3 : 6)
     }
 
@@ -307,7 +307,7 @@ struct ProviderAccountsView: View {
                     .font(.caption.weight(.semibold))
                 Spacer()
                 Button(L10n("收起")) { addPage = .hidden; target = nil; error = nil }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
             }
             switch addPage {
             case .hidden:
@@ -320,12 +320,14 @@ struct ProviderAccountsView: View {
                             addPage = .local
                         }
                     }
+                    .buttonStyle(.corptieAction)
                     Button(L10n("登录 Codex")) {
                         perform(.login(accountID: target?.id)) { _ in
                             addPage = .hidden
                             target = nil
                         }
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 Text(L10n("检测到的本机登录已直接列在上方，可点按使用；这里用于指定其他路径或在 Corptie 内登录。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -343,14 +345,14 @@ struct ProviderAccountsView: View {
                                 Text(source.path).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                     }
                 }
                 Button { showCustomSource = true } label: {
                     Label(L10n("指定路径…"), systemImage: "folder")
                 }
-                .buttonStyle(.plain)
-                Button(L10n("返回")) { addPage = .method }.buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
+                Button(L10n("返回")) { addPage = .method }.buttonStyle(.corptieInline)
             }
         }
         .disabled(disabled || busy)
@@ -360,7 +362,7 @@ struct ProviderAccountsView: View {
         HStack {
             ProgressView().controlSize(.small)
             Text(L10n("等待浏览器完成登录…"))
-            Button(L10n("取消登录")) { perform(.cancelLogin(login.id)) }
+            Button(L10n("取消登录")) { perform(.cancelLogin(login.id)) }.buttonStyle(.corptieAction)
         }
         .font(.caption)
     }

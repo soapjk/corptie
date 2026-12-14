@@ -29,13 +29,13 @@ struct PadMessageResourceViewer: View {
                     } description: {
                         Text("请检查连接。文件也可能已被移除、超出大小限制，或不在此会话允许访问的范围内。")
                     } actions: {
-                        Button("重试") { retry += 1 }
+                        Button("重试") { retry += 1 }.buttonStyle(.corptieAction)
                     }
                 } else { ProgressView("正在加载附件…") }
             }
             .navigationTitle(resource.fileName)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
         }
         .task(id: retry) {
             failure = false

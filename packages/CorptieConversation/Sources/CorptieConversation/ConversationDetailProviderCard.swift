@@ -21,7 +21,7 @@ public struct ConversationDetailProviderCard: View {
     public var body: some View {
         ConversationDetailModuleCard(title: "Provider", systemImage: "cpu", headerActions: {
             Button { Task { await reload() } } label: { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
-                .buttonStyle(.plain).disabled(submitting || configuration.busy).help("刷新配置").accessibilityLabel("刷新配置")
+                .buttonStyle(.corptieInline).disabled(submitting || configuration.busy).help("刷新配置").accessibilityLabel("刷新配置")
         }) {
             VStack(alignment: .leading, spacing: 2) {
                 selector(.provider, label: "Provider", symbol: "cpu")
@@ -86,15 +86,8 @@ public struct ConversationDetailProviderCard: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        #if os(macOS)
-        // The borderless AppKit menu style flattens custom labels into a
-        // single native title. Button style preserves the full SwiftUI row.
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .corptieIconMenuStyle()
         .menuIndicator(.hidden)
-        #else
-        .menuStyle(.borderlessButton)
-        #endif
         .disabled(!value.canSelect || value.choices.isEmpty || submitting || configuration.busy)
         .accessibilityLabel("切换\(label)")
         .accessibilityValue(title)

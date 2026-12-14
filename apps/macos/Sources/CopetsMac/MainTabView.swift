@@ -488,7 +488,7 @@ private struct MainWindowChromeControls: View {
                     isActive: windowState.isPinned
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n(windowState.isPinned ? "Disable Always on Top" : "Enable Always on Top"))
             .accessibilityLabel(L10n("Always on Top"))
             .accessibilityValue(L10n(windowState.isPinned ? "On" : "Off"))

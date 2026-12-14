@@ -70,6 +70,7 @@ struct ConversationLegacyServerDetail: View {
                     if let error = actionRuntime.error { Text(error).font(.caption).foregroundStyle(.secondary) }
                     if actionRuntime.needsRecovery, let selected = presentationAPI {
                         Button("核对回执（不重发）") { Task { await actionRuntime.recover(store: store, selected: selected, api: api) } }
+                            .buttonStyle(.corptieAction)
                     }
                 }
             }
@@ -146,7 +147,7 @@ private struct ConversationDetailRenderedCard: View {
         ConversationDetailModuleCard(title: state.card.displayTitle, systemImage: icon(state.card.semanticKind)) {
             ForEach(state.card.actions.filter { $0.kind == "read" && $0.operation == "detail.refresh" }) { action in
                 Button { scoped.perform(action, [:]) } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).disabled(!action.available || refreshing)
+                    .buttonStyle(.corptieInline).disabled(!action.available || refreshing)
                     .accessibilityLabel(action.label.fallback)
             }
         } content: {

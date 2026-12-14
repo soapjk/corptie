@@ -133,7 +133,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
             .environment(\.colorScheme, .light)
             #endif
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityAddTraits(selected == tool ? .isSelected : [])
     }
 
@@ -167,7 +167,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 
     private var closeButton: some View {
         Button { selected = nil } label: { Image(systemName: "xmark") }
-            .buttonStyle(.plain).accessibilityLabel(Text("关闭", bundle: .module))
+            .buttonStyle(.corptieInline).accessibilityLabel(Text("关闭", bundle: .module))
             .keyboardShortcut(.cancelAction)
     }
 

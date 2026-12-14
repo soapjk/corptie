@@ -144,7 +144,6 @@ struct ProjectPickerMenu: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(ProjectPickerButtonStyle(active: highlighted == row.action))
-        .focusEffectDisabled()
         .accessibilityLabel(row.title)
         .accessibilityAddTraits(row.selected ? .isSelected : [])
         .help(row.title)
@@ -170,7 +169,6 @@ struct ProjectPickerMenu: View {
 }
 
 public struct ProjectPickerButtonStyle: ButtonStyle {
-    @Environment(\.isFocused) private var focused
     @State private var hovering = false
     private let active: Bool
 
@@ -178,8 +176,8 @@ public struct ProjectPickerButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Color.primary.opacity(configuration.isPressed ? 0.12 : (active || hovering || focused ? 0.06 : 0)),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .modifier(CorptieInlineFeedback(pressed: configuration.isPressed, selected: active || hovering,
+                                            cornerRadius: 11))
             .onHover { hovering = $0 }
     }
 }

@@ -127,7 +127,7 @@ struct PadConversationInspector: View {
                     }
                 }.padding()
                 .navigationTitle("原生管理")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { nativeManagement = nil } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { nativeManagement = nil }.buttonStyle(.corptieInline) } }
             }
         }
         .onChange(of: inspector.connected) { _, connected in if !connected { detailDocument = nil; detailTaskEditor = nil } }

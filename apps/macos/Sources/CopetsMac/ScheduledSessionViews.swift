@@ -66,7 +66,7 @@ struct ScheduledSessionStrip: View {
                         .frame(maxWidth: .infinity, minHeight: 28)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityIdentifier("scheduled-session.detail.expand")
                     .accessibilityValue(isExpanded ? "已展开" : "已收起")
                 } else {
@@ -83,7 +83,7 @@ struct ScheduledSessionStrip: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(L10n("Automations"))
                     .accessibilityIdentifier("scheduled-session.detail.open.\(task.id)")
                 }
@@ -255,7 +255,7 @@ struct ScheduledTaskEditorSheet: View {
                 }
             }
 
-            Picker(L10n("时区"), selection: $draft.timezone) {
+            CorptiePicker(L10n("时区"), selection: $draft.timezone) {
                 ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { identifier in
                     Text(identifier).tag(identifier)
                 }
@@ -270,7 +270,7 @@ struct ScheduledTaskEditorSheet: View {
             }
             .environment(\.timeZone, TimeZone(identifier: draft.timezone) ?? .current)
 
-            Picker(L10n("错过时间策略"), selection: $draft.missedPolicy) {
+            CorptiePicker(L10n("错过时间策略"), selection: $draft.missedPolicy) {
                 Text(L10n("恢复后补执行一次")).tag(ScheduledSessionMissedPolicy.coalesceOnce)
                 Text(L10n("跳过错过的运行")).tag(ScheduledSessionMissedPolicy.skip)
             }
@@ -304,11 +304,11 @@ struct ScheduledTaskEditorSheet: View {
 
             HStack {
                 Spacer()
-                Button(L10n("取消"), role: .cancel) { dismiss() }
+                Button(L10n("取消"), role: .cancel) { dismiss() }.buttonStyle(.corptieInline)
                 Button(existingTask == nil ? L10n("创建计划") : L10n("保存更改")) {
                     save()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .disabled(draft.validationError() != nil || isSaving)
                 .accessibilityIdentifier(ScheduledSessionAccessibilityID.editorSave)
             }

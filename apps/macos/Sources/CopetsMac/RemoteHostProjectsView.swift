@@ -97,6 +97,7 @@ struct ProjectDeviceMenu: View {
                 } label: {
                     Text(selection?.label ?? L10n(allowsLocal ? "本机" : "选择远端设备")).lineLimit(1)
                 }
+                .corptieMenuStyle()
                 if loading { ProgressView().controlSize(.small) }
             }
             if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
@@ -139,14 +140,14 @@ struct RemoteDirectoryPicker: View {
             HStack {
                 Button { if let parent = listing?.parent { browse(parent) } } label: {
                     Label(L10n("上一级"), systemImage: "arrow.up")
-                }.disabled(listing?.parent == nil)
+                }.buttonStyle(.corptieAction).disabled(listing?.parent == nil)
                 if roots.count > 1 {
                     Menu(L10n("根目录")) {
                         ForEach(roots, id: \.self) { root in Button(root) { browse(root) } }
-                    }.fixedSize()
+                    }.corptieMenuStyle().fixedSize()
                 }
                 TextField(L10n("远端路径"), text: $path).onSubmit { browse(path) }
-                Button(L10n("前往")) { browse(path) }
+                Button(L10n("前往")) { browse(path) }.buttonStyle(.corptieAction)
             }.disabled(loading)
             if loading { ProgressView(L10n("正在读取目录…")).controlSize(.small) }
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
@@ -161,14 +162,15 @@ struct RemoteDirectoryPicker: View {
                     if let listing { browse((listing.path as NSString).appendingPathComponent(name)) }
                 } label: {
                     Label(name, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.corptieInline)
             }.disabled(loading)
             HStack {
-                Button(L10n("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L10n("选择此目录")) {
                     if let listing { choose(listing.path); dismiss() }
-                }.disabled(loading || listing?.canSelect(input: path) != true || failure != nil)
+                }.buttonStyle(.corptieAction)
+                .disabled(loading || listing?.canSelect(input: path) != true || failure != nil)
             }
         }
         .padding().frame(width: 500, height: 420)
@@ -242,7 +244,6 @@ struct DesktopProjectPicker: View {
                 .padding(.horizontal, 9).frame(height: 27).contentShape(Rectangle())
         }
         .buttonStyle(ProjectPickerButtonStyle(active: presented))
-        .focusEffectDisabled()
         .frame(maxWidth: 220, alignment: .leading)
         .fixedSize(horizontal: true, vertical: true)
         .help(L10n("选择项目"))
@@ -415,7 +416,7 @@ struct RemoteSessionTimeline: View {
                                     self.before = page.nextBefore
                                 } catch { failure = error.localizedDescription }
                             }
-                        }.disabled(fetching)
+                        }.buttonStyle(.corptieAction).disabled(fetching)
                     }
                     ForEach(earlier + messages) { message in
                         if !message.text.isEmpty {

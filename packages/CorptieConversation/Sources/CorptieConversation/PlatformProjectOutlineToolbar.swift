@@ -113,16 +113,14 @@ private struct PlatformProjectOutlineToolbarControlModifier: ViewModifier {
     private func styledControl(_ content: Content) -> some View {
         #if os(macOS)
         if density == .titlebar {
-            content
-                .menuStyle(.borderlessButton)
-                .buttonStyle(.borderless)
+            content.corptieIconMenuStyle()
         } else {
             content
                 .menuStyle(.button)
                 .buttonStyle(PlatformTabButtonStyle(symbolFeedback: true))
         }
         #else
-        content.menuStyle(.borderlessButton).buttonStyle(.plain)
+        content.corptieIconMenuStyle()
         #endif
     }
 

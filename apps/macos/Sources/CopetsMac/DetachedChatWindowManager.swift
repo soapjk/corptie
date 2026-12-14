@@ -434,7 +434,7 @@ private struct DetachedChatWindowView: View {
                                         .padding(.vertical, 6)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.corptieInline)
                             }
                         }
                         .padding(6)
@@ -555,7 +555,7 @@ private struct DetachedWindowTrafficLightButton: View {
         Button(action: action) {
             DetachedWindowTrafficLightLabel(color: color, systemImage: systemImage)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .help(help)
         .accessibilityLabel(help)
     }

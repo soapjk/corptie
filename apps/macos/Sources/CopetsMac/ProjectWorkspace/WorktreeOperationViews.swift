@@ -81,7 +81,7 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
                 GridRow {
                     Text(L10n("Role"))
                         .foregroundStyle(CorptiePalette.secondaryText)
-                    Picker("", selection: $selectedRoleId) {
+                    CorptiePicker("", selection: $selectedRoleId) {
                         ForEach(status.eligibleAgents) { agent in
                             Text(agent.name).tag(agent.roleId)
                         }
@@ -115,12 +115,13 @@ struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
 
             HStack {
                 Spacer()
-                Button(L10n("Cancel"), action: onCancel)
+                Button(L10n("Cancel"), action: onCancel).buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n("Create and Start CorptieTask")) {
                     let customTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
                     onConfirm(selectedRoleId, customTitle.isEmpty ? nil : customTitle)
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(selectedRoleId.isEmpty || isCreating)
             }
@@ -177,11 +178,12 @@ struct ForceDeleteWorktreeConfirmationView: View {
 
             HStack {
                 Spacer()
-                Button(L10n("Cancel"), action: onCancel)
+                Button(L10n("Cancel"), action: onCancel).buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n("Permanently Delete Worktree"), role: .destructive) {
                     onConfirm()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(branchName.isEmpty)
             }
@@ -238,6 +240,7 @@ struct WorktreeCommitReviewView: View {
                 Button(L10n("Cancel")) {
                     backendClient.cancelProtectedWorktreeCommit()
                 }
+                .buttonStyle(.corptieInline)
                 .keyboardShortcut(.cancelAction)
                 Button(confirmButtonLabel) {
                     backendClient.confirmProtectedWorktreeCommit(
@@ -246,6 +249,7 @@ struct WorktreeCommitReviewView: View {
                         neverRemindPrivateFiles: neverRemind
                     )
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     backendClient.isGeneratingWorktreeCommitMessage
@@ -404,10 +408,10 @@ struct RepositoryWorktreeOperationView: View {
             Spacer()
             HStack {
                 if worktree.dirty == true {
-                    Button(L10n("Commit Changes"), action: onCommit)
+                    Button(L10n("Commit Changes"), action: onCommit).buttonStyle(.corptieAction)
                 }
                 Spacer()
-                Button(L10n("Cancel"), action: onCancel)
+                Button(L10n("Cancel"), action: onCancel).buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n("Execute")) {
                     onExecute(
@@ -418,6 +422,7 @@ struct RepositoryWorktreeOperationView: View {
                         restartService
                     )
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canExecute)
             }

@@ -415,7 +415,7 @@ struct UnifiedConsoleView: View {
                     Image(systemName: "ellipsis").frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .corptieIconMenuStyle().menuIndicator(.hidden)
                 .fixedSize().help(L10n("更多选项"))
                 ProjectColumnCollapseButton()
                     .frame(width: 28, height: 28)
@@ -875,7 +875,7 @@ struct UnifiedConsoleView: View {
                 Image(systemName: "xmark.circle.fill")
                     .font(WorkbenchTypography.font(for: .navigationHeading))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10)
@@ -914,7 +914,7 @@ struct UnifiedConsoleView: View {
                                     : Color.clear)
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
             }
         }
         .padding(2)
@@ -984,7 +984,7 @@ struct UnifiedConsoleView: View {
             .frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .help(L10n("新建会话"))
         .accessibilityLabel(L10n("新建会话"))
         .accessibilityIdentifier("project-outline-create")
@@ -1039,7 +1039,7 @@ struct UnifiedConsoleView: View {
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .corptieIconMenuStyle()
             .frame(maxWidth: .infinity)
             .help(L10n("Project Session Grouping"))
 
@@ -1055,7 +1055,7 @@ struct UnifiedConsoleView: View {
                     .frame(width: 32, height: 32)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("View Archived Project Sessions"))
         }
         .font(.system(size: 11, weight: .semibold))
@@ -1118,7 +1118,7 @@ struct UnifiedConsoleView: View {
             .padding(.top, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
     }
 
     // MARK: - 会话分组
@@ -1263,6 +1263,7 @@ struct UnifiedConsoleView: View {
                         Button(L10n("准备聊天"), systemImage: "bubble.left") {
                             prepareTaskChat(task)
                         }
+                        .buttonStyle(.corptieAction)
                         .disabled(pendingTaskChatIds.contains(task.id))
                     }
                 }
@@ -1316,7 +1317,7 @@ private struct ConflictDecisionInboxView: View {
                 .padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityLabel(Text("合并冲突待处理（\(inbox.pending.count)）"))
             .conversationCard(isPresented: $showing) {
                 ScrollView {
@@ -1329,6 +1330,7 @@ private struct ConflictDecisionInboxView: View {
                                     showing = false
                                     AppDelegate.shared?.openProcessing(session: notice.sessionId, message: notice.messageId, title: notice.title, reason: notice.body, jobID: notice.jobId)
                                 }
+                                .buttonStyle(.corptieAction)
                             }
                         }
                     }.padding()

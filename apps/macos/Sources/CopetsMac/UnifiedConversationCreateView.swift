@@ -326,6 +326,7 @@ struct UnifiedConversationCreateView: View {
                 Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
                 if let remote = draftState.remote, draftState.remoteOptions == nil {
                     Button(L10n("重试")) { Task { await loadRemoteOptions(remote) } }
+                        .buttonStyle(.corptieAction)
                 }
             } else if let validation {
                 Text(validation).font(.caption).foregroundStyle(.secondary)
@@ -350,11 +351,11 @@ struct UnifiedConversationCreateView: View {
             Button { choosingImages = true } label: {
                 Image(systemName: "plus").font(.system(size: 16))
                     .frame(width: 28, height: 28).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(L10n("添加图片")).disabled(submissionStarted)
+            }.buttonStyle(.corptieInline).help(L10n("添加图片")).disabled(submissionStarted)
             if draftState.remote != nil {
                 Spacer()
                 if let options = draftState.remoteOptions {
-                    Picker(L10n("执行引擎"), selection: $draftState.remoteProvider) {
+                    CorptiePicker(L10n("执行引擎"), selection: $draftState.remoteProvider) {
                         ForEach(options.providers.filter(\.available)) { Text($0.name).tag($0.id) }
                     }.fixedSize().disabled(draftState.remoteSessionID != nil)
                 }
@@ -404,7 +405,7 @@ struct UnifiedConversationCreateView: View {
             DesktopProjectPicker(draft: draftState, projectName: project?.displayName)
             if draftState.remote != nil {
                 if let options = draftState.remoteOptions {
-                    Picker(L10n("角色"), selection: $draftState.remoteAgent) {
+                    CorptiePicker(L10n("角色"), selection: $draftState.remoteAgent) {
                         ForEach(options.agents) { Text($0.name).tag($0.id) }
                     }.fixedSize().disabled(draftState.remoteSessionID != nil)
                 }
@@ -420,7 +421,7 @@ struct UnifiedConversationCreateView: View {
                         }
                     }.contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieAttribute)
                 .frame(maxWidth: 180, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: true)
                 .accessibilityLabel(L10n("角色"))
@@ -439,7 +440,7 @@ struct UnifiedConversationCreateView: View {
                                         if role.roleId == roleID { Image(systemName: "checkmark") }
                                     }
                                     .padding(8).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.corptieInline)
                             }
                         }
                     }
@@ -449,7 +450,6 @@ struct UnifiedConversationCreateView: View {
             }
             Spacer(minLength: 0)
         }
-        .menuStyle(.borderlessButton)
         .font(.system(size: 12)).foregroundStyle(.secondary)
         .disabled(submissionStarted || busy)
         .accessibilityIdentifier("creation-destination")

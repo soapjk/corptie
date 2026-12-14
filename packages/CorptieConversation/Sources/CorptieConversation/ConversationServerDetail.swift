@@ -94,6 +94,7 @@ public struct ConversationServerDetail: View {
                                 Text(message).font(.caption).foregroundStyle(.secondary)
                                 if !displayRetired {
                                     Button(refreshing ? "正在重试…" : "重试加载详情") { Task { await refresh() } }
+                                        .buttonStyle(.corptieAction)
                                         .font(.caption).disabled(refreshing || !isPresentationActive)
                                 }
                             }
@@ -104,7 +105,7 @@ public struct ConversationServerDetail: View {
                                         guard allows(activity?.generation ?? 0) else { return }
                                         await runtime.recover(store: store, selected: selected, api: api)
                                     }
-                                }.font(.caption)
+                                }.buttonStyle(.corptieAction).font(.caption)
                             }
                         }
                     }

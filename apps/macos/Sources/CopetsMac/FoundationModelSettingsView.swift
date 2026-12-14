@@ -108,13 +108,13 @@ struct FoundationModelSettingsView: View {
             Text("用于 Task 摘要、帮我写及提交说明等后台文本能力，不改变普通会话模型或任务修改权限。")
                 .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             Group {
-                Picker("模型来源", selection: $draft.value.mode) {
+                CorptiePicker("模型来源", selection: $draft.value.mode) {
                     Text("默认 Provider").tag("default")
                     Text("指定 Provider").tag("provider")
                     Text("第三方 API").tag("api")
-                }.pickerStyle(.menu)
+                }
                 if draft.value.mode == "provider" {
-                    Picker("Provider", selection: Binding(get: { draft.value.providerId }, set: {
+                    CorptiePicker("Provider", selection: Binding(get: { draft.value.providerId }, set: {
                         draft.value.providerId = $0; draft.value.model = ""; draft.value.reasoning = ""; draft.models = []
                     })) {
                         Text("请选择").tag("")
@@ -122,7 +122,7 @@ struct FoundationModelSettingsView: View {
                             Text($0.displayName).tag($0.id)
                         }
                     }
-                    Picker("模型", selection: Binding(get: { draft.value.model }, set: {
+                    CorptiePicker("模型", selection: Binding(get: { draft.value.model }, set: {
                         draft.value.model = $0; draft.value.reasoning = ""
                     })) {
                         Text("Provider 默认模型").tag("")
@@ -131,7 +131,7 @@ struct FoundationModelSettingsView: View {
                             Text(draft.value.model).tag(draft.value.model)
                         }
                     }
-                    Picker("推理强度", selection: $draft.value.reasoning) {
+                    CorptiePicker("推理强度", selection: $draft.value.reasoning) {
                         Text("模型默认").tag("")
                         ForEach(draft.models.first(where: { $0.id == draft.value.model })?.reasoningLevels ?? [], id: \.self) {
                             Text($0).tag($0)
@@ -185,13 +185,14 @@ struct FoundationModelSettingsView: View {
     }
 
     @ViewBuilder private var modelActions: some View {
-        Button(L10n("Save Background Model")) { Task { await draft.save() } }.disabled(draft.busy || !draft.loaded || !draft.isDirty || draft.readOnly || draft.validationError != nil)
+        Button(L10n("Save Background Model")) { Task { await draft.save() } }.buttonStyle(.corptieAction)
+            .disabled(draft.busy || !draft.loaded || !draft.isDirty || draft.readOnly || draft.validationError != nil)
             .accessibilityIdentifier("settings.foundation.save")
         if draft.isDirty {
-            Button(L10n("Discard Model Changes")) { draft.discard() }
+            Button(L10n("Discard Model Changes")) { draft.discard() }.buttonStyle(.corptieAction)
         }
         if !draft.loaded && !draft.busy {
-            Button(L10n("Retry")) { Task { await draft.load() } }
+            Button(L10n("Retry")) { Task { await draft.load() } }.buttonStyle(.corptieAction)
         }
         if draft.busy { ProgressView().controlSize(.small) }
     }

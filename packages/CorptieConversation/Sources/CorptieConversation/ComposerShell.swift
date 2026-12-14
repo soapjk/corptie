@@ -618,7 +618,7 @@ public struct ComposerAttachmentChip: View {
                     .frame(width: 22, height: 22)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .offset(x: 5, y: -5)
             .accessibilityLabel("Remove image")
         }
@@ -677,7 +677,7 @@ public struct ComposerMentionMenu: View {
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.corptieInline)
                             .id(suggestion.id)
                             .accessibilityLabel("\(suggestion.displayName), \(suggestion.detail)")
                             .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])

@@ -244,7 +244,7 @@ struct WarRoomView: View {
                 Label(L10n("New Project"), systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(.regularMaterial)
@@ -299,6 +299,7 @@ struct WarRoomView: View {
                 Button(L10n("重试")) {
                     tasksReloadToken &+= 1
                 }
+                .buttonStyle(.corptieAction)
             }
         } else if client.projects.isEmpty {
             ContentUnavailableView(
@@ -483,7 +484,7 @@ struct WarRoomView: View {
             } label: {
                 Image(systemName: "xmark")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("关闭"))
         }
         .padding(.horizontal, 12)

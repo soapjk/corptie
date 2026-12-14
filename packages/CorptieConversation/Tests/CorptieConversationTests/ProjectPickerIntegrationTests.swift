@@ -272,8 +272,9 @@ extension ProjectPickerIntegrationTests {
         let initial = owner.frame
         var events: [String] = []
         let projects = (0..<2500).map { index in
-            let title = index < 2498 ? "Project \(index)" : "Needle \(index)"
-            return ProjectPickerItem(id: "\(index)", name: title)
+            let title = index == 2498 ? "Needle \(index)" : "Project \(index)"
+            return ProjectPickerItem(id: "\(index)", name: title,
+                                     maintenanceBranch: index == 2499 ? "release/Needle" : nil)
         }
         let device = DeviceProjectGroup<String>(id: "a", name: "本机", local: projects) { events.append($0) }
         panel.show(ConversationProjectPicker(devices: [device], selectedDevice: "a", selectedProject: nil,
@@ -310,6 +311,7 @@ extension ProjectPickerIntegrationTests {
         editor.insertText("  NEEDLE ", replacementRange: editor.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(buttons(panel).contains { name($0) == "Needle 2498" })
+        XCTAssertTrue(buttons(panel).contains { name($0) == "Project 2499 · release/Needle" })
         for (key, value) in [(125, "\u{f701}"), (125, "\u{f701}"), (36, "\r")] {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
                 modifierFlags: key == 125 ? [.function, .numericPad] : [], timestamp: ProcessInfo.processInfo.systemUptime,

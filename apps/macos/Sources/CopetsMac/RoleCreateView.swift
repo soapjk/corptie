@@ -52,7 +52,7 @@ struct RoleCreateView: View {
                         AnimatedAvatarImage(path: avatarSelection.path, animates: false)
                             .frame(width: 56, height: 56).clipShape(Circle())
                             .accessibilityIdentifier("role-create-avatar-preview")
-                        Button(L10n("选择头像")) { showsAvatarPicker = true }
+                        Button(L10n("选择头像")) { showsAvatarPicker = true }.buttonStyle(.corptieAction)
                             .accessibilityIdentifier("role-create-avatar-picker")
                             .conversationCard(isPresented: $showsAvatarPicker) {
                                 RoleAvatarPicker(selectedPath: avatarSelection.path) { path in
@@ -103,7 +103,7 @@ struct RoleCreateView: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
 
                         if showAdvanced {
                             VStack(alignment: .leading, spacing: 12) {
@@ -132,10 +132,11 @@ struct RoleCreateView: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                Button(L10n("取消")) { dismiss() }
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("创建")) {
                     create()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     !EntityNamePolicy.isValid(name) || submission.isSubmitting
@@ -191,7 +192,7 @@ struct RoleCreateView: View {
             .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.18) : Color(nsColor: .quaternaryLabelColor).opacity(0.4)))
             .overlay(Capsule().strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.corptieInline)
     }
 
     private func selectBaseRole(_ id: String?) {

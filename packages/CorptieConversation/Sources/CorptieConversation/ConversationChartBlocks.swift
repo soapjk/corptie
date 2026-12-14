@@ -494,7 +494,7 @@ public struct ConversationChartView: View {
                 }
             }
             .font(.caption2)
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .foregroundStyle(.tint)
         }
         .padding(9)
@@ -595,7 +595,7 @@ private struct ConversationChartExpandedView: View {
             .navigationTitle(spec.title)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { dismiss() }.buttonStyle(.corptieInline)
                 }
             }
         }

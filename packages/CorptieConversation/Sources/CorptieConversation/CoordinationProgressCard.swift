@@ -37,7 +37,7 @@ public struct CoordinationProgressCard: View {
         if progress.replyItemId != nil, let item = progress.items.first {
             if progress.total > 1 {
                 Button { showingAll = true } label: { compactRow(item, interactive: true) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityHint(Text("子任务进展", bundle: .module))
                     .sheet(isPresented: $showingAll) {
                         CoordinationProgressList(batches: [progress], api: api, openSession: openSession, openArtifact: openArtifact)
@@ -75,11 +75,11 @@ public struct CoordinationProgressCard: View {
             label
         case .session(let id):
             Button { openSession(id) } label: { label }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityHint(Text("打开子会话", bundle: .module))
         case .details:
             Button { selection = item } label: { label }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityHint(Text("查看任务详情", bundle: .module))
                 #if os(macOS)
                 .conversationCard(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
@@ -145,7 +145,7 @@ public struct CoordinationProgressCard: View {
             }
             if !progress.focus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text("当前重点：\(progress.focus)", bundle: .module).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
             if !progress.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Label { Text("需要你决定：\(progress.decision)", bundle: .module) } icon: { Image(systemName: "questionmark.circle") }.font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
-            if progress.hasMore || progress.total > 3 { Button { showingAll = true } label: { Text("查看全部 \(progress.total) 项", bundle: .module) }.font(.caption) }
+            if progress.hasMore || progress.total > 3 { Button { showingAll = true } label: { Text("查看全部 \(progress.total) 项", bundle: .module) }.buttonStyle(.corptieAction).font(.caption) }
         }
         .coordinationCardSurface()
         .sheet(isPresented: $showingAll) {
@@ -235,7 +235,7 @@ public struct CoordinationProgressStrip: View {
                 .background(Color.primary.opacity(focused ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).focused($focused)
+            .buttonStyle(.corptieInline).focused($focused)
             .accessibilityIdentifier("coordination-progress-strip")
             .accessibilityHint(Text("子任务进展", bundle: .module))
             #if os(macOS)
@@ -275,7 +275,7 @@ private struct CoordinationProgressList: View {
                 }
             }
             .navigationTitle(Text("子任务进展", bundle: .module))
-            .toolbar { Button { dismiss() } label: { Text("关闭", bundle: .module) } }
+            .toolbar { Button { dismiss() } label: { Text("关闭", bundle: .module) }.buttonStyle(.corptieInline) }
         }
     }
 }
@@ -295,6 +295,7 @@ private struct CoordinationProgressRows: View {
                 switch progress.destination(for: item, hasAPI: api != nil) {
                 case .session(let id):
                     Button { openSession(id) } label: { CoordinationProgressRow(item: item) }
+                        .buttonStyle(.corptieInline)
                 case .details:
                     NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
                         label: { CoordinationProgressRow(item: item) }
@@ -303,7 +304,7 @@ private struct CoordinationProgressRows: View {
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
-            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.disabled(loading) }
+            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.buttonStyle(.corptieAction).disabled(loading) }
         }
         .task { if progress.hasMore, items.isEmpty { await load() } }
         .onDisappear { request?.cancel(); request = nil }
@@ -339,7 +340,7 @@ private struct CoordinationProgressItemDetail: View {
                     Label { Text(LocalizedStringKey(item.statusTitle), bundle: .module) } icon: { Image(systemName: item.statusSymbol) }
                         .font(.caption).foregroundStyle(.secondary).fixedSize()
                     Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).accessibilityLabel(Text("关闭", bundle: .module))
+                        .buttonStyle(.corptieInline).accessibilityLabel(Text("关闭", bundle: .module))
                 }
                 if item.reclamationRequested == true,
                    let updated = try? Date(item.updatedAt, strategy: .iso8601.time(includingFractionalSeconds: true)) {
@@ -368,7 +369,7 @@ private struct CoordinationProgressItemDetail: View {
                 }
                 if let session = item.sessionId {
                     Button { dismiss(); openSession(session) } label: { Text("打开子会话", bundle: .module) }
-                        .font(.caption).buttonStyle(.borderless)
+                        .font(.caption).buttonStyle(.corptieInline)
                 }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -405,7 +406,7 @@ private struct CoordinationReportBody: View {
             if nextOffset != nil, !loading {
                 Button { request = Task { await loadReport() } } label: {
                     Text(report.isEmpty ? "重试读取报告" : "继续读取报告", bundle: .module)
-                }.font(.caption).buttonStyle(.borderless)
+                }.font(.caption).buttonStyle(.corptieInline)
             }
         }
         .task { if report.isEmpty { await loadReport() } }
@@ -444,6 +445,7 @@ private struct CoordinationResultChecklist: View {
                 VStack {
                     Text("无法读取执行清单", bundle: .module).foregroundStyle(.secondary)
                     Button { attempt += 1 } label: { Text("重试", bundle: .module) }
+                        .buttonStyle(.corptieAction)
                 }
             } else { ProgressView().controlSize(.small) }
         }.task(id: attempt) {
@@ -485,7 +487,7 @@ public struct CoordinationFailureCard<Item: ConversationTimelineItem>: View {
             VStack(alignment: .leading, spacing: MessageCardMetrics.contentSpacing) {
                 if records.count > 1 {
                     Button(action: toggle) { header(latest) }
-                        .buttonStyle(.plain).focused($focused).focusEffectDisabled()
+                        .buttonStyle(.corptieInline).focused($focused).focusEffectDisabled()
                         .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
                         .accessibilityIdentifier("coordination-failures.disclosure")
                 } else {
@@ -613,21 +615,21 @@ public struct CoordinationSummaryCard: View {
             HStack(spacing: 8) {
                 if content.canExpand {
                     Button(action: toggleBody) { heading }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .accessibilityLabel(Text(expanded ? "收起汇总" : "展开汇总", bundle: .module))
                         .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
                 } else { heading }
                 Spacer(minLength: 4)
                 if let occurredAt { Text(occurredAt, style: .time).font(.caption2).foregroundStyle(.tertiary).monospacedDigit() }
                 Button { copyResourceText(bodyText) } label: { Image(systemName: "doc.on.doc").font(.caption) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(Text("复制", bundle: .module))
+                    .buttonStyle(.corptieInline).foregroundStyle(.secondary).accessibilityLabel(Text("复制", bundle: .module))
                 if event.kind == "delivery", let dismiss {
                     Button(action: dismiss) {
                         Image(systemName: "xmark").font(.caption)
                             .padding(5)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .buttonStyle(.corptieInline).foregroundStyle(.secondary)
                     .help(Text("关闭交付通知", bundle: .module))
                     .accessibilityLabel(Text("关闭交付通知", bundle: .module))
                 }
@@ -646,7 +648,7 @@ public struct CoordinationSummaryCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                .buttonStyle(.corptieInline).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("coordination-summary.disclosure")
                 .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
             }
@@ -664,7 +666,7 @@ public struct CoordinationSummaryCard: View {
                         }.accessibilityIdentifier("coordination-result.checklist")
                     }
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .buttonStyle(.corptieAction).controlSize(.small)
                 #if os(macOS)
                 .conversationCard(isPresented: $showingReport) {
                     reportDetail(owner, api).frame(width: 460, height: 360)
@@ -678,7 +680,7 @@ public struct CoordinationSummaryCard: View {
             if event.kind == "verification_budget", event.sessionId != nil, event.instructionId != nil, api != nil {
                 if !retryAccepted { Button { retryTask = Task { await retry() } } label: {
                     Text(submitting ? "正在处理…" : "增加 3 次并继续", bundle: .module)
-                }.buttonStyle(.borderless).disabled(submitting) }
+                }.buttonStyle(.corptieInline).disabled(submitting) }
                 if let retryMessage { Text(LocalizedStringKey(retryMessage), bundle: .module).font(.caption).foregroundStyle(.secondary) }
             }
             if event.kind == "failure" {
@@ -688,7 +690,7 @@ public struct CoordinationSummaryCard: View {
                 if event.retryable == true, event.requestId != nil, event.sessionId != nil, api != nil, !retryAccepted {
                     Button { retryTask = Task { await retry() } } label: {
                         Text(submitting ? "正在处理…" : pendingCommand == nil ? "重试" : "核对重试结果", bundle: .module)
-                    }.buttonStyle(.borderless).disabled(submitting)
+                    }.buttonStyle(.corptieInline).disabled(submitting)
                 }
                 if let retryMessage { Text(LocalizedStringKey(retryMessage), bundle: .module).font(.caption).foregroundStyle(.secondary) }
             }
@@ -702,7 +704,7 @@ public struct CoordinationSummaryCard: View {
                 Text(showingChecklist ? "主任务清单" : "子任务报告", bundle: .module).font(.headline)
                 Spacer()
                 Button { showingReport = false } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel(Text("关闭", bundle: .module))
+                    .buttonStyle(.corptieInline).accessibilityLabel(Text("关闭", bundle: .module))
             }
             ScrollView {
                 if showingChecklist, let planID = event.planId {
@@ -776,7 +778,7 @@ public struct MessageHandlerControl: View {
             Group {
                 if handlers.count == 1, first.canOpenSession {
                     Button { open(first) } label: { actionLabel(first) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .accessibilityHint(first.decisionJobId == nil ? "打开子会话" : "查看待处理决策")
                 } else if handlers.count > 1 || first.detailReason != nil {
                     ConversationCardButton {
@@ -824,6 +826,7 @@ public struct MessageHandlerControl: View {
                     VStack(alignment: .leading) {
                         if handler.canOpenSession {
                             Button(handler.title) { dismiss(); open(handler) }
+                                .buttonStyle(.corptieAction)
                         } else { Text(handler.title) }
                         Text(handler.statusTitle).font(.caption)
                         if let reason = handler.detailReason { Text(reason).font(.caption) }

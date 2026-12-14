@@ -25,7 +25,7 @@ struct CorptieTaskAcceptanceReviewView: View {
                             .font(.system(size: 18, weight: .semibold))
                             .symbolRenderingMode(.hierarchical)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel(L10n("关闭"))
                     .disabled(isRejecting)
                     Spacer()
@@ -74,6 +74,7 @@ struct CorptieTaskAcceptanceReviewView: View {
                         Text(L10n("取消验收通过"))
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(isRejecting)
             }
             .padding(16)
@@ -224,9 +225,9 @@ struct CorptieTaskCompletionConfirmationView: View {
 
             HStack(spacing: 10) {
                 Spacer()
-                Button(L10n("取消"), action: onCancel)
+                Button(L10n("取消"), action: onCancel).buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
-                Button(L10n("标记为完成"), action: onConfirm)
+                Button(L10n("标记为完成"), action: onConfirm).buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(16)

@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 // 单选 Agent 选择弹窗：搜索 / 选择 / 新建 Agent。
 // 与 AgentPickerView（多选）共用同一套交互语言，但只允许选中一个（或清空）。
@@ -27,6 +28,7 @@ struct RoleSinglePickerView: View {
                 } label: {
                     Label(L10n("新建 角色"), systemImage: "plus")
                 }
+                .buttonStyle(.corptieAction)
             }
             .padding(12)
 
@@ -69,7 +71,7 @@ struct RoleSinglePickerView: View {
                         Text(L10n("使用默认 角色"))
                     }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .foregroundStyle(selectedId == nil ? Color.accentColor : Color.secondary)
                 Spacer()
                 Text(L10n(selectedId == nil ? "Default" : "1 Role Selected"))
@@ -79,6 +81,7 @@ struct RoleSinglePickerView: View {
                     onDone?(selectedId)
                     dismiss()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(12)

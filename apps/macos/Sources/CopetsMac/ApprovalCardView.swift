@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 // 四级审批卡（03 §15.3，净新增组件）。
 // 出现在：Session 下钻详情页（07 视图树 SessionExecutionView → ApprovalCard）
@@ -133,12 +134,14 @@ struct ApprovalCard: View {
             } label: {
                 Text("驳回重规划")
             }
+            .buttonStyle(.corptieAction)
 
             Button {
                 isEditing.toggle()
             } label: {
                 Text("编辑改参")
             }
+            .buttonStyle(.corptieAction)
 
             Spacer()
 
@@ -157,11 +160,9 @@ struct ApprovalCard: View {
                     onApprove()
                 } label: {
                     Text("我已知风险，仍要执行")
-                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .buttonStyle(.corptieDestructive)
                 .disabled(typedPhrase.trimmingCharacters(in: .whitespacesAndNewlines) != (request.confirmPhrase ?? ""))
             }
         } else {
@@ -170,7 +171,7 @@ struct ApprovalCard: View {
             } label: {
                 Text("确认继续")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.corptiePrimary)
         }
     }
 }

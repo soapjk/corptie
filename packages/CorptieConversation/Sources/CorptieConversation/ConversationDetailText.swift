@@ -66,7 +66,7 @@ public struct ConversationDetailText: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityIdentifier("collapsible-detail-text-toggle")
             }
         }

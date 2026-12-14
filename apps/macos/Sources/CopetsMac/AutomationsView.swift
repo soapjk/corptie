@@ -122,7 +122,7 @@ struct AutomationsView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
                         if !inlineSidebar {
-                            Picker(L10n("Automations"), selection: $category) {
+                            CorptiePicker(L10n("Automations"), selection: $category) {
                                 ForEach(AutomationCategory.allCases) { item in
                                     Text(item.title).tag(Optional(item))
                                 }
@@ -155,6 +155,7 @@ struct AutomationsView: View {
                     Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled)
                     Spacer()
                     Button(L10n("Retry")) { Task { await scheduling.loadAutomations() } }
+                        .buttonStyle(.corptieAction)
                 }.font(WorkbenchTypography.font(for: .help)).padding(12).background(WorkbenchStyle.canvas)
             }
         }
@@ -192,7 +193,7 @@ struct AutomationsView: View {
                         .padding(.vertical, 2)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityIdentifier("automations.category.\(item.rawValue)")
                 .accessibilityAddTraits(category == item ? .isSelected : [])
                 .listRowInsets(EdgeInsets())
@@ -214,6 +215,7 @@ struct AutomationsView: View {
             Button { showsCreationHelp = true } label: {
                 Label(L10n("创建自动化"), systemImage: "plus")
             }
+                .buttonStyle(.corptieAction)
                 .conversationCard(isPresented: $showsCreationHelp) {
                     creationHelpPopover
                 }
@@ -226,7 +228,7 @@ struct AutomationsView: View {
                     .labelStyle(.iconOnly)
                     .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("Refresh"))
             .accessibilityIdentifier("automations.refresh")
         }
@@ -240,6 +242,7 @@ struct AutomationsView: View {
                 showsCreationHelp = false
                 router.selectTab(.console)
             }
+            .buttonStyle(.corptieAction)
         }.padding(20).frame(width: 320)
     }
 
@@ -260,6 +263,7 @@ struct AutomationsView: View {
             } actions: {
                 if category != .history && !scheduling.automations.isEmpty {
                     Button(L10n("查看执行历史")) { category = .history; searchText = "" }
+                        .buttonStyle(.corptieAction)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -395,7 +399,7 @@ private struct AutomationCard: View {
                 Label(targetName, systemImage: "bubble.left.and.bubble.right")
                     .lineLimit(1)
             }
-            .buttonStyle(.link)
+            .buttonStyle(.corptieLink)
             .font(WorkbenchTypography.font(for: .help))
 
             HStack(spacing: 8) {
@@ -429,14 +433,14 @@ private struct AutomationCard: View {
                         systemImage: isShowingDetails ? "chevron.up" : "chevron.down"
                     )
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
 
                 Spacer(minLength: 4)
                 compactActionButton(L10n("Edit"), systemImage: "pencil", action: edit)
                     .disabled(!automation.status.permitsEditing
                         || ![ScheduledSessionScheduleType.once, .interval].contains(automation.scheduleType))
                 if automation.lastErrorCode == "AUTOMATION_TAKEOVER_REQUIRED" && automation.status.permitsResume {
-                    Button(L10n("接管并恢复")) { perform(.takeover) }
+                    Button(L10n("接管并恢复")) { perform(.takeover) }.buttonStyle(.corptieAction)
                 } else if automation.status.permitsResume {
                     compactActionButton(L10n("Retry"), systemImage: "arrow.clockwise") { perform(.retry) }
                 }
@@ -482,7 +486,7 @@ private struct AutomationCard: View {
                 .lineLimit(2).help(automation.name)
             Button(action: openTarget) {
                 Label(targetName, systemImage: "bubble.left.and.bubble.right").lineLimit(1)
-            }.buttonStyle(.link).font(WorkbenchTypography.font(for: .help))
+            }.buttonStyle(.corptieLink).font(WorkbenchTypography.font(for: .help))
         }
     }
 
@@ -499,7 +503,7 @@ private struct AutomationCard: View {
 
     private var listActions: some View {
         HStack {
-            Button(L10n("详情")) { isShowingDetails.toggle() }
+            Button(L10n("详情")) { isShowingDetails.toggle() }.buttonStyle(.corptieAction)
             Menu {
                 Button(L10n("Edit"), action: edit)
                     .disabled(!automation.status.permitsEditing || ![ScheduledSessionScheduleType.once, .interval].contains(automation.scheduleType))
@@ -509,6 +513,7 @@ private struct AutomationCard: View {
                 Button(L10n("Run Now")) { perform(.runNow) }.disabled(!automation.status.permitsRunNow)
                 Button(L10n("Cancel"), role: .destructive) { perform(.cancel) }.disabled(!automation.status.permitsCancel)
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 24) }
+            .corptieIconMenuStyle()
             .accessibilityLabel(L10n("更多"))
             if isMutating { ProgressView().controlSize(.small) }
         }.disabled(isMutating || automation.operationsDisabledReason != nil)
@@ -633,7 +638,7 @@ private struct AutomationCard: View {
             Image(systemName: systemImage)
                 .frame(width: 28, height: 28)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.corptieInline)
         .help(title)
         .accessibilityLabel(title)
     }

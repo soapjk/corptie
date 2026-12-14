@@ -31,14 +31,14 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
                     Text(task.title).font(.headline)
                     if let errorMessage {
                         Text(errorMessage).foregroundStyle(.red)
-                        Button(L10n("重试")) { inspectionAttempt += 1 }
+                        Button(L10n("重试")) { inspectionAttempt += 1 }.buttonStyle(.corptieAction)
                     } else {
                         ProgressView(L10n("正在检查删除影响…"))
                     }
                     HStack {
-                        Button(L10n("取消"), role: .cancel, action: onCancel)
+                        Button(L10n("取消"), role: .cancel, action: onCancel).buttonStyle(.corptieInline)
                         Spacer()
-                        Button(L10n("删除"), role: .destructive) {}.disabled(true)
+                        Button(L10n("删除"), role: .destructive) {}.buttonStyle(.corptieAction).disabled(true)
                     }
                 }
                 .padding(20)
@@ -170,18 +170,19 @@ struct CorptieTaskDeletionConfirmationView: View {
             .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button(L10n("取消"), role: .cancel, action: onCancel)
+                Button(L10n("取消"), role: .cancel, action: onCancel).buttonStyle(.corptieInline)
                 if plan.blockers.contains(where: { $0.code == "TASK_BACKGROUND_WORK_RUNNING" }) {
                     Button(L10n("停止后台进程并删除"), role: .destructive) {
                         var stoppingOptions = options
                         stoppingOptions.stopRunning = true
                         onDelete(true, deleteWorktree, artifactDisposition, stoppingOptions)
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(effectiveBlockers.contains { !["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) })
                 }
                 Button(L10n(plan.recoveryAvailable == true ? "继续清理" : "删除"), role: .destructive) {
                     onDelete(true, deleteWorktree, artifactDisposition, options)
-                }.disabled(!effectiveBlockers.isEmpty)
+                }.buttonStyle(.corptieAction).disabled(!effectiveBlockers.isEmpty)
             }
         }
         .padding(20)

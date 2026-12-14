@@ -33,6 +33,7 @@ public struct WorktreeTargetPicker<Choice, Details: View>: View {
                 Label(selectedName ?? (selection.isEmpty ? "—" : selection), systemImage: "chevron.up.chevron.down")
                     .lineLimit(1).truncationMode(.middle)
             }
+            .buttonStyle(.corptieInline)
             .accessibilityLabel(title)
             .accessibilityValue(selectedName ?? selection)
             .disabled(choices.isEmpty)
@@ -50,7 +51,7 @@ public struct WorktreeTargetPicker<Choice, Details: View>: View {
                                 if selection == choice[keyPath: id] { Image(systemName: "checkmark") }
                             }.contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .disabled(reason != nil)
                         if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
                         details(choice) { expanded = false }

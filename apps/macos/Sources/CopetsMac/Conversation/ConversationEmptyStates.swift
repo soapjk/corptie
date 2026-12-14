@@ -68,7 +68,7 @@ struct QuickReplyField: View {
                         .frame(width: 20, height: 20)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .foregroundStyle(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? CorptiePalette.disabledText : CorptiePalette.softBlue)
             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
             .help(L10n("Send reply"))
@@ -129,6 +129,7 @@ struct SessionNotReadyComposerSurface: View {
                         guard allowsActions else { return }
                         backendClient.restart(session: session)
                     }
+                    .buttonStyle(.corptieAction)
                     .controlSize(.small)
                     .disabled(!allowsActions || renderInputs?.restart?.isActive == true
                         || backendClient.restartingSessionIds.contains(session.id))
@@ -224,7 +225,7 @@ struct WorkspaceMissingComposer: View {
                 Button(L10n("Rebuild Workspace")) {
                     backendClient.recoverSelectedWorkspace(action: "rebuild")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .controlSize(.small)
                 .disabled(backendClient.isRecoveringWorkspace)
             }
@@ -310,7 +311,7 @@ struct SessionMessageLoadFailureView: View {
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
             Button(L10n("Reload messages"), action: retry)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .controlSize(.small)
         }
         .padding(24)

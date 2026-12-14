@@ -52,12 +52,13 @@ public struct ConversationInlineUserInput: View {
                     .disabled(submitting)
                 if directSelectionQuestionID == nil {
                     Button("提交答案") { Task { await submit() } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                         .disabled(submitting || request.answers(selected: selected, typed: typed) == nil)
                         .accessibilityIdentifier("user-input-submit")
                 }
                 if request.canCancel == true {
                     Button("取消请求", role: .cancel) { Task { await submit(cancelling: true) } }
+                        .buttonStyle(.corptieAction)
                         .disabled(submitting)
                 }
             } else {
@@ -178,7 +179,7 @@ public struct ConflictProcessingPanel: View {
             HStack {
                 Text(target.title).font(.headline)
                 Spacer()
-                Button("关闭") { dismiss() }
+                Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -190,7 +191,7 @@ public struct ConflictProcessingPanel: View {
                         Text(target.reason).textSelection(.enabled)
                         if let failure {
                             Text(failure).foregroundStyle(.secondary)
-                            Button("重新加载") { attempt += 1 }
+                            Button("重新加载") { attempt += 1 }.buttonStyle(.corptieAction)
                         } else if target.messageID != nil && question == nil {
                             ProgressView()
                         }
@@ -205,7 +206,7 @@ public struct ConflictProcessingPanel: View {
                                     retryResult = "已请求重试，请查看子任务的最新进度。"
                                 } catch { retryResult = error.localizedDescription }
                             }
-                        }.disabled(retrying)
+                        }.buttonStyle(.corptieAction).disabled(retrying)
                     }
                     if let retryResult { Text(retryResult).font(.callout) }
                 }.frame(maxWidth: .infinity, alignment: .leading)

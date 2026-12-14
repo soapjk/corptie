@@ -58,7 +58,7 @@ public struct ConversationForkSheet: View {
                             LabeledContent(localize("Model"), value: [preview.providerName, preview.model, preview.reasoningLevel]
                                 .compactMap { $0 }.joined(separator: " · "))
                             if preview.kind == "worker" {
-                                Picker(localize("Priority"), selection: $priority) {
+                                CorptiePicker(localize("Priority"), selection: $priority) {
                                     Text(localize("Low")).tag("low")
                                     Text(localize("Medium")).tag("medium")
                                     Text(localize("High")).tag("high")
@@ -85,8 +85,8 @@ public struct ConversationForkSheet: View {
             Divider().padding(.vertical, 14)
             HStack {
                 Spacer()
-                Button(localize("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(localize("Create Branch")) { create() }
+                Button(localize("Cancel")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
+                Button(localize("Create Branch")) { create() }.buttonStyle(.corptiePrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(preview == nil || !EntityTitlePolicy.isValid(title))
             }

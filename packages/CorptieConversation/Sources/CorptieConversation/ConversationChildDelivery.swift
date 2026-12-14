@@ -34,6 +34,7 @@ public struct ConversationChildDelivery: View {
                             catch { self.error = error.localizedDescription }
                         }
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 if status.operation == nil {
                     Text("尚未交付", bundle: .module).font(.caption).foregroundStyle(.secondary)
@@ -53,6 +54,7 @@ public struct ConversationChildDelivery: View {
                                 catch { self.error = error.localizedDescription }
                             }
                         }
+                        .buttonStyle(.corptieAction)
                     }
                     if status.canPreviewArtifacts == true {
                         DisclosureGroup(isExpanded: $previewOpen) {
@@ -78,11 +80,12 @@ public struct ConversationChildDelivery: View {
                         }
                     }
                     Button("验收并交付") { intent=nil; Task { await accept(status) } }
+                        .buttonStyle(.corptieAction)
                 }
             } else if !records.isEmpty {
                 Text("子任务交付记录").font(.caption.weight(.semibold))
                 ForEach(records) { record($0) }
-                if cursor != nil { Button("加载更多") { Task { await load(more:true) } } }
+                if cursor != nil { Button("加载更多") { Task { await load(more:true) } }.buttonStyle(.corptieAction) }
             }
             if status != nil {
                 DisclosureGroup("查看子任务回收记录", isExpanded: $historyOpen) {
@@ -93,6 +96,7 @@ public struct ConversationChildDelivery: View {
                             Button("接管本页已登记的回收请求（\(requests.count)）") {
                                 Task { await reconcile(requests) }
                             }
+                            .buttonStyle(.corptieAction)
                         }
                         ForEach(history.items) { item in
                             HStack {
@@ -100,25 +104,26 @@ public struct ConversationChildDelivery: View {
                                 Text(historyLabel(item.disposition)).foregroundStyle(.secondary)
                                 if ["request_only","no_reclamation_request","purge_pending"].contains(item.disposition) {
                                     Button("请求回收") { Task { await loadHistory(reclaim:item) } }
+                                        .buttonStyle(.corptieAction)
                                 }
                             }
                             if let id = item.gitJobId ?? item.operationId ?? item.mailboxId { Text(verbatim:id).textSelection(.enabled) }
                             if let reason = item.reason { Text(reason).textSelection(.enabled) }
                         }
-                        if let next = history.nextCursor { Button("下一页") { Task { await loadHistory(cursor:next) } } }
-                        Button("返回首页并刷新") { Task { await loadHistory() } }
+                        if let next = history.nextCursor { Button("下一页") { Task { await loadHistory(cursor:next) } }.buttonStyle(.corptieAction) }
+                        Button("返回首页并刷新") { Task { await loadHistory() } }.buttonStyle(.corptieAction)
                     }
                 }.font(.caption).task(id:"\(taskID):\(historyOpen)") {
                     if historyOpen { await loadHistory() }
                 }
             }
             if status?.parentTaskId != nil || !records.isEmpty {
-                Button("刷新交付状态") { Task { await load() } }.font(.caption)
+                Button("刷新交付状态") { Task { await load() } }.buttonStyle(.corptieAction).font(.caption)
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 if intent != nil {
-                    Button("重试本次验收") { if let status { Task { await accept(status) } } }.font(.caption)
+                    Button("重试本次验收") { if let status { Task { await accept(status) } } }.buttonStyle(.corptieAction).font(.caption)
                 }
             }
         }
@@ -170,9 +175,9 @@ public struct ConversationChildDelivery: View {
                 DeliveryArtifactLinks(files: value.artifacts, openArtifact: openArtifact)
             }
             if value.withdrawalVersion != nil {
-                Button("撤销回收并恢复开发") { Task { await withdraw(value) } }.font(.caption)
+                Button("撤销回收并恢复开发") { Task { await withdraw(value) } }.buttonStyle(.corptieAction).font(.caption)
             }
-            if value.canRetry { Button("重试交付") { Task { await retry(value) } }.font(.caption) }
+            if value.canRetry { Button("重试交付") { Task { await retry(value) } }.buttonStyle(.corptieAction).font(.caption) }
         }
     }
     private func label(_ value: ClientChildDelivery) -> String {
@@ -245,7 +250,7 @@ struct DeliveryArtifactLinks: View {
                 let label = Label("\(file.title) v\(file.version)", systemImage: "doc")
                 if let openArtifact {
                     Button { openArtifact(file.focus) } label: { label }
-                        .buttonStyle(.borderless).font(.caption)
+                        .buttonStyle(.corptieInline).font(.caption)
                 } else {
                     label.font(.caption).foregroundStyle(.secondary)
                 }
@@ -254,7 +259,7 @@ struct DeliveryArtifactLinks: View {
                 Button { expanded.toggle() } label: {
                     if expanded { Text("收起文件", bundle: .module) }
                     else { Text("查看全部 \(files.count) 个文件", bundle: .module) }
-                }.buttonStyle(.borderless).font(.caption)
+                }.buttonStyle(.corptieInline).font(.caption)
             }
         }
     }

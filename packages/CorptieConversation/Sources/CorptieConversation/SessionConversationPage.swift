@@ -57,7 +57,7 @@ public struct ConversationJumpToLatestButton: View {
                 .platformGlassSurface(in: Circle(), interactive: true, variant: .regular)
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier("conversation-jump-to-latest")

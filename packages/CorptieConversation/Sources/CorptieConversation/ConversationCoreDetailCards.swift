@@ -66,7 +66,7 @@ public struct ConversationFocusTasksCard: View {
                     Group {
                         if let sessionID = task.sessionID {
                             Button { onOpenSession(task.id, sessionID) } label: { row(task) }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.corptieInline)
                         } else {
                             row(task)
                         }

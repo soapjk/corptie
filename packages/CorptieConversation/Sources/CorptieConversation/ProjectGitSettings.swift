@@ -30,7 +30,6 @@ public struct ProjectGitSettingsButton: View {
                         .frame(width: 26, height: 26).contentShape(Rectangle())
                 }
                 .buttonStyle(ProjectPickerButtonStyle(active: showing))
-                .focusEffectDisabled()
             } else {
                 Button { showing = true } label: {
                     VStack(alignment: .leading, spacing: 3) {

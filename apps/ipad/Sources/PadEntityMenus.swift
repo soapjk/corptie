@@ -57,9 +57,11 @@ struct PadCreateChatSheet: View {
                         Picker("角色", selection: $roleID) {
                             ForEach(options.roles) { Text($0.name).tag($0.id) }
                         }
+                        .corptiePickerStyle()
                         Picker("Provider", selection: $providerID) {
                             ForEach(options.providers.filter(\.available)) { Text($0.name).tag($0.id) }
                         }
+                        .corptiePickerStyle()
                         if options.roles.isEmpty || !options.providers.contains(where: \.available) {
                             Text("暂无可用的角色或 Provider，请先在 Mac 上配置。")
                                 .foregroundStyle(.secondary)
@@ -69,7 +71,7 @@ struct PadCreateChatSheet: View {
                 if let error {
                     Section {
                         Text(error).foregroundStyle(.red)
-                        Button("重试") { Task { await loadOptions() } }.disabled(loading)
+                        Button("重试") { Task { await loadOptions() } }.buttonStyle(.corptieRow).disabled(loading)
                     }
                 }
                 if !commands.notice.isEmpty {
@@ -77,6 +79,7 @@ struct PadCreateChatSheet: View {
                         Text(commands.notice).font(.footnote)
                         if commands.pending?.kind == "chat_create" {
                             Button("核对创建结果") { Task { await commands.reconcile(connection) } }
+                                .buttonStyle(.corptieRow)
                                 .disabled(commands.checking || commands.submitting)
                         }
                     }
@@ -86,9 +89,10 @@ struct PadCreateChatSheet: View {
             .navigationTitle("新建 Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(commands.submitting ? "创建中…" : "创建") { Task { await create() } }
+                        .buttonStyle(.corptieInline)
                         .disabled(!canCreate)
                         .accessibilityIdentifier("create-chat-submit")
                 }
@@ -175,17 +179,19 @@ struct PadCreateProjectSheet: View {
                             }
                         }
                     } label: { Label(hostName, systemImage: "desktopcomputer").lineLimit(1) }
+                    .corptieIconMenuStyle()
                     .disabled(onCreated == nil || connection.additionalHost)
                     if loading { ProgressView("正在加载创建选项…") }
                     if let error {
                         Text(error).foregroundStyle(.red)
-                        Button("重试") { retry += 1 }
+                        Button("重试") { retry += 1 }.buttonStyle(.corptieRow)
                     }
                     if options?.directoryBrowsing == true {
                         Button { browsing = true } label: {
                             if let directory { DirectoryPathLabel(directory).lineLimit(1) }
                             else { Label("选择项目目录", systemImage: "folder") }
                         }
+                        .buttonStyle(.corptieRow)
                     }
                 }
                 .disabled(journal.isBusy || submitted)
@@ -218,6 +224,7 @@ struct PadCreateProjectSheet: View {
                 if !journal.notice.isEmpty { Text(journal.notice).font(.footnote) }
                 if journal.pending?.kind == "project_create" {
                     Button("核对创建结果") { Task { await journal.reconcile(host) } }
+                        .buttonStyle(.corptieRow)
                         .disabled(journal.checking || journal.submitting || !host.connected)
                 }
             }
@@ -225,9 +232,9 @@ struct PadCreateProjectSheet: View {
             .navigationTitle("新建项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(journal.submitting) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline).disabled(journal.submitting) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("创建") { create() }
+                    Button("创建") { create() }.buttonStyle(.corptiePrimary)
                         .disabled(!canCreate)
                 }
             }
@@ -331,11 +338,12 @@ private struct PadProjectDirectoryPicker: View {
                         Menu("选择起始目录") {
                             ForEach(roots, id: \.self) { path in Button(path) { open(path) } }
                         }
+                        .corptieMenuStyle()
                     }
                     TextField("目标主机上的绝对路径", text: $input)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .onSubmit { open(input) }
-                    Button("打开目录") { open(input) }
+                    Button("打开目录") { open(input) }.buttonStyle(.corptieRow)
                     if let error { Text(error).foregroundStyle(.red) }
                     if loading { ProgressView("正在读取目录…") }
                 }
@@ -344,11 +352,12 @@ private struct PadProjectDirectoryPicker: View {
                     if !loading, error == nil, input == listing.path, let restriction = listing.gitRestriction {
                         ProjectDirectoryRestrictionView(restriction, browse: open)
                     }
-                    if let parent = listing.parent { Button("上一级") { open(parent) } }
+                    if let parent = listing.parent { Button("上一级") { open(parent) }.buttonStyle(.corptieRow) }
                     ForEach(listing.directories, id: \.self) { child in
                         Button { open((listing.path as NSString).appendingPathComponent(child)) } label: {
                             Label(child, systemImage: "folder").lineLimit(1)
                         }
+                        .buttonStyle(.corptieRow)
                     }
                 }
             }
@@ -356,9 +365,10 @@ private struct PadProjectDirectoryPicker: View {
             .navigationTitle("选择项目目录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("选择此目录") { if let listing { choose(listing.path); dismiss() } }
+                        .buttonStyle(.corptieInline)
                         .disabled(loading || listing?.canSelect(input: input) != true || error != nil)
                 }
             }
@@ -450,6 +460,7 @@ struct PadEditProjectSheet: View {
                                 if receipt?.status == "completed" { onFinished() }
                             }
                         }
+                        .buttonStyle(.corptieRow)
                         .disabled(localState?.isReady == true || submitting || commands.isBusy)
                         .accessibilityIdentifier("project.local-state.repair")
                     }
@@ -473,7 +484,7 @@ struct PadEditProjectSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
@@ -497,6 +508,7 @@ struct PadEditProjectSheet: View {
                             }
                         }
                     }
+                    .buttonStyle(.corptiePrimary)
                     .disabled(submitting || commands.isBusy || !EntityTitlePolicy.isValid(name))
                 }
             }
@@ -544,7 +556,7 @@ struct PadRenameTaskSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
@@ -567,6 +579,7 @@ struct PadRenameTaskSheet: View {
                             }
                         }
                     }
+                    .buttonStyle(.corptiePrimary)
                     .disabled(submitting || commands.isBusy || (title != (session?.title ?? task.title) && !EntityTitlePolicy.isValid(title)))
                 }
             }
@@ -626,10 +639,12 @@ struct PadEditTaskSheet: View {
                         Picker("优先级", selection: $priority) {
                             ForEach(["low", "medium", "high", "urgent"], id: \.self) { Text($0).tag($0) }
                         }
+                        .corptiePickerStyle()
                         Picker("角色", selection: $mainRoleID) {
                             Text("保留当前设置").tag(definition["mainAgentId"].text ?? "")
                             ForEach(roleChoices) { agent in Text(agent.name).tag(agent.id) }
                         }
+                        .corptiePickerStyle()
                     }
                     if management == nil { Section { Text("正在核验 Task 编辑能力").font(.footnote) } }
                 }
@@ -643,7 +658,7 @@ struct PadEditTaskSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
@@ -681,6 +696,7 @@ struct PadEditTaskSheet: View {
                             }
                         }
                     }
+                    .buttonStyle(.corptiePrimary)
                     .disabled(submitting || commands.isBusy || (title != (detailDefinition?["title"].text ?? task.title) && !EntityTitlePolicy.isValid(title))
                         || !detailHasChanges || detailDefinition != nil && management?.actions.edit.available != true)
                 }
@@ -735,6 +751,7 @@ struct PadDeleteTaskSheet: View {
                         Button("重试检查") {
                             Task { await loadPlan() }
                         }
+                        .buttonStyle(.corptieRow)
                     }
                 } else if let plan {
                     deletionForm(plan)
@@ -744,7 +761,7 @@ struct PadDeleteTaskSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline)
                         .disabled(submitting)
                 }
             }
@@ -793,6 +810,7 @@ struct PadDeleteTaskSheet: View {
                     Text("移入项目层级").tag("project")
                     Text("留在原地").tag("retain")
                 }
+                .corptiePickerStyle()
                 ForEach(plan.artifacts.prefix(5)) { artifact in
                     Text(artifact.title).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -850,6 +868,7 @@ struct PadDeleteTaskSheet: View {
                 Button("重新检查删除条件") {
                     Task { await loadPlan() }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(submitting || commands.isBusy)
             }
         }
@@ -859,9 +878,11 @@ struct PadDeleteTaskSheet: View {
                 Button("停止后台进程并删除", role: .destructive) {
                     executeDeletion(plan: plan, force: true, stopBackground: true)
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(submitting || commands.isBusy || blockers.contains { !["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) })
             }
             Button(plan.recoveryAvailable == true ? "继续清理" : "删除 Task", role: .destructive) { executeDeletion(plan: plan, force: true) }
+                .buttonStyle(.corptieAction)
                 .disabled(submitting || commands.isBusy || !blockers.isEmpty)
         }
     }
@@ -999,6 +1020,7 @@ struct PadDeleteProjectSheet: View {
                             Spacer()
                         }
                     }
+                    .buttonStyle(.corptieRow)
                     .disabled(submitting || commands.isBusy)
                 }
             }
@@ -1006,7 +1028,7 @@ struct PadDeleteProjectSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline)
                         .disabled(submitting)
                 }
             }

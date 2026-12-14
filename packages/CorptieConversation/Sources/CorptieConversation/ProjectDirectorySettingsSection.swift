@@ -33,6 +33,7 @@ public struct ProjectDirectorySettingsSection: View {
                         Button("移除目录", role: .destructive) { draft.removeAll { $0 == path } }
                             .disabled(draft.count == 1)
                     } label: { Image(systemName: "ellipsis.circle") }
+                    .corptieIconMenuStyle()
                     .fixedSize()
                     .accessibilityLabel(Text("目录操作") + Text(verbatim: " " + path))
                 }
@@ -46,25 +47,26 @@ public struct ProjectDirectorySettingsSection: View {
                     }
                     Button("输入主机路径…") { enteringPath = true }
                 }
+                .corptieMenuStyle()
                 .disabled(saved.isEmpty)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 if draft != saved {
-                    Button("取消") { draft = saved }
-                    Button("保存") { Task { await update(save: true) } }
+                    Button("取消") { draft = saved }.buttonStyle(.corptieInline)
+                    Button("保存") { Task { await update(save: true) } }.buttonStyle(.corptiePrimary)
                 }
             }
             if enteringPath {
                 HStack {
                     TextField("主机上的绝对路径", text: $input)
                         .onSubmit { acceptInput() }
-                    Button("添加", action: acceptInput).disabled(!input.hasPrefix("/"))
-                    Button("取消") { input = ""; enteringPath = false }
+                    Button("添加", action: acceptInput).buttonStyle(.corptieAction).disabled(!input.hasPrefix("/"))
+                    Button("取消") { input = ""; enteringPath = false }.buttonStyle(.corptieInline)
                 }
             }
             if let error {
                 Text(error).foregroundStyle(.red)
-                if saved.isEmpty { Button("重新加载") { Task { await update(save: false) } } }
+                if saved.isEmpty { Button("重新加载") { Task { await update(save: false) } }.buttonStyle(.corptieAction) }
             }
         }
         .disabled(busy)

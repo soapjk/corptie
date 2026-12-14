@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import CorptieConversation
 
 @MainActor
 final class AgentOrbManager: ObservableObject {
@@ -1181,11 +1182,10 @@ private struct DetachedCollaborationConfirmationCard: View {
                     Label(L10n("确认发送"), systemImage: "paperplane.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(CorptiePalette.softBlue)
+                .buttonStyle(.corptiePrimary)
 
                 Button(L10n("取消"), action: reject)
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.corptieAction)
             }
             .controlSize(.small)
             .disabled(isSending)
@@ -1264,7 +1264,7 @@ private struct DetachedReplyPreviewBubble: View {
                     .frame(width: 16, height: 16)
                     .foregroundStyle(CorptiePalette.secondaryText)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .background(Color.black.opacity(0.06), in: Circle())
             .padding(7)
             .help(L10n("Dismiss"))
@@ -1326,7 +1326,7 @@ private struct DetachedReplyComposerCard: View {
                         .frame(width: 16, height: 16)
                         .foregroundStyle(CorptiePalette.secondaryText)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .background(Color.black.opacity(0.06), in: Circle())
                 .help(L10n("Dismiss"))
 
@@ -1362,7 +1362,7 @@ private struct DetachedReplyComposerCard: View {
                         .font(.system(size: 10, weight: .bold))
                         .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .foregroundStyle(CorptiePalette.softBlue)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -1438,7 +1438,7 @@ private struct DetachedQuickReplyInput: View {
                     .font(.system(size: 10, weight: .bold))
                     .frame(width: 26, height: 26)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .foregroundStyle(CorptiePalette.softBlue)
             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -1487,7 +1487,7 @@ private struct DetachedOptionButton: View {
                 .padding(.horizontal, 9)
                 .frame(height: 28)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)

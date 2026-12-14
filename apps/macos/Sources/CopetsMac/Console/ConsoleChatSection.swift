@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 /// One source-list section for both navigation modes, including empty and reveal rows.
 @MainActor enum ConsoleChatSection {
@@ -25,7 +26,7 @@ struct ConsoleChatPreviewButton: View {
         Button(L10n(showsAll ? "收起" : "展示更多"), action: toggle)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.secondary)
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityIdentifier("console.chat.show-more")
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 /// Reads saved observations on appearance; SSH requires the user's explicit action.
 struct SSHWorkspaceInspectionView: View {
@@ -13,7 +14,7 @@ struct SSHWorkspaceInspectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button(L10n("验证远端仓库")) { showConfirmation = true }
+            Button(L10n("验证远端仓库")) { showConfirmation = true }.buttonStyle(.corptieAction)
                 .disabled(inspecting)
             if inspecting { ProgressView().controlSize(.small) }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }

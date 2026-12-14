@@ -207,7 +207,7 @@ struct CorptieTaskDetailView: View {
                     ClientTaskHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
                 }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(L10n("编辑工作项"))
                     .accessibilityLabel(L10n("编辑工作项"))
             }
@@ -260,7 +260,7 @@ struct CorptieTaskDetailView: View {
                         .frame(width: 24, height: 24)
                 }
             }
-            .menuStyle(.borderlessButton)
+            .corptieIconMenuStyle()
             .menuIndicator(.hidden)
             .help(L10n("Task Actions"))
         }
@@ -293,7 +293,7 @@ struct CorptieTaskDetailView: View {
                         .padding(.vertical, 5)
                         .background(Color.green.opacity(0.12), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel(L10n("自动验收已通过"))
                 .accessibilityHint(L10n("查看自动验收情况"))
             case .manuallyRejected:
@@ -390,7 +390,7 @@ struct CorptieTaskDetailView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
 
                 Spacer(minLength: 4)
 
@@ -410,7 +410,7 @@ struct CorptieTaskDetailView: View {
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(currentSession.title.isEmpty ? L10n("Open Session") : L10nFormat("Open: %@", currentSession.title))
                 }
             }
@@ -427,7 +427,7 @@ struct CorptieTaskDetailView: View {
                 Button {
                     router.openMemory(ownerType: "task", ownerId: task.id)
                 } label: { ConversationDetailHeaderIcon(systemName: "arrow.up.right.square") }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .help(L10n("Open Memory Inspector"))
                 .accessibilityLabel(L10n("Open Memory Inspector"))
         }) {
@@ -518,7 +518,7 @@ struct CorptieTaskDetailView: View {
                 Button { Task { await refreshWorktree() } } label: {
                     ConversationDetailHeaderIcon(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(L10n("Check Worktree status"))
                 .accessibilityLabel(L10n("Check Worktree status"))
             }
@@ -552,7 +552,7 @@ struct CorptieTaskDetailView: View {
                             } label: {
                                 Label(L10n("Reclaim Worktree"), systemImage: "trash")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.corptieAction)
                             .disabled(isReclaimingWorktree)
                         } else if let blocker = status.blocker {
                             Text(worktreeBlockerMessage(blocker))
@@ -633,7 +633,7 @@ struct CorptieTaskDetailView: View {
                     .frame(width: 24, height: 24)
                     .background(Color.accentColor, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .disabled(isLaunchingExecution)
             .help(L10n("Resume"))
         } else if isRunning {
@@ -646,7 +646,7 @@ struct CorptieTaskDetailView: View {
                     .frame(width: 24, height: 24)
                     .background(Color.red, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("Stop run and pause message queue"))
         }
     }
@@ -829,7 +829,7 @@ struct CorptieTaskDetailView: View {
             } label: {
                 statusBadgeLabel(status)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("打开完成确认"))
         } else {
             statusBadgeLabel(status)

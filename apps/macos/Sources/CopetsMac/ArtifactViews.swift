@@ -40,7 +40,7 @@ struct ArtifactSectionView: View {
                     Button(L10n("Create Artifact")) { showCreate = true }
                     Button(L10n("Import Local Document")) { importDocument() }.disabled(isImporting)
                 } label: { ConversationDetailHeaderIcon(systemName: "plus") }
-                .menuStyle(.borderlessButton)
+                .corptieIconMenuStyle()
                 .menuIndicator(.hidden)
                 .help(L10n("Add Artifact"))
                 .accessibilityLabel(L10n("Add Artifact"))
@@ -48,7 +48,7 @@ struct ArtifactSectionView: View {
                     Button { showsAllReferences.toggle() } label: {
                         ConversationDetailHeaderIcon(systemName: showsAllReferences ? "chevron.up" : "chevron.down")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(showsAllReferences ? "收起 Artifact" : "展开全部 Artifact")
                     .accessibilityLabel(showsAllReferences ? "收起 Artifact" : "展开全部 Artifact")
                 }
@@ -60,7 +60,7 @@ struct ArtifactSectionView: View {
                 Button(L10n("Load more Artifacts")) {
                     Task { await client.loadMore(projectId: projectId, taskId: taskId) }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
 
@@ -116,7 +116,7 @@ struct ArtifactSectionView: View {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 9)).foregroundStyle(.red).textSelection(.enabled)
                 Button(L10n("Retry")) { Task { await refresh() } }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.corptieInline)
                     .accessibilityHint(L10n("Retry loading Artifacts"))
                 if let previous {
                     Text(L10n("Displayed Artifact data may be stale."))
@@ -152,7 +152,7 @@ struct ArtifactSectionView: View {
                         pendingVersion: artifact.references.contains { $0.pendingVersion != nil && $0.revokedAt == nil })
                     .detailRailReferenceRowStyle()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .disabled(artifact.status == "revoked" || (taskId != nil && focus.referenceId == nil))
             }
         }
@@ -250,19 +250,19 @@ private struct ArtifactCreateView: View {
                 .frame(minHeight: 220)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
             if taskId != nil {
-                Picker(L10n("Relation"), selection: $relation) {
+                CorptiePicker(L10n("Relation"), selection: $relation) {
                     ForEach(["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"], id: \.self) { Text($0).tag($0) }
                 }
                 Toggle(L10n("Required"), isOn: $required)
-                Picker(L10n("Version Policy"), selection: $versionPolicy) {
+                CorptiePicker(L10n("Version Policy"), selection: $versionPolicy) {
                     Text("fixed").tag("fixed")
                     Text("latest-approved").tag("latest_approved")
                 }
             }
             HStack {
                 Spacer()
-                Button(L10n("Cancel")) { dismiss() }
-                Button(L10n("Create")) { create() }
+                Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline)
+                Button(L10n("Create")) { create() }.buttonStyle(.corptiePrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
             }
@@ -321,7 +321,7 @@ private struct ArtifactDetailView: View {
                     Text("\(artifact.artifactId) · \(artifact.visibility.rawValue)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Spacer()
-                Picker("", selection: Binding(get: { selectedVersion }, set: { value in
+                CorptiePicker("", selection: Binding(get: { selectedVersion }, set: { value in
                     if value != selectedVersion { offset = 0; selectedVersion = value }
                 })) {
                     ForEach(artifact.versions, id: \.version) { Text("v\($0.version) \($0.approvalStatus)").tag($0.version) }
@@ -339,7 +339,8 @@ private struct ArtifactDetailView: View {
                         Button(L10n("Mark Superseded"), role: .destructive) { showSupersede = true }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
-                Button(L10n("Close")) { dismiss() }
+                .corptieIconMenuStyle()
+                Button(L10n("Close")) { dismiss() }.buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
             }.padding(14)
             Divider()
@@ -423,11 +424,13 @@ private struct ArtifactDetailView: View {
                     if reference.required { Text(L10n("Required")).foregroundStyle(.orange) }
                     if let pending = reference.pendingVersion, can("acknowledge_reference") {
                         Button("v\(pending) pending — acknowledge") { Task { if await client.acknowledge(referenceId: reference.referenceId) { onChanged(); dismiss() } } }
+                            .buttonStyle(.corptieAction)
                             .foregroundStyle(.orange)
                     }
                     Spacer()
                     if reference.revokedAt == nil && can("revoke_reference") {
                         Button(L10n("Revoke"), role: .destructive) { Task { if await client.revoke(referenceId: reference.referenceId, reason: "Revoked by local user") { onChanged(); dismiss() } } }
+                            .buttonStyle(.corptieAction)
                     }
                 }.font(.caption)
             }
@@ -444,8 +447,10 @@ private struct ArtifactDetailView: View {
                 Text(L10n("Content Page")).font(.caption.bold())
                 Spacer()
                 Button(L10n("Previous")) { if let previous = ArtifactContentPagingPolicy.previousOffset(currentOffset: offset) { offset = previous } }
+                    .buttonStyle(.corptieAction)
                     .disabled(offset == 0)
                 Button(L10n("Next")) { if let next = detail?.range.nextOffset { offset = next } }
+                    .buttonStyle(.corptieAction)
                     .disabled(detail?.range.nextOffset == nil)
             }
             ArtifactContentPreview(
@@ -601,7 +606,7 @@ private struct ArtifactPublishView: View {
                 .font(.caption).foregroundStyle(.orange)
             HStack {
                 Spacer()
-                Button(L10n("Cancel")) { dismiss() }
+                Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("Publish")) {
                     Task {
                         if await client.publish(artifact: artifact, taskId: taskId, content: content,
@@ -610,7 +615,7 @@ private struct ArtifactPublishView: View {
                             dismiss()
                         }
                     }
-                }.disabled(content.isEmpty)
+                }.buttonStyle(.corptiePrimary).disabled(content.isEmpty)
             }
         }.padding(20).frame(width: 580, height: 440)
     }

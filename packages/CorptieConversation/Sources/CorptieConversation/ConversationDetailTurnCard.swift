@@ -46,7 +46,7 @@ public struct ConversationDetailTurnCard: View {
     public var body: some View {
         ConversationDetailModuleCard(title: "会话性能", systemImage: "point.3.connected.trianglepath.dotted", headerActions: {
             Button { Task { await load(force: true) } } label: { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
-                .buttonStyle(.plain).disabled(state.loading).help("刷新 Turn 摘要").accessibilityLabel("刷新 Turn 摘要")
+                .buttonStyle(.corptieInline).disabled(state.loading).help("刷新 Turn 摘要").accessibilityLabel("刷新 Turn 摘要")
         }) {
             if !executionID.isEmpty { ConversationDetailDisclosure(isExpanded: expanded, header: {
                 HStack {
@@ -117,7 +117,7 @@ public struct ConversationDetailTurnCard: View {
                         }
                         if let cursor = trace.nextCursor {
                             if state.error != nil {
-                                Button("重试读取更多") { Task { await loadTrace(more: true) } }.font(.caption)
+                                Button("重试读取更多") { Task { await loadTrace(more: true) } }.buttonStyle(.corptieAction).font(.caption)
                             } else {
                                 ProgressView().controlSize(.small).task(id: cursor) { await loadTrace(more: true) }
                             }
@@ -132,7 +132,7 @@ public struct ConversationDetailTurnCard: View {
                 if trace.windowClipped { Text("已达本次诊断窗口上限，未继续读取").font(.caption2).foregroundStyle(.secondary) }
             }
         } else {
-            Button("重试读取 Trace") { Task { await loadTrace() } }.font(.caption)
+            Button("重试读取 Trace") { Task { await loadTrace() } }.buttonStyle(.corptieAction).font(.caption)
         }
     }
     private func load(force: Bool = false) async {

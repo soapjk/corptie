@@ -30,7 +30,7 @@ struct RenameSessionSheet: View {
                         .font(.system(size: 11, weight: .bold))
                         .frame(width: 26, height: 26)
                 }
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(.corptieInline)
                 .help(L10n("Close"))
             }
 
@@ -59,7 +59,7 @@ struct RenameSessionSheet: View {
                         .font(.system(size: 12, weight: .bold))
                         .frame(width: 30, height: 30)
                 }
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(.corptieEmbedded)
                 .disabled(!EntityNamePolicy.isValid(title))
                 .help(L10n("Save name"))
             }
@@ -106,7 +106,7 @@ struct RenameCorptieTaskSheet: View {
                         .font(.system(size: 11, weight: .bold))
                         .frame(width: 26, height: 26)
                 }
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(.corptieInline)
                 .help(L10n("Close"))
             }
 
@@ -140,7 +140,7 @@ struct RenameCorptieTaskSheet: View {
                         .font(.system(size: 12, weight: .bold))
                         .frame(width: 30, height: 30)
                 }
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(.corptieEmbedded)
                 .disabled((title != task.title && !EntityNamePolicy.isValid(title)) || isSaving)
                 .help(L10n("Save name"))
             }

@@ -101,6 +101,7 @@ struct MemoryCenterView: View {
                                     .help(source.sessionID + " / " + source.itemID)
                                 Spacer()
                                 Button(L10n("Clear message source"), action: leaveMessageSource)
+                                    .buttonStyle(.corptieAction)
                             }
                             .padding(12)
                             .accessibilityIdentifier("memory.message-source")
@@ -227,11 +228,12 @@ struct MemoryCenterView: View {
         HStack(spacing: 8) {
             if mode != "queue" {
                 Button { Task { await store.load(query); await prepareOwners() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel(L10n("Refresh")).help(L10n("Refresh"))
                     .disabled(store.isLoading).accessibilityIdentifier("memory.refresh")
             }
             Button { adding = true } label: { Label(L10n("Add Memory"), systemImage: "plus") }
-                .buttonStyle(.borderedProminent).disabled(owner?.isStarted == false).accessibilityIdentifier("memory.create")
+                .buttonStyle(.corptiePrimary).disabled(owner?.isStarted == false).accessibilityIdentifier("memory.create")
         }.fixedSize()
     }
 
@@ -253,7 +255,7 @@ struct MemoryCenterView: View {
                         }
                     }.listRowBackground(owner == item ? Color.primary.opacity(0.07) : .clear)
                 }
-            }.listStyle(.sidebar).scrollContentBackground(.hidden).buttonStyle(.plain)
+            }.listStyle(.sidebar).scrollContentBackground(.hidden).buttonStyle(.corptieInline)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("memory.scopes")
@@ -262,16 +264,17 @@ struct MemoryCenterView: View {
     private var scopeMenu: some View {
         Button { showScopePicker = true } label: {
             Label(owner?.title ?? L10n("All scopes"), systemImage: "square.3.layers.3d").lineLimit(1)
-        }.accessibilityIdentifier("memory.scope-menu")
+        }.buttonStyle(.corptieAttribute).accessibilityIdentifier("memory.scope-menu")
         .sheet(isPresented: $showScopePicker) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L10n("Memory scope")).font(WorkbenchTypography.font(for: .sectionTitle))
                     Spacer()
-                    Button(L10n("Done")) { showScopePicker = false }
+                    Button(L10n("Done")) { showScopePicker = false }.buttonStyle(.corptieAction)
                 }.padding(16)
                 List {
                     Button(L10n("All scopes")) { chooseOwner(nil); showScopePicker = false }
+                        .buttonStyle(.corptieRow)
                     ForEach(owners) { item in
                         Button { chooseOwner(item); showScopePicker = false } label: {
                             VStack(alignment: .leading) {
@@ -280,6 +283,7 @@ struct MemoryCenterView: View {
                                     .font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                             }
                         }
+                        .buttonStyle(.corptieRow)
                     }
                 }.listStyle(.plain)
             }.frame(minWidth: 320, idealWidth: 420, minHeight: 300, idealHeight: 480)
@@ -295,24 +299,25 @@ struct MemoryCenterView: View {
                     .onSubmit { query.text = search.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .accessibilityIdentifier("memory.search")
                 Button { showFilters.toggle() } label: { Label("\(L10n("Filters")) (\(filterCount))", systemImage: "line.3.horizontal.decrease") }
+                    .buttonStyle(.corptieAction)
                     .accessibilityIdentifier("memory.filters")
                 Button { searchFocused = true } label: { EmptyView() }
                     .keyboardShortcut("f", modifiers: .command).hidden().frame(width: 0)
             }
             if showFilters {
                 LazyVGrid(columns: [.init(.adaptive(minimum: 150, maximum: 220))], alignment: .leading, spacing: 8) {
-                    Picker(L10n("Kind"), selection: $query.kind) {
+                    CorptiePicker(L10n("Kind"), selection: $query.kind) {
                         Text(L10n("All kinds")).tag("all")
                         ForEach(["skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"], id: \.self) {
                             Text(MemoryPresentationLabels.kind($0)).tag($0)
                         }
                     }
-                    Picker(L10n("主题"), selection: $query.topic) {
+                    CorptiePicker(L10n("主题"), selection: $query.topic) {
                         Text(L10n("所有主题")).tag("all")
                         ForEach(MemoryTopicChoices.values) { Text($0.title).tag($0.id) }
                     }
                     if mode != "review" {
-                        Picker(L10n("Status"), selection: $query.status) {
+                        CorptiePicker(L10n("Status"), selection: $query.status) {
                             Text(L10n("Current memories")).tag("current")
                             Text(L10n("All statuses")).tag("all")
                             ForEach(["active", "candidate", "superseded", "promoted_to_skill", "archived", "rolled_back"], id: \.self) {
@@ -322,7 +327,7 @@ struct MemoryCenterView: View {
                         Toggle(L10n("显示已停用"), isOn: $query.includeRevoked).toggleStyle(.checkbox)
                     }
                     if mode != "review" {
-                        Picker(L10n("source"), selection: $query.sourceType) {
+                        CorptiePicker(L10n("source"), selection: $query.sourceType) {
                             Text(L10n("All sources")).tag("all")
                             Text(L10n("Kept by me")).tag("user")
                             Text(L10n("Extracted")).tag("extracted")
@@ -331,12 +336,12 @@ struct MemoryCenterView: View {
                             Text(L10n("Checkpoint")).tag("pre_compaction")
                         }
                     }
-                    Picker(L10n("trust"), selection: $query.trustLevel) {
+                    CorptiePicker(L10n("trust"), selection: $query.trustLevel) {
                         Text(L10n("All trust levels")).tag("all")
                         Text(L10n("Trusted")).tag("trusted")
                         Text(L10n("Untrusted")).tag("untrusted")
                     }
-                    Button(L10n("Clear filters"), action: clearFilters)
+                    Button(L10n("Clear filters"), action: clearFilters).buttonStyle(.corptieAction)
                 }
             }
             HStack {
@@ -347,23 +352,25 @@ struct MemoryCenterView: View {
                 Spacer(minLength: 0)
                 if mode == "library" {
                     Button(L10n(selecting ? "Done" : "Select for merge")) { selecting.toggle(); selection.removeAll() }
+                        .buttonStyle(.corptieAction)
                 }
             }.font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
             if filterCount > 0 || !search.isEmpty {
-                Button(L10n("Clear filters"), action: clearFilters)
+                Button(L10n("Clear filters"), action: clearFilters).buttonStyle(.corptieAction)
                     .font(WorkbenchTypography.font(for: .help))
             }
             if selecting {
                 HStack {
                     Text("\(selection.count) \(L10n("selected"))").monospacedDigit()
-                    Button(L10n("Merge selected")) { merging = true }.disabled(!canMerge || store.isLoading || store.loadedQuery != query)
+                    Button(L10n("Merge selected")) { merging = true }.buttonStyle(.corptieAction)
+                        .disabled(!canMerge || store.isLoading || store.loadedQuery != query)
                     Text(L10n("Select active, trusted memories from the same owner."))
                         .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             if let error = store.error {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                Button(L10n("Retry")) { Task { await store.load(query) } }
+                Button(L10n("Retry")) { Task { await store.load(query) } }.buttonStyle(.corptieAction)
                 if store.updatedAt != nil { Text(L10n("Showing the last successfully loaded content.")).foregroundStyle(.secondary) }
             }
         }.padding(12)
@@ -401,12 +408,16 @@ struct MemoryCenterView: View {
                         } actions: {
                             if store.error != nil {
                                 Button(L10n("Retry")) { Task { await store.load(query) } }
+                                    .buttonStyle(.corptieAction)
                             } else if query.source != nil {
                                 Button(L10n("Clear message source"), action: leaveMessageSource)
+                                    .buttonStyle(.corptieAction)
                             } else if filterCount > 0 || !search.isEmpty {
                                 Button(L10n("Clear filters"), action: clearFilters)
+                                    .buttonStyle(.corptieAction)
                             } else if owner?.isStarted != false {
                                 Button(L10n("Add Memory")) { adding = true }
+                                    .buttonStyle(.corptieAction)
                             }
                         }
                     }
@@ -430,7 +441,7 @@ struct MemoryCenterView: View {
                             }
                             Button { selected = row; compactDetail = true; actionError = nil } label: {
                                 MemoryCenterListRow(row: row)
-                            }.buttonStyle(.plain).accessibilityIdentifier("memory.row.\(row.id)")
+                            }.buttonStyle(.corptieInline).accessibilityIdentifier("memory.row.\(row.id)")
                         }
                         .padding(.vertical, 4)
                         .tag(row.id)
@@ -442,6 +453,7 @@ struct MemoryCenterView: View {
                                 .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
                         } else {
                             Button(L10n("Load more memories")) { Task { await store.load(query, more: true) } }
+                                .buttonStyle(.corptieRow)
                                 .disabled(store.isLoading).accessibilityIdentifier("memory.load-more")
                         }
                     }
@@ -457,16 +469,19 @@ struct MemoryCenterView: View {
             if let row = selected {
                 HStack {
                     Button { compactDetail = false; selected = nil } label: { Label(L10n("Back to list"), systemImage: "chevron.left") }
+                        .buttonStyle(.corptieAction)
                     Spacer()
-                    Button(L10n("Edit Memory")) { editor = row.memory }.disabled(row.memory.revokedAt != nil)
-                    Button(L10n("History")) { history = row.memory }
+                    Button(L10n("Edit Memory")) { editor = row.memory }.buttonStyle(.corptieAction)
+                        .disabled(row.memory.revokedAt != nil)
+                    Button(L10n("History")) { history = row.memory }.buttonStyle(.corptieAction)
                     Menu {
                         if row.memory.revokedAt == nil {
                             Button(L10n("Disable recall"), role: .destructive) { revoke = row.memory }
                         } else {
                             Button(L10n("Enable recall")) { Task { await setRecall(row.memory, restore: true) } }
                         }
-                    } label: { Image(systemName: "ellipsis") }.accessibilityLabel(L10n("More actions"))
+                    } label: { Image(systemName: "ellipsis") }.corptieIconMenuStyle()
+                    .accessibilityLabel(L10n("More actions"))
                 }.padding(12).disabled(mutationInFlight || store.isLoading || store.loadedQuery != query)
                 Divider()
                 if let actionError { Text(actionError).foregroundStyle(.red).padding(12) }
@@ -605,12 +620,12 @@ private struct MemoryCenterDetail: View {
                     .font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                 if row.canReview {
                     Text(L10n("Candidates do not participate in recall until confirmed.")).foregroundStyle(.secondary)
-                    Button(L10n("Review candidate"), action: review).buttonStyle(.borderedProminent)
+                    Button(L10n("Review candidate"), action: review).buttonStyle(.corptiePrimary)
                 }
                 Text(expanded ? row.memory.content : row.excerpt)
                     .font(WorkbenchTypography.font(for: .body)).textSelection(.enabled)
                 if row.hasMoreContent && !expanded {
-                    Button(L10n("展开全文")) { expanded = true }
+                    Button(L10n("展开全文")) { expanded = true }.buttonStyle(.corptieAction)
                 }
                 Divider()
                 section("Memory scope", ownerName ?? row.memory.ownerId)
@@ -625,6 +640,7 @@ private struct MemoryCenterDetail: View {
                 if let rationale = row.memory.structured?.extraction?.scopeRationale { Text(rationale).foregroundStyle(.secondary) }
                 if let session = row.memory.sourceSessionId {
                     Button { AppTabRouter.shared.openSession(session, source: .userSelection) } label: { Label(session, systemImage: "arrow.up.forward") }
+                        .buttonStyle(.corptieInline)
                         .font(WorkbenchTypography.font(for: .technical))
                 }
                 DisclosureGroup(L10n("Technical details")) {
@@ -667,7 +683,7 @@ struct MemoryCenterQueueView: View {
             HStack {
                 Text(L10n("Recent extraction tasks · up to 100")).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
                 Spacer()
-                Button(L10n("Refresh")) { Task { await load() } }.disabled(loading)
+                Button(L10n("Refresh")) { Task { await load() } }.buttonStyle(.corptieAction).disabled(loading)
             }.padding(.horizontal, 16).padding(.top, 12)
             if loading { ProgressView().controlSize(.small).padding(.horizontal, 16) }
             if let error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).padding(.horizontal, 16) }
@@ -680,6 +696,7 @@ struct MemoryCenterQueueView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(Self.status(job)).font(WorkbenchTypography.font(for: .cardTitle))
                         Button { AppTabRouter.shared.openSession(job.sessionId, source: .userSelection) } label: { Text(job.sessionId).lineLimit(1) }
+                            .buttonStyle(.corptieAction)
                         Text("\(job.reason) · \(job.attempts) \(L10n("attempts"))").font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                         if let retry = job.retryAt { Text("\(L10n("Next retry")): \(retry)").font(WorkbenchTypography.font(for: .metadata)) }
                         if let error = job.lastError { Text(error).font(WorkbenchTypography.font(for: .technical)).textSelection(.enabled) }
@@ -727,7 +744,7 @@ struct MemoryCenterHistoryView: View {
             HStack {
                 Text(L10n("Memory audit history")).font(WorkbenchTypography.font(for: .sectionTitle))
                 Spacer()
-                Button(L10n("Done")) { dismiss() }.disabled(saving)
+                Button(L10n("Done")) { dismiss() }.buttonStyle(.corptieAction).disabled(saving)
             }
             Text(String(memory.content.prefix(240))).lineLimit(2).foregroundStyle(.secondary)
             Picker(L10n("History"), selection: $section) {
@@ -746,7 +763,7 @@ struct MemoryCenterHistoryView: View {
                             .font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary).textSelection(.enabled)
                         if let reason = entry.reason { Text(reason).font(WorkbenchTypography.font(for: .help)) }
                         if ["update", "revoke", "supersede"].contains(entry.action) {
-                            Button(L10n("Rollback")) { rollback = entry }.disabled(saving)
+                            Button(L10n("Rollback")) { rollback = entry }.buttonStyle(.corptieAction).disabled(saving)
                         }
                     }.padding(.vertical, 6)
                 }.listStyle(.plain)
@@ -758,6 +775,7 @@ struct MemoryCenterHistoryView: View {
                         Text(recall.injectionStatus ?? L10n("Not recorded"))
                         if let session = recall.sessionId {
                             Button(session) { AppTabRouter.shared.openSession(session, source: .userSelection); dismiss() }
+                                .buttonStyle(.corptieAction)
                         }
                         Text(recall.createdAt).font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                     }.padding(.vertical, 6)
@@ -787,7 +805,7 @@ struct MemoryCenterHistoryView: View {
     private func failure(_ message: String) -> some View {
         HStack {
             Text(message).foregroundStyle(.red)
-            Button(L10n("Retry")) { Task { await load() } }.disabled(loading)
+            Button(L10n("Retry")) { Task { await load() } }.buttonStyle(.corptieAction).disabled(loading)
         }
     }
     private func load() async {

@@ -51,7 +51,7 @@ struct ConversationVerificationSection: View {
                                         if budget.paused { Button { showingAmount = false; extend(customAmount, budget, resume: false) } label: { Text("只增加，不立即继续", bundle: .module) } }
                                     }.padding(16)
                                 }
-                        }.font(.caption).buttonStyle(.borderless).disabled(!canControl)
+                        }.font(.caption).buttonStyle(.corptieInline).disabled(!canControl)
                     }
                     if budget.resumeRequested { Text("续作已受理，等待原执行结束", bundle: .module).font(.caption).foregroundStyle(.secondary) }
                     DisclosureGroup(isExpanded: $recordsExpanded) {
@@ -62,7 +62,8 @@ struct ConversationVerificationSection: View {
                             }.font(.caption)
                         }
                         if (extraRuns.isEmpty ? budget.runsHasMore : nextCursor != nil), readRecords != nil {
-                            Button { Task { await loadMore(budget) } } label: { Text("读取更早记录", bundle: .module) }.disabled(loadingRecords)
+                            Button { Task { await loadMore(budget) } } label: { Text("读取更早记录", bundle: .module) }.buttonStyle(.corptieAction)
+                                .disabled(loadingRecords)
                         }
                         } }.frame(maxHeight: 200)
                             .fixedSize(horizontal: false, vertical: true)

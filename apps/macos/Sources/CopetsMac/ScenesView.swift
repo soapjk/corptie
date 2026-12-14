@@ -84,7 +84,7 @@ struct ScenesView: View {
                 Text(SceneText("Scenes")).font(WorkbenchTypography.font(for: .cardTitle))
                 Spacer()
                 Button(action: beginCreatingScene) { Image(systemName: "plus").frame(width: 28, height: 28) }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.corptieInline)
                     .help(SceneText("Create Scene")).accessibilityLabel(SceneText("Create Scene"))
                     .accessibilityIdentifier("scenes.create")
             }.padding(.horizontal, 12).frame(height: 38)
@@ -95,6 +95,7 @@ struct ScenesView: View {
             HStack(spacing: 12) {
                 if !client.scenes.isEmpty && (!inline || !sidebarState.isVisible) {
                     Button { showsNavigation = true } label: { Label(SceneText("Scenes"), systemImage: "sidebar.left") }
+                        .buttonStyle(.corptieAction)
                         .conversationCard(isPresented: $showsNavigation, above: true) {
                             navigation.frame(width: 260, height: 400)
                         }
@@ -103,6 +104,7 @@ struct ScenesView: View {
                 Spacer()
                 if !client.scenes.isEmpty {
                     Button(action: beginCreatingScene) { Label(SceneText("Create Scene"), systemImage: "plus") }
+                        .buttonStyle(.corptieAction)
                         .accessibilityIdentifier("scenes.detail.create")
                 }
             }.padding(.horizontal, 12).padding(.vertical, 6)
@@ -120,12 +122,13 @@ struct ScenesView: View {
                     Label(SceneText("Scenes could not load"), systemImage: "exclamationmark.triangle")
                 } description: { Text(error) } actions: {
                     Button(SceneText("Retry")) { Task { await client.loadInventory(); selectFirstSceneIfNeeded() } }
+                        .buttonStyle(.corptieAction)
                 }
             } else if client.scenes.isEmpty {
                 ContentUnavailableView {
                     Label(SceneText("No Scenes"), systemImage: "square.grid.2x2")
                 } description: { Text(SceneText("Start with a checklist or manual measurements.")) } actions: {
-                    Button(SceneText("Create Scene"), action: beginCreatingScene).buttonStyle(.borderedProminent)
+                    Button(SceneText("Create Scene"), action: beginCreatingScene).buttonStyle(.corptiePrimary)
                 }
             } else {
                 ContentUnavailableView(SceneText("Select a Scene"), systemImage: "square.grid.2x2")
@@ -186,6 +189,7 @@ struct SceneDetailView: View {
                                 Button(SceneText("I checked the records; allow new entries")) {
                                     operation.needsVerification = false; operation.message = nil
                                 }
+                                .buttonStyle(.corptieAction)
                                 .help(SceneText("Check for the submitted record first to avoid duplicates."))
                             }
                         }.sceneLane(lane)
@@ -198,7 +202,7 @@ struct SceneDetailView: View {
                     Spacer()
                     if client.isLoading && ownsRecords { ProgressView().controlSize(.small) }
                     Button { Task { await client.loadScene(scene) } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.borderless).help(SceneText("Refresh records"))
+                        .buttonStyle(.corptieInline).help(SceneText("Refresh records"))
                         .accessibilityLabel(SceneText("Refresh records"))
                         .accessibilityIdentifier("scenes.records.refresh")
                         .disabled(client.isLoading || operation.isPending || kind == .unsupported)
@@ -242,11 +246,12 @@ struct SceneDetailView: View {
             HStack {
                 if client.hasPreviousGroup {
                     Button(SceneText("Previous group")) { Task { await client.loadPrevious(scene) } }
+                        .buttonStyle(.corptieAction)
                 }
                 if client.nextOffset != nil {
                     Button(client.records.count >= 500 ? SceneText("Next group") : SceneText("Load more")) {
                         Task { await client.loadMore(scene) }
-                    }.accessibilityIdentifier("scenes.records.more")
+                    }.buttonStyle(.corptieAction).accessibilityIdentifier("scenes.records.more")
                 } else if client.pageError == nil {
                     Text(SceneText("All records from this read are shown.")).font(.callout).foregroundStyle(.secondary)
                 }
@@ -312,7 +317,7 @@ private struct SceneComposer: View {
                 HStack {
                     Text(SceneText("Input is not saved until submitted. Kept in this window only."))
                         .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-                    Button(SceneText("Clear input")) { draft.clear() }
+                    Button(SceneText("Clear input")) { draft.clear() }.buttonStyle(.corptieAction)
                         .disabled(operation.isPending)
                 }
             }
@@ -349,7 +354,7 @@ private struct SceneComposer: View {
                 if operation.isPending && operation.pendingRecordID == nil { ProgressView().controlSize(.small) }
                 Text(operation.isPending && operation.pendingRecordID == nil ? SceneText("Saving…") : checklist ? SceneText("Add") : SceneText("Record"))
             }
-        }.buttonStyle(.borderedProminent).disabled(!editable || !valid)
+        }.buttonStyle(.corptiePrimary).disabled(!editable || !valid)
             .accessibilityIdentifier("scenes.entry.submit")
     }
     private func send() {
@@ -382,7 +387,7 @@ struct SceneRecordRow: View, Equatable {
                 Button(action: toggle) {
                     Image(systemName: row.completed ? "checkmark.circle.fill" : "circle")
                         .font(.body).frame(width: 28, height: 28)
-                }.buttonStyle(.borderless).disabled(disabled)
+                }.buttonStyle(.corptieInline).disabled(disabled)
                     .accessibilityLabel(row.title).accessibilityValue(row.completed ? SceneText("Completed") : SceneText("Not completed"))
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -398,7 +403,7 @@ struct SceneRecordRow: View, Equatable {
                 }
                 if row.title.utf16.count > 40 || row.title.contains("\n") {
                     Button(expanded ? SceneText("Collapse") : SceneText("Expand")) { expanded.toggle() }
-                        .buttonStyle(.borderless).font(.callout)
+                        .buttonStyle(.corptieInline).font(.callout)
                 }
                 if let metadata = row.metadata {
                     Text(metadata).font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
@@ -433,7 +438,7 @@ private struct SceneNotice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(message, systemImage: "exclamationmark.triangle").font(.callout).textSelection(.enabled)
-            Button(SceneText("Retry"), action: retry)
+            Button(SceneText("Retry"), action: retry).buttonStyle(.corptieAction)
         }
     }
 }
@@ -468,6 +473,7 @@ struct SceneCreationSheet: View {
                     if client.templates.isEmpty {
                         Text(SceneText("No supported templates are available.")).font(.callout)
                         Button(SceneText("Retry")) { Task { await client.loadInventory() } }
+                            .buttonStyle(.corptieAction)
                     }
                     if let inventoryError = client.inventoryError { Text(inventoryError).font(.callout) }
                     VStack(alignment: .leading, spacing: 6) {
@@ -492,6 +498,7 @@ struct SceneCreationSheet: View {
                     if let error { Label(error, systemImage: "exclamationmark.triangle").font(.callout).textSelection(.enabled) }
                     if uncertain {
                         Button(SceneText("Check scene list")) { Task { await client.loadInventory() } }
+                            .buttonStyle(.corptieAction)
                         Text(SceneText("Names are not unique. Check the scene list before creating again."))
                             .font(.callout)
                         ForEach(client.scenes.prefix(5)) { scene in
@@ -502,9 +509,10 @@ struct SceneCreationSheet: View {
             }
             HStack {
                 Spacer()
-                Button(SceneText("Cancel")) { cancel() }.keyboardShortcut(.cancelAction).disabled(pending)
+                Button(SceneText("Cancel")) { cancel() }.buttonStyle(.corptieInline)
+                    .keyboardShortcut(.cancelAction).disabled(pending)
                 Button(pending ? SceneText("Creating…") : SceneText("Create")) { create() }
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction).buttonStyle(.corptiePrimary)
                     .disabled(!valid || pending || uncertain).accessibilityIdentifier("scenes.creation.submit")
             }
         }
@@ -535,7 +543,7 @@ struct SceneCreationSheet: View {
             }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(template.id == selectedTemplate ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!supported || pending)
+        }.buttonStyle(.corptieInline).disabled(!supported || pending)
             .accessibilityAddTraits(template.id == selectedTemplate ? .isSelected : [])
     }
     private var hasChanges: Bool {

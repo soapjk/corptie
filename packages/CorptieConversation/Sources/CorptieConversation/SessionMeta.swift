@@ -503,7 +503,7 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
                             .frame(width: 16, height: 28)
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .disabled(isReady)
                     .accessibilityLabel(isReady ? "Session Ready" : "Session Not Ready")
                     .accessibilityIdentifier("conversation-readiness")
