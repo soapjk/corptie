@@ -497,3 +497,89 @@ test("a late tool result stays with the settled reply while the next prompt awai
   prompts[1].resolve({ stopReason: "end_turn" });
   await nextDone;
 });
+
+test("a task handshake does not open a session until the verified workspace supplies its tools", async t => {
+  const f = fixture();
+  t.after(() => f.runtime.close());
+  const attempt = new AbortController();
+  const runtimeWarmup = f.runtime.warmSessionRuntime({ cwd: "/work", signal: attempt.signal });
+  await runtimeWarmup;
+  assert.equal(f.connections.length, 1);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.connections[0].options.onPermission({}), { outcome: { outcome: "cancelled" } });
+  assert.deepEqual(f.connections[0].options.onElicitation({}), { action: "cancel" });
+  await f.runtime.startThread({ cwd: "/work", runtimeWarmup, developerInstructions: "after checkout",
+    config: { mcp_servers: { bridge: { command: "node" } } }, sandbox: "read-only" });
+  attempt.abort();
+  assert.equal(f.connections.length, 1);
+  assert.equal(f.connections[0].closed, false);
+  assert.deepEqual(f.calls.map(([method]) => method), ["session/new", "session/set_mode"]);
+  assert.equal(f.calls[0][1].mcpServers[0].name, "bridge");
+  assert.equal(f.calls[0][1].systemPrompt.content[0].text, "after checkout");
+  assert.equal(f.calls[1][1].modeId, "read-only");
+  f.connections[0].options.onDisconnect();
+  assert.equal(f.runtime.sessions.size, 0);
+  assert.equal(f.connections[0].closed, true);
+});
+
+test("a speculative Codex connection can only be taken once by its own runtime with matching options", async () => {
+  for (const mismatch of ["cwd", "config", "profile", "environment", "program", "disconnect", "abort", "shutdown", "claimed"]) {
+    const f = fixture(method => method === "session/new" ? {
+      sessionId: "session", configOptions: [{ category: "thought_level", currentValue: "high" }]
+    } : undefined);
+    const target = mismatch === "profile" ? fixture() : f;
+    const attempt = new AbortController();
+    const runtimeWarmup = f.runtime.warmSessionRuntime({ cwd: "/work", signal: attempt.signal });
+    await runtimeWarmup;
+    const input = { cwd: "/work", runtimeWarmup };
+    if (mismatch === "cwd") input.cwd = "/other";
+    if (mismatch === "config") input.config = { model_reasoning_effort: "high" };
+    if (mismatch === "environment") f.runtime.options.env = { CODEX_HOME: "/execution", CHANGED: "1" };
+    if (mismatch === "program") f.runtime.options.command = "/other";
+    if (mismatch === "disconnect") f.connections[0].options.onDisconnect();
+    if (mismatch === "abort") attempt.abort();
+    if (mismatch === "shutdown") await f.runtime.close();
+    if (mismatch === "claimed") {
+      await f.runtime.startThread(input);
+      await f.runtime.release(f.runtime.sessions.get("session"));
+    }
+    await target.runtime.startThread(input);
+    assert.equal(f.connections[0].closed, true, mismatch);
+    assert.equal(target.connections.length, target === f ? 2 : 1, mismatch);
+    assert.equal(target.connections.at(-1).closed, false, mismatch);
+    assert.equal(target.calls.filter(([m]) => m === "session/new").length, mismatch === "claimed" ? 2 : 1, mismatch);
+    await target.runtime.close();
+    if (target !== f) await f.runtime.close();
+  }
+});
+
+test("abort during handshake discards even a connection that resolves late", async () => {
+  const f = fixture();
+  const pending = Promise.withResolvers();
+  const dial = f.runtime.connect;
+  f.runtime.connect = async options => {
+    const connection = await dial(options);
+    pending.resolve(options.signal);
+    await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }));
+    return connection;
+  };
+  const attempt = new AbortController();
+  const warm = f.runtime.warmSessionRuntime({ signal: attempt.signal, cwd: "/work" });
+  const signal = await pending.promise;
+  attempt.abort();
+  assert.equal(signal.aborted, true);
+  assert.equal(await warm, null);
+  assert.equal(f.connections[0].closed, true);
+  assert.deepEqual(f.calls, []);
+});
+
+test("a failed session/new after a successful handshake never triggers a second creation", async () => {
+  const f = fixture(() => { throw Object.assign(new Error("lost response"), { code: "ECONNRESET" }); });
+  const attempt = new AbortController();
+  const runtimeWarmup = f.runtime.warmSessionRuntime({ cwd: "/work", signal: attempt.signal });
+  await assert.rejects(f.runtime.startThread({ cwd: "/work", runtimeWarmup }), { code: "ECONNRESET" });
+  attempt.abort();
+  assert.deepEqual(f.calls.map(([method]) => method), ["session/new"]);
+  assert.equal(f.connections.length, 1);
+  assert.equal(f.connections[0].closed, true);
+});

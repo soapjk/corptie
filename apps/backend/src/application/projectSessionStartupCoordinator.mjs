@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { decodeProjectSessionStartCommand } from "../contracts/projectSessionStartCommand.mjs";
@@ -146,6 +147,8 @@ export class ProjectSessionStartupCoordinator {
 
   async #driveMeasured(operationId, timing, authorization) {
     let operation = (await this.#operation(operationId));
+    let runtimeWarmup;
+    const controller = new AbortController();
     try {
       if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation disappeared.", 404, false);
       if (!this.#leaseOwned(operation) && !(await this.#takeLease(operation))) return this.#pendingView((await this.#operation(operationId)));
@@ -186,17 +189,23 @@ export class ProjectSessionStartupCoordinator {
           sessionContext = this.providerProjectSessionPort.prepareSessionContext?.({
             ...this.#inputFor(operation), projectId: context.projectId, taskTitle: context.taskTitle, startupTiming: timing
           });
-          // Observe both promises immediately. Workspace creation must settle before compensation.
-          // A warmup failure leaves ordinary createSession responsible for its own runtime.
-          const warmup = timing.measure("startup.provider.warmup", () =>
-            this.providerProjectSessionPort.warmSessionRuntime?.(operation.provider_id));
+          const warm = this.providerProjectSessionPort.runtimeWarmupFor?.(operation.provider_id);
+          // Only a newly reserved directory can start a speculative handshake.
+          // Git never waits for it. Session creation still requires verified ownership.
+          // Do not propagate the Git writer's reentrant lock into ACP callbacks.
+          const onDirectoryReady = warm && AsyncResource.bind(cwd => {
+            runtimeWarmup ??= timing.measure("startup.provider.warmup", () => warm({
+              cwd, model: operation.requested_model, reasoningLevel: operation.requested_reasoning_level,
+              signal: controller.signal
+            })).catch(() => null);
+          });
           const [prepared] = await Promise.allSettled([timing.measure("startup.worktree.prepare", span => this.prepareWorktree({
             startupOperationId: operationId,
             taskId: operation.task_id,
             repositoryId: operation.repository_id,
             idempotencyKey: operation.idempotency_key,
-            startupTiming: span, sessionContext
-          })), sessionContext, warmup]);
+            startupTiming: span, sessionContext, onDirectoryReady
+          })), sessionContext]);
           if (prepared.status === "rejected") throw prepared.reason;
           allocation = prepared.value;
           // prepareWorktree returns the verified allocation. Reinspect stored allocations on recovery.
@@ -221,7 +230,7 @@ export class ProjectSessionStartupCoordinator {
               projectId: context.projectId,
               repositoryId: context.repositoryId,
               reservedSessionId: operation.reserved_session_id, taskTitle: context.taskTitle,
-              workspace: allocation, sessionContext,
+              workspace: allocation, sessionContext, runtimeWarmup,
               startupOperationId: operationId,
               trustedContext: this.#trustedSnapshot(operation, allocation), startupTiming: span
             })),async(value,effect)=>{ session=value;return this.#recordSession(operation,value,allocation,effect); });
@@ -279,6 +288,7 @@ export class ProjectSessionStartupCoordinator {
       if (operation.state === "ready") return this.#finishReady(operation, true);
       return this.#pendingView(operation);
     } catch (error) {
+      controller.abort();
       if(error.code==="START_EFFECT_PENDING" || error.cause?.code==="START_EFFECT_PENDING") return this.#pendingView(operation);
       if(unknownOutcome(error)) throw error;
       operation = (await this.#operation(operationId));
@@ -296,6 +306,9 @@ export class ProjectSessionStartupCoordinator {
       error.startup = this.#failureView(failed);
       await this.#cleanupFailedChild(failed);
       throw error;
+    } finally {
+      // A connection claimed by createSession has detached from this attempt.
+      controller.abort();
     }
   }
 

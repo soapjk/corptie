@@ -39,6 +39,8 @@ const CODEX_APP_SERVER_CAPABILITIES = Object.freeze([
 export function createAgentProviderRuntimeRegistry(options = {}) {
   const codexCapabilities = [
     ...CODEX_APP_SERVER_CAPABILITIES,
+    ...(typeof options.codexOperations?.warmSessionRuntime === "function"
+      ? [AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP] : []),
     ...(typeof options.codexOperations?.readTurnsForReconciliation === "function" ? [AGENT_PROVIDER_CAPABILITIES.TURN_HISTORY_RECONCILE] : []),
     ...(typeof options.codexOperations?.probeTurnExecution === "function"
       ? [AGENT_PROVIDER_CAPABILITIES.TURN_EXECUTION_PROBE]

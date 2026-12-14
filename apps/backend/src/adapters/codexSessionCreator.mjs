@@ -21,7 +21,7 @@ export function createCodexSessionCreator({
   const queue = new SerializedOperationQueue();
   let activeCodexThreadCreation = null;
 
-async function createCodexProviderSessionNow(input = {}, forkSource = null) {
+async function createCodexProviderSessionNow(input = {}, forkSource = null, runtimeWarmup) {
   const creationId = randomUUID();
   activeCodexThreadCreation = { creationId, title: input.title, startedAt: Date.now() };
   try {
@@ -51,6 +51,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
     );
     const threadOptions = {
       cwd: input.cwd,
+      ...(runtimeWarmup ? { runtimeWarmup } : {}),
       ...permissions,
       runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
       modelProvider: input.modelProvider,
@@ -128,6 +129,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
 }
 
   return {
-    create: (input = {}, forkSource = null) => queue.run(() => measureCurrentStartup("codex.create-after-queue", () => createCodexProviderSessionNow(input, forkSource)))
+    create: (input = {}, forkSource = null, runtimeWarmup) => queue.run(() =>
+      measureCurrentStartup("codex.create-after-queue", () => createCodexProviderSessionNow(input, forkSource, runtimeWarmup)))
   };
 }

@@ -59,9 +59,14 @@ export function createProjectSessionStartupComposition({
   });
   const providerProjectSessionPort = new ProviderProjectSessionPort({
     workspaceBinding: providerWorkspaceBindingService,
-    warmSessionRuntime(providerId) {
+    runtimeWarmupFor(providerId) {
       const capability = AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP;
-      if (agentProviderRegistry.supports(providerId, capability)) return agentProviderRegistry.invoke(providerId, capability);
+      if (!agentProviderRegistry.supports(providerId, capability)) return null;
+      return async input => {
+        const defaults = await sessionApplicationService.resolveCreationDefaults(providerId, input);
+        if (defaults.providerId !== providerId) return null;
+        return agentProviderRegistry.invoke(providerId, capability, defaults.input);
+      };
     },
     prepareSessionContext: async ({ taskId, assigneeAgentId, projectId, taskTitle, startupTiming }) => {
       const [task, agent, forkSource] = await Promise.all([
@@ -89,6 +94,7 @@ export function createProjectSessionStartupComposition({
           model,
           reasoningLevel,
           forkSource,
+          runtimeWarmup: input.runtimeWarmup,
           ...(startupTiming ? { startupTiming } : {}),
           workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
           autoUniqueTitle: true,

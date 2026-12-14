@@ -2247,7 +2247,7 @@ export class GitWorkspaceManager {
     try {
       this.invalidateInspectionCache(input.repositoryId, "create_task_worktree");
       await measureStartup(timing, "git.worktree-add", () => gitWriteBinding.run(binding,
-        () => createGitWorktree(this.runGit.bind(this), main.path, checkout)));
+        () => createGitWorktree(this.runGit.bind(this), main.path, checkout, input.onDirectoryReady)));
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw new Error(safeGitError(error, "Could not create the Task Worktree"));

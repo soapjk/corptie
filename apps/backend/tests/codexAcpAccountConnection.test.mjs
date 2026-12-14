@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -53,5 +53,38 @@ for await (const line of createInterface({ input: process.stdin })) {
     }, onUpdate() {} });
   try {
     assert.deepEqual(requests, [null, { previousAccountId: "B" }]);
+  } finally { await connection.close(); }
+});
+
+test("session/new joins the initial account lookup, keeps the login check and never caches it", async t => {
+  const home = await mkdtemp(join(tmpdir(), "corptie-acp-lookup-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const executable = join(home, "app-server.mjs");
+  const log = join(home, "requests");
+  await writeFile(executable, `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import { appendFileSync } from "node:fs";
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) continue;
+  const result = value => console.log(JSON.stringify({ jsonrpc: "2.0", id, result: value }));
+  appendFileSync(process.env.LOG, method + "\\n");
+  if (method === "initialize") result({ codexHome: process.env.CODEX_HOME, userAgent: "fixture" });
+  else if (method === "config/read") result({ config: { model_provider: "openai" } });
+  else if (method === "account/read") {
+    if (params.refreshToken) process.exit(1);
+    setTimeout(() => result({ account: null, requiresOpenaiAuth: true }), 150);
+  } else result({ data: [] });
+}
+`, { mode: 0o700 });
+  const connection = await connectAcpAgent({ providerId: "codex-app-server", executable, cwd: home,
+    env: { PATH: process.env.PATH, CODEX_HOME: home, LOG: log }, onUpdate() {} });
+  try {
+    for (const count of [1, 2]) {
+      await assert.rejects(connection.agent.request("session/new", { cwd: home, mcpServers: [] }), { code: -32000 });
+      const calls = (await readFile(log, "utf8")).split("\n");
+      assert.equal(calls.filter(method => method === "account/read").length, count);
+      assert.ok(!calls.includes("thread/start"));
+    }
   } finally { await connection.close(); }
 });

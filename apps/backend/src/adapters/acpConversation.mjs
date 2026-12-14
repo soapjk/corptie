@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { connectAcpAgent } from "./acpConnection.mjs";
 import { openAcpSession } from "./acpSession.mjs";
+import { measureCurrentStartup } from "../utils/startupTiming.mjs";
 
 export async function acpPromptContent(text, images = []) {
   const content = [];
@@ -43,7 +44,7 @@ export async function openAcpConversation(options, setup, connect = connectAcpAg
     }
   });
   try {
-    session = await openAcpSession(connection, setup);
+    session = await measureCurrentStartup("acp.session.open", () => openAcpSession(connection, setup));
     config = session.setup.configOptions ?? [];
     return {
       ...session,

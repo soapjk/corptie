@@ -23,7 +23,7 @@ export class TaskWorkspaceService {
     }
   }
 
-  async ensure({ task, session = null, baseContext = null, startupTiming = null, startupOperationId = null }) {
+  async ensure({ task, session = null, baseContext = null, startupTiming = null, startupOperationId = null, onDirectoryReady }) {
     if (task.parent_task_id && !session?.id) {
       return { ...(await this.ensureWorktree({ taskId: task.id, startupTiming, ...(startupOperationId ? {startupOperationId} : {}) })), requiresSessionTransition: false };
     }
@@ -61,6 +61,7 @@ export class TaskWorkspaceService {
           repositoryId,
           workingDirectory: mainPath, ...scope,
           taskId: task.id, ...(span ? { startupTiming: span } : {}),
+          ...(onDirectoryReady ? { onDirectoryReady } : {}),
           ...(baseContext ? { baseContext } : {})
         }))),
         requiresSessionTransition: false
