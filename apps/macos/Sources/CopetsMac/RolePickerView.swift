@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 // Agent 选择弹窗：搜索 / 选择已有 Agent / 新建 Agent。
 // 由 ProjectResourcesEditor 的 Contributor Agent 加号打开；选中的 id 直接写入 selectedIds。
@@ -27,6 +28,7 @@ struct RolePickerView: View {
                     } label: {
                         Label(L10n("新建 角色"), systemImage: "plus")
                     }
+                    .buttonStyle(.corptieAction)
                 }
             }
             .padding(12)
@@ -66,6 +68,7 @@ struct RolePickerView: View {
                     onDone?(selectedIds)
                     dismiss()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(12)

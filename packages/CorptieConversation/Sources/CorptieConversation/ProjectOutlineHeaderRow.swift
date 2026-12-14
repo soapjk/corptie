@@ -32,7 +32,7 @@ public struct ProjectOutlineHeaderRow<Title: View, Discussion: View, Actions: Vi
             Button(action: toggleExpanded) {
                 Color.clear.contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityHidden(true)
         }
     }

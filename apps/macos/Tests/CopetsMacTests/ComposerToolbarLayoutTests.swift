@@ -26,43 +26,44 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testBorderlessNativeMenuDoesNotRecoverOriginalLargeImageSize() async throws {
+    func testStyledMenusKeepIconSizeAndPermissionGap() async throws {
         _ = NSApplication.shared
         let icon = try XCTUnwrap(ProviderBrandIcon.menuImage(for: "codex", providers: [], resourceBundle: resources()))
-        // Exercise the exact Menu bridge and fixedSize combination of the new
-        // page; a SwiftUI-only ImageRenderer would miss this regression.
+        // Custom Menu labels need not create NSButtons. Measure the actual label
+        // and both controls inside a live hosting view, including the provider image.
+        let permission = NSView(), menu = NSView(), image = NSView()
         let host = NSHostingView(rootView: HStack(spacing: 8) {
             ComposerPermissionMenu(selection: .init(sandbox: "danger-full-access", approval: "never"), disabled: false) { _ in }
+                .background(BoundsProbe(view: permission))
             Menu {
                 Button("Model") {}
             } label: {
                 HStack(spacing: 4) {
                     Image(nsImage: icon).resizable().scaledToFit().frame(width: 14, height: 14)
+                        .background(BoundsProbe(view: image))
                     Text("gpt-6-astra").lineLimit(1)
                 }
-            }.menuStyle(.borderlessButton).fixedSize()
+            }.corptieIconMenuStyle().fixedSize().background(BoundsProbe(view: menu))
         })
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 200, height: 40),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        window.orderFront(nil)
+        window.orderBack(nil)
         try await Task.sleep(for: .milliseconds(60))
         host.layoutSubtreeIfNeeded()
-        let controls = buttons(in: host)
-        XCTAssertEqual(controls.count, 2)
-        let permission = try XCTUnwrap(controls.first)
-        let menu = try XCTUnwrap(controls.last)
-        // AppKit controls include hit-area insets outside the alignment rect
-        // that SwiftUI uses for spacing. Compare visible layout, not hit bounds.
-        let permissionFrame = permission.convert(permission.alignmentRect(forFrame: permission.bounds), to: host)
-        let menuFrame = menu.convert(menu.alignmentRect(forFrame: menu.bounds), to: host)
+        for view in [permission, menu, image] {
+            XCTAssertTrue(view.isDescendant(of: host))
+            XCTAssertGreaterThan(view.bounds.width, 0)
+            XCTAssertGreaterThan(view.bounds.height, 0)
+        }
+        let permissionFrame = permission.convert(permission.bounds, to: host)
+        let menuFrame = menu.convert(menu.bounds, to: host)
         XCTAssertEqual(menuFrame.minX - permissionFrame.maxX, 8, accuracy: 1)
-        XCTAssertLessThanOrEqual(menu.fittingSize.height, 32)
+        XCTAssertLessThanOrEqual(menuFrame.height, 32)
         XCTAssertLessThanOrEqual(host.fittingSize.height, 32)
-        if let bridged = menu.image { XCTAssertLessThanOrEqual(bridged.size.height, 14) }
-        print("[composer-menu-evidence] native button \(type(of: menu)), height=\(menu.fittingSize.height)pt, source=\(icon.size), permission gap=\(menuFrame.minX - permissionFrame.maxX)pt")
+        XCTAssertEqual(image.bounds.size, NSSize(width: 14, height: 14))
     }
 
     func testInlineUsageAndStatusKeepOneToolbarRowForDataMissingAndFailure() throws {
@@ -122,8 +123,9 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         XCTAssertEqual(ComposerToolbarDensity.compactPreference(for: 600.5), false)
     }
 
-    private func buttons(in view: NSView) -> [NSButton] {
-        if let button = view as? NSButton { return [button] }
-        return view.subviews.flatMap { self.buttons(in: $0) }
+    private struct BoundsProbe: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
     }
 }

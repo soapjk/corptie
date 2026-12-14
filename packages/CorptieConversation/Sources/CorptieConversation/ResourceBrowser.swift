@@ -229,12 +229,12 @@ public struct ResourceBrowser: View {
     private func catalog(trailingInset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             catalogHeader(trailingInset: trailingInset)
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .controlSize(.small)
             TextField("搜索标题、摘要、标签", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("resources.catalog.search")
-            Picker("项目", selection: $project) {
+            CorptiePicker("项目", selection: $project) {
                 Text("全部项目").tag("")
                 if let currentProjectId { Text("当前项目").tag(currentProjectId) }
                 ForEach(availableProjects.filter { $0.id != currentProjectId }, id: \.id) { value in Text(value.name).tag(value.id) }
@@ -242,27 +242,27 @@ public struct ResourceBrowser: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if projectsCursor != nil {
                 if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
-                else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.font(.caption).disabled(projectsLoading) }
+                else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.buttonStyle(.corptieAction).font(.caption).disabled(projectsLoading) }
             }
-            if let projectsError { Text(projectsError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadProjects() } } }
+            if let projectsError { Text(projectsError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadProjects() } }.buttonStyle(.corptieAction) }
             HStack {
-                Picker("状态", selection: $status) {
+                CorptiePicker("状态", selection: $status) {
                     Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
                     if store.canFilterRetention {
                         Text("交付物", bundle: .module).tag("delivered"); Text("已保留", bundle: .module).tag("kept")
                     }
                 }
-                Picker("排序", selection: $sort) { Text("最近更新").tag("updated"); Text("最近创建").tag("created") }
+                CorptiePicker("排序", selection: $sort) { Text("最近更新").tag("updated"); Text("最近创建").tag("created") }
             }.labelsHidden().controlSize(.small)
             if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
-            if let error = store.error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { refreshID &+= 1 } }
+            if let error = store.error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { refreshID &+= 1 }.buttonStyle(.corptieAction) }
             if store.invalidItems > 0 { Text("\(store.invalidItems) 条资源数据异常，其他资源仍可查看").font(.caption).foregroundStyle(.orange) }
             if store.loading { ProgressView().controlSize(.small) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if store.items.isEmpty && !store.loading && store.error == nil && connected {
                         Text(query.isEmpty && project.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
-                        if !query.isEmpty || !project.isEmpty || status != "all" { Button("清除筛选") { query = ""; project = ""; status = "all" } }
+                        if !query.isEmpty || !project.isEmpty || status != "all" { Button("清除筛选") { query = ""; project = ""; status = "all" }.buttonStyle(.corptieAction) }
                     }
                     ForEach(store.items) { item in
                         Button { focus = .init(id: item.id, version: item.matchedVersion, hash: item.matchedHash) } label: {
@@ -276,11 +276,11 @@ public struct ResourceBrowser: View {
                                 }.font(.caption2).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                                 .background(focus?.id == item.id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                        }.buttonStyle(.plain).id(item.id)
+                        }.buttonStyle(.corptieInline).id(item.id)
                     }
                     if store.cursor != nil {
                         if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围").font(.caption) }
-                        else { Button("加载更多") { Task { await load(more: true) } }.disabled(store.loading) }
+                        else { Button("加载更多") { Task { await load(more: true) } }.buttonStyle(.corptieAction).disabled(store.loading) }
                     }
                 }
             }
@@ -298,7 +298,7 @@ public struct ResourceBrowser: View {
                 Text(connected ? "从左侧选择文档，查看内容、版本和关联会话。" : "连接恢复后，资源列表将重新加载。")
             } actions: {
                 if connected && store.canCreate {
-                    Button("创建资源") { showCreate = true }.buttonStyle(.borderedProminent)
+                    Button("创建资源") { showCreate = true }.buttonStyle(.corptiePrimary)
                 }
             }
         }
@@ -381,6 +381,7 @@ private struct ResourceDetail: View {
         HStack(spacing: 8) {
             if openFile != nil {
                 Button("打开", systemImage: "arrow.up.forward.app") { Task { await openSelectedFile() } }
+                    .buttonStyle(.corptieAction)
                     .help("使用系统 App 打开")
                     .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
             }
@@ -389,7 +390,8 @@ private struct ResourceDetail: View {
                     editingResource = detail.resource; approvePublication = false
                     editingSelection = readSelection
                     editedContent = chunks.map(\.text).joined(); editor = .publish
-                }.disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion
+                }.buttonStyle(.corptieAction)
+                .disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion
                            || readSelection?.version != version)
             }
             Menu {
@@ -439,6 +441,7 @@ private struct ResourceDetail: View {
                     Button("删除资源…", role: .destructive) { deleteConfirm = true }
                 }
             } label: { Label("更多", systemImage: "ellipsis") }
+            .corptieIconMenuStyle()
             .menuIndicator(.hidden)
         }
         .fixedSize()
@@ -450,7 +453,7 @@ private struct ResourceDetail: View {
         HStack(spacing: 8) {
             Text(detail.resource.projectName.isEmpty ? "会话资源" : detail.resource.projectName)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Picker("版本", selection: $version) {
+            CorptiePicker("版本", selection: $version) {
                 ForEach(detail.versions) { value in
                     Text("v\(value.version)\(value.approvalStatus == "draft" ? " · 草稿" : "")").tag(value.version)
                 }
@@ -474,17 +477,17 @@ private struct ResourceDetail: View {
                     } else if binary && error == nil { Text("此版本无法直接预览，请在“更多”中选择“导出此版本”获取原文件。").foregroundStyle(.secondary) }
                     if selectedVersion?.mimeType == "application/vnd.corptie.repository-reference" { Text("此资源引用仓库中的文件，不存储独立正文。").foregroundStyle(.secondary) }
                     ForEach(chunks) { chunk in ResourceDocumentView(chunk: chunk) }
-                    if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() } }
+                    if let error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { beginRead() }.buttonStyle(.corptieAction) }
                     if offset != nil && !binary && error == nil {
                         if loadedPages >= 32 { Text("已达到预览上限，请在“更多”中选择“导出此版本”导出全文").font(.caption) }
-                        else { Button(loading ? "读取中…" : "继续读取") { beginRead() }.disabled(loading) }
+                        else { Button(loading ? "读取中…" : "继续读取") { beginRead() }.buttonStyle(.corptieAction).disabled(loading) }
                     }
                     DisclosureGroup("来源与关联") {
                         VStack(alignment: .leading, spacing: 10) {
-                            if let id = detail.resource.sourceSessionId { Button("打开来源会话：\(detail.resource.sourceTitle)") { openSession(id) } }
+                            if let id = detail.resource.sourceSessionId { Button("打开来源会话：\(detail.resource.sourceTitle)") { openSession(id) }.buttonStyle(.corptieAction) }
                             if detail.references.isEmpty { Text("没有显式引用；来源记录不代表已加入模型上下文").font(.caption).foregroundStyle(.secondary) }
                             if detail.resource.capabilities.contains("reference"), !detail.targets.isEmpty {
-                                Picker("关联到会话（最近 100 个）", selection: $targetSession) {
+                                CorptiePicker("关联到会话（最近 100 个）", selection: $targetSession) {
                                     Text("选择会话").tag("")
                                     ForEach(detail.targets) { Text($0.title).tag($0.id) }
                                 }
@@ -497,14 +500,14 @@ private struct ResourceDetail: View {
                                             "version": .number(Double(version))
                                         ])
                                     }
-                                }.disabled(busy || targetSession.isEmpty)
+                                }.buttonStyle(.corptieAction).disabled(busy || targetSession.isEmpty)
                             }
                             ForEach(detail.references.filter { $0.revokedAt == nil }) { ref in
                                 HStack {
                                     Text("v\(ref.version) · \(ref.policy)").font(.caption)
-                                    if let id = ref.logicalSessionId ?? ref.sessionId { Button("打开会话") { openSession(id) } }
+                                    if let id = ref.logicalSessionId ?? ref.sessionId { Button("打开会话") { openSession(id) }.buttonStyle(.corptieAction) }
                                     if detail.resource.capabilities.contains("reference") {
-                                        Button("移除引用", role: .destructive) { removingReference = ref.id }.disabled(busy)
+                                        Button("移除引用", role: .destructive) { removingReference = ref.id }.buttonStyle(.corptieAction).disabled(busy)
                                     }
                                 }
                             }
@@ -512,7 +515,7 @@ private struct ResourceDetail: View {
                             if detail.versionsTruncated { Text("版本选择展示最近 100 版；会话固定引用仍可打开对应历史版本").font(.caption).foregroundStyle(.secondary) }
                         }.padding(.top, 8)
                     }
-                } else if let error { Text(error).foregroundStyle(.red); Button("重试") { Task { await loadDetail() } } }
+                } else if let error { Text(error).foregroundStyle(.red); Button("重试") { Task { await loadDetail() } }.buttonStyle(.corptieAction) }
                 else { ProgressView() }
             }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -596,7 +599,7 @@ private struct ResourceDetail: View {
                     TextEditor(text: $editedContent).font(.system(.body, design: .monospaced)).frame(minHeight: 260)
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                HStack { Button("取消") { editor = nil }; Spacer(); Button("保存") {
+                HStack { Button("取消") { editor = nil }.buttonStyle(.corptieInline); Spacer(); Button("保存") {
                     Task {
                         if mode == .metadata {
                             await command("metadata", fields: ["title": .string(editedTitle), "summary": .string(editedSummary)])
@@ -616,7 +619,7 @@ private struct ResourceDetail: View {
                         }
                         if error == nil { editor = nil }
                     }
-                }.disabled(busy || (mode == .metadata && editedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (mode == .publish && editedContent.utf8.count > 128 * 1024)) }
+                }.buttonStyle(.corptiePrimary).disabled(busy || (mode == .metadata && editedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) || (mode == .publish && editedContent.utf8.count > 128 * 1024)) }
             }.padding(24).frame(minWidth: 280, idealWidth: 460)
         }
     }
@@ -831,17 +834,18 @@ private struct ResourceCreateForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("创建 Artifact").font(.headline)
-            Picker("所属项目", selection: $project) { ForEach(projects, id: \.id) { Text($0.name).tag($0.id) } }
+            CorptiePicker("所属项目", selection: $project) { ForEach(projects, id: \.id) { Text($0.name).tag($0.id) } }
             TextField("标题", text: $title)
             TextField("摘要", text: $summary)
             if let importedBytes {
                 Text("\(importedName) · \(importedBytes.count) bytes").textSelection(.enabled)
                 Button("改为手动输入") { self.importedBytes = nil; importedType = "text/markdown" }
+                    .buttonStyle(.corptieAction)
             } else { TextEditor(text: $content).font(.system(.body, design: .monospaced)).frame(minHeight: 240) }
-            Button("从文件导入…") { fileImporter = true }.disabled(busy)
+            Button("从文件导入…") { fileImporter = true }.buttonStyle(.corptieAction).disabled(busy)
             Text("保存为草稿，上限 128 KiB。导入会复制内容，原文件不变；普通文件引用不需要导入。").font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            HStack { Button("取消") { dismiss() }; Spacer(); Button(busy ? "保存中…" : "保存") { Task { await save() } }
+            HStack { Button("取消") { dismiss() }.buttonStyle(.corptieInline); Spacer(); Button(busy ? "保存中…" : "保存") { Task { await save() } }.buttonStyle(.corptieAction)
                     .disabled(busy || project.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.utf8.count > 128 * 1024) }
         }.padding(24).frame(minWidth: 280, idealWidth: 520)
         .fileImporter(isPresented: $fileImporter, allowedContentTypes: [.data]) { result in

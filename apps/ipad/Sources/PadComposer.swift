@@ -110,11 +110,12 @@ struct PadConversationShortcuts: View {
                                 let target = workspace.sessionIDByTaskID[child.id] ?? child.logicalSessionId
                                 Button(child.title) {
                                     if let target { close(); workspace.selection = target }
-                                }.disabled(target == nil)
+                                }.buttonStyle(.corptieAction).disabled(target == nil)
                             }
                             if let error = workspace.taskChildrenErrors[parent.id] { Text(error) }
                             if workspace.taskChildrenCursors[parent.id] != nil {
                                 Button("加载更多") { Task { await workspace.loadTaskChildren(parent, connection: connection, more: true) } }
+                                    .buttonStyle(.corptieAction)
                             }
                         }
                     }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
@@ -228,7 +229,7 @@ struct PadComposer<Header: View>: View {
             Button { editor.focus() } label: {
                 Color.clear.contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityHidden(true)
         }
         .task(id: "\(sessionID):\(mentionQuery != nil && connection.connected && scenePhase == .active)") {
@@ -358,7 +359,7 @@ struct PadComposer<Header: View>: View {
                                 weight: .semibold, showsSurface: false)
                 .contentShape(Circle().inset(by: -8))
         }
-        .buttonStyle(.plain)
+        .corptieIconMenuStyle()
         .menuIndicator(.hidden)
         .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
         .fixedSize()
@@ -590,7 +591,7 @@ private struct PadModelMenu: View {
                 showsSurface: false
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieEmbedded)
         .accessibilityLabel(currentModelLabel)
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
@@ -608,10 +609,8 @@ private struct PadModelMenu: View {
                     } label: {
                         Text(choice.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6).contentShape(Rectangle())
-                            .background(target == choice.id ? Color.accentColor.opacity(0.14) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 5))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(CorptieInlineButtonStyle(selected: target == choice.id))
                     .accessibilityAddTraits(target == choice.id ? .isSelected : [])
                     .disabled(choice.id != provider.id && (!choice.available || !provider.canSelect))
                 }
@@ -626,6 +625,7 @@ private struct PadModelMenu: View {
                     if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
                 } else {
                     Button("使用此 Provider") { apply(provider: target, model: nil) }
+                        .buttonStyle(.corptieAction)
                     if loadedProvider == target {
                         let matches = remoteModels.filter { matchesSearch($0.name, $0.id) }
                         ForEach(matches) { model in
@@ -649,7 +649,7 @@ private struct PadModelMenu: View {
                         Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
                             failure = nil
                             refreshRevision += 1
-                        }.font(.caption)
+                        }.buttonStyle(.corptieAction).font(.caption)
                     }
                 }
                 if current && !reasoningLevels.isEmpty {
@@ -663,6 +663,7 @@ private struct PadModelMenu: View {
                             }
                         }
                     }
+                    .corptieMenuStyle()
                 }
                 if let note = failure ?? store.error { Text(note).font(.caption) }
             }

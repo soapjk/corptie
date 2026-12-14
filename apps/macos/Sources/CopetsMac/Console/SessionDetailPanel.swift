@@ -167,7 +167,7 @@ struct SessionDetailPanel: View {
                             guard isPresentationActive,let target=residentDetailSessionID(id) else { return }
                             AppTabRouter.shared.openSession(target,source:.userSelection)
                         })
-                    Button(L10n("关闭")) { detailNativeSheet = nil }
+                    Button(L10n("关闭")) { detailNativeSheet = nil }.buttonStyle(.corptieInline)
                 }.padding(20).frame(minWidth: 360)
             }
         }
@@ -369,7 +369,7 @@ struct SessionDetailPanel: View {
                     Label("项目记忆", systemImage: "brain")
                         .font(.system(size: 11))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
             }
 
             SessionMemoryDiagnosticsView(session: session)
@@ -571,7 +571,7 @@ struct SessionDetailPanel: View {
                     Button("Role…", systemImage: "person.2") { contextReferenceAddMode = .agent }
                     Button("其他会话…", systemImage: "bubble.left.and.bubble.right") { contextReferenceAddMode = .session }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
-            .menuStyle(.borderlessButton)
+            .corptieIconMenuStyle()
             .menuIndicator(.hidden)
             .help("添加上下文引用")
             .accessibilityLabel("添加上下文引用")
@@ -579,7 +579,7 @@ struct SessionDetailPanel: View {
                 Button { showsAllContextReferences.toggle() } label: {
                     ConversationDetailHeaderIcon(systemName: showsAllContextReferences ? "chevron.up" : "chevron.down")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(showsAllContextReferences ? "收起引用" : "展开全部引用")
                 .accessibilityLabel(showsAllContextReferences ? "收起引用" : "展开全部引用（\(contextReferences.count)）")
             }
@@ -641,7 +641,7 @@ struct SessionDetailPanel: View {
                     .font(.system(size: 10, weight: .semibold))
                     .frame(width: 16, height: 18)
             }
-            .menuStyle(.borderlessButton)
+            .corptieIconMenuStyle()
             .menuIndicator(.hidden)
             .accessibilityLabel("引用操作")
         }

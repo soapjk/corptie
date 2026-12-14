@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CorptieConversation
 
 @MainActor
 final class SessionSettingsWindowManager {
@@ -127,7 +128,7 @@ private struct SessionSettingsView: View {
                     GridRow {
                         Text(L10n("Permission"))
                             .fontWeight(.semibold)
-                        Picker("", selection: $sandbox) {
+                        CorptiePicker("", selection: $sandbox) {
                             Text(L10n("Workspace Write")).tag("workspace-write")
                             Text(L10n("Full Access")).tag("danger-full-access")
                             Text(L10n("Read Only")).tag("read-only")
@@ -137,7 +138,7 @@ private struct SessionSettingsView: View {
                     GridRow {
                         Text(L10n("Approvals"))
                             .fontWeight(.semibold)
-                        Picker("", selection: $approvalPolicy) {
+                        CorptiePicker("", selection: $approvalPolicy) {
                             Text(L10n("Ask")).tag("on-request")
                             Text(L10n("Ask for Risky Actions")).tag("ask-risky")
                             Text(L10n("Never Ask")).tag("never")
@@ -167,7 +168,7 @@ private struct SessionSettingsView: View {
                         .fontWeight(.semibold)
 
                     HStack(spacing: 8) {
-                        Picker("", selection: $completionSoundId) {
+                        CorptiePicker("", selection: $completionSoundId) {
                             ForEach(SessionCompletionSoundManager.options) { option in
                                 Text(L10n(option.label)).tag(option.id)
                             }
@@ -180,6 +181,7 @@ private struct SessionSettingsView: View {
                         } label: {
                             Label(L10n("Preview"), systemImage: "play.fill")
                         }
+                        .buttonStyle(.corptieAction)
                         .disabled(selectedSoundOption.systemSoundName == nil)
                         .help(L10n("Preview the selected completion sound"))
                     }
@@ -245,6 +247,7 @@ private struct SessionSettingsView: View {
                 Button(L10n("Save")) {
                     saveChanges()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!supportsPermissionChanges || isSaving)
             }
@@ -296,6 +299,7 @@ private struct SessionSettingsView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .controlSize(.small)
             } else {
                 Text(L10n("Active"))

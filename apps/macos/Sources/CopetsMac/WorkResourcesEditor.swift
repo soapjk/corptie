@@ -74,9 +74,9 @@ struct ProjectResourcesEditor: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if editingProjectId != nil {
-                    Button(L10n("更换文件夹"), action: chooseWorkspace)
+                    Button(L10n("更换文件夹"), action: chooseWorkspace).buttonStyle(.corptieAction)
                 } else {
-                    Button(L10n("本机文件夹"), action: chooseWorkspace)
+                    Button(L10n("本机文件夹"), action: chooseWorkspace).buttonStyle(.corptieAction)
                 }
             }
             if selectedRepository == nil && workspaceId == nil {
@@ -175,7 +175,7 @@ struct ProjectResourcesEditor: View {
                 Button(action: { showAgentPicker = true }) {
                     Image(systemName: "plus.circle")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .help(L10n("分配角色"))
             }
             if selectedRoles.isEmpty && unresolvedAgentIds.isEmpty {
@@ -220,7 +220,7 @@ struct ProjectResourcesEditor: View {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.corptieInline)
         }
         .padding(.vertical, 1)
     }

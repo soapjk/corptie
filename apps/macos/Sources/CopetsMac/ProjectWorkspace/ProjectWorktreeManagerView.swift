@@ -57,6 +57,7 @@ struct RepositoryWorktreeManagerView: View {
                                 )
                             }
                         }
+                        .buttonStyle(.corptieAction)
                         .controlSize(.small)
                         .disabled(integrationEntryState == .running)
                         .help(integrationEntryHelp(integrationEntryState))
@@ -72,6 +73,7 @@ struct RepositoryWorktreeManagerView: View {
                             systemImage: "trash"
                         )
                     }
+                    .buttonStyle(.corptieAction)
                     .controlSize(.small)
                     .disabled(eligible.isEmpty || backendClient.isCleaningMergedRepositoryWorktrees)
                     .help(eligible.isEmpty
@@ -92,7 +94,7 @@ struct RepositoryWorktreeManagerView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(L10n("Dismiss"))
                 }
                 .padding(10)
@@ -127,6 +129,7 @@ struct RepositoryWorktreeManagerView: View {
                     Button(L10n("Retry")) {
                         Task { await backendClient.refreshSelectedRepositoryWorktrees() }
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -412,6 +415,7 @@ struct RepositoryWorktreeManagerView: View {
                             )
                         }
                     }
+                    .buttonStyle(.corptieAction)
                     .controlSize(.small)
                     .disabled(
                         backendClient.isCreatingIntegrationConflictCorptieTask
@@ -523,7 +527,7 @@ struct RepositoryWorktreeManagerView: View {
                         Text(L10n("Service profile"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(CorptiePalette.secondaryText)
-                        Picker("", selection: Binding(
+                        CorptiePicker("", selection: Binding(
                             get: { status.toolset.selectedProfile },
                             set: { backendClient.selectRepositoryServiceProfile($0) }
                         )) {
@@ -545,14 +549,18 @@ struct RepositoryWorktreeManagerView: View {
                 HStack(spacing: 8) {
                     if status.service.running == true {
                         Button(L10n("Rebuild and Restart")) { backendClient.runRepositoryServiceAction("restart") }
+                            .buttonStyle(.corptieAction)
                         Button(L10n("Stop")) { backendClient.runRepositoryServiceAction("stop") }
+                            .buttonStyle(.corptieAction)
                     } else {
                         Button(L10n("Build and Start")) { backendClient.runRepositoryServiceAction("start") }
+                            .buttonStyle(.corptieAction)
                     }
                     Spacer()
                     Button(L10n("Update Corptie Scripts Tools Set")) {
                         backendClient.initializeRepositoryToolset(update: true)
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 .controlSize(.small)
                 .disabled(isServiceActionRunning)
@@ -569,6 +577,7 @@ struct RepositoryWorktreeManagerView: View {
                     Button(L10n("Update Corptie Scripts Tools Set")) {
                         backendClient.initializeRepositoryToolset(update: true)
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(supplementaryData.isLoadingRepositoryWorktrees)
                 }
             } else {
@@ -580,6 +589,7 @@ struct RepositoryWorktreeManagerView: View {
                     Button(L10n("Initialize Toolset")) {
                         backendClient.initializeRepositoryToolset()
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(supplementaryData.isLoadingRepositoryWorktrees)
                 }
             }
@@ -611,6 +621,7 @@ struct RepositoryWorktreeManagerView: View {
                         Button(L10n("Actions…")) {
                             pendingOperation = worktree
                         }
+                        .buttonStyle(.corptieAction)
                         .controlSize(.small)
                     }
                 }
@@ -618,7 +629,7 @@ struct RepositoryWorktreeManagerView: View {
             ForEach(worktree.sessions, id: \.logicalSessionId) { association in
                 if let id = association.sessionId {
                     Button(association.title ?? id) { openSession(association) }
-                        .font(.caption).buttonStyle(.link).lineLimit(1)
+                        .font(.caption).buttonStyle(.corptieLink).lineLimit(1)
                 }
             }
             Text(worktree.path)
@@ -638,7 +649,7 @@ struct RepositoryWorktreeManagerView: View {
                     } label: {
                         Label(L10nFormat("%d ahead", ahead), systemImage: "arrow.up")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(L10n("Open Worktree operations"))
                 }
                 if let behind = worktree.behindMain, behind > 0 {
@@ -647,7 +658,7 @@ struct RepositoryWorktreeManagerView: View {
                     } label: {
                         Label(L10nFormat("%d behind", behind), systemImage: "arrow.down")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .foregroundStyle(CorptiePalette.amber)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -661,7 +672,7 @@ struct RepositoryWorktreeManagerView: View {
                     } label: {
                         Label(L10n("Uncommitted changes"), systemImage: "pencil.circle")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .foregroundStyle(CorptiePalette.amber)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -681,7 +692,7 @@ struct RepositoryWorktreeManagerView: View {
                     } label: {
                         Label(L10n("No associated sessions"), systemImage: "plus.bubble")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .foregroundStyle(CorptiePalette.amber)
                     .help(L10n("Create a session in this Worktree"))
                 }
@@ -708,7 +719,7 @@ struct RepositoryWorktreeManagerView: View {
             } label: {
                 Label(label, systemImage: "arrow.up.circle.fill")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .foregroundStyle(CorptiePalette.connected)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
@@ -763,7 +774,7 @@ struct RepositoryWorktreeManagerView: View {
             } label: {
                 worktreeStatusBadge(worktreeStateLabel(worktree), color: worktreeStateColor(worktree))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(worktree.isMaintenanceRoot ? L10n("Commit uncommitted changes") : L10n("Open Worktree operations"))
         }
     }
@@ -776,7 +787,7 @@ struct RepositoryWorktreeManagerView: View {
             } label: {
                 worktreeStatusBadge(worktreeSyncLabel(worktree), color: worktreeSyncColor(worktree))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .disabled(backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId))
             .help(L10n("Synchronize this Worktree with main"))
         } else {

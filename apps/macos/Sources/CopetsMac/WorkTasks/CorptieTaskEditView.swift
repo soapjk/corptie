@@ -41,7 +41,7 @@ struct CorptieTaskEditView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(L10n("Role")).font(.caption).foregroundStyle(.secondary)
-                Picker("Role", selection: $mainRoleID) {
+                CorptiePicker("Role", selection: $mainRoleID) {
                     Text(L10n("保留当前设置")).tag(task.mainRoleId ?? "")
                     ForEach(AppStateStore.shared.project(task.projectId)?.contributorRoleIds ?? [], id: \.self) { id in
                         if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }
@@ -52,7 +52,7 @@ struct CorptieTaskEditView: View {
                 Text(L10n("优先级"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Picker("", selection: $priority) {
+                CorptiePicker("", selection: $priority) {
                     Text(L10n("低")).tag("low")
                     Text(L10n("中")).tag("medium")
                     Text(L10n("高")).tag("high")
@@ -69,7 +69,7 @@ struct CorptieTaskEditView: View {
                 Text(L10n("手动修改状态将覆盖由执行流程自动维护的状态，请谨慎操作。"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Picker("", selection: $status) {
+                CorptiePicker("", selection: $status) {
                     Text(L10n("Preparing")).tag("todo")
                     Text(L10n("进行中")).tag("in_progress")
                     Text(L10n("已完成")).tag("done")
@@ -86,10 +86,11 @@ struct CorptieTaskEditView: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                Button(L10n("取消")) { dismiss() }
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("保存")) {
                     save()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!(title == task.title || EntityNamePolicy.isValid(title)))
             }

@@ -324,7 +324,7 @@ public struct MessageTextCard<Content: View>: View {
                         Button(action: copy) {
                             Image(systemName: "doc.on.doc").frame(width: 22, height: 22)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .help("复制消息")
                         .accessibilityLabel("复制消息")
                         .accessibilityIdentifier("chat.timeline.copy")
@@ -547,9 +547,8 @@ public struct ConversationMessageActions<Items: RandomAccessCollection>: View wh
             HStack(spacing: 6) {
                 ForEach(items) { item in
                     Button(label(item)) { perform(item) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(destructive(item) ? .corptieDestructive : .corptieAction)
                         .controlSize(.small)
-                        .tint(destructive(item) ? .red : .accentColor)
                         .accessibilityIdentifier(identifier(item))
                 }
             }
@@ -573,7 +572,7 @@ private struct FailedMessageResendButton: View {
             UserMessageStatusIcon(status: Self.failureStatus)
                 .contentShape(Rectangle().inset(by: -3))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityLabel(resend == nil ? Text("请求未完成") : Text("发送失败，重发消息"))
         #if os(macOS)
         .conversationCard(isPresented: $confirming) {
@@ -581,9 +580,9 @@ private struct FailedMessageResendButton: View {
                 Text(resend == nil ? "请求未完成" : "确认重发这条消息？").font(.headline)
                 if let reason { Text(reason).font(.caption).textSelection(.enabled) }
                 HStack {
-                    Button("取消") { confirming = false }
-                    if let showFailure { Button("查看详情") { confirming = false; showFailure() } }
-                    if let resend { Button("重发") { confirming = false; resend() } }
+                    Button("取消") { confirming = false }.buttonStyle(.corptieInline)
+                    if let showFailure { Button("查看详情") { confirming = false; showFailure() }.buttonStyle(.corptieAction) }
+                    if let resend { Button("重发") { confirming = false; resend() }.buttonStyle(.corptieAction) }
                 }
             }
             .padding(12)

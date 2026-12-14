@@ -54,14 +54,14 @@ struct RoleAvatarPicker: View {
                             .padding(2)
                             .overlay(Circle().strokeBorder(BuiltinRoleAvatarCatalog.id(from: selectedPath) == id ? Color.accentColor : .clear, lineWidth: 2))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel(avatarLabel(for: id))
                     .accessibilityIdentifier("role-avatar-choice-\(id)")
                     .accessibilityAddTraits(BuiltinRoleAvatarCatalog.id(from: selectedPath) == id ? .isSelected : [])
                 }
             }
             Divider()
-            Button(L10n("上传图片…"), action: upload).accessibilityIdentifier("role-avatar-upload")
+            Button(L10n("上传图片…"), action: upload).buttonStyle(.corptieAction).accessibilityIdentifier("role-avatar-upload")
         }.padding(14)
     }
     private func avatarLabel(for id: String) -> String {

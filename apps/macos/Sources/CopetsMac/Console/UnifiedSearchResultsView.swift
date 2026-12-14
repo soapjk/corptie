@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import CorptieClientCore
 
 struct UnifiedSearchRequest: Equatable, Hashable {
@@ -115,7 +116,7 @@ struct UnifiedSearchResultsView: View {
             if model.indexState == "building" {
                 Text(L10n("Historical messages are being indexed. Results may be incomplete."))
                     .font(.caption).foregroundStyle(.secondary)
-                Button(L10n("Refresh results")) { retryRevision &+= 1 }
+                Button(L10n("Refresh results")) { retryRevision &+= 1 }.buttonStyle(.corptieAction)
             }
             if let error = searchNavigation.error { Text(error).font(.caption).foregroundStyle(.red) }
             if let navigationError { Text(navigationError).font(.caption).foregroundStyle(.red) }
@@ -143,10 +144,11 @@ struct UnifiedSearchResultsView: View {
                     if model.isLoading { ProgressView().controlSize(.small) }
                     if let error = model.error {
                         Text(error).font(.caption).foregroundStyle(.red)
-                        Button(L10n("Retry")) { retryRevision &+= 1 }
+                        Button(L10n("Retry")) { retryRevision &+= 1 }.buttonStyle(.corptieAction)
                     }
                     if model.cursor != nil, !model.isLoading {
                         Button(L10n("Load more")) { Task { await model.loadMore() } }
+                            .buttonStyle(.corptieAction)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -189,7 +191,7 @@ struct UnifiedSearchResultsView: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             .background(selectedID == hit.id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(opening)
+        }.buttonStyle(.corptieInline).disabled(opening)
     }
     private func highlight(_ text: String) -> AttributedString {
         var result = AttributedString(text)

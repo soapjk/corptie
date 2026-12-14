@@ -168,7 +168,7 @@ struct SessionConversationHeaderSurface: View {
                             .font(.system(size: 13, weight: .bold))
                             .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
 
                     .help(L10n("Back to task list"))
                 }
@@ -191,7 +191,7 @@ struct SessionConversationHeaderSurface: View {
                                 Image(systemName: "envelope")
                                 if let count = session?.mailboxPendingCount, count > 0 { Text(count > 99 ? "99+" : "\(count)").font(.caption2) }
                             }.frame(minWidth: 28, minHeight: 28)
-                        }.buttonStyle(.plain).disabled(mailboxVisibility == nil).help("打开会话信箱").accessibilityLabel("打开会话信箱")
+                        }.buttonStyle(.corptieInline).disabled(mailboxVisibility == nil).help("打开会话信箱").accessibilityLabel("打开会话信箱")
                         Button {
                             visibility.wrappedValue.toggle()
                         } label: {
@@ -199,7 +199,7 @@ struct SessionConversationHeaderSurface: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .help(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail"))
                         .accessibilityLabel(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail"))
                         .accessibilityIdentifier("session.detail.toggle-column")
@@ -213,7 +213,7 @@ struct SessionConversationHeaderSurface: View {
                             .font(.system(size: 12, weight: .semibold))
                             .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(L10n("Open chat in floating window"))
                     .accessibilityLabel(L10n("Open chat in floating window"))
                     .accessibilityIdentifier("session.detail.detach")
@@ -228,7 +228,7 @@ struct SessionConversationHeaderSurface: View {
                             .font(.system(size: 13, weight: .semibold))
                             .frame(width: 28, height: 28)
                     }
-                    .menuStyle(.borderlessButton)
+                    .corptieIconMenuStyle()
                     .menuIndicator(.hidden)
                     .frame(width: 28, height: 28)
 
@@ -283,7 +283,7 @@ struct SessionConversationHeaderSurface: View {
                         copyConfirmation(visible: didCopySessionTitle)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(L10n("Click to copy Session title"))
                 .accessibilityLabel(L10n("Copy Session title"))
                 .accessibilityValue(selectedTitle)
@@ -312,7 +312,7 @@ struct SessionConversationHeaderSurface: View {
                         .foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .help(L10nFormat("Copy full workspace path: %@", cwd))
                 }
                 if let status = displayedRepositoryStatus {
@@ -326,7 +326,7 @@ struct SessionConversationHeaderSurface: View {
                             .frame(width: 20)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .foregroundStyle(.secondary)
                     .help(L10n("Show in Worktree Management"))
                     .accessibilityLabel(L10n("Show in Worktree Management"))
@@ -398,7 +398,7 @@ struct SessionConversationHeaderSurface: View {
                 Label(L10n("Active thread"), systemImage: "arrow.forward.circle")
                     .font(.system(size: 11, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("Return to the active workspace thread"))
         case .reconnect:
             Button {
@@ -409,7 +409,7 @@ struct SessionConversationHeaderSurface: View {
                     .font(.system(size: 11, weight: .bold))
                     .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(L10n("Reconnect session"))
         }
     }

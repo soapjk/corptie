@@ -65,7 +65,7 @@ struct ComposerModelPickerButton<Picker: View>: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieEmbedded)
         .conversationCard(isPresented: $showsPicker, above: true, content: picker)
 
     }
@@ -321,7 +321,7 @@ private struct ComposerMentionResultRow: View {
                                 )
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.corptieInline)
                             .accessibilityLabel("\(candidate.mention.displayName), \(candidate.detail)")
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
         }

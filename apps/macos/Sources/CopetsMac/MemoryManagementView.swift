@@ -47,6 +47,7 @@ private struct MemoryMultiChoiceMenu: View {
         } label: {
             Text("\(title)：\(selectedTitles)")
         }
+        .corptieIconMenuStyle()
         .onChange(of: excluded) { _, newValue in
             if let newValue { selection.remove(newValue) }
         }
@@ -208,6 +209,7 @@ struct MemoryManagementView: View {
                             memories = await client.loadMoreMemories() ?? memories
                         }
                     }
+                    .buttonStyle(.corptieAction)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
@@ -278,39 +280,40 @@ struct MemoryManagementView: View {
             HStack(spacing: 8) {
                 TextField(L10n("Search memories"), text: $query).textFieldStyle(.roundedBorder)
                 Button { isAddingMemory = true } label: { Label(L10n("Add Memory"), systemImage: "plus") }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.corptiePrimary)
                 Button { Task {
                     await load()
                     if scope == .global { extractionJobs = await client.memoryExtractionJobs() ?? extractionJobs }
                 } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.corptieInline)
                     .help(L10n("Refresh"))
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 210), alignment: .leading)], alignment: .leading, spacing: 8) {
                 if scope == .global {
-                    Picker(L10n("Memory layer"), selection: $selectedLayer) {
+                    CorptiePicker(L10n("Memory layer"), selection: $selectedLayer) {
                         Text(L10n("All scopes")).tag("all")
                         ForEach(MemoryScopeLayer.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
                     }.labelsHidden()
                 }
-                Picker(L10n("Kind"), selection: $kind) {
+                CorptiePicker(L10n("Kind"), selection: $kind) {
                     Text(L10n("All kinds")).tag("all")
                     ForEach(["skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"], id: \.self) {
                         Text(MemoryPresentationLabels.kind($0)).tag($0)
                     }
                 }.labelsHidden()
-                Picker(L10n("Status"), selection: $status) {
+                CorptiePicker(L10n("Status"), selection: $status) {
                     Text(L10n("Current memories")).tag("current")
                     Text(L10n("All statuses")).tag("all")
                     ForEach(["active", "candidate", "superseded", "promoted_to_skill", "archived", "rolled_back"], id: \.self) {
                         Text(MemoryPresentationLabels.status($0)).tag($0)
                     }
                 }.labelsHidden()
-                Picker(L10n("主题"), selection: $selectedTopic) {
+                CorptiePicker(L10n("主题"), selection: $selectedTopic) {
                     Text(L10n("所有主题")).tag("all")
                     ForEach(MemoryTopicChoices.values) { Text($0.title).tag($0.id) }
                 }.labelsHidden()
                 Toggle(L10n("显示已停用"), isOn: $includeRevoked).toggleStyle(.checkbox)
-                if canMerge { Button(L10n("Merge selected")) { isMerging = true } }
+                if canMerge { Button(L10n("Merge selected")) { isMerging = true }.buttonStyle(.corptieAction) }
             }
         }.frame(maxWidth: 1040, alignment: .leading)
     }
@@ -434,7 +437,7 @@ struct MemoryManagementView: View {
             if canCollapse {
                 Button(L10n(expandedMemoryIDs.contains(memory.id) ? "收起全文" : "展开全文")) {
                     if !expandedMemoryIDs.insert(memory.id).inserted { expandedMemoryIDs.remove(memory.id) }
-                }.buttonStyle(.link).font(.callout)
+                }.buttonStyle(.corptieLink).font(.callout)
             }
             if (memory.keywords ?? []).isEmpty, let tags = memory.tags, !tags.isEmpty {
                 Text(tags.map { "#\($0)" }.joined(separator: "  "))
@@ -495,14 +498,14 @@ struct MemoryManagementView: View {
                     .labelsHidden()
                     .help(L10n("Select for merge"))
                 }
-                Button(L10n("Edit Memory")) { editingMemory = memory }.buttonStyle(.link)
+                Button(L10n("Edit Memory")) { editingMemory = memory }.buttonStyle(.corptieLink)
                     .disabled(memory.revokedAt != nil)
-                Button(L10n("History")) { historyMemory = memory }.buttonStyle(.link)
+                Button(L10n("History")) { historyMemory = memory }.buttonStyle(.corptieLink)
                 if memory.promotionStatus == "candidate" && memory.sourceType == "extracted" {
-                    Button(L10n("Review candidate")) { reviewingMemory = memory }.buttonStyle(.link)
+                    Button(L10n("Review candidate")) { reviewingMemory = memory }.buttonStyle(.corptieLink)
                 }
                 if memory.revokedAt == nil {
-                    Button(L10n("Disable recall"), role: .destructive) { revokingMemory = memory }.buttonStyle(.link)
+                    Button(L10n("Disable recall"), role: .destructive) { revokingMemory = memory }.buttonStyle(.corptieLink)
                 } else {
                     Button(L10n("Enable recall")) {
                         Task {
@@ -510,7 +513,7 @@ struct MemoryManagementView: View {
                                 replace(restored)
                             }
                         }
-                    }.buttonStyle(.link)
+                    }.buttonStyle(.corptieLink)
                 }
             }
         }
@@ -623,11 +626,12 @@ struct MemoryReviewSheet: View {
             }
             HStack {
                 Button(L10n("Reject candidate"), role: .destructive) { Task { await review("reject") } }
+                    .buttonStyle(.corptieAction)
                     .disabled(isSaving)
                 Spacer()
-                Button(L10n("Cancel")) { dismiss() }
+                Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("Confirm Memory")) { Task { await review("confirm") } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.corptiePrimary)
                     .disabled(isSaving || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -685,7 +689,7 @@ struct MemoryCreationSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
 
             Form {
-                Picker(L10n("Memory layer"), selection: $ownerType) {
+                CorptiePicker(L10n("Memory layer"), selection: $ownerType) {
                     ForEach(MemoryScopeLayer.allCases, id: \.self) { layer in Text(layer.title).tag(layer.rawValue) }
                 }
                 .disabled(isFixedScope)
@@ -693,18 +697,18 @@ struct MemoryCreationSheet: View {
                 if isFixedScope {
                     LabeledContent(L10n("Owner"), value: ownerLabel)
                 } else {
-                    Picker(L10n("Owner"), selection: $ownerId) {
+                    CorptiePicker(L10n("Owner"), selection: $ownerId) {
                         ForEach(ownerOptions) { option in Text(option.label).tag(option.id) }
                     }
                 }
 
-                Picker(L10n("Kind"), selection: $kind) {
+                CorptiePicker(L10n("Kind"), selection: $kind) {
                     ForEach(["fact", "preference", "procedure", "skill", "dev_experience", "lesson", "feedback", "episodic"], id: \.self) {
                         Text($0).tag($0)
                     }
                 }
                 TextEditor(text: $content).frame(minHeight: 110)
-                Picker("主题", selection: $primaryTopic) {
+                CorptiePicker("主题", selection: $primaryTopic) {
                     ForEach(MemoryTopicChoices.values) { topic in
                         Text(topic.title).tag(topic.id)
                     }
@@ -720,9 +724,9 @@ struct MemoryCreationSheet: View {
             if let creationError { Text(creationError).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button(L10n("Cancel")) { dismiss() }
+                Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("Keep Memory")) { Task { await create() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.corptiePrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!isValid || isSaving)
             }
@@ -830,7 +834,7 @@ struct MemoryMergeSheet: View {
             if let mergeError { Text(mergeError).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button(L10n("Cancel")) { dismiss() }
+                Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("Merge")) {
                     Task {
                         isSaving = true
@@ -839,7 +843,7 @@ struct MemoryMergeSheet: View {
                         else { mergeError = EntityAPIClient.shared.errorMessage ?? L10n("Could not save memory.") }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .disabled(isSaving || preparing || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -888,6 +892,7 @@ struct MemoryAuditSheet: View {
                                     }
                                 }
                             }
+                            .buttonStyle(.corptieAction)
                         }
                     }
                 }
@@ -900,7 +905,7 @@ struct MemoryAuditSheet: View {
                                     AppTabRouter.shared.openSession(sessionId, source: .userSelection)
                                     dismiss()
                                 }
-                                .buttonStyle(.link)
+                                .buttonStyle(.corptieLink)
                                 .font(.caption.monospaced()).lineLimit(1)
                             }
                             Spacer()
@@ -951,7 +956,7 @@ struct MemoryTagEditor: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n("Edit Memory")).font(.headline)
             TextEditor(text: $content).frame(minHeight: 100)
-            Picker("主题", selection: $primaryTopic) {
+            CorptiePicker("主题", selection: $primaryTopic) {
                 ForEach(MemoryTopicChoices.values) { topic in Text(topic.title).tag(topic.id) }
             }
             MemoryMultiChoiceMenu(title: "辅助主题", choices: MemoryTopicChoices.values,
@@ -963,6 +968,7 @@ struct MemoryTagEditor: View {
             HStack {
                 Spacer()
                 Button(L10n("Cancel")) { if hasChanges { discard = true } else { dismiss() } }
+                    .buttonStyle(.corptieInline)
                 Button(L10n("Save")) {
                     let tags = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                     let contexts = applicability.sorted()
@@ -975,7 +981,7 @@ struct MemoryTagEditor: View {
                             tags, primaryTopic, secondaryTopics.sorted(), contexts, mode) { dismiss() }
                         else { saveError = EntityAPIClient.shared.errorMessage ?? L10n("Could not save memory.") }
                     }
-                }.keyboardShortcut(.defaultAction)
+                }.buttonStyle(.corptiePrimary).keyboardShortcut(.defaultAction)
                     .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             if isSaving { ProgressView().controlSize(.small) }
@@ -1015,7 +1021,7 @@ struct SessionMemoryDiagnosticsView: View {
             Button { Task { await reloadHits() } } label: {
                 Label(L10n("Refresh Memory hits"), systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.link)
+            .buttonStyle(.corptieLink)
             .disabled(isLoading)
             if isLoading {
                 ProgressView().controlSize(.small)

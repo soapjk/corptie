@@ -288,7 +288,7 @@ extension UnifiedConsoleView {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .consoleHoverFeedback()
         .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
     }
@@ -451,12 +451,14 @@ extension UnifiedConsoleView {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
             } else {
                 Text(L10n("More archived sessions"))
                 Spacer()
                 Button(L10n("Load More")) {
                     Task { await backendClient.loadMoreArchivedSessions() }
                 }
+                .buttonStyle(.corptieAction)
             }
         }
         .font(.system(size: 10, weight: .medium))

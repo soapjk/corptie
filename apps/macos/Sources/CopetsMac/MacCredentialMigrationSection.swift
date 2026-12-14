@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import CorptieClientCore
 
 /// Explicit actions only. Rendering and appearance never query the Keychain.
@@ -16,6 +17,7 @@ struct MacCredentialMigrationSection: View {
             HStack {
                 if !cloud.signedIn {
                     Button(L10n("导入旧 Cloud 登录")) { Task { await cloud.importLegacyCredentials() } }
+                        .buttonStyle(.corptieAction)
                         .disabled(cloud.busy || cloud.restoring)
                 }
                 Button(L10n("导入旧缓存密钥")) {
@@ -28,17 +30,20 @@ struct MacCredentialMigrationSection: View {
                         } catch { result = L10n("密钥导入未完成，原数据已保留。") }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(running || !CorptieAppEnvironment.canManageProductionBackend)
                 Button(L10n("导入旧 MCP 凭据")) {
                     running = true
                     mcpOperation = Task { await importMcpCredentials() }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(running || !CorptieAppEnvironment.canManageProductionBackend)
                 if mcpOperation != nil {
                     Button(L10n("停止导入")) {
                         mcpOperation?.cancel()
                         Task { _ = try? await migrationRequest(method: "POST", action: "cancel") }
                     }
+                    .buttonStyle(.corptieAction)
                 }
             }
             if running { ProgressView().controlSize(.small) }

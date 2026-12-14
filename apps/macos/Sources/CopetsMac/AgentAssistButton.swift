@@ -43,7 +43,7 @@ struct AgentAssistButton: View {
             }
             .font(.caption)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.corptieInline)
         .foregroundStyle(.tint)
         .conversationCard(isPresented: $isPresented, above: true) {
             VStack(alignment: .leading, spacing: 12) {
@@ -77,10 +77,12 @@ struct AgentAssistButton: View {
                         Button(L10n("重新生成")) {
                             generate()
                         }
+                        .buttonStyle(.corptieAction)
                         Button(L10n("采纳")) {
                             text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                             isPresented = false
                         }
+                        .buttonStyle(.corptiePrimary)
                         .keyboardShortcut(.defaultAction)
                     }
                 } else {
@@ -115,7 +117,7 @@ struct AgentAssistButton: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.corptieInline)
                         if selectedRoleId != nil {
                             Button {
                                 selectedRoleId = nil
@@ -123,7 +125,7 @@ struct AgentAssistButton: View {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.corptieInline)
                             .help(L10n("清除，使用默认角色"))
                         }
                     }
@@ -136,8 +138,8 @@ struct AgentAssistButton: View {
 
                     HStack {
                         Spacer()
-                        Button(L10n("取消")) { isPresented = false }
-                        Button(L10n("生成")) { generate() }
+                        Button(L10n("取消")) { isPresented = false }.buttonStyle(.corptieInline)
+                        Button(L10n("生成")) { generate() }.buttonStyle(.corptiePrimary)
                             .keyboardShortcut(.defaultAction)
                             .disabled(intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }

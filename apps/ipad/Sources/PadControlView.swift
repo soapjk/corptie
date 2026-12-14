@@ -40,6 +40,7 @@ struct PadControlView: View {
                         }
                         if store.cursors[kind] != nil {
                             Button("加载更多") { Task { await store.refresh(kind, connection: connection, more: true) } }
+                                .buttonStyle(.corptieRow)
                                 .disabled(store.loading.contains(kind))
                         }
                     }
@@ -62,6 +63,7 @@ struct PadControlView: View {
                     Button("刷新", systemImage: "arrow.clockwise") {
                         Task { for kind in tab.resources { await store.refresh(kind, connection: connection) } }
                     }
+                    .buttonStyle(.corptieInline)
                 }
             }
             }
@@ -101,7 +103,7 @@ struct PadControlView: View {
                         LabeledContent("到期", value: item.expiresAt.map { PadControlPresentation.date($0) }
                             ?? (item.scheduleType == "interval" ? "永久循环" : "不过期"))
                         if let status = item.lastRunStatus { LabeledContent("最近执行", value: PadControlPresentation.status(status)) }
-                        if let id = item.sessionId { Button("进入目标会话") { openSession(id) } }
+                        if let id = item.sessionId { Button("进入目标会话") { openSession(id) }.buttonStyle(.corptieRow) }
                     }
                 }
                 if let description = item.description, !description.isEmpty {

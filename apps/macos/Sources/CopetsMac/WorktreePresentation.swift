@@ -193,7 +193,7 @@ struct WorktreeChangesView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if !files.isEmpty {
-                    Picker(L10n("Changed file"), selection: $selection) {
+                    CorptiePicker(L10n("Changed file"), selection: $selection) {
                         ForEach(files) { file in
                             Text("\(file.status)   \(file.path)").tag(Optional(file.path))
                         }
@@ -201,6 +201,7 @@ struct WorktreeChangesView: View {
                 }
                 Spacer()
                 Button { refresh += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.corptieInline)
                     .help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
             }
             if let listError {
@@ -376,11 +377,11 @@ struct WorktreeDeletionConfirmation: View {
             }
             HStack {
                 Spacer()
-                Button(L10n("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n("Cancel")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Button(L10n(review.tree.isStaleRegistration ? "Clean Stale Registration" : "Delete Worktree and Local Branch"), role: .destructive) {
                     dismiss()
                     onConfirm()
-                }.accessibilityIdentifier("worktree.delete.confirm")
+                }.buttonStyle(.corptieAction).accessibilityIdentifier("worktree.delete.confirm")
             }
         }.padding(24).frame(width: 640, height: 340).background(WorkbenchStyle.canvas)
     }

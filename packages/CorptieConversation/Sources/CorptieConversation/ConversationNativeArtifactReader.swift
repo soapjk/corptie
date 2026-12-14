@@ -44,7 +44,7 @@ struct ConversationNativeArtifactReader: View {
                     }.disabled(document == nil || binary).help("复制已载入正文")
                     Button("关闭", systemImage: "xmark") { visible = false; dismiss() }.help("关闭")
                 }.padding(.horizontal, 16).padding(.vertical, 10)
-                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                    .labelStyle(.iconOnly).buttonStyle(.corptieInline)
                 Divider()
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -52,7 +52,7 @@ struct ConversationNativeArtifactReader: View {
                         if let document { ResourceDocumentView(chunk: document) }
                         if let error {
                             Text(error).font(.caption).foregroundStyle(.secondary)
-                            Button("重试读取") { self.error = nil; readAttempt += 1 }.disabled(loading)
+                            Button("重试读取") { self.error = nil; readAttempt += 1 }.buttonStyle(.corptieAction).disabled(loading)
                         } else if offset != nil && !binary {
                             if loadedPages >= 4 {
                                 Text("已达到小窗预览上限，可在资源管理中查看或导出全文").font(.caption).foregroundStyle(.secondary)

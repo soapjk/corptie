@@ -35,7 +35,7 @@ public struct TaskCreationDefaultsSettingsView: View {
                     .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
             if let catalog {
-                Picker("Provider", selection: Binding(get: { draft.providerId ?? "" }, set: {
+                CorptiePicker("Provider", selection: Binding(get: { draft.providerId ?? "" }, set: {
                     draft = TaskCreationDefaults(providerId: $0.isEmpty ? nil : $0)
                 })) {
                     Text("跟随默认 Provider").tag("")
@@ -48,7 +48,7 @@ public struct TaskCreationDefaultsSettingsView: View {
                     }
                 }.accessibilityIdentifier("settings.taskDefaults.provider")
                 if draft.providerId != nil && selectedProvider?.supportsModels == true {
-                    Picker("模型", selection: Binding(get: { draft.model ?? "" }, set: {
+                    CorptiePicker("模型", selection: Binding(get: { draft.model ?? "" }, set: {
                         draft.model = $0.isEmpty ? nil : $0; draft.reasoningLevel = nil
                     })) {
                         Text("Provider 默认模型").tag("")
@@ -58,7 +58,7 @@ public struct TaskCreationDefaultsSettingsView: View {
                         }
                     }.accessibilityIdentifier("settings.taskDefaults.model")
                     if selectedProvider?.supportsReasoning == true && draft.model != nil {
-                        Picker("推理强度", selection: Binding(get: { draft.reasoningLevel ?? "" }, set: {
+                        CorptiePicker("推理强度", selection: Binding(get: { draft.reasoningLevel ?? "" }, set: {
                             draft.reasoningLevel = $0.isEmpty ? nil : $0
                         })) {
                             Text("模型默认").tag("")
@@ -80,10 +80,10 @@ public struct TaskCreationDefaultsSettingsView: View {
             }
             HStack {
                 if externalDraft == nil {
-                Button("保存") { Task { await persist() } }
+                Button("保存") { Task { await persist() } }.buttonStyle(.corptiePrimary)
                     .disabled(busy || !initialized || selectedProvider?.available != true)
                 }
-                Button("重新加载") { Task { await refresh(initial: !initialized) } }.disabled(busy)
+                Button("重新加载") { Task { await refresh(initial: !initialized) } }.buttonStyle(.corptieAction).disabled(busy)
                 if busy { ProgressView().controlSize(.small) }
             }
             if !notice.isEmpty { Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary) }

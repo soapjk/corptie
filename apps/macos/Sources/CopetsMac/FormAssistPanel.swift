@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 enum AssistFormType: String, Encodable {
     case agent
@@ -124,6 +125,7 @@ struct FormAssistPanel: View {
                 } label: {
                     Label(L10n("帮我写"), systemImage: "sparkles")
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(isGenerating)
             }
 
@@ -157,7 +159,7 @@ struct FormAssistPanel: View {
                                 .font(.caption2)
                         }
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.corptieInline)
                     .foregroundStyle(selectedAgentName == nil ? .secondary : .primary)
 
                     if selectedRoleId != nil {
@@ -166,7 +168,7 @@ struct FormAssistPanel: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.corptieInline)
                         .foregroundStyle(.secondary)
                         .help(L10n("清除，使用默认角色"))
                     }
@@ -181,6 +183,7 @@ struct FormAssistPanel: View {
                     Button(hasGenerated ? L10n("重新生成并填入") : L10n("生成并填入")) {
                         requestGeneration()
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(trimmedIntent.isEmpty || isGenerating)
                 }
 
@@ -195,7 +198,7 @@ struct FormAssistPanel: View {
                             .foregroundStyle(didApplyDraft ? .green : .secondary)
                         if previousValues != nil, didApplyDraft {
                             Button(L10n("撤销填入")) { requestUndo() }
-                                .buttonStyle(.borderless)
+                                .buttonStyle(.corptieInline)
                                 .font(.caption)
                         }
                     }

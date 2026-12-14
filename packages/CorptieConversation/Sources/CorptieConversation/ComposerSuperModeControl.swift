@@ -82,7 +82,7 @@ public struct ComposerSuperModeControl: View {
             #endif
             .contentShape(Rectangle())
         }
-        .toggleStyle(.button).buttonStyle(.plain)
+        .toggleStyle(.button).buttonStyle(.corptieInline)
         .disabled(!available || !isActive || waiting)
         #if os(macOS)
         .background {

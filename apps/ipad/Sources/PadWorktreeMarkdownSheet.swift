@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import CorptieClientCore
 
 struct PadWorktreeMarkdownSheet: View {
@@ -46,6 +47,7 @@ struct PadWorktreeMarkdownSheet: View {
                             Text("请选择处理方式").tag("")
                             ForEach(actions, id: \.self) { action in Text(title(action)).tag(action) }
                         }
+                        .corptiePickerStyle()
                         .disabled(file?.appliedAction != nil || manager.jobBusy)
                     }
                     if paths.isEmpty { Text("正在读取文件处理要求…") }
@@ -63,15 +65,16 @@ struct PadWorktreeMarkdownSheet: View {
                             if await manager.handleMarkdown(jobID: jobID, decisions: selected, reviewedJob: reviewedJob, connection: connection) { dismiss() }
                         }
                     }
+                    .buttonStyle(.corptiePrimary)
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("worktree.commit-policy.confirm-and-continue")
                     Button("重新读取处理要求") {
                         Task { _ = await manager.handleMarkdown(jobID: jobID, connection: connection) }
-                    }.disabled(manager.jobBusy || job?.commitPolicyResidue != nil)
+                    }.buttonStyle(.corptieRow).disabled(manager.jobBusy || job?.commitPolicyResidue != nil)
                 }
             }
             .navigationTitle("处理 Markdown 文件")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
             .task {
                 if job?.commitPolicyBlocker == nil, job?.commitPolicyResidue == nil {
                     _ = await manager.handleMarkdown(jobID: jobID, connection: connection)

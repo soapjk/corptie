@@ -304,7 +304,7 @@ public struct ConversationDetailDisclosure<Header: View, Content: View>: View {
                 .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
             if isExpanded { content }
         }

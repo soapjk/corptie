@@ -32,7 +32,8 @@ public struct ConversationVerificationBudgetCard: View {
                         }
                         HStack {
                             Button("追加 1 次") { Task { await update(budget, stop: false) } }
-                            Button("停止") { Task { await update(budget, stop: true) } }.disabled(budget.stopped)
+                                .buttonStyle(.corptieAction)
+                            Button("停止") { Task { await update(budget, stop: true) } }.buttonStyle(.corptieAction).disabled(budget.stopped)
                         }.disabled(busy || (pending != nil && pending?.instruction != budget.id))
                         DisclosureGroup("验证记录") {
                             ForEach(Array(budget.runs.enumerated()), id: \.element.id) { index, run in
@@ -43,7 +44,7 @@ public struct ConversationVerificationBudgetCard: View {
                     }
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
-                Button("刷新") { Task { await load() } }.disabled(busy)
+                Button("刷新") { Task { await load() } }.buttonStyle(.corptieAction).disabled(busy)
             }
         }
         .task(id: "\(logicalSessionID ?? ""):\(refreshID)") { await load() }
@@ -91,7 +92,8 @@ public struct VerificationBudgetSettingsView: View {
             Stepper("默认 \(limit) 次", value: $limit, in: 1...100).disabled(busy || saved == nil)
             Text("只影响新建预算，已有额度不变。仅约束统一验证入口，原生 Shell 等其他通道仍可绕过。")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("保存验证预算") { Task { await save() } }.disabled(busy || saved == nil || saved == limit)
+            Button("保存验证预算") { Task { await save() } }.buttonStyle(.corptiePrimary)
+                .disabled(busy || saved == nil || saved == limit)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }.task {
             do { let service = try await api(); let result = try await service.defaultLimit()

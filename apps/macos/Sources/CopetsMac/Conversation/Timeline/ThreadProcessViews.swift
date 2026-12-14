@@ -37,7 +37,7 @@ private struct ThreadProcessGroupView: View {
                 .frame(height: 22)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isExpanded {

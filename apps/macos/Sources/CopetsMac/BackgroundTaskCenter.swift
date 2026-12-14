@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 enum BackgroundTaskState: Equatable {
     case running
@@ -261,7 +262,7 @@ struct BackgroundTaskStatusBar: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(L10n("重试"))
                 .accessibilityLabel(L10n("重试"))
             }
@@ -282,7 +283,7 @@ struct BackgroundTaskStatusBar: View {
                         )
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(L10n("关闭"))
                 .accessibilityLabel(L10n("关闭"))
             }

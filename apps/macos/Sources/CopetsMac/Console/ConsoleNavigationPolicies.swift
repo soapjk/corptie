@@ -297,7 +297,7 @@ struct HoverRevealHeaderAction<Header: View>: View {
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .consoleHoverFeedback()
             .focused($isFocused)
             .opacity(isHovering || isFocused ? 1 : 0)
@@ -359,7 +359,7 @@ struct ConsoleProjectOutlineHeader: View {
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityLabel(project.displayName)
             .accessibilityValue(accessibilityValue)
             .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
@@ -375,7 +375,7 @@ struct ConsoleProjectOutlineHeader: View {
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .consoleHoverFeedback()
             .focused($isCreateTaskFocused)
             .opacity(isHovering || isCreateTaskFocused ? 1 : 0)

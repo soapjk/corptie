@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CorptieConversation
 
 struct ArchivedSessionsSettingsTab: View {
     @ObservedObject var backendClient: BackendClient
@@ -25,6 +26,7 @@ struct ArchivedSessionsSettingsTab: View {
                 Button(L10n("Refresh"), systemImage: "arrow.clockwise") {
                     Task { await backendClient.refreshArchivedSessions(sessionKind: .assistantChat) }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(backendClient.isLoadingArchivedSessions)
             }
 
@@ -69,12 +71,12 @@ struct ArchivedSessionsSettingsTab: View {
                         Button(L10n("Restore"), systemImage: "tray.and.arrow.up") {
                             backendClient.setArchived(false, session: session)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.corptieInline)
 
                         Button(L10n("Delete"), systemImage: "trash", role: .destructive) {
                             archivedSessionPendingDeletion = session
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.corptieInline)
                     }
                     .padding(.vertical, 5)
                 }
@@ -110,12 +112,14 @@ struct ArchivedSessionsSettingsTab: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
             } else {
                 Text(L10n("More archived sessions are available."))
                 Spacer()
                 Button(L10n("Load More")) {
                     Task { await backendClient.loadMoreArchivedSessions() }
                 }
+                .buttonStyle(.corptieAction)
             }
         }
         .font(.system(size: 11, weight: .medium))

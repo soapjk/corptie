@@ -24,6 +24,7 @@ public struct LocalWallpaperSettingsView: View {
                     Button("选择图片…", systemImage: "photo.on.rectangle") {
                         presentsFileImporter = true
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(isProcessing)
                     .accessibilityIdentifier("appearance.wallpaper.chooseFile")
 
@@ -39,6 +40,7 @@ public struct LocalWallpaperSettingsView: View {
                         pickerError = nil
                         wallpaper.restoreDefault()
                     }
+                        .buttonStyle(.corptieAction)
                         .disabled(!wallpaper.hasWallpaper || isProcessing)
                         .accessibilityIdentifier("appearance.wallpaper.reset")
                 }

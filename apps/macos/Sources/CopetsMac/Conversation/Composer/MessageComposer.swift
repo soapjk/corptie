@@ -204,6 +204,7 @@ struct SessionMessageComposerSurface: View {
                                 }
                             }
                         }
+                        .buttonStyle(.corptieAction)
                         .disabled(!online || stoppingCapacityWait)
                     }
                 }
@@ -477,7 +478,7 @@ struct SessionMessageComposerSurface: View {
                                 weight: .semibold, showsSurface: false)
                 .contentShape(Circle().inset(by: compact ? 0 : -8))
         }
-        .menuStyle(.borderlessButton)
+        .corptieIconMenuStyle()
         .menuIndicator(.hidden)
         .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
         .fixedSize()

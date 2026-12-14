@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import CorptieClientCore
 
 enum CorptieTaskCreateFormPolicy {
@@ -112,12 +113,12 @@ struct CorptieTaskCreateView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             providerSection
                             if !parentChoices.isEmpty {
-                                Picker(L10n("父任务"), selection: $parentTaskId) {
+                                CorptiePicker(L10n("父任务"), selection: $parentTaskId) {
                                     Text(L10n("独立 Task")).tag(String?.none)
                                     ForEach(parentChoices) { Text($0.title).tag(Optional($0.id)) }
                                 }
                             }
-                            Picker(L10n("优先级"), selection: $priority) {
+                            CorptiePicker(L10n("优先级"), selection: $priority) {
                                 Text(L10n("低")).tag("low")
                                 Text(L10n("中")).tag("medium")
                                 Text(L10n("高")).tag("high")
@@ -140,8 +141,10 @@ struct CorptieTaskCreateView: View {
                 HStack {
                     if isSubmitting { ProgressView().controlSize(.small) }
                     Spacer()
-                    Button(L10n("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(isSubmitting)
+                    Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline)
+                        .keyboardShortcut(.cancelAction).disabled(isSubmitting)
                     Button(L10n(isSubmitting ? "正在创建…" : "创建")) { submit() }
+                        .buttonStyle(.corptiePrimary)
                         .keyboardShortcut(.defaultAction)
                         .disabled(isSubmitting || !defaultsLoaded || selectedProviderId.isEmpty || modelLoading)
                 }
@@ -217,7 +220,7 @@ struct CorptieTaskCreateView: View {
             Text(L10n("Project *"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Picker(L10n("Project"), selection: $selectedProjectId) {
+            CorptiePicker(L10n("Project"), selection: $selectedProjectId) {
                 Text(L10n("请选择项目")).tag(String?.none)
                 ForEach(availableProjects) { project in
                     Text(project.displayName).tag(String?.some(project.id))
@@ -240,7 +243,7 @@ struct CorptieTaskCreateView: View {
             Text(L10n("负责角色 *"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Picker(L10n("负责角色"), selection: $selectedRoleId) {
+            CorptiePicker(L10n("负责角色"), selection: $selectedRoleId) {
                 Text(L10n("请选择角色")).tag(String?.none)
                 ForEach(availableAgents) { agent in
                     Text(agent.name).tag(String?.some(agent.roleId))
@@ -266,7 +269,7 @@ struct CorptieTaskCreateView: View {
             Text(L10n("执行 Provider"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Picker(L10n("Provider"), selection: $selectedProviderId) {
+            CorptiePicker(L10n("Provider"), selection: $selectedProviderId) {
                 ForEach(creatableProviders) { provider in
                     Text(provider.displayName).tag(provider.id)
                 }
@@ -289,7 +292,7 @@ struct CorptieTaskCreateView: View {
             if modelLoading {
                 ProgressView("加载模型…").controlSize(.small)
             } else if modelProviderId == selectedProviderId, !models.isEmpty {
-                Picker("模型", selection: $selectedModelId) {
+                CorptiePicker("模型", selection: $selectedModelId) {
                     Text("Provider 默认").tag("")
                     ForEach(models) { Text($0.name).tag($0.id) }
                     if !selectedModelId.isEmpty, !models.contains(where: { $0.id == selectedModelId }) {
@@ -298,7 +301,7 @@ struct CorptieTaskCreateView: View {
                 }
                 if selectedProvider?.supports("configuration.reasoning.switch") == true,
                    let levels = models.first(where: { $0.id == selectedModelId })?.reasoningLevels, !levels.isEmpty {
-                    Picker("推理强度", selection: $selectedReasoningLevel) {
+                    CorptiePicker("推理强度", selection: $selectedReasoningLevel) {
                         Text("模型默认").tag("")
                         ForEach(levels, id: \.self) { Text($0).tag($0) }
                         if !selectedReasoningLevel.isEmpty, !levels.contains(selectedReasoningLevel) {
@@ -309,7 +312,7 @@ struct CorptieTaskCreateView: View {
             }
             if let modelError {
                 Text(modelError).font(.caption).foregroundStyle(.secondary)
-                Button("重试加载模型") { Task { await loadModelChoices() } }
+                Button("重试加载模型") { Task { await loadModelChoices() } }.buttonStyle(.corptieAction)
             }
         }
     }

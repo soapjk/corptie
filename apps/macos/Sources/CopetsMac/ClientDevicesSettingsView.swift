@@ -153,7 +153,9 @@ struct ClientDevicesSettingsView: View {
                             }
                             Spacer()
                             Button("拒绝") { Task { await decide(item.pairingId, approved: false) } }
+                                .buttonStyle(.corptieAction)
                             Button("批准") { confirmation = Action(id: item.pairingId, name: item.name, revoke: false) }
+                                .buttonStyle(.corptieAction)
                         }
                     }
                 }
@@ -196,6 +198,7 @@ struct ClientDevicesSettingsView: View {
                     }
                     Button("通过 Cloud 账号连接…") { showAccount = true }
                 }
+                .corptieMenuStyle()
                 .sheet(isPresented: $showHostSetup, onDismiss: { Task { await loadHosts() } }) {
                     SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true, initialConnection: selectedSSHConnection)
                 }
@@ -205,7 +208,7 @@ struct ClientDevicesSettingsView: View {
             .sheet(item: $shareTarget) { target in
                 VStack(alignment: .leading, spacing: 12) {
                     Text("将 " + target.host.label + " 共享给 " + target.device.name)
-                    Picker("访问权限", selection: $workspaceAccess) {
+                    CorptiePicker("访问权限", selection: $workspaceAccess) {
                         Text("项目与会话").tag(true)
                         Text("只读").tag(false)
                     }
@@ -216,13 +219,13 @@ struct ClientDevicesSettingsView: View {
                         SecureField("目标主机签发的只读授权码", text: $hostCode)
                     }
                     HStack {
-                        Button("取消") { shareTarget = nil; hostCode = "" }
+                        Button("取消") { shareTarget = nil; hostCode = "" }.buttonStyle(.corptieInline)
                         Button("授权") {
                             let code = workspaceAccess ? nil : hostCode.trimmingCharacters(in: .whitespacesAndNewlines)
                             shareTarget = nil
                             hostCode = ""
                             Task { await updateShare(target, code: code) }
-                        }.disabled(!workspaceAccess && hostCode.isEmpty)
+                        }.buttonStyle(.corptieAction).disabled(!workspaceAccess && hostCode.isEmpty)
                     }
                 }.padding().frame(minWidth: 340)
             }
@@ -237,6 +240,7 @@ struct ClientDevicesSettingsView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 ForEach(inventory?.incomingHostGrants ?? [], id: \.id) { grant in
                     LabeledContent("已授权的转接设备") {
                         VStack(alignment: .trailing) {
@@ -252,12 +256,13 @@ struct ClientDevicesSettingsView: View {
                                     }
                                 }
                             }
+                            .buttonStyle(.corptieAction)
                         }
                     }
                 }
                 if let localReadInvite {
                     Text(localReadInvite).textSelection(.enabled)
-                    Button("隐藏授权码") { self.localReadInvite = nil }
+                    Button("隐藏授权码") { self.localReadInvite = nil }.buttonStyle(.corptieAction)
                 }
                 Section("通过互联网访问这台 Mac") {
                     if cloud.signedIn {
@@ -267,6 +272,7 @@ struct ClientDevicesSettingsView: View {
                         Text(cloud.status).font(.caption).foregroundStyle(.secondary)
                     } else {
                         Button("登录 Corptie Cloud…") { Task { await cloud.signIn() } }
+                            .buttonStyle(.corptieAction)
                             .disabled(cloud.busy || cloud.restoring)
                     }
                 }
@@ -425,11 +431,13 @@ struct ClientDevicesSettingsView: View {
             HStack {
                 if cloud.signedIn {
                     Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
+                        .buttonStyle(.corptieAction)
                         .disabled(cloud.busy || cloud.restoring)
                     Button("退出账号", role: .destructive) { Task { await cloud.signOut() } }
+                        .buttonStyle(.corptieAction)
                 } else {
                     Button("登录 Corptie Cloud") { Task { await cloud.signIn() } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                         .disabled(cloud.restoring)
                 }
                 if cloud.busy { ProgressView().controlSize(.small) }
@@ -461,19 +469,20 @@ struct ClientDevicesSettingsView: View {
             HStack {
                 if inventory?.state == "disabled" || inventory?.state == "error" {
                     Button(inventory?.state == "error" ? "重试开启" : "开启设备接入") { Task { await configure("enable") } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                 } else if inventory?.state == "ready" || (inventory != nil && inventory?.state == nil) {
-                    Button("配对新设备") { Task { await generateInvite() } }
+                    Button("配对新设备") { Task { await generateInvite() } }.buttonStyle(.corptieAction)
                     if inventory?.state == "ready" {
                         Button("关闭接入") { Task { await configure("disable") } }
+                            .buttonStyle(.corptieAction)
                     }
                 }
-                Button("刷新") { Task { await refresh() } }
+                Button("刷新") { Task { await refresh() } }.buttonStyle(.corptieAction)
                 if busy { ProgressView().controlSize(.small) }
             }
             if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
             if inventory?.state == "error", ["NETWORK_CHANGED", "CERTIFICATE_EXPIRED"].contains(inventory?.errorCode ?? "") {
-                Button("重新配置连接…") { confirmReset = true }
+                Button("重新配置连接…") { confirmReset = true }.buttonStyle(.corptieAction)
             }
             if let invite {
                 DevicePairingQRCodeView(invite: invite).id(invite.pairingId)
@@ -609,6 +618,7 @@ private struct SavedSSHDeviceRow: View {
                     operation = nil
                 }
             }
+            .buttonStyle(.corptieAction)
             .disabled(operation != nil)
             .accessibilityLabel("测试与 \(host.label) 的连接")
         }

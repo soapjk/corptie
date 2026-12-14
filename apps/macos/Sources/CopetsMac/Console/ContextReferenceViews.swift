@@ -55,7 +55,7 @@ struct ContextReferenceAddSheet: View {
             HStack {
                 Text(mode.title).font(.system(size: 16, weight: .semibold))
                 Spacer()
-                Button("取消") { dismiss() }.buttonStyle(.plain)
+                Button("取消") { dismiss() }.buttonStyle(.corptieInline)
             }
 
             if mode == .webURL {
@@ -69,7 +69,7 @@ struct ContextReferenceAddSheet: View {
                 HStack {
                     Spacer()
                     Button("添加") { addWebURL() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                         .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting || !canSubmit())
                 }
             } else {
@@ -101,7 +101,7 @@ struct ContextReferenceAddSheet: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                                     .disabled(isSubmitting || !canSubmit())
                     }
                     .listStyle(.inset)

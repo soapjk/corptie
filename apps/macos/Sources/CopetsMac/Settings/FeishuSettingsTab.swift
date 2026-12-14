@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CorptieConversation
 
 struct FeishuSettingsTab: View {
     @ObservedObject var backendClient: BackendClient
@@ -32,6 +33,7 @@ struct FeishuSettingsTab: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .buttonStyle(.corptieInline)
                 .help(L10n("Refresh Feishu bots"))
             }
 
@@ -50,6 +52,7 @@ struct FeishuSettingsTab: View {
                             Button(L10n("Add Folder…")) {
                                 addTrustedWorkspace()
                             }
+                            .buttonStyle(.corptieAction)
                             .controlSize(.small)
                         }
 
@@ -73,7 +76,7 @@ struct FeishuSettingsTab: View {
                                     } label: {
                                         Image(systemName: "minus.circle")
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.corptieInline)
                                     .help(L10n("Remove trusted workspace"))
                                 }
                             }
@@ -125,13 +128,12 @@ struct FeishuSettingsTab: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(CorptiePalette.secondaryText)
                         } else {
-                            Picker(L10n("lark-cli Profile"), selection: $newFeishuProfile) {
+                            CorptiePicker(L10n("lark-cli Profile"), selection: $newFeishuProfile) {
                                 ForEach(availableFeishuProfiles) { profile in
                                     Text(profile.active ? "\(profile.name) (Active)" : profile.name)
                                         .tag(profile.name)
                                 }
                             }
-                            .pickerStyle(.menu)
                         }
                         HStack {
                             Text(feishuAddMode == "credentials"
@@ -155,7 +157,7 @@ struct FeishuSettingsTab: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.corptiePrimary)
                             .disabled(!canAddFeishuBot || feishuStore.isUpdatingFeishu)
                         }
                     }
@@ -268,16 +270,19 @@ struct FeishuSettingsTab: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(!bot.enabled)
                 if let binding = bot.bindings.first {
                     Button(L10n("Unpair")) {
                         Task { await feishuStore.revokeFeishuBinding(binding) }
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 if bot.assignment != nil {
                     Button(L10n("Release Session")) {
                         Task { await feishuStore.releaseFeishuSession(for: bot) }
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 Spacer()
                 Button(L10n("Delete"), role: .destructive) {
@@ -288,6 +293,7 @@ struct FeishuSettingsTab: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
             }
             .controlSize(.small)
             .disabled(feishuStore.isUpdatingFeishu)

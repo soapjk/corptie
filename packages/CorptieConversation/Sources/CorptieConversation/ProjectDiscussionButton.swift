@@ -61,7 +61,7 @@ public struct ProjectDiscussionButton: View {
 #if os(macOS)
         .buttonStyle(SessionSelectionPressStyle())
 #else
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
 #endif
         .fixedSize()
         .onHover { isHovering = $0 }

@@ -38,7 +38,7 @@ struct ConversationStampedParagraph: View {
             .lineSpacing(2).textSelection(.enabled)
             if !text.isEmpty {
                 Button(expanded.wrappedValue ? collapseLabel : expandLabel) { expanded.wrappedValue.toggle() }
-                    .font(.system(size: 10, weight: .semibold)).buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .semibold)).buttonStyle(.corptieInline)
                     .foregroundStyle(Color.accentColor)
                     .accessibilityIdentifier("detail.paragraph.toggle")
             }

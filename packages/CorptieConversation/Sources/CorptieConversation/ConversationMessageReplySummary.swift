@@ -17,7 +17,7 @@ public struct ConversationMessageReplySummary: View {
             Label(label, systemImage: "arrow.uturn.backward")
                 .font(.caption).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain).foregroundStyle(.secondary).disabled(locate == nil)
+        .buttonStyle(.corptieInline).foregroundStyle(.secondary).disabled(locate == nil)
         .accessibilityHint("定位原问题")
     }
 }

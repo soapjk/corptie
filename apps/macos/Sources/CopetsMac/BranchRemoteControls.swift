@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 extension ManagedLocalBranch {
     @MainActor var upstreamSummary: String {
@@ -48,24 +49,25 @@ struct BranchRemoteControls: View {
             ForEach(remotes, id: \.self) { remote in
                 Button(remote) { perform("fetch", remote: remote) }
             }
-        }.disabled(remotes.isEmpty)
-        Button(L10n("Pull (fast-forward)")) { perform("pull") }
+        }.corptieMenuStyle().disabled(remotes.isEmpty)
+        Button(L10n("Pull (fast-forward)")) { perform("pull") }.buttonStyle(.corptieAction)
             .disabled(branch.upstream == nil || branch.upstreamGone)
         if let upstream = branch.upstream {
             Button(branch.upstreamGone ? L10nFormat("Publish to %@", upstream) : L10n("Push")) { perform("push") }
+                .buttonStyle(.corptieAction)
                 .disabled(branch.remote.map { !remotes.contains($0) } ?? true)
         } else {
             Menu(L10n("Publish branch")) {
                 ForEach(remotes, id: \.self) { remote in
                     Button("\(remote)/\(branch.name)") { perform("push", remote: remote) }
                 }
-            }.disabled(remotes.isEmpty)
+            }.corptieMenuStyle().disabled(remotes.isEmpty)
         }
         Menu(L10n("Set upstream")) {
             ForEach(remoteBranches, id: \.self) { name in
                 Button(name) { perform("set_upstream", upstream: name) }
             }
-        }.disabled(remoteBranches.isEmpty)
+        }.corptieMenuStyle().disabled(remoteBranches.isEmpty)
     }
 
     private static func displayDate(_ raw: String) -> String {

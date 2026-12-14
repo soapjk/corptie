@@ -285,7 +285,7 @@ struct FirstRunSetupRoot<Content: View>: View {
             } else {
                 VStack(spacing: 10) {
                     ProgressView(L10n("正在准备本地数据…"))
-                    if !busy && storeReady { Button(L10n("重试")) { perform { try await refresh() } } }
+                    if !busy && storeReady { Button(L10n("重试")) { perform { try await refresh() } }.buttonStyle(.corptieAction) }
                 }
             }
             Spacer(minLength: 28)
@@ -340,8 +340,7 @@ struct FirstRunSetupRoot<Content: View>: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.green)
+        .buttonStyle(.corptiePrimary)
         .controlSize(.large)
         .keyboardShortcut(.defaultAction)
         .disabled(busy || providerDraft.isSaving || !canEnter)
@@ -642,7 +641,7 @@ struct FirstRunProviderCard: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 .contentShape(Rectangle())
                         }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.corptieInline)
                             .onHover { summaryHovered = $0 }
                             .disabled(controlsBusy)
                             .accessibilityIdentifier("provider.summary." + provider.id)
@@ -732,7 +731,7 @@ struct FirstRunProviderCard: View {
             Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
                 .frame(width: 30, height: 30).contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .modifier(FloatingCreationButtonGlassModifier())
         .disabled(controlsBusy || testing)
         .help(L10n("保存并收起"))
@@ -898,7 +897,7 @@ struct FirstRunProviderCard: View {
                     .padding(compact ? 6 : 10)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(choice.path)
                 .accessibilityLabel(choice.path)
                 .accessibilityValue(L10n(path == choice.path ? "已选择" : "未选择"))
@@ -913,7 +912,7 @@ struct FirstRunProviderCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(compact ? 6 : 10).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .disabled(controlsBusy || testing || result.program?.mode == "controlled")
             .accessibilityIdentifier("provider.program.add")
     }
@@ -1014,7 +1013,7 @@ struct ProviderEnvironmentSettingsView: View {
                 }
             } else if let error = draft.loadError {
                 Text(error).font(.callout).foregroundStyle(.red)
-                Button(L10n("重试")) { Task { await draft.load() } }
+                Button(L10n("重试")) { Task { await draft.load() } }.buttonStyle(.corptieAction)
             } else {
                 ProgressView(L10n("正在加载运行环境…"))
             }

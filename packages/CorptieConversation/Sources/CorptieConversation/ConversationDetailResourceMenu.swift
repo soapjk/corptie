@@ -34,6 +34,6 @@ public struct ConversationDetailResourceMenu: View {
                 Button(item.kind.title, systemImage: item.kind.symbol, action: item.perform).disabled(!item.available)
             }
         } label: { ConversationDetailHeaderIcon(systemName: "slider.horizontal.3") }
-        .menuStyle(.borderlessButton).help("资源管理").accessibilityLabel("资源管理")
+        .corptieIconMenuStyle().help("资源管理").accessibilityLabel("资源管理")
     }
 }

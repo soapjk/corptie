@@ -41,7 +41,7 @@ struct ChecklistDeliveryButton: View {
                 Text("查看交付 · \(records.count)").fixedSize()
             }
         }
-        .buttonStyle(.bordered).controlSize(.small)
+        .buttonStyle(.corptieAction).controlSize(.small)
         .onAppear { seen = Set(CorptieAppEnvironment.userDefaults.stringArray(forKey: key) ?? []) }
         .conversationCard(isPresented: $open) {
             ScrollView {
@@ -56,7 +56,7 @@ struct ChecklistDeliveryButton: View {
                                         AppTabRouter.shared.openTaskSession(taskId: task, sessionId: session, source: .userSelection)
                                     } label: {
                                         Label(step.text, systemImage: "checkmark")
-                                    }.buttonStyle(.link)
+                                    }.buttonStyle(.corptieLink)
                                 } else {
                                     Label(step.text, systemImage: "checkmark")
                                 }

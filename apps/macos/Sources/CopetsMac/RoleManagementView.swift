@@ -257,7 +257,7 @@ struct RoleManagementView: View {
                 Menu(L10n("Manage")) {
                     Button(L10n("Skills")) { isShowingSkillsSheet = true }
                     Button(L10n("Manage MCP")) { isShowingMcpSheet = true }
-                }.fixedSize()
+                }.corptieMenuStyle().fixedSize()
                 createRoleButton
             }.padding(.horizontal, 16).frame(minHeight: 60)
         } else if width < 600 {
@@ -297,7 +297,7 @@ struct RoleManagementView: View {
         } label: {
             Label(L10n("New role"), systemImage: "plus")
         }
-        .buttonStyle(.borderedProminent).disabled(!registry.isReachable)
+        .buttonStyle(.corptiePrimary).disabled(!registry.isReachable)
         .accessibilityIdentifier("roles-create")
     }
 
@@ -308,7 +308,7 @@ struct RoleManagementView: View {
         } label: {
             Label(L10n("Skills"), systemImage: "shippingbox")
         }
-        .buttonStyle(.bordered).focused($skillsButtonFocused)
+        .buttonStyle(.corptieAction).focused($skillsButtonFocused)
         .tint(inlineSkills ? .accentColor : nil)
         .background(
             inlineSkills ? Color.accentColor.opacity(0.12) : .clear,
@@ -321,7 +321,7 @@ struct RoleManagementView: View {
             isShowingMcpSheet = true
         } label: {
             Label(L10n("Manage MCP"), systemImage: "point.3.connected.trianglepath.dotted")
-        }.buttonStyle(.bordered).help(L10n("Manage independent MCP Servers and role assignments"))
+        }.buttonStyle(.corptieAction).help(L10n("Manage independent MCP Servers and role assignments"))
             .accessibilityIdentifier("roles-mcp")
     }
 
@@ -336,6 +336,7 @@ struct RoleManagementView: View {
                 } label: {
                     Label(L10n("Register Skill"), systemImage: "plus")
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(!registry.isReachable).accessibilityIdentifier("skills-register")
                 if isSheet {
                     Button {
@@ -343,6 +344,7 @@ struct RoleManagementView: View {
                     } label: {
                         Image(systemName: "xmark")
                     }
+                    .buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction).accessibilityLabel(L10n("Close Skills"))
                 }
             }.padding(.horizontal, 16).frame(minHeight: 60)
@@ -404,7 +406,7 @@ struct RoleManagementView: View {
                     L10n("Registry unavailable. Displayed data may be out of date."),
                     systemImage: "exclamationmark.triangle")
                 Spacer(minLength: 0)
-                Button(L10n("Retry")) { Task { await registry.refresh() } }.disabled(
+                Button(L10n("Retry")) { Task { await registry.refresh() } }.buttonStyle(.corptieAction).disabled(
                     registry.isRefreshing)
             }
             .font(WorkbenchTypography.font(for: .help))
@@ -422,7 +424,7 @@ struct RoleManagementView: View {
         } description: {
             Text(registry.syncError ?? L10n("Retry"))
         } actions: {
-            Button(L10n("Retry")) { Task { await registry.refresh() } }.disabled(
+            Button(L10n("Retry")) { Task { await registry.refresh() } }.buttonStyle(.corptieAction).disabled(
                 registry.isRefreshing)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -434,7 +436,7 @@ struct RoleManagementView: View {
         } description: {
             Text(L10n("Try another search or clear the current query."))
         } actions: {
-            Button(L10n("Clear search"), action: clear)
+            Button(L10n("Clear search"), action: clear).buttonStyle(.corptieAction)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -448,7 +450,7 @@ struct RoleManagementView: View {
             Button(L10n("Close")) {
                 expandedRoleID = nil
                 roleForSessionCreation = nil
-            }.keyboardShortcut(.cancelAction)
+            }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
         }
         .frame(width: 480, height: 300)
     }
@@ -580,7 +582,7 @@ struct SkillRegistryRow: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
-                .menuStyle(.borderlessButton).fixedSize().frame(minWidth: 28, minHeight: 28)
+                .corptieIconMenuStyle().fixedSize().frame(minWidth: 28, minHeight: 28)
                 .accessibilityLabel(L10nFormat("Actions for %@", skill.name))
             }
             Text(skill.description.isEmpty ? L10n("No description") : skill.description)
@@ -721,7 +723,7 @@ struct RoleCard: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).focused($focusedRoleID, equals: agent.id)
+                .buttonStyle(.corptieInline).focused($focusedRoleID, equals: agent.id)
                 .accessibilityLabel(L10nFormat("Open details for %@", agent.name))
                 .accessibilityIdentifier("role-detail-\(agent.id)")
             }
@@ -745,7 +747,7 @@ struct RoleCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Spacer(minLength: 0)
-                Button(L10n("完成"), action: onCollapse)
+                Button(L10n("完成"), action: onCollapse).buttonStyle(.corptieAction)
                     .accessibilityIdentifier("role-collapse-\(agent.id)")
             }
             RoleDetailView(agent: agent, draft: draft, embedded: true, onClose: onCollapse,
@@ -812,7 +814,7 @@ struct FlowTags: View {
                             .padding(.horizontal, 4).padding(.vertical, 3).background(
                                 .quaternary, in: Capsule())
                     }
-                    .buttonStyle(.plain).help(L10n("查看全部标签")).accessibilityLabel(L10n("查看全部标签"))
+                    .buttonStyle(.corptieInline).help(L10n("查看全部标签")).accessibilityLabel(L10n("查看全部标签"))
                     .conversationCard(isPresented: $isShowingAllTags, above: true) { allTagsPopover }
                 }
             }

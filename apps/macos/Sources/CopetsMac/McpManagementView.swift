@@ -73,13 +73,14 @@ private struct McpCredentialFields: View {
                     } label: {
                         Image(systemName: "minus.circle")
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel("删除 \(row.name.isEmpty ? "未命名" : row.name) 凭证")
                 }
             }
             Button("添加\(kind == "stdio" ? "环境变量" : "请求 Header")") {
                 rows.append(McpCredentialInput())
             }
+            .buttonStyle(.corptieAction)
             .disabled(rows.count >= 16)
             Text("凭证值不会显示在 Server 列表或配置编辑页。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -804,8 +805,8 @@ struct McpManagementView: View {
                     WorkbenchTypography.font(for: .pageTitle))
                 Spacer(minLength: 0)
                 Button(L10n("Add MCP"), systemImage: "plus") { isAdding = true }
-                    .buttonStyle(.borderedProminent).accessibilityIdentifier("mcp-add")
-                Button(L10n("Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(.corptiePrimary).accessibilityIdentifier("mcp-add")
+                Button(L10n("Close")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("mcp-close")
             }.padding(16)
             Divider()
@@ -831,6 +832,7 @@ struct McpManagementView: View {
                             Button(L10n("Retry")) {
                                 Task { await model.load(roleId: selectedAgent?.roleId) }
                             }
+                            .buttonStyle(.corptieAction)
                         } else {
                             ContentUnavailableView(
                                 L10n("No MCP Servers"),
@@ -905,6 +907,7 @@ struct McpManagementView: View {
                         sessionAvailability = result
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(
                     model.isDiagnosing
                         || diagnosticSessionName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -932,6 +935,7 @@ struct McpManagementView: View {
                                 }
                             }
                         }
+                        .buttonStyle(.corptieAction)
                         .disabled(model.isWorking || model.isDiagnosing)
                     }
                     if let code = availability.errorCode { Text(code).foregroundStyle(.red) }
@@ -985,7 +989,7 @@ struct McpManagementView: View {
             }
             HStack(spacing: 8) {
                 if server.lastCheckStatus == "authentication_required" {
-                    Button("填写凭证") { editingServer = server }
+                    Button("填写凭证") { editingServer = server }.buttonStyle(.corptieAction)
                         .disabled(model.isWorking)
                 }
                 Text(server.toolCountLabel)
@@ -994,6 +998,7 @@ struct McpManagementView: View {
                 Button(server.lastCheckStatus == "not_checked" ? "检测工具列表" : "重新检测") {
                     Task { await model.check(server, roleId: selectedAgent?.roleId) }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(model.isWorking || model.isLoading)
                 Menu {
                     Button("运行记录") { eventServer = server }
@@ -1017,7 +1022,7 @@ struct McpManagementView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                 }
-                .menuStyle(.borderlessButton).fixedSize().frame(minWidth: 28, minHeight: 28)
+                .corptieIconMenuStyle().fixedSize().frame(minWidth: 28, minHeight: 28)
                 .disabled(model.isWorking || model.isLoading)
                 .accessibilityLabel(L10nFormat("Actions for %@", server.name))
             }
@@ -1070,6 +1075,7 @@ private struct ComputerUseStatusView: View {
                     Button(preset == nil ? "检测运行状态" : "重新检测") {
                         Task { await refresh() }
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(model.isDetectingComputerUse)
                     .accessibilityIdentifier("computer-use-refresh")
                     if model.isDetectingComputerUse {
@@ -1152,9 +1158,10 @@ private struct McpRemovalView: View {
                         .accessibilityLabel(L10n("Updating MCP removal status"))
                 } else if impact == nil {
                     Button(L10n("Retry")) { Task { await refreshImpact() } }
+                        .buttonStyle(.corptieAction)
                 }
                 Spacer()
-                Button(L10n("Cancel"), role: .cancel) { dismiss() }
+                Button(L10n("Cancel"), role: .cancel) { dismiss() }.buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                     .disabled(isBusy)
                 Button(L10n("Remove MCP"), role: .destructive) {
@@ -1166,6 +1173,7 @@ private struct McpRemovalView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(isBusy || impact?.canRemove != true)
                 .accessibilityIdentifier("mcp-confirm-removal")
             }
@@ -1195,7 +1203,7 @@ private struct McpRuntimeEventsView: View {
             HStack {
                 Text("\(server.name) · 运行记录").font(.title3.bold())
                 Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("关闭") { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
             }
             Text("仅记录工具发现与调用状态，不保存参数、返回内容或凭据。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -1263,7 +1271,7 @@ private struct McpAssignmentCredentialView: View {
                 Text("错误：\(error)").foregroundStyle(.red)
             }
             HStack {
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 if target.detail?.hasOwnCredentials == true {
                     Button("清除角色覆盖", role: .destructive) {
@@ -1274,6 +1282,7 @@ private struct McpAssignmentCredentialView: View {
                             }
                         }
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(model.isWorking)
                     .help("清除后回退到安装级凭据；若安装时未提供凭据，则该角色不使用凭据")
                 }
@@ -1286,6 +1295,7 @@ private struct McpAssignmentCredentialView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(model.isWorking || rows.isEmpty
                           || !validMcpCredentials(rows, transport: target.server.transport))
             }
@@ -1351,7 +1361,7 @@ private struct McpAssignmentToolView: View {
                 Text("错误：\(error)").foregroundStyle(.red)
             }
             HStack {
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("保存工具权限") {
                     let allowlist: [String]? = mode == "all" ? nil
@@ -1363,6 +1373,7 @@ private struct McpAssignmentToolView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(model.isWorking || (mode == "selected" && selected.isEmpty))
             }
         }
@@ -1466,13 +1477,13 @@ private struct McpInstallView: View {
 
     var body: some View {
         Form {
-            Picker("安装方式", selection: $installMode) {
+            CorptiePicker("安装方式", selection: $installMode) {
                 Text("直接连接").tag("direct")
                 Text("MCP 包").tag("package")
             }
             .disabled(model.isWorking)
             if installMode == "package" {
-                Picker("包来源", selection: Binding(
+                CorptiePicker("包来源", selection: Binding(
                     get: { packageSourceType },
                     set: { packageSourceType = $0; packageDiscovery = nil;
                            selectedServerName = ""; packageCredentialRows = [] }
@@ -1500,6 +1511,7 @@ private struct McpInstallView: View {
                         } ?? []
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(model.isWorking || packageSource.isEmpty
                           || (packageSourceType == "local" && !packageSource.hasPrefix("/")))
                 if let packageDiscovery {
@@ -1509,7 +1521,7 @@ private struct McpInstallView: View {
                         Text("Git 提交：\(revision.prefix(12))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Picker("要安装的 MCP Server", selection: Binding(
+                    CorptiePicker("要安装的 MCP Server", selection: Binding(
                         get: { selectedServerName },
                         set: { newName in
                                selectedServerName = newName
@@ -1537,7 +1549,7 @@ private struct McpInstallView: View {
                 }
             } else {
                 TextField("名称", text: $name)
-                Picker("传输方式", selection: $transport) {
+                CorptiePicker("传输方式", selection: $transport) {
                     Text("Streamable HTTP").tag("http")
                     Text("SSE").tag("sse")
                     Text("本地 stdio").tag("stdio")
@@ -1568,7 +1580,7 @@ private struct McpInstallView: View {
                     .accessibilityLabel("错误：\(error)")
             }
             HStack {
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 if installMode == "direct" {
                     Button("测试连接") {
@@ -1581,6 +1593,7 @@ private struct McpInstallView: View {
                             verificationFingerprint = result == nil ? nil : requestedFingerprint
                         }
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(model.isWorking || !isValid)
                 }
                 Button("安装") {
@@ -1618,6 +1631,7 @@ private struct McpInstallView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.isWorking || (installMode == "package"
                            ? packageDiscovery == nil || !packageCredentialsValid
@@ -1691,7 +1705,7 @@ private struct McpEditView: View {
         Form {
             Text("编辑 \(server.name) 的连接配置").font(.headline)
             TextField("名称", text: $name)
-            Picker("传输方式", selection: $transport) {
+            CorptiePicker("传输方式", selection: $transport) {
                 Text("Streamable HTTP").tag("http")
                 Text("SSE").tag("sse")
                 Text("本地 stdio").tag("stdio")
@@ -1711,13 +1725,13 @@ private struct McpEditView: View {
             if server.hasCredentials {
                 Text("当前凭证字段：\(server.credentialNames.joined(separator: "、"))。现有值不会回显。")
                     .font(.caption).foregroundStyle(.secondary)
-                Picker("凭证处理", selection: $credentialAction) {
+                CorptiePicker("凭证处理", selection: $credentialAction) {
                     Text("保留现有凭证").tag("keep")
                     Text("替换凭证").tag("replace")
                     Text("清除凭证").tag("clear")
                 }
             } else {
-                Picker("凭证处理", selection: $credentialAction) {
+                CorptiePicker("凭证处理", selection: $credentialAction) {
                     Text("不使用凭证").tag("keep")
                     Text("添加凭证").tag("replace")
                 }
@@ -1740,7 +1754,7 @@ private struct McpEditView: View {
                     .accessibilityLabel("错误：\(error)")
             }
             HStack {
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("验证并保存") {
                     Task {
@@ -1749,6 +1763,7 @@ private struct McpEditView: View {
                         }
                     }
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.isWorking || !canSave)
             }
@@ -1826,7 +1841,7 @@ private struct McpPackageVersionsView: View {
                 .font(.caption).foregroundStyle(.secondary)
 
             Section("安装新版本") {
-                Picker("来源", selection: Binding(
+                CorptiePicker("来源", selection: Binding(
                     get: { sourceType },
                     set: { sourceType = $0; discovery = nil; selectedServerName = "" }
                 )) {
@@ -1850,6 +1865,7 @@ private struct McpPackageVersionsView: View {
                         } ?? []
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(model.isWorking || source.isEmpty
                           || (sourceType == "local" && !source.hasPrefix("/")))
                 if let discovery {
@@ -1859,7 +1875,7 @@ private struct McpPackageVersionsView: View {
                         Text("Git 提交：\(revision.prefix(12))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Picker("包内 MCP Server", selection: Binding(
+                    CorptiePicker("包内 MCP Server", selection: Binding(
                         get: { selectedServerName },
                         set: { newName in
                             selectedServerName = newName
@@ -1871,7 +1887,7 @@ private struct McpPackageVersionsView: View {
                             Text("\(candidate.serverName) · \(candidate.transport)").tag(candidate.serverName)
                         }
                     }
-                    Picker("凭证处理", selection: $credentialAction) {
+                    CorptiePicker("凭证处理", selection: $credentialAction) {
                         Text("保留当前凭证").tag("keep")
                         Text("替换凭证").tag("replace")
                         Text("清除凭证").tag("clear")
@@ -1891,6 +1907,7 @@ private struct McpPackageVersionsView: View {
                                                          roleId: roleId) { dismiss() }
                         }
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(model.isWorking || !canUpdate)
                 }
             }
@@ -1900,7 +1917,7 @@ private struct McpPackageVersionsView: View {
                     Text("暂无可回滚版本。")
                         .foregroundStyle(.secondary)
                 } else {
-                    Picker("目标版本", selection: Binding(
+                    CorptiePicker("目标版本", selection: Binding(
                         get: { rollbackRevision },
                         set: { newRevision in
                             rollbackRevision = newRevision
@@ -1917,7 +1934,7 @@ private struct McpPackageVersionsView: View {
                     if let rollbackVersion {
                         Text("来源：\(rollbackVersion.sourceLocator ?? "未知")")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        Picker("凭证处理", selection: $rollbackCredentialAction) {
+                        CorptiePicker("凭证处理", selection: $rollbackCredentialAction) {
                             Text("使用当前可用凭证").tag("keep")
                             Text("提供新凭证").tag("replace")
                         }
@@ -1928,6 +1945,7 @@ private struct McpPackageVersionsView: View {
                         Button("回滚到 v\(rollbackVersion.revision)", role: .destructive) {
                             showRollbackConfirmation = true
                         }
+                        .buttonStyle(.corptieAction)
                         .disabled(model.isWorking || !canRollback)
                     }
                 }
@@ -1936,7 +1954,7 @@ private struct McpPackageVersionsView: View {
                 Text(error).foregroundStyle(.red)
                     .accessibilityLabel("错误：\(error)")
             }
-            Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("关闭") { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
         }
         .padding(20)
         .frame(width: 620, height: 680)

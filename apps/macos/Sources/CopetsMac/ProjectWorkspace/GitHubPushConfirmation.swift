@@ -294,6 +294,7 @@ private struct GitHubPushConfirmationView: View {
                 Button(L10n("Cancel")) {
                     backendClient.cancelGitHubPush()
                 }
+                .buttonStyle(.corptieInline)
                 .keyboardShortcut(.cancelAction)
 
                 Button(preparation.dirty
@@ -309,6 +310,7 @@ private struct GitHubPushConfirmationView: View {
                         neverRemindPrivateFiles: neverRemindPrivateFiles
                     )
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     backendClient.isGeneratingGitHubCommitMessage
@@ -398,6 +400,7 @@ struct CommitMessageEditor: View {
                         Label(L10n("Generate with Role"), systemImage: "wand.and.stars")
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(isGenerating)
             }
             TextField(L10n("Enter a commit message"), text: $message)

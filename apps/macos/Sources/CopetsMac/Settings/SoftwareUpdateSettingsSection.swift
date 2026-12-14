@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 /// The menu can route to General when a check is unavailable. The settings
 /// button only initiates checks that Sparkle allows.
@@ -9,7 +10,7 @@ struct CheckForUpdatesButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(title, action: action)
+        Button(title, action: action).buttonStyle(.corptieAction)
             .disabled(!isEnabled)
             .help(status)
     }

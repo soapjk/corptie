@@ -23,7 +23,7 @@ struct CreationConversationTimeline<Footer: View>: View {
             VStack {
                 if let error = draft.error {
                     Text(error).foregroundStyle(.red).textSelection(.enabled)
-                    Button(L10n("重试原操作"), action: retry).disabled(draft.busy)
+                    Button(L10n("重试原操作"), action: retry).buttonStyle(.corptieAction).disabled(draft.busy)
                 }
                 footer()
             }

@@ -214,7 +214,7 @@ private struct NativeBusinessCard: View {
             }
             if card.kind == "memoryHits", let manageMemory {
                 Button("管理", action: manageMemory)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel("记忆管理")
             }
             if card.kind == "contextReferences", let references {
@@ -224,13 +224,13 @@ private struct NativeBusinessCard: View {
                         Button(kind.title) { references.add(kind) }
                     }
                 } label: { ConversationDetailHeaderIcon(systemName: "plus") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .corptieIconMenuStyle().menuIndicator(.hidden)
                 .disabled(!store.isCurrent || !references.canAdd || card.loadState == "error"
                     || !card.actions.contains(where: { $0.operation == "reference.add" && $0.available }))
                 .help("添加引用").accessibilityLabel("添加引用")
             } else if card.loadState != "error", card.actions.contains(where: { $0.operation == "reference.add" }) {
                 Button { addingReference.toggle() } label: { Image(systemName: "plus").frame(minWidth: 24, minHeight: 24) }
-                    .buttonStyle(.plain).foregroundStyle(Color.accentColor).help("添加引用").accessibilityLabel("添加引用")
+                    .buttonStyle(.corptieInline).foregroundStyle(Color.accentColor).help("添加引用").accessibilityLabel("添加引用")
             }
         }) {
             if card.loadState == "error" {
@@ -238,7 +238,7 @@ private struct NativeBusinessCard: View {
                     Label("暂时无法读取", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
                     Button(action: retry) { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain).disabled(api == nil).help("重试读取").accessibilityLabel("重试读取")
+                        .buttonStyle(.corptieInline).disabled(api == nil).help("重试读取").accessibilityLabel("重试读取")
                 }
             } else { content }
             if addingReference, let action = card.actions.first(where: { $0.operation == "reference.add" }) {
@@ -248,8 +248,9 @@ private struct NativeBusinessCard: View {
                     Text("添加后服务器会读取该网页").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button("添加") { perform(action, ["locator": .string(locator), "displayName": .string(displayName)]) }
+                            .buttonStyle(.corptieAction)
                             .disabled(!canCommand(action) || !ConversationDetailFormInputPolicy.acceptsReferenceLocator(locator))
-                        Button("取消") { addingReference = false }
+                        Button("取消") { addingReference = false }.buttonStyle(.corptieInline)
                     }
                 }
             }
@@ -359,7 +360,7 @@ private struct NativeBusinessCard: View {
                                     Text(row.title).font(.system(size: 12, weight: .bold))
                                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain).foregroundStyle(.primary)
+                                .buttonStyle(.corptieInline).foregroundStyle(.primary)
                                 .disabled(!row.readAvailable || !action.available || !store.isCurrent || api == nil)
                                 .accessibilityLabel("预览 \(row.title)").help("打开小窗预览")
                             } else { Text(row.title).font(.system(size: 12, weight: .bold)).foregroundStyle(.primary) }
@@ -406,7 +407,7 @@ private struct NativeBusinessCard: View {
                                     }
                                 }
                             } label: { ConversationDetailHeaderIcon(systemName: "ellipsis") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                            .corptieIconMenuStyle().menuIndicator(.hidden)
                             .disabled(!store.isCurrent).accessibilityLabel("引用操作")
                         } else {
                             if let action = navigation(target: row.id) { NativeBusinessNavigation(action: action, symbol: "arrow.up.right.square", actions: actions) }
@@ -468,7 +469,7 @@ private struct NativeBusinessCard: View {
     private func command(_ operation: String, target: String) -> ClientDetailAction? { card.actions.first { $0.operation == operation && $0.target?.id == target } }
     private func commandButton(_ action: ClientDetailAction, symbol: String) -> some View {
         Button { perform(action, [:]) } label: { Image(systemName: symbol).frame(minWidth: 24, minHeight: 24) }
-            .buttonStyle(.plain).foregroundStyle(Color.red).disabled(!canCommand(action)).help(action.label.fallback).accessibilityLabel(action.label.fallback)
+            .buttonStyle(.corptieInline).foregroundStyle(Color.red).disabled(!canCommand(action)).help(action.label.fallback).accessibilityLabel(action.label.fallback)
     }
     @ViewBuilder private func listContainer<Rows: View>(count: Int, longContent: Bool = false, @ViewBuilder rows: () -> Rows) -> some View {
         if count == 0 {
@@ -490,7 +491,8 @@ private struct NativeBusinessCard: View {
         if let message = state.pageError {
             VStack(alignment: .leading) {
                 Text(message).font(.caption).foregroundStyle(.secondary)
-                Button("重试加载") { if let api { Task { guard activity?.allows(generation: activity?.generation ?? 0) ?? true else { return }; await operationStore.loadMore(cardID: state.id, api: api, retry: true) } } }.font(.caption).disabled(state.loading || api == nil || !store.isCurrent)
+                Button("重试加载") { if let api { Task { guard activity?.allows(generation: activity?.generation ?? 0) ?? true else { return }; await operationStore.loadMore(cardID: state.id, api: api, retry: true) } } }.buttonStyle(.corptieAction)
+                    .font(.caption).disabled(state.loading || api == nil || !store.isCurrent)
             }
         } else if card.kind == "memoryHits", card.nextCursor != nil {
             let cursor = card.nextCursor
@@ -529,6 +531,7 @@ private struct NativeBusinessCard: View {
                     Text(state.loading ? "正在加载…" : "加载更多")
                 }
             }
+            .buttonStyle(.corptieAction)
             .font(.caption)
             .disabled(state.loading || api == nil || !store.isCurrent)
             .accessibilityLabel("加载更多")
@@ -595,11 +598,11 @@ private struct NativeBusinessMemoryRow: View {
                 Spacer(minLength: 0)
                 if !isHit, let save {
                     Button { draft = row.content; draftRevision = save.expectedResourceRevision; editing.toggle() } label: { Image(systemName: "square.and.pencil").frame(minWidth: 24, minHeight: 24) }
-                        .buttonStyle(.plain).help("编辑记忆").accessibilityLabel("编辑记忆")
+                        .buttonStyle(.corptieInline).help("编辑记忆").accessibilityLabel("编辑记忆")
                 }
                 if let remove = actions.first(where: { $0.operation == "memory.delete" }) {
                     Button { perform(remove, [:]) } label: { Image(systemName: "trash").frame(minWidth: 24, minHeight: 24) }
-                        .buttonStyle(.plain).foregroundStyle(Color.red).disabled(!canCommand(remove)).help("撤销记忆").accessibilityLabel("撤销记忆")
+                        .buttonStyle(.corptieInline).foregroundStyle(Color.red).disabled(!canCommand(remove)).help("撤销记忆").accessibilityLabel("撤销记忆")
                 }
               }
             }
@@ -609,11 +612,13 @@ private struct NativeBusinessMemoryRow: View {
                 if conflicted {
                     Text("资源已变化，草稿保留；请重新加载后确认").font(.caption).foregroundStyle(.orange)
                     Button("重新加载") { draft = row.content; draftRevision = save.expectedResourceRevision }
+                        .buttonStyle(.corptieAction)
                 }
                 HStack {
                     Button("保存") { perform(save, ["content": .string(draft)]) }
+                        .buttonStyle(.corptiePrimary)
                         .disabled(conflicted || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.utf16.count > 16000 || !canCommand(save))
-                    Button("取消") { editing = false }
+                    Button("取消") { editing = false }.buttonStyle(.corptieInline)
                 }
             }
         }
@@ -650,7 +655,7 @@ private struct NativeBusinessNavigation: View {
             if action.operation == "editor.open" { ConversationDetailHeaderIcon(systemName: symbol) }
             else { Image(systemName: symbol).frame(minWidth: 24, minHeight: 24) }
         }
-            .buttonStyle(.plain).foregroundStyle(Color.accentColor).disabled(!action.available || actions?.canPerform(action) != true)
+            .buttonStyle(.corptieInline).foregroundStyle(Color.accentColor).disabled(!action.available || actions?.canPerform(action) != true)
             .accessibilityLabel(action.label.fallback).help(action.label.fallback)
     }
 }
