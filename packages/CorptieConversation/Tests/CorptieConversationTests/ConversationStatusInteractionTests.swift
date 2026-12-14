@@ -152,6 +152,61 @@ struct ConversationStatusInteractionTests {
         }
     }
 
+    @Test func shortcutAnimationTracksMembershipNotBadges() {
+        func tools(_ badge: String?, children: Int = 0, notices: Int = 0, quick: Bool = true) -> [ConversationShortcut] {
+            ConversationShortcutBar(checklistBadge: badge, childCount: children, runningChildren: children > 0,
+                noticeCount: notices, showsQuickMessages: quick, quickMessages: { _ in EmptyView() },
+                panel: { _, _ in EmptyView() }).visibleShortcuts
+        }
+        #expect(tools(nil, quick: false).isEmpty)
+        #expect(tools("") == [.checklist, .quick])
+        #expect(tools("1/4", children: 1) == [.checklist, .children, .quick])
+        #expect(tools("1/4", children: 1) == tools("2/4", children: 2))
+        #expect(tools("2/4", notices: 1) == [.checklist, .quick, .notices])
+        #expect(ConversationShortcut.changeAnimation(reduceMotion: false) != nil)
+        #expect(ConversationShortcut.changeAnimation(reduceMotion: true) == nil)
+    }
+
+    @Test func rapidQueueTransitionsKeepTheChecklistOpenAndClickable() async throws {
+        let queue = ClientMessageQueueState(sessionID: "shortcuts")
+        let bar = ConversationShortcutBar(checklistBadge: "1/4", childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: true, messageQueue: ConversationMessageQueue(state: queue) {
+                Issue.record("Animating a queue shortcut must not load the queue")
+                throw CancellationError()
+            }, quickMessages: { _ in EmptyView() }, panel: { _, _ in Text("Step") })
+        let host = NSHostingView(rootView: bar.frame(width: 540, height: 180, alignment: .bottomLeading)
+            .environment(\.layoutDirection, .leftToRight).environment(\.accessibilityEnabled, true))
+        let window = mount(host)
+        window.setContentSize(.init(width: 540, height: 180))
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+        let firstButton = NSPoint(x: 24, y: host.isFlipped ? host.bounds.maxY - 17 : 17)
+        try click(host, in: window, point: firstButton)
+        try await settle(host)
+        func checklistOpen() -> Bool { controls(host).contains { $0.text.contains("Step") } }
+        try #require(checklistOpen())
+        func layerCount(_ layer: CALayer) -> Int {
+            (layer.sublayers ?? []).reduce(1) { $0 + layerCount($1) }
+        }
+        let root = try #require(host.layer)
+        let initialLayers = layerCount(root)
+        // Reverse the transition before it finishes. No outgoing button should remain after settling.
+        for revision in 1...8 {
+            let visible = !revision.isMultiple(of: 2)
+            queue.accept(.init(schemaVersion: 1, revision: revision, generation: revision,
+                               count: visible ? 1 : 0, paused: false))
+            try await settle(host)
+            #expect(bar.visibleShortcuts == (visible ? [.queue, .checklist, .quick] : [.checklist, .quick]))
+            #expect(checklistOpen())
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        try await settle(host)
+        #expect(layerCount(root) == initialLayers)
+        try click(host, in: window, point: firstButton)
+        try await settle(host)
+        #expect(!checklistOpen())
+    }
+
     @Test func queueShortcutLoadsOnlyWhenExpandedAndCanResumeAfterLastCancellation() async throws {
         let service = QueueFixture()
         let state = ClientMessageQueueState(sessionID: "fixture")

@@ -451,7 +451,7 @@ import class TGUIKit.TableView
 
     func testRealSessionQuickDockGeometryAcrossChecklistNoticesAndEditorGrowth() async throws {
         _ = NSApplication.shared
-        let (inputs, source, client, timeline) = makeInputs(richToolbar: true)
+        let (inputs, source, client, timeline) = makeInputs(richToolbar: true, sessionID: UUID().uuidString)
         client.markBackendConnectedFromSessionStream()
         timeline.apply(detail(15)); inputs.resume(); await settle()
         let suite = "welcome-dock-geometry-" + UUID().uuidString
@@ -466,18 +466,25 @@ import class TGUIKit.TableView
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
             renderInputs: inputs, quickMessageCache: cache))
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 900, height: 700),
+        // Start at the first measured width so initial row measurement and resizing are separate.
+        let narrow = NSSize(width: 340, height: 700)
+        let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: narrow),
             styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host
-        defer { inputs.retire(); window.contentView = nil; window.close() }
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
+        defer {
+            inputs.retire(); window.orderOut(nil); window.contentView = nil; window.close()
+            SessionTimelineRepository.shared.remove(inputs.scope.sessionID)
+        }
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         let probe = try transcript(in: host)
         let editor = probe.editor
         var revision = 0
         XCTAssertNotNil(inputs.usage?.context)
         XCTAssertEqual(inputs.session.capabilities?.canSwitchModel, true)
-        for width: CGFloat in [340, 1233] {
-            window.setContentSize(.init(width: width, height: 700))
+        for width: CGFloat in [narrow.width, 1233] {
+            window.setContentSize(.init(width: width, height: narrow.height))
+            host.layoutSubtreeIfNeeded(); await settle()
+            probe.assertBottom()
             for checklist in [false, true] {
                 revision += 1
                 let fields: [String: Any] = ["schemaVersion": 1, "planId": "checklist:geometry", "taskId": inputs.session.taskId ?? "task-a",
@@ -508,8 +515,8 @@ import class TGUIKit.TableView
                         XCTAssertEqual(chrome.minY - host.dockFrame.minY, 6, accuracy: 0.5)
                         XCTAssertEqual(chrome.maxY - ef.maxY, 10, accuracy: 0.5)
                         XCTAssertTrue(chrome.insetBy(dx: -0.5, dy: -0.5).contains(ef))
-                        if width == 1233 { XCTAssertEqual(chrome.height, ef.height + 60, accuracy: 0.5) }
-                        else { XCTAssertGreaterThan(chrome.height, ef.height + 60) }
+                        // SessionComposerToolbar folds labels into a single row at narrow widths.
+                        XCTAssertEqual(chrome.height, ef.height + 60, accuracy: 0.5)
                         let noticeHeight = strip.minY - 4 - chrome.maxY
                         XCTAssertEqual(inputs.session.readiness, session.readiness)
                         XCTAssertEqual(inputs.sendFailure, unavailable ? nil : notice)
@@ -529,6 +536,10 @@ import class TGUIKit.TableView
                 }
             }
         }
+        window.setContentSize(narrow)
+        host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
+        probe.assertBottom()
+        XCTAssertTrue(findEditor(host) === editor)
     }
 
     // SessionConversationPage lays out siblings in a VStack. Measure the AppKit
@@ -617,6 +628,36 @@ import class TGUIKit.TableView
         try TranscriptProbe(root, editor: XCTUnwrap(findEditor(root)))
     }
 
+    func testMountedShortcutsFollowAppLanguageInsteadOfTheHostLocale() async throws {
+        _ = NSApplication.shared
+        let language = AppLanguageController.shared
+        let original = language.selection
+        defer { language.selection = original }
+        let id = UUID().uuidString
+        let bar = ConversationToolStrip(sessionID: id, taskID: nil, messageQueue: .init(sessionID: id),
+            plan: nil, hasDeliveries: true, showsQuickMessages: true, delivery: nil) { _ in EmptyView() }
+        let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: "en")))
+        // Keep both translations wider than the viewport so the document measures the actual labels.
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 100, height: 30),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func labelWidth(_ selection: AppLanguage) async throws -> CGFloat {
+            language.selection = selection
+            await settle()
+            host.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(host.dockViews(NSScrollView.self).first)
+            return try XCTUnwrap(scroll.documentView).frame.width
+        }
+        let english = try await labelWidth(.english)
+        let chinese = try await labelWidth(.simplifiedChinese)
+        XCTAssertGreaterThan(english, chinese)
+        let restored = try await labelWidth(.english)
+        XCTAssertEqual(restored, english, accuracy: 0.5)
+        let system = try await labelWidth(.system)
+        XCTAssertEqual(system, language.languageCode.hasPrefix("zh") ? chinese : english, accuracy: 0.5)
+    }
+
     func testLatestRowClearsRealDockAcrossSmallViewportChanges() async throws {
         _ = NSApplication.shared
         let (inputs, _, client, timeline) = makeInputs(richToolbar: true, sessionID: UUID().uuidString)
@@ -625,7 +666,7 @@ import class TGUIKit.TableView
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding,
-            renderInputs: inputs))
+            renderInputs: inputs).background(WorkbenchCanvasSurface.defaultColor))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
@@ -685,6 +726,25 @@ import class TGUIKit.TableView
             }
             if open { XCTAssertLessThan(probe.viewport.height, closedHeight - 26) }
             else { XCTAssertEqual(probe.viewport.height, closedHeight, accuracy: 1) }
+            // Include the neighboring surfaces so a clipped shadow is visible at either seam.
+            if ProcessInfo.processInfo.environment["CORPTIE_CAPTURE_SHORTCUT_BAR"] == "1" {
+                let language = AppLanguageController.shared
+                let original = language.selection
+                defer { language.selection = original }
+                for selection in [AppLanguage.english, .simplifiedChinese] {
+                    language.selection = selection
+                    await settle(); host.layoutSubtreeIfNeeded()
+                    try assertDockBoundary()
+                    let strip = try probe.shortcutStrip().dockFrame
+                    let region = host.convert(strip.insetBy(dx: -16, dy: -24), from: nil).intersection(host.bounds)
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: region))
+                    host.cacheDisplay(in: region, to: bitmap)
+                    let file = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("shortcuts-\(open ? "open" : "closed")-\(language.languageCode)-\(UUID().uuidString).png")
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+                    print("Shortcut bar snapshot: \(file.path)")
+                }
+            }
         }
     }
 

@@ -11,6 +11,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     let showsQuickMessages: Bool
     let delivery: AnyView?
     @ViewBuilder let quickMessages: (ConversationQuickPanel) -> QuickMessages
+    @ObservedObject private var appLanguage = AppLanguageController.shared
     @ObservedObject private var entities = EntityAPIClient.shared
     @ObservedObject private var sessions = BackendClient.shared.sessionIndexStore
     @State private var columns = 1
@@ -60,6 +61,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                 }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .environment(\.locale, appLanguage.locale)
         .onGeometryChange(for: Int.self) { TaskExecutionChecklist.columns(for: $0.size.width - 28) } action: { columns = $0 }
     }
 
