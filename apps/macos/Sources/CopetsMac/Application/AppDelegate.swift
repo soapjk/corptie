@@ -567,10 +567,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     @objc func checkForUpdates() {
-        guard softwareUpdater.isAvailable else {
+        // Sparkle owns its dialog. Manual checks show progress and results
+        // in General, which also explains why an unavailable build is blocked.
+        if !softwareUpdater.hasSparkleSession {
             AppTabRouter.shared.pendingSettingsTab = .general
             openSettings()
-            return
         }
         softwareUpdater.checkForUpdates()
     }

@@ -1,8 +1,7 @@
 import SwiftUI
 import CorptieConversation
 
-/// The menu can route to General when a check is unavailable. The settings
-/// button only initiates checks that Sparkle allows.
+/// The menu can also route to General to explain an unavailable check.
 struct CheckForUpdatesButton: View {
     let title: String
     let isEnabled: Bool
@@ -33,15 +32,15 @@ struct SoftwareUpdateSettingsSection: View {
                         action: updater.checkForUpdates
                     )
                     .accessibilityIdentifier("settings.updates.check")
-                    if !updater.isAvailable || updater.state == .failed {
-                        Link(L10n("Official releases on GitHub"), destination: SoftwareUpdater.releasesURL)
+                    if let releasePage = updater.releasePage {
+                        Link(L10n("Official releases on GitHub"), destination: releasePage)
                             .accessibilityIdentifier("settings.updates.releases")
                     }
                 }
             }
 
             let title = L10n("Automatically check for updates")
-            let explanation = L10n("Takes effect immediately. This setting does not enable automatic installation.")
+            let explanation = updater.automaticChecksExplanation
             SettingsOptionRow(title: title, explanation: explanation) {
                 Toggle(title, isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },

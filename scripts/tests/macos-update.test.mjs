@@ -163,13 +163,17 @@ function packageFixture(t) {
   };
 }
 
-test('ordinary bundle warns without configuration and accepts just the two public inputs', mac, t => {
+test('ordinary bundle supports manual checks without Sparkle and accepts just the two public inputs', mac, t => {
   const fixture = packageFixture(t);
   const missing = fixture.run();
   assert.equal(missing.status, 0, missing.stderr);
-  assert.match(missing.stderr, /Warning: .*cannot check for updates/);
-  assert.equal(fixture.read().SUFeedURL, undefined);
-  assert.equal(fixture.read().SUPublicEDKey, undefined);
+  assert.match(missing.stderr, /manual GitHub release checks only .*Sparkle disabled/);
+  const manual = fixture.read();
+  assert.equal(manual.CFBundleIdentifier, 'com.corptie.mac');
+  assert.equal(manual.CFBundleShortVersionString, '1.2.3');
+  assert.equal(manual.SUFeedURL, undefined);
+  assert.equal(manual.SUPublicEDKey, undefined);
+  assert.equal(manual.SUEnableAutomaticChecks, undefined);
 
   const { pub } = fixtureKeys();
   const client = { CORPTIE_UPDATE_FEED_URL: feed, CORPTIE_UPDATE_PUBLIC_KEY: pub };
@@ -194,6 +198,7 @@ test('standalone configuration removes stale settings and disables incomplete ch
     const partial = invoke(['configure', app], { ...client, [missing]: '' });
     assert.equal(partial.status, 0, partial.stderr);
     assert.match(partial.stderr, new RegExp('disabled.*' + missing));
+    assert.doesNotMatch(partial.stderr, /manual GitHub release checks/);
     const disabled = read();
     assert.equal(disabled[plistKey], undefined);
     assert.equal(disabled.SUEnableAutomaticChecks, undefined);

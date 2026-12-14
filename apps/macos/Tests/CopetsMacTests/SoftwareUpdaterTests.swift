@@ -16,14 +16,16 @@ struct SoftwareUpdaterTests {
         "SUPublicEDKey": Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
     ]
 
-    @Test func developmentAndUnconfiguredBundlesNeverStartSparkle() {
+    @Test func developmentAndUnknownVersionsCannotCheckForUpdates() {
         var development = info
         development["CFBundleIdentifier"] = "com.corptie.mac.development"
-        let unconfigured = ["CFBundleIdentifier": "com.corptie.mac"]
+        let unknown = ["CFBundleIdentifier": "com.corptie.mac"]
+        let malformed = ["CFBundleIdentifier": "com.corptie.mac", "CFBundleShortVersionString": "0.5.337-beta"]
         for (metadata, isDev, expected) in [
             (info, true, SoftwareUpdater.State.development),
             (development, false, .development),
-            (unconfigured, false, .unconfigured)
+            (unknown, false, .unknownVersion),
+            (malformed, false, .unknownVersion)
         ] {
             let updater = SoftwareUpdater(info: metadata, isDevelopment: isDev)
             updater.start { _ in Issue.record("Must not create an updater"); throw URLError(.badURL) }
@@ -202,6 +204,8 @@ struct SoftwareUpdaterTests {
         #expect(delegate.contains("action: #selector(checkForUpdates)"))
         #expect(delegate.contains("softwareUpdater = SoftwareUpdater.shared"))
         #expect(delegate.contains("pendingSettingsTab = .general"))
+        #expect(delegate.contains("if !softwareUpdater.hasSparkleSession"))
+        #expect(delegate.contains("softwareUpdater.checkForUpdates()"))
         let settings = try source("Settings/SettingsView.swift")
         #expect(settings.contains("SoftwareUpdateSettingsSection(updater: .shared)"))
         let section = try source("Settings/SoftwareUpdateSettingsSection.swift")

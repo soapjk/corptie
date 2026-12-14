@@ -18,13 +18,14 @@ struct SoftwareUpdateSettingsTests {
         #expect(label(nil, "") == L10n("Version unknown"))
     }
 
-    @Test func inactiveUpdaterCannotChangeAutomaticChecks() {
-        let info = ["CFBundleIdentifier": "com.corptie.mac"]
+    @Test func onlyProductionCanCheckManuallyWithoutSparkle() {
+        let info = ["CFBundleIdentifier": "com.corptie.mac", "CFBundleShortVersionString": "0.5.337"]
         let development = SoftwareUpdater(info: info, isDevelopment: true)
         let unconfigured = SoftwareUpdater(info: info, isDevelopment: false)
-        #expect(development.statusMessage != unconfigured.statusMessage)
+        #expect(!development.canCheckForUpdates)
+        #expect(unconfigured.canCheckForUpdates && unconfigured.state == .manualOnly)
+        #expect(unconfigured.automaticChecksExplanation == L10n("This build supports manual checks only. Download and install updates from GitHub."))
         for updater in [development, unconfigured] {
-            #expect(!updater.canCheckForUpdates)
             #expect(!updater.canChangeAutomaticChecks)
             updater.setAutomaticChecks(true)
             #expect(!updater.automaticallyChecksForUpdates)
@@ -44,7 +45,12 @@ struct SoftwareUpdateSettingsTests {
                 "Software Update", "Current version", "Version unknown", "Build %@", "Check for Updates…",
                 "Version %@ (build %@)", "Check Now", "Official releases on GitHub", "Automatically check for updates",
                 "Takes effect immediately. This setting does not enable automatic installation.",
-                "Development builds do not check for production updates.", "This build has no update feed or verification key.",
+                "Development builds do not check for production updates.",
+                "Cannot check for updates because the installed version is unknown.",
+                "Check GitHub for the latest official release.", "Version %@ is available. Download it from GitHub.",
+                "You have the latest official release.", "Your version is newer than the latest official release (%@).",
+                "Could not check GitHub for updates. Try again or visit the releases page.",
+                "This build supports manual checks only. Download and install updates from GitHub.",
                 "The update feed or verification key is invalid.", "The software updater could not start.",
                 "Ready to check for updates.", "Checking for updates…", "Update in progress…", "The updater is unavailable.",
                 "An update is available.", "No compatible updates found.", "Update cancelled.",
