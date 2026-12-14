@@ -5297,8 +5297,11 @@ private struct NormalFlowComposerFixture: View {
         SessionConversationPage {
             Color.clear.frame(height: 48)
         } timeline: { actionsHeight in
+            // An offscreen window has no display-link ticks to prepare older rows.
+            // Target the latest message to load the full scroll range at the bottom.
             AppKitChatTimelineView(sessionID: "normal-flow", rows: rows, scrollToBottomRevision: 0,
-                followsLatest: .constant(true), onToggleExpansion: { _ in }, bottomClearance: actionsHeight)
+                followsLatest: .constant(true), onToggleExpansion: { _ in },
+                navigationRowID: rows.last?.id, navigationRevision: 1, bottomClearance: actionsHeight)
         } jump: {
             EmptyView()
         } actions: {
