@@ -513,7 +513,14 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         XCTAssertEqual(row.scheduledTrigger?.receipt, card.receipt)
         XCTAssertEqual(row.copyText, card.messageText)
         XCTAssertTrue(row.images.isEmpty)
-        XCTAssertNil(row.expandableTurnId)
+        let disclosure = ScheduledTriggerPresentation.expansionID(for: automation.id)
+        XCTAssertEqual(row.expandableTurnId, disclosure)
+        XCTAssertEqual(row.scheduledTrigger?.isExpanded, false)
+        let expanded = builder.nativeAppKitRow(.init(kind: .message(automation)), expandedTurnIds: [disclosure])
+        XCTAssertEqual(expanded.scheduledTrigger?.isExpanded, true)
+        XCTAssertNotEqual(expanded.contentRevision, row.contentRevision)
+        XCTAssertEqual(expanded.copyText, row.copyText)
+        XCTAssertTrue(expanded.images.isEmpty)
     }
 
     @MainActor

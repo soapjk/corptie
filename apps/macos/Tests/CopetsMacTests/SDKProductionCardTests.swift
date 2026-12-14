@@ -36,9 +36,9 @@ final class SDKProductionCardTests: XCTestCase {
     }
 
     func testProductionAutomationReceiptIsVisibleAndBoundsLongLiteralContent() async throws {
-        func makeRow(_ lines: Int, diagnosticLines: Int = 1) throws -> AppKitChatTimelineRow {
+        func makeRow(_ lines: Int, diagnosticLines: Int = 1, expanded: Bool = false) throws -> AppKitChatTimelineRow {
             let plan: [String: Any] = [
-                "triggerType": "condition", "timezone": "Asia/Shanghai",
+                "triggerType": "condition", "conditionKind": "verificationMarker", "timezone": "Asia/Shanghai",
                 "createdAt": "2026-12-13T14:47:50.353Z", "expiresAt": "2026-12-13T15:22:50.353Z",
                 "misfire": "fireOnce", "maxRetries": 5, "timeoutSeconds": 3600,
                 "message": Array(repeating: "读取本次验证结果，结合已采集的调用栈继续分析。如果该批次已经处理，请勿重复运行或汇报。",
@@ -49,16 +49,21 @@ final class SDKProductionCardTests: XCTestCase {
                 "schemaVersion": 1, "revision": "r\(lines)", "plan": plan
             ] as [String: Any])
             let receipt = try JSONDecoder().decode(ConversationAutomationReceipt.self, from: data)
+            let now = try XCTUnwrap(ConversationTimestampText.date(from: "2026-12-14T00:00:00Z"))
             let card = receipt.presentation(title: "新建页缩放对照验证完成后分析",
-                words: ConversationEventText(languageCode: "zh-Hans"), conditionInterval: 8)
-            var row = message("")
-            row.contentRevision = lines + diagnosticLines
-            row.scheduledTrigger = .init(text: "", isExpanded: false, expansionID: "trigger", receipt: card)
+                words: ConversationEventText(languageCode: "zh-Hans"), conditionInterval: 8, now: now)
+            var row = AppKitChatTimelineRow(id: "receipt", contentRevision: lines + diagnosticLines + (expanded ? 1 : 0),
+                nativeText: "", copyText: card.copyText, nativeStyle: .agent, title: card.title, metadata: card.status,
+                expandableTurnId: "trigger", isExpanded: expanded, showsHeader: true)
+            row.scheduledTrigger = .init(text: "", isExpanded: expanded, expansionID: "trigger", receipt: card)
             return row
         }
         _ = NSApplication.shared
         let row = try makeRow(1)
         let card = try XCTUnwrap(row.scheduledTrigger?.receipt)
+        XCTAssertEqual(card.schedule?.label, "触发条件")
+        XCTAssertEqual(card.schedule?.value, "检测到验证完成标记")
+        XCTAssertEqual(card.schedule?.note, "每 8 秒检查")
         for (width, scheme) in [(CGFloat(480), ColorScheme.light), (CGFloat(280), ColorScheme.dark)] {
             let renderer = ImageRenderer(content: ConversationAutomationReceiptCard(card)
                 .frame(width: width).background(scheme == .light ? Color.white : Color.black)
@@ -89,11 +94,15 @@ final class SDKProductionCardTests: XCTestCase {
             XCTAssertEqual(harness.height, short, accuracy: 2)
             XCTAssertEqual(harness.cell.hostUpdateCount, hostUpdates)
             try await harness.replace(makeRow(100))
+            XCTAssertEqual(harness.height, short, accuracy: 2, "Collapsed rows never measure the whole message")
+            try await harness.replace(makeRow(100, expanded: true))
             let long = harness.height
             XCTAssertGreaterThan(long, short)
             XCTAssertLessThanOrEqual(long, short + MessageCardMetrics.maximumUserCardHeight)
-            try await harness.replace(makeRow(1000))
+            try await harness.replace(makeRow(1000, expanded: true))
             XCTAssertEqual(harness.height, long, accuracy: 2)
+            try await harness.replace(makeRow(1000))
+            XCTAssertEqual(harness.height, short, accuracy: 2)
         }
     }
 

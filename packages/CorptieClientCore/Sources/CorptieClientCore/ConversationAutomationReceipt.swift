@@ -13,6 +13,7 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
         public let createdAt: String?
         public let timezone: String?
         public let triggerType: String?
+        public let conditionKind: String?
         public let runAt: String?
         public let intervalSeconds: Int?
         public let expiresAt: String?
@@ -55,6 +56,22 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
     public struct Field: Equatable, Sendable {
         public let label: String
         public let value: String
+        public var secondary = false
+
+        /// Keep collapsed text layout independent of the size of the full message.
+        public var preview: String {
+            let prefix = value.drop(while: \.isWhitespace).prefix(160)
+            let line = prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return prefix.endIndex == value.endIndex ? line : line + "…"
+        }
+    }
+
+    public struct Schedule: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable { case condition, time, interval }
+        public let kind: Kind
+        public let label: String
+        public let value: String
+        public let note: String?
     }
 
     /// The timeline and clipboard share this projection. Diagnostic snapshots
@@ -62,6 +79,10 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
     public struct Presentation: Equatable, Sendable {
         public let title: String
         public let status: String
+        public let executionStatus: String?
+        public let schedule: Schedule?
+        public let metadata: [Field]
+        /// Complete wording (including the named time zone) for copying.
         public let fields: [Field]
         public let error: String?
         public let messages: [Field]
@@ -79,7 +100,8 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
     }
 
     public func presentation(title: String, words: ConversationEventText,
-                             conditionInterval: Double? = nil, processInterval: Double? = nil) -> Presentation {
+                             conditionInterval: Double? = nil, processInterval: Double? = nil,
+                             now: Date = .now) -> Presentation {
         var messages = [Field]()
         let scheduled = nonBlank(plan.message)
         let triggered = nonBlank(execution?.triggerMessage)
@@ -107,10 +129,14 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
             default: break
             }
         }
+        let projected = project(words, conditionInterval: conditionInterval, processInterval: processInterval, now: now)
         return Presentation(
             title: title == scheduled ? words.automationTitle : nonBlank(title) ?? words.automationTitle,
             status: statusLabel(words),
-            fields: fields(words, conditionInterval: conditionInterval, processInterval: processInterval),
+            executionStatus: execution?.status,
+            schedule: projected.schedule,
+            metadata: projected.metadata,
+            fields: projected.full,
             error: nonBlank(execution?.errorMessage) ?? nonBlank(execution?.errorCode),
             messages: messages
         )
@@ -123,62 +149,154 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
 
     public func fields(_ words: ConversationEventText, conditionInterval: Double? = nil,
                        processInterval: Double? = nil) -> [Field] {
-        var result = [Field]()
-        func add(_ label: String, _ value: String?) {
-            if let value = nonBlank(value) { result.append(Field(label: label, value: value)) }
+        project(words, conditionInterval: conditionInterval, processInterval: processInterval, now: .now).full
+    }
+
+    private func primarySchedule(_ words: ConversationEventText, runAt: String?,
+                                 conditionInterval: Double?, processInterval: Double?) -> Schedule? {
+        switch plan.triggerType {
+        case "condition", "process", "processExit":
+            let process = plan.triggerType != "condition"
+            let cadence = words.scheduleDuration(process ? processInterval : conditionInterval)
+            let value: String
+            if process {
+                value = words.text("监控的进程退出", "Monitored process exits")
+            } else {
+                value = switch plan.conditionKind {
+                case "verificationMarker": words.text("检测到验证完成标记", "Verification marker detected")
+                case "completionMarker": words.text("检测到完成标记", "Completion marker detected")
+                case "fileExists": words.text("指定文件存在", "Specified file exists")
+                default: words.text("自定义检查通过", "Custom check passes")
+                }
+            }
+            return Schedule(kind: .condition, label: words.text("触发条件", "Condition"), value: value,
+                            note: cadence.map { words.text("每 \($0)检查", "Check every \($0)") })
+        case "interval":
+            return words.scheduleDuration(plan.intervalSeconds.map(Double.init)).map {
+                Schedule(kind: .interval, label: words.text("执行间隔", "Interval"), value: $0, note: nil)
+            }
+        default:
+            return runAt.map {
+                Schedule(kind: .time, label: words.text("执行时间", "Run at"), value: $0,
+                         note: plan.triggerType == "after" ? words.text("延时执行", "Delayed") : nil)
+            }
+        }
+    }
+
+    private func executionPolicy(_ words: ConversationEventText) -> ([Field], String) {
+        var fields = [Field]()
+        var descriptions = [String]()
+        func add(_ label: String, _ value: String, _ description: String) {
+            fields.append(Field(label: label, value: value))
+            descriptions.append(description)
+        }
+        let missed = words.text("错过执行", "If missed")
+        switch plan.misfire {
+        case "skip": add(missed, words.text("跳过", "Skip"), words.text("错过不补", "Skip missed runs"))
+        case "fireOnce", "coalesce_once":
+            add(missed, words.text("补 1 次", "Run once"), words.text("恢复后补一次", "Run once on recovery"))
+        case "catchUp":
+            add(missed, words.text("按计划补执行", "Catch up"), words.text("按计划补执行", "Catch up on missed runs"))
+        default: break
+        }
+        if let count = plan.maxRetries {
+            let description = count == 0 ? words.text("不重试", "No retries")
+                : words.text("最多重试 \(count) 次", count == 1 ? "1 retry" : "Up to \(count) retries")
+            add(words.text("重试上限", "Max retries"), words.text("\(count) 次", "\(count)"), description)
+        }
+        if let duration = words.scheduleDuration(plan.timeoutSeconds.map(Double.init)) {
+            add(words.text("执行超时", "Timeout"), duration, words.text("超时 \(duration)", "\(duration) timeout"))
+        }
+        return (fields, descriptions.joined(separator: " · "))
+    }
+
+    private func project(_ words: ConversationEventText, conditionInterval: Double?,
+                         processInterval: Double?, now: Date) -> (schedule: Schedule?, metadata: [Field], full: [Field]) {
+        var full = [Field]()
+        var timing = [Field]()
+        var details = [Field]()
+        func add(_ label: String, _ value: String?, compact: String? = nil) {
+            guard let value = nonBlank(value) else { return }
+            full.append(Field(label: label, value: value))
+            details.append(Field(label: label, value: compact ?? value))
         }
         let timeZone = plan.timezone.flatMap(TimeZone.init(identifier:))
         let format = Date.FormatStyle(date: .numeric, time: .standard,
                                      locale: Locale(identifier: words.languageCode),
                                      timeZone: timeZone ?? .gmt)
-        func date(_ stamp: String?) -> String? {
-            guard let stamp, timeZone != nil, let instant = ConversationTimestampText.date(from: stamp) else { return stamp }
-            return instant.formatted(format)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone ?? .gmt
+        let previousYear = calendar.date(byAdding: .year, value: -1, to: now) ?? now
+        let nextYear = calendar.date(byAdding: .year, value: 1, to: now) ?? now
+        var offsets = Set<Int>()
+        func date(_ stamp: String?, scheduled: Bool = false) -> (full: String, compact: String)? {
+            guard let stamp = nonBlank(stamp) else { return nil }
+            guard let timeZone, let instant = ConversationTimestampText.date(from: stamp) else { return (stamp, stamp) }
+            offsets.insert(timeZone.secondsFromGMT(for: instant))
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: instant)
+            let full = instant.formatted(format)
+            guard let year = parts.year, let month = parts.month, let day = parts.day,
+                  let hour = parts.hour, let minute = parts.minute, let second = parts.second else { return (full, full) }
+            let prefix = instant <= previousYear || instant >= nextYear ? "\(year)/" : ""
+            let seconds = scheduled && second == 0 ? "" : String(format: ":%02d", second)
+            return (full, prefix + String(format: "%02d/%02d %02d:%02d", month, day, hour, minute) + seconds)
+        }
+        func addDate(_ label: String, _ stamp: String?) {
+            if let value = date(stamp) { add(label, value.full, compact: value.compact) }
         }
         let interval = plan.triggerType == "interval"
         let observed = ["condition", "process", "processExit"].contains(plan.triggerType ?? "")
-        let schedule = words.executionPlan(
-            trigger: plan.triggerType, runAt: interval ? nil : plan.runAt, nextRunAt: nil,
-            interval: plan.intervalSeconds.map(Double.init), conditionInterval: conditionInterval,
-            processInterval: processInterval, formatDate: date)
-        add(words.text("执行计划", "Schedule"), schedule ?? (interval ? nil : date(plan.runAt)))
+        // For observers runAt is the first check, never a promised execution time.
+        let created = date(plan.createdAt)
+        let run = observed && plan.runAt == plan.createdAt ? created : date(plan.runAt, scheduled: !observed && !interval)
+        let schedule = primarySchedule(words, runAt: run?.compact, conditionInterval: conditionInterval,
+                                       processInterval: processInterval)
+        if plan.triggerType == "condition", plan.conditionKind != nil, let schedule {
+            let text = [schedule.value, schedule.note].compactMap { $0 }.joined(separator: " · ")
+            full.append(Field(label: schedule.label, value: text))
+        } else if let text = words.executionPlan(trigger: plan.triggerType, runAt: interval ? nil : plan.runAt,
+            nextRunAt: nil, interval: plan.intervalSeconds.map(Double.init), conditionInterval: conditionInterval,
+            processInterval: processInterval, formatDate: { _ in run?.full }) ?? (interval ? nil : run?.full) {
+            full.append(Field(label: words.text("执行计划", "Schedule"), value: text))
+        }
         if plan.supplementalActions?.contains(where: { $0.type == "activateSession" }) == true {
             add(words.text("操作", "Action"), words.text("激活会话", "Activate session"))
         }
-        add(words.text("时区", "Time zone"), plan.timezone)
-        add(words.text("创建时间", "Created at"), date(plan.createdAt))
-        if interval { add(words.text("首次执行", "First run"), date(plan.runAt)) }
-        if observed, plan.runAt != plan.createdAt {
-            add(words.text("开始检查", "First check"), date(plan.runAt))
+        let zoneLabel = words.text("时区", "Time zone")
+        if let zone = nonBlank(plan.timezone) { full.append(Field(label: zoneLabel, value: zone)) }
+        if let created {
+            full.append(Field(label: words.text("创建时间", "Created at"), value: created.full))
+            timing.append(Field(label: words.text("创建", "Created"), value: created.compact, secondary: true))
         }
-        if let expiresAt = date(nonBlank(plan.expiresAt)) {
-            add(words.text("过期时间", "Expires at"), expiresAt)
-        } else {
-            add(words.text("过期时间", "Expires at"), interval
-                ? words.text("不过期，永久循环", "Never, repeats indefinitely") : words.text("不过期", "Never"))
+        if let run, interval || (observed && plan.runAt != plan.createdAt) {
+            let label = interval ? words.text("首次执行", "First run") : words.text("开始检查", "First check")
+            add(label, run.full, compact: run.compact)
         }
-        let missed: String? = switch plan.misfire {
-        case "skip": words.text("错过不补", "Skip missed runs")
-        case "fireOnce", "coalesce_once": words.text("恢复后补一次", "Run once on recovery")
-        case "catchUp": words.text("按计划补执行", "Catch up on missed runs")
-        default: nil
-        }
-        let retries = plan.maxRetries.map { count in
-            count == 0 ? words.text("不重试", "No retries")
-                : words.text("最多重试 \(count) 次", count == 1 ? "1 retry" : "Up to \(count) retries")
-        }
-        let timeout = words.scheduleDuration(plan.timeoutSeconds.map(Double.init))
-            .map { words.text("超时 \($0)", "\($0) timeout") }
-        add(words.text("执行策略", "Policy"), [missed, retries, timeout].compactMap { $0 }.joined(separator: " · "))
+        let expiry = date(plan.expiresAt)
+        let never = words.text("不过期", "Never")
+        full.append(Field(label: words.text("过期时间", "Expires at"), value: expiry?.full ??
+            (interval ? words.text("不过期，永久循环", "Never, repeats indefinitely") : never)))
+        timing.append(Field(label: words.text("过期", "Expires"), value: expiry?.compact ?? never, secondary: true))
+        let (policy, policyText) = executionPolicy(words)
+        if !policyText.isEmpty { full.append(Field(label: words.text("执行策略", "Policy"), value: policyText)) }
         if let execution {
             if observed || execution.scheduledFor != plan.runAt {
-                add(words.text("本次计划", "Scheduled for"), date(execution.scheduledFor))
+                addDate(words.text("本次计划", "Scheduled for"), execution.scheduledFor)
             }
-            add(words.text("排队时间", "Queued at"), date(execution.queuedAt))
-            add(words.text("开始时间", "Started at"), date(execution.startedAt))
-            add(words.text("结束时间", "Ended at"), date(execution.completedAt))
+            addDate(words.text("排队时间", "Queued at"), execution.queuedAt)
+            addDate(words.text("开始时间", "Started at"), execution.startedAt)
+            addDate(words.text("结束时间", "Ended at"), execution.completedAt)
             add(words.text("尝试次数", "Attempts"), execution.attemptCount.map(String.init))
         }
-        return result
+        if var zone = nonBlank(plan.timezone) {
+            // A single offset would misrepresent a window crossing daylight saving.
+            if offsets.count == 1, let offset = offsets.first, offset.isMultiple(of: 60) {
+                let minutes = abs(offset) / 60
+                let suffix = minutes % 60 == 0 ? "" : String(format: ":%02d", minutes % 60)
+                zone = offset == 0 ? "UTC" : "UTC\(offset < 0 ? "-" : "+")\(minutes / 60)\(suffix)"
+            }
+            timing.append(Field(label: zoneLabel, value: zone, secondary: true))
+        }
+        return (schedule, policy + timing + details, full)
     }
 }
