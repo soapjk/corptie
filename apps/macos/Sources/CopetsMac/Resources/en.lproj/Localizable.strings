@@ -2555,6 +2555,9 @@
 "正在读取远端配置…" = "Loading remote settings…";
 "远端项目需要可用的 Agent 和 Provider" = "This project needs an available agent and provider.";
 "暂无项目" = "No projects";
+"搜索项目" = "Search projects";
+"没有匹配的项目" = "No matching projects";
+"不在项目中工作" = "Work without a project";
 "无法访问该会话" = "Session unavailable";
 "执行引擎" = "Provider";
 "加载更多" = "Load More";

@@ -243,13 +243,22 @@ struct PadConversationCreationPage: View {
                                 }
                             }
                         } destination: {
-                            if choosingProject {
-                                projectChoices.disabled(busy || submitted)
-                            }
                             HStack(spacing: 18) {
                                 Button { choosingProject.toggle() } label: {
                                     Label([remote?.address, project?.name ?? selectedName ?? "选择项目"]
-                                        .compactMap { $0 }.joined(separator: " · "), systemImage: "folder").lineLimit(1)
+                                        .compactMap { $0 }.joined(separator: " · "), systemImage: "folder")
+                                        .lineLimit(1).truncationMode(.middle)
+                                        .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(ProjectPickerButtonStyle(active: choosingProject))
+                                .focusEffectDisabled()
+                                .disabled(busy || submitted)
+                                .accessibilityIdentifier("creation-project-button")
+                                .popover(isPresented: $choosingProject, arrowEdge: .bottom) {
+                                    projectChoices
+                                        .disabled(busy || submitted)
+                                        .presentationDetents([.medium, .large])
+                                        .presentationDragIndicator(.visible)
                                 }
                                 Menu {
                                     ForEach(roles) { role in
@@ -402,28 +411,25 @@ struct PadConversationCreationPage: View {
     }
 
     private var projectChoices: some View {
-        List {
-            Button("聊天") { select(primary, nil, nil) }
-            Button("新建项目") { choosingProject = false; addingProject = true }
-            DeviceProjectGroup(name: primary.connectedCloudMacName ?? primary.address, route: primary,
-                               items: primaryWorkspace.projects, cursor: primaryWorkspace.projectCursor) { _, cursor in
-                let api = ClientInventory(transport: try await primary.transport())
-                return (primary, try await api.projects(cursor: cursor))
+        let current = DeviceProjectGroup(id: primary.serverID, name: primary.connectedCloudMacName ?? primary.address,
+            route: primary, items: primaryWorkspace.projects, cursor: primaryWorkspace.projectCursor) { _, cursor in
+            let api = ClientInventory(transport: try await primary.transport())
+            return (primary, try await api.projects(cursor: cursor))
+        } choose: { device, item in select(device, item.id, item.name) }
+        let others = PadProjectHost.alternatives(to: primary).map { host in
+            DeviceProjectGroup<PadConnection>(id: host.id, name: host.name) { previous, cursor in
+                let target = previous ?? host.resolve()
+                await target.connectIfNeeded()
+                try Task.checkCancellation()
+                guard target.connected else { throw ClientConnectionError.invalidResponse }
+                let api = ClientInventory(transport: try await target.transport())
+                return (target, try await api.projects(cursor: cursor))
             } choose: { device, item in select(device, item.id, item.name) }
-            ForEach(PadProjectHost.alternatives(to: primary)) { host in
-                DeviceProjectGroup<PadConnection>(name: host.name) { previous, cursor in
-                    let target = previous ?? host.resolve()
-                    await target.connectIfNeeded()
-                    try Task.checkCancellation()
-                    guard target.connected else { throw ClientConnectionError.invalidResponse }
-                    let api = ClientInventory(transport: try await target.transport())
-                    return (target, try await api.projects(cursor: cursor))
-                } choose: { device, item in select(device, item.id, item.name) }
-            }
         }
-        .listStyle(.plain)
-        .frame(height: 240)
-        .id(primary.serverID)
+        return ConversationProjectPicker(devices: [current] + others, selectedDevice: connection.serverID,
+            selectedProject: projectID, create: { choosingProject = false; addingProject = true },
+            chat: { select(primary, nil, nil) })
+            .id(primary.automationNotificationScope)
     }
 
     private func select(_ device: PadConnection, _ id: String?, _ name: String?) {

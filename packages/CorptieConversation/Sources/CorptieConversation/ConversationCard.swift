@@ -28,11 +28,13 @@ struct ConversationCardButton<Label: View, Detail: View>: View {
 
 public extension View {
     func conversationCard<Content: View>(isPresented: Binding<Bool>, anchor: UnitPoint? = nil,
-                                         above: Bool = false, @ViewBuilder content: @escaping () -> Content) -> some View {
+                                         above: Bool = false, alignLeading: Bool = false,
+                                         @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(macOS)
         background {
             if isPresented.wrappedValue {
-                CardAnchor(presented: isPresented, point: anchor, above: above, content: content())
+                CardAnchor(presented: isPresented, point: anchor, above: above,
+                           alignLeading: alignLeading, content: content())
             }
         }
         #else
@@ -60,7 +62,7 @@ public extension View {
 import AppKit
 
 enum CardPlacement {
-    static func frame(size: CGSize, anchor: CGRect, area: CGRect, above: Bool) -> CGRect {
+    static func frame(size: CGSize, anchor: CGRect, area: CGRect, above: Bool, alignLeading: Bool = false) -> CGRect {
         let bounds = area.insetBy(dx: 6, dy: 6)
         let width = min(size.width, bounds.width)
         let height = min(size.height, bounds.height)
@@ -68,7 +70,8 @@ enum CardPlacement {
         let bottom = anchor.minY - bounds.minY - 5
         let useTop = above ? top >= height || top > bottom : bottom < height && top > bottom
         let y = useTop ? anchor.maxY + 5 : anchor.minY - height - 5
-        return CGRect(x: min(max(bounds.minX, anchor.midX - width / 2), bounds.maxX - width),
+        let x = alignLeading ? anchor.minX : anchor.midX - width / 2
+        return CGRect(x: min(max(bounds.minX, x), bounds.maxX - width),
                       y: min(max(bounds.minY, y), bounds.maxY - height), width: width, height: height)
     }
 }
@@ -90,7 +93,7 @@ public final class ConversationCardPanel: NSPanel {
     }
 
     public func show<Content: View>(_ content: Content, at view: NSView, point: UnitPoint? = nil,
-                                    above: Bool = false, dismiss: (() -> Void)? = nil) {
+                                    above: Bool = false, alignLeading: Bool = false, dismiss: (() -> Void)? = nil) {
         guard let owner = view.window, let screen = owner.screen else { return }
         onClose = dismiss
         let root = CardBody(content: content)
@@ -107,7 +110,7 @@ public final class ConversationCardPanel: NSPanel {
                             y: anchor.maxY - point.y * anchor.height, width: 0, height: 0)
         }
         let frame = CardPlacement.frame(size: contentView?.intrinsicContentSize ?? .zero, anchor: anchor,
-                                        area: screen.visibleFrame, above: above)
+                                        area: screen.visibleFrame, above: above, alignLeading: alignLeading)
         if self.frame != frame { setFrame(frame, display: true) }
         guard monitor == nil else { return }
         owner.addChildWindow(self, ordered: .above)
@@ -164,6 +167,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
     @Binding var presented: Bool
     let point: UnitPoint?
     let above: Bool
+    let alignLeading: Bool
     let content: Content
 
     func makeCoordinator() -> ConversationCardPanel { ConversationCardPanel() }
@@ -174,7 +178,8 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
         let environment = context.environment
         DispatchQueue.main.async { [weak view, weak panel] in
             guard let view, presented else { return }
-            panel?.show(content.environment(\.self, environment), at: view, point: point, above: above) {
+            panel?.show(content.environment(\.self, environment), at: view, point: point, above: above,
+                        alignLeading: alignLeading) {
                 presented = false
             }
         }

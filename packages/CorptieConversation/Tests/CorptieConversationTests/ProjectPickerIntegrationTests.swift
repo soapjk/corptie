@@ -192,12 +192,197 @@ private struct PickerInteractionHost: View {
 }
 
 extension ProjectPickerIntegrationTests {
-    func testPickerAccessibleActionsAndWheel() async throws {
-        _ = NSApplication.shared
+    private func enableAccessibility() -> () -> Void {
         let attribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let original = NSApp.accessibilityAttributeValue(attribute) as? Bool ?? false
         NSApp.accessibilitySetValue(true, forAttribute: attribute)
-        defer { NSApp.accessibilitySetValue(original, forAttribute: attribute) }
+        return { NSApp.accessibilitySetValue(original, forAttribute: attribute) }
+    }
+
+    // SwiftUI accessibility nodes can expose AX attributes without adopting NSAccessibilityProtocol.
+    private func attribute(_ node: NSObject, _ key: String) -> Any? {
+        guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+        return node.value(forKey: key)
+    }
+    private func buttons(_ node: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 15 else { return [] }
+        let role = attribute(node, "accessibilityRole") as? String
+        if role == NSAccessibility.Role.button.rawValue { return [node] }
+        let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+        return children.flatMap { buttons($0, depth: depth + 1) }
+    }
+    private func name(_ node: NSObject) -> String {
+        for key in ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"] {
+            if let text = attribute(node, key) as? String, !text.isEmpty { return text }
+        }
+        return ""
+    }
+    private func activate(_ button: NSObject) throws {
+        let selector = NSSelectorFromString("accessibilityPerformPress")
+        XCTAssertTrue(button.responds(to: selector))
+        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+        let action = unsafeBitCast(try XCTUnwrap(button.method(for: selector)), to: Press.self)
+        XCTAssertTrue(action(button, selector))
+    }
+    private func press(_ label: String, in window: NSWindow) throws {
+        let all = buttons(window)
+        let button = try XCTUnwrap(all.first { name($0) == label }, "Missing \(label) in \(all.prefix(10).map { name($0) })")
+        try activate(button)
+    }
+    private func scrolls(_ view: NSView) -> [NSScrollView] {
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap { scrolls($0) }
+    }
+
+    func testLeadingPickerPlacementFallsBackInsideTheScreen() {
+        let screen = CGRect(x: -1000, y: 40, width: 900, height: 700)
+        let anchor = CGRect(x: -840, y: 150, width: 94, height: 27)
+        let size = CGSize(width: 264, height: 320)
+        let above = CardPlacement.frame(size: size, anchor: anchor, area: screen, above: true, alignLeading: true)
+        XCTAssertEqual(above.minX, anchor.minX)
+        XCTAssertEqual(above.minY, anchor.maxY + 5)
+        let edge = anchor.offsetBy(dx: 634, dy: 545)
+        let below = CardPlacement.frame(size: size, anchor: edge, area: screen, above: true, alignLeading: true)
+        XCTAssertEqual(below.maxX, screen.maxX - 6)
+        XCTAssertEqual(below.maxY, edge.minY - 5)
+        let centered = CardPlacement.frame(size: size, anchor: anchor, area: screen, above: true)
+        XCTAssertEqual(centered.midX, anchor.midX)
+    }
+
+    func testProjectPickerSearchKeyboardAndFixedActions() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        let owner = NSWindow(contentRect: CGRect(x: 180, y: 150, width: 120, height: 28),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        owner.makeKeyAndOrderFront(nil)
+        let panel = ConversationCardPanel()
+        defer { panel.close(); owner.close() }
+        let anchor = try XCTUnwrap(owner.contentView)
+        let initial = owner.frame
+        var events: [String] = []
+        let projects = (0..<2500).map { index in
+            let title = index < 2498 ? "Project \(index)" : "Needle \(index)"
+            return ProjectPickerItem(id: "\(index)", name: title)
+        }
+        let device = DeviceProjectGroup<String>(id: "a", name: "本机", local: projects) { events.append($0) }
+        panel.show(ConversationProjectPicker(devices: [device], selectedDevice: "a", selectedProject: nil,
+            create: { events.append("create") }, chat: { events.append("chat") }),
+            at: anchor, above: true, alignLeading: true)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(owner.frame, initial)
+        XCTAssertEqual(panel.frame.width, 264, accuracy: 1)
+        let content = try XCTUnwrap(panel.contentView)
+        let editor = try XCTUnwrap(panel.firstResponder as? NSTextView)
+        let scroll = try XCTUnwrap(scrolls(content).first { ($0.documentView?.frame.height ?? 0) > 1000 })
+        func footer() throws -> CGRect {
+            let button = try XCTUnwrap(buttons(panel).first { name($0) == "新建项目" })
+            return try XCTUnwrap((button.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue)
+        }
+        let bottom = try footer()
+        let top = editor.convert(editor.bounds, to: content)
+        let start = scroll.contentView.bounds.minY
+        var samples: [Double] = []
+        for _ in 0..<20 {
+            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                          wheel1: -40, wheel2: 0, wheel3: 0))
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            let time = CACurrentMediaTime()
+            scroll.scrollWheel(with: event)
+            content.layoutSubtreeIfNeeded()
+            samples.append((CACurrentMediaTime() - time) * 1000)
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        print("Project picker wheel dispatch + layout P95 \(samples.sorted()[18]) ms")
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY - start, 100)
+        XCTAssertEqual(try footer(), bottom)
+        XCTAssertEqual(editor.convert(editor.bounds, to: content), top)
+        editor.insertText("  NEEDLE ", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(buttons(panel).contains { name($0) == "Needle 2498" })
+        for (key, value) in [(125, "\u{f701}"), (125, "\u{f701}"), (36, "\r")] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: key == 125 ? [.function, .numericPad] : [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: value, charactersIgnoringModifiers: value,
+                isARepeat: false, keyCode: UInt16(key)))
+            panel.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertEqual(events, ["2499"])
+        try press("新建项目", in: panel)
+        try press("不在项目中工作", in: panel)
+        XCTAssertEqual(events.suffix(2), ["create", "chat"])
+    }
+
+    func testProjectPickerAppearanceAndDeviceExpansion() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        let owner = NSWindow(contentRect: CGRect(x: 180, y: 150, width: 120, height: 28),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        defer { owner.close() }
+        owner.makeKeyAndOrderFront(nil)
+        let anchor = try XCTUnwrap(owner.contentView)
+        for scheme in [ColorScheme.light, .dark] {
+            let panel = ConversationCardPanel()
+            defer { panel.close() }
+            let names = ["corptie", "留学agent项目", "investrace", String(repeating: "long-project-", count: 20)]
+            let host = PickerHost()
+            var selected = ""
+            let primary = DeviceProjectGroup<BackendTransport>(id: "local", name: "本机",
+                local: names.map { .init(id: $0, name: $0) }) { selected = $0 }
+            let remote = DeviceProjectGroup<BackendTransport>(id: "mac", name: "Mac mini") { route, cursor in
+                let transport = try route ?? host.route()
+                return (transport, try await ClientInventory(transport: transport).projects(cursor: cursor))
+            } choose: { _, item in selected = item.id }
+            panel.show(ConversationProjectPicker(devices: [primary, remote], selectedDevice: "local",
+                selectedProject: "investrace", create: {}, chat: {}).environment(\.colorScheme, scheme),
+                at: anchor, above: true, alignLeading: true)
+            try await Task.sleep(for: .milliseconds(120))
+            let initial = await host.paths
+            XCTAssertTrue(initial.isEmpty)
+            XCTAssertEqual(panel.frame.width, 264, accuracy: 1)
+            try press("Mac mini", in: panel)
+            try await Task.sleep(for: .milliseconds(140))
+            let requests = await host.paths
+            XCTAssertEqual(requests, ["/client/v1/projects"])
+            let content = try XCTUnwrap(panel.contentView)
+            content.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            XCTAssertGreaterThanOrEqual(bitmap.pixelsWide, 263)
+            // The panel may inherit a different system appearance from the
+            // hosted view. Check the actual backing and ink, not just geometry.
+            let width = bitmap.pixelsWide, height = bitmap.pixelsHigh
+            let backing = try XCTUnwrap(bitmap.colorAt(x: width - 8, y: height / 2)?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(backing.alphaComponent, 0.98)
+            if scheme == .dark { XCTAssertLessThan(backing.redComponent, 0.3) }
+            else { XCTAssertGreaterThan(backing.redComponent, 0.8) }
+            var contrastPixels = 0
+            for y in stride(from: height / 5, to: height * 4 / 5, by: 3) {
+                for x in stride(from: width / 7, to: width * 4 / 5, by: 3) {
+                    if let ink = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       abs(ink.redComponent - backing.redComponent) > 0.5 { contrastPixels += 1 }
+                }
+            }
+            XCTAssertGreaterThan(contrastPixels, 30)
+            if let directory = ProcessInfo.processInfo.environment["CORPTIE_UI_EVIDENCE_DIR"] {
+                let url = URL(fileURLWithPath: directory, isDirectory: true)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                try bitmap.representation(using: .png, properties: [:])?.write(
+                    to: url.appendingPathComponent("project-picker-\(scheme).png"))
+            }
+            try press("Same", in: panel)
+            XCTAssertEqual(selected, "first")
+        }
+    }
+
+    func testPickerAccessibleActionsAndWheel() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
         for width: CGFloat in [363, 300] {
             let state = PickerInteractionState()
             let owner = NSWindow(contentRect: CGRect(x: 200, y: 350, width: width, height: 80),
@@ -209,37 +394,6 @@ extension ProjectPickerIntegrationTests {
             owner.makeKeyAndOrderFront(nil)
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(100))
-            // SwiftUI accessibility nodes can expose AX attributes without adopting NSAccessibilityProtocol.
-            func attribute(_ node: NSObject, _ key: String) -> Any? {
-                guard node.responds(to: NSSelectorFromString(key)) else { return nil }
-                return node.value(forKey: key)
-            }
-            func buttons(_ node: NSObject, depth: Int = 0) -> [NSObject] {
-                guard depth < 15 else { return [] }
-                let role = attribute(node, "accessibilityRole") as? String
-                if depth < 4 { print("AX node", type(of: node), role ?? "-", name(node)) }
-                if role == NSAccessibility.Role.button.rawValue { return [node] }
-                let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
-                return children.flatMap { buttons($0, depth: depth + 1) }
-            }
-            func name(_ node: NSObject) -> String {
-                for key in ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"] {
-                    if let text = attribute(node, key) as? String, !text.isEmpty { return text }
-                }
-                return ""
-            }
-            func activate(_ button: NSObject) throws {
-                let selector = NSSelectorFromString("accessibilityPerformPress")
-                XCTAssertTrue(button.responds(to: selector))
-                typealias Press = @convention(c) (AnyObject, Selector) -> Bool
-                let action = unsafeBitCast(try XCTUnwrap(button.method(for: selector)), to: Press.self)
-                XCTAssertTrue(action(button, selector))
-            }
-            func press(_ label: String, in window: NSWindow) throws {
-                let all = buttons(window)
-                let button = try XCTUnwrap(all.first { name($0) == label }, "Missing \(label) in \(all.prefix(10).map { name($0) })")
-                try activate(button)
-            }
             try press("Open picker", in: owner)
             for _ in 0..<50 where owner.childWindows?.isEmpty != false { try await Task.sleep(for: .milliseconds(20)) }
             let panel = try XCTUnwrap(owner.childWindows?.compactMap { $0 as? ConversationCardPanel }.first)
@@ -249,10 +403,6 @@ extension ProjectPickerIntegrationTests {
             try press("Reload models", in: panel)
             try await Task.sleep(for: .milliseconds(60))
             XCTAssertEqual(state.refreshed, 1)
-            func scrolls(_ view: NSView) -> [NSScrollView] {
-                if let scroll = view as? NSScrollView { return [scroll] }
-                return view.subviews.flatMap { scrolls($0) }
-            }
             let scroll = try XCTUnwrap(scrolls(content).first { ($0.documentView?.frame.height ?? 0) > 1000 })
             let start = scroll.contentView.bounds.minY
             var samples = [Double]()

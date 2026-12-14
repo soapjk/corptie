@@ -187,53 +187,61 @@ struct RemoteDirectoryPicker: View {
     }
 }
 
-struct DesktopProjectChoices: View {
-    let draft: UnifiedCreationDraft
-    let close: () -> Void
+struct DesktopProjectPicker: View {
+    @ObservedObject var draft: UnifiedCreationDraft
+    let projectName: String?
     @ObservedObject private var client = EntityAPIClient.shared
+    @State private var presented = false
     @State private var hosts: [ProjectDevice] = []
     @State private var failure: String?
     @State private var attempt = 0
-    @State private var limit = 50
 
-    var body: some View {
-        List {
-            Button(L10n("聊天")) { close(); draft.selectProject(nil) }
-            Button(L10n("新建项目")) { close(); draft.editingProject = true }
-            Section(L10n("本机")) {
-                ForEach(client.projects.prefix(limit)) { value in
-                    Button(value.name) { close(); draft.selectProject(value.id) }
-                        .lineLimit(1).truncationMode(.middle)
-                }
-                if client.projects.count > limit {
-                    Button(L10n("加载更多")) { limit += 50 }
-                } else if let error = client.projectsLoadError {
-                    Text(error)
-                    Button(L10n("重试")) { Task { await client.refreshProjects() } }
-                } else if client.projects.isEmpty {
-                    Text(L10n("暂无项目")).foregroundStyle(.secondary)
-                }
-            }
-            ForEach(hosts) { host in
-                DeviceProjectGroup<BackendTransport>(name: host.label, localize: L10n) { previous, cursor in
-                    let route: BackendTransport
-                    if let previous { route = previous } else { route = try await host.connect() }
-                    try Task.checkCancellation()
-                    return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
-                } choose: { route, item in
-                    close()
-                    draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.name))
-                }
-            }
-            if let failure {
-                Text(failure)
-                Button(L10n("重试")) { attempt += 1 }
+    private var devices: [DeviceProjectGroup<BackendTransport>] {
+        let local = DeviceProjectGroup<BackendTransport>(id: "local", name: L10n("本机"),
+            local: client.projects.map { .init(id: $0.id, name: $0.name) }) { id in
+            presented = false
+            draft.selectProject(id)
+        }
+        return [local] + hosts.map { host in
+            DeviceProjectGroup(id: host.id, name: host.label) { previous, cursor in
+                let route: BackendTransport
+                if let previous { route = previous } else { route = try await host.connect() }
+                try Task.checkCancellation()
+                return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
+            } choose: { route, item in
+                presented = false
+                draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.name))
             }
         }
-        .listStyle(.plain)
-        .frame(height: 220)
-        .task(id: attempt) {
+    }
+
+    var body: some View {
+        let label = draft.remote.map { $0.target.host.label + " / " + $0.target.name } ?? projectName ?? L10n("选择项目")
+        Button { presented.toggle() } label: {
+            Label(label, systemImage: "folder")
+                .lineLimit(1).truncationMode(.middle)
+                .padding(.horizontal, 9).frame(height: 27).contentShape(Rectangle())
+        }
+        .buttonStyle(ProjectPickerButtonStyle(active: presented))
+        .focusEffectDisabled()
+        .frame(maxWidth: 220, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: true)
+        .help(L10n("选择项目"))
+        .accessibilityIdentifier("creation-project-button")
+        .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
+            ConversationProjectPicker(devices: devices,
+                selectedDevice: draft.remote?.target.host.id ?? "local",
+                selectedProject: draft.remote?.target.id ?? draft.projectID,
+                localize: L10n, localFailure: client.projectsLoadError,
+                retryLocal: { Task { await client.refreshProjects() } },
+                discoveryFailure: failure, retryDiscovery: { attempt += 1 },
+                create: { presented = false; draft.editingProject = true },
+                chat: { presented = false; draft.selectProject(nil) })
+                .disabled(draft.submissionStarted || draft.busy)
+        }
+        .task(id: presented ? attempt : nil) {
             failure = nil
+            guard presented else { hosts = []; return }
             do {
                 let result = try await ProjectDevice.available()
                 if !Task.isCancelled { hosts = result }
