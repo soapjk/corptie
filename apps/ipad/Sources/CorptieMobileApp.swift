@@ -360,6 +360,8 @@ struct WorkspaceView: View {
     var navigationGesturesEnabled = true
     var focusedProject: ClientProject?
     var startInCreation = false
+    var unpinnedTabs: [PadTab] = []
+    var openTab: ((PadTab) -> Void)?
     @State private var openedInitialCreation = false
     @State private var expandedProjectIDs = PadProjectExpansionStore().load()
     @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
@@ -609,7 +611,7 @@ struct WorkspaceView: View {
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
                 if case .createChat = route { showCreation(nil) } else { entityRoute = route }
-        }, focusedProject: focusedProject)
+        }, focusedProject: focusedProject, unpinnedTabs: unpinnedTabs, openTab: openTab)
         .disabled(connection.busy)
         .safeAreaInset(edge: .top, spacing: 0) {
             if !commands.notice.isEmpty {

@@ -61,13 +61,8 @@ final class UnifiedSearchModel: ObservableObject {
 
     private enum SearchFailure: Error { case invalidResponse }
     static func fetchPage(_ request: UnifiedSearchRequest, _ cursor: String?) async throws -> UnifiedSearchPage {
-        var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "search"), resolvingAgainstBaseURL: false)!
-        url.queryItems = [URLQueryItem(name: "q", value: request.query), URLQueryItem(name: "scope", value: request.scope)]
-        if let projectID = request.projectID { url.queryItems?.append(URLQueryItem(name: "projectId", value: projectID)) }
-        if let cursor { url.queryItems?.append(URLQueryItem(name: "cursor", value: cursor)) }
-        let (data, response) = try await URLSession.shared.data(from: url.url!)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SearchFailure.invalidResponse }
-        return try await Task.detached { try JSONDecoder().decode(UnifiedSearchPage.self, from: data) }.value
+        try await ClientUnifiedSearchAPI(transport: CorptieAppEnvironment.backendTransport, paired: false)
+            .search(query: request.query, scope: request.scope, projectID: request.projectID, cursor: cursor)
     }
 }
 

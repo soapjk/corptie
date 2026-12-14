@@ -7,6 +7,10 @@ export function desktopUserIdentity(request) {
   return { kind: 'local_user', principalId: 'local-user' };
 }
 
+export function chatCreationResult(receipt, session = null) {
+  return { receipt, session };
+}
+
 // Desktop bridge to the existing receipt-backed, Provider-neutral chat creator.
 // Keep uncertain outcomes in that journal; never repeat a launch to recover a response.
 export function handleDesktopChatCreation({ request, response, url, api, store, readJson, sendJson }) {
@@ -19,7 +23,7 @@ export function handleDesktopChatCreation({ request, response, url, api, store, 
       if (!api) throw Object.assign(new Error('CAPABILITY_UNAVAILABLE'), { status: 503 });
       const receipt = await api.createChat(identity(), await readJson(request), identity);
       const id = receipt.entityResult?.sessionId;
-      sendJson(response, 200, { receipt, session: id ? await store.getSession(id) : null });
+      sendJson(response, 200, chatCreationResult(receipt, id ? await store.getSession(id) : null));
     } catch (error) {
       sendJson(response, error.status ?? error.statusCode ?? 500,
         { error: 'Could not create chat. Check creation status before retrying.', code: error.code ?? 'CHAT_CREATION_FAILED' });

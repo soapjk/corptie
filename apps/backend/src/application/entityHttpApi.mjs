@@ -3,6 +3,7 @@ import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
+import { projectCreationResult, wantsCreationResult } from "./clientEntityCommands.mjs";
 import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
 import { knowledgeCommand } from "./knowledgeCommandPort.mjs";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
@@ -784,7 +785,7 @@ export function handleEntityHttpRequest({
             }
             return created;
           } });
-          return sendJson(response, 201, project);
+          return sendJson(response, 201, wantsCreationResult(request) ? projectCreationResult(project) : project);
         } catch (error) {
           if (!previous && createdProjectId && error?.outcome !== "unknown" && error?.committed !== true) {
             await clearProjectAvatarFile(createdProjectId, {

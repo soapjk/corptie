@@ -254,20 +254,6 @@ extension ClientProjectCreation {
     }
 }
 
-struct RemoteDiscussionOptions: Decodable, Sendable {
-    struct Provider: Decodable, Identifiable, Sendable {
-        let id: String
-        let name: String
-        let available: Bool
-    }
-    let agents: [ClientTaskCreationOptions.Resource]
-    let providers: [Provider]
-    let defaultProviderId: String?
-    var preferredProvider: String? {
-        providers.first { $0.available && $0.id == defaultProviderId }?.id ?? providers.first(where: \.available)?.id
-    }
-}
-
 @MainActor
 final class RemoteConversation {
     let target: RemoteProjectTarget
@@ -284,34 +270,16 @@ final class RemoteConversation {
 
     init(_ target: RemoteProjectTarget) { self.target = target }
 
-    private func discussionRequest() throws -> URLRequest {
-        try target.transport.endpoint.request(path: ["client", "v1", "projects", target.id, "discussion"])
+    func options() async throws -> ClientChatCreationOptions {
+        try await ClientSessionAPI(transport: target.transport).projectDiscussionOptions(projectId: target.id)
     }
 
-    func options() async throws -> RemoteDiscussionOptions {
-        let data = try await target.transport.data(for: discussionRequest()).0
-        return try JSONDecoder().decode(RemoteDiscussionOptions.self, from: data)
-    }
-
-    private func openDiscussion(agent: String, provider: String) async throws -> String {
+    private func openDiscussion(api: ClientSessionAPI, agent: String, provider: String) async throws -> String {
         if let source { return source }
-        var request = try discussionRequest()
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["requestId": discussionID, "agentId": agent, "providerId": provider])
-        struct Discussion: Decodable {
-            struct Result: Decodable { let sessionId: String; let projectId: String }
-            let discussionResult: Result?
-            let requestId: String
-            let status: String
-            let errorCode: String?
-        }
-        let result = try JSONDecoder().decode(Discussion.self, from: await target.transport.data(for: request).0)
-        guard result.requestId == discussionID, result.status == "completed",
-              let value = result.discussionResult, value.projectId == target.id, !value.sessionId.isEmpty
-        else { throw failure(result.errorCode ?? result.status) }
-        source = value.sessionId
-        return value.sessionId
+        let session = try await api.openProjectDiscussion(projectId: target.id, requestId: discussionID,
+                                                          roleId: agent, providerId: provider)
+        source = session
+        return session
     }
 
     func send(text: String, urls: [URL], agent: String, provider: String) async throws -> String {
@@ -328,7 +296,7 @@ final class RemoteConversation {
                 source = nil
                 creation = nil
             }
-            let source = try await openDiscussion(agent: agent, provider: provider)
+            let source = try await openDiscussion(api: api, agent: agent, provider: provider)
             let input = creation ?? ClientTaskCreation(requestId: taskID, projectId: target.id,
                 title: EntityTitlePolicy.generatedDefault(String(text.prefix(48))), mainRoleId: agent, providerId: provider)
             creation = input
@@ -337,10 +305,9 @@ final class RemoteConversation {
                 try await Task.sleep(for: .seconds(1))
                 receipt = try await api.receipt(requestId: taskID)
             }
-            guard receipt.requestId == taskID, receipt.sessionId == source, receipt.kind == "create_task",
-                  receipt.status == "completed", let task = receipt.taskResult, task.projectId == target.id,
-                  !task.sessionId.isEmpty else { throw failure(receipt.errorCode ?? receipt.status) }
-            sessionID = task.logicalSessionId ?? task.sessionId
+            guard receipt.matchesTaskCreation(input, sourceSessionID: source),
+                  let task = receipt.completedTask(in: target.id) else { throw failure(receipt.errorCode ?? receipt.status) }
+            sessionID = task.deliverySessionID
         }
         guard let sessionID else { throw ClientConnectionError.invalidResponse }
         if previousText != text || previousURLs != urls { messageID = UUID().uuidString }

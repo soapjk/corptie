@@ -1,3 +1,4 @@
+import CorptieClientCore
 import CorptieConversation
 import SwiftUI
 
@@ -8,8 +9,8 @@ struct IntegrationBranchChoice: Identifiable {
     let pendingIntegration: Bool
 
     func shouldOffer(asSourceFor target: String, comparison: IntegrationBranchComparison?) -> Bool {
-        guard name != target, let comparison, comparison.name == name else { return false }
-        return comparison.ahead > 0 || worktree?.dirty == true
+        guard let comparison, comparison.name == name else { return false }
+        return comparison.isMergeSource(for: target, dirty: worktree?.dirty == true)
     }
 
     static func choices(in project: ManagedGitRepository) -> [Self] {
@@ -28,11 +29,7 @@ struct IntegrationBranchChoice: Identifiable {
     }
 }
 
-struct IntegrationBranchComparison: Decodable {
-    let name: String
-    let ahead: Int
-    let behind: Int
-}
+typealias IntegrationBranchComparison = ClientBranchComparison
 
 struct WorktreeMainIntegrationSelection: View {
     private let choices: [IntegrationBranchChoice]

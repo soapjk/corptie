@@ -469,7 +469,9 @@ private struct PadResidentTabPage: View {
                 onOpenWorktrees: { open(.worktrees) },
                 onOpenAutomation: { id in
                     if let destination = controls.selectAutomation(id: id) { open(destination) }
-                }, navigationGesturesEnabled: active)
+                }, navigationGesturesEnabled: active,
+                unpinnedTabs: PadTab.optionalTabs.filter { !preferences.contains($0) },
+                openTab: open)
         case .automations, .worktrees, .roles:
             PadControlView(tab: page, connection: connection, store: controls, openSession: openSession)
         case .resources:

@@ -17,6 +17,26 @@ public struct ClientTaskCreation: Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(requestId, forKey: .requestId)
+        try encodeFields(to: encoder)
+    }
+
+    /// The desktop bridge derives the actor from the loopback connection.
+    /// Its existing task ID doubles as the operation's idempotency key.
+    public struct DirectUserRequest: Encodable, Sendable {
+        let input: ClientTaskCreation
+        private enum Keys: CodingKey { case id, idempotencyKey }
+        public func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: Keys.self)
+            try values.encode(input.requestId, forKey: .id)
+            try values.encode(input.requestId, forKey: .idempotencyKey)
+            try input.encodeFields(to: encoder)
+        }
+    }
+
+    public var directUserRequest: DirectUserRequest { DirectUserRequest(input: self) }
+
+    private func encodeFields(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(projectId, forKey: .projectId)
         try values.encode(title, forKey: .title)
         try values.encode(mainRoleId, forKey: .mainRoleId)
@@ -57,6 +77,7 @@ public struct ClientTaskCreationResult: Codable, Sendable, Equatable {
     public let sessionId: String
     public let projectId: String
     public var startupOperationId: String?
+    public var deliverySessionID: String { logicalSessionId.flatMap { $0.isEmpty ? nil : $0 } ?? sessionId }
     public init(taskId: String, sessionId: String, projectId: String, startupOperationId: String? = nil) {
         self.taskId = taskId; self.sessionId = sessionId; self.projectId = projectId
         self.startupOperationId = startupOperationId

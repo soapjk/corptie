@@ -391,14 +391,14 @@ final class EntityAPIClient: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = [:]
-        if let title { body["title"] = title }
-        if let priority { body["priority"] = priority }
-        if let lifecycleState { body["lifecycleState"] = lifecycleState }
-        if let mainRoleId { body["mainAgentId"] = mainRoleId }
-        if let autoTitleEnabled { body["autoTitleEnabled"] = autoTitleEnabled }
-        if let coordinationEnabled { body["coordinationEnabled"] = coordinationEnabled }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        var body = ClientTaskUpdate()
+        body.title = title
+        body.priority = priority
+        body.lifecycleState = lifecycleState
+        body.mainRoleId = mainRoleId
+        body.autoTitleEnabled = autoTitleEnabled
+        body.coordinationEnabled = coordinationEnabled
+        request.httpBody = try? JSONEncoder().encode(body)
         return await performEntityMutation(request, as: CorptieTask.self)
     }
 
@@ -408,7 +408,7 @@ final class EntityAPIClient: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["archived": archived])
+        request.httpBody = try? JSONEncoder().encode(ClientTaskArchive(archived: archived))
         return await performEntityMutation(request, as: CorptieTask.self)
     }
 
@@ -1314,14 +1314,12 @@ final class EntityAPIClient: ObservableObject {
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = [:]
-        if let name { body["name"] = name }
-        if let description { body["description"] = description }
-        if let profile { body["profile"] = profile }
-        if let workspaceId { body["workspaceId"] = workspaceId }
-        if let tags { body["tags"] = tags }
-        if let contributorRoleIds { body["contributorAgentIds"] = contributorRoleIds }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        var body = ClientProjectUpdate(name: name, description: description)
+        body.profile = profile
+        body.workspaceId = workspaceId
+        body.tags = tags
+        body.contributorRoleIds = contributorRoleIds
+        request.httpBody = try? JSONEncoder().encode(body)
         if let project = await performEntityMutation(request, as: Project.self) {
             await refreshProjects()
             return project
@@ -1449,7 +1447,7 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // 创建 Project：POST /projects { name, ... } → 直接返回 project
+    // The local result includes the existing full project, including on legacy hosts.
     @discardableResult
     func createProject(id: String? = nil, name: String, description: String? = nil,
                          avatarPath: String? = nil, profile: String = "general", tags: [String] = [],
@@ -1458,18 +1456,19 @@ final class EntityAPIClient: ObservableObject {
         var request = URLRequest(url: baseURL.appending(path: "projects"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = ["name": name]
-        if let id, !id.isEmpty { body["id"] = id }
-        if let description { body["description"] = description }
-        if let avatarPath, !avatarPath.isEmpty { body["avatarPath"] = avatarPath }
-        body["profile"] = profile
-        if !tags.isEmpty { body["tags"] = tags }
-        if let workspaceId, !workspaceId.isEmpty { body["workspaceId"] = workspaceId }
-        if !contributorRoleIds.isEmpty { body["contributorAgentIds"] = contributorRoleIds }
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        if let project = await performEntityMutation(request, as: Project.self) {
+        request.setValue(ClientCreationReceipt.accept, forHTTPHeaderField: "Accept")
+        let input = ClientProjectCreation(localID: id, name: name, description: description,
+            contributorRoleIds: contributorRoleIds, avatarPath: avatarPath, profile: profile,
+            tags: tags, workspaceId: workspaceId)
+        do {
+            request.httpBody = try JSONEncoder().encode(input)
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+        if let result = await performEntityMutation(request, as: ClientCreatedProject<Project>.self) {
             await refreshProjects()
-            return project
+            return result.project
         }
         return nil
     }

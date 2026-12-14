@@ -17,6 +17,8 @@ struct PadProjectOutline: View {
     var createChild: (ClientTask) -> Void = {_ in}
     let onEntityRoute: (PadEntityRoute) -> Void
     var focusedProject: ClientProject?
+    var unpinnedTabs: [PadTab] = []
+    var openTab: ((PadTab) -> Void)?
     @AppStorage("corptie.mobile.projectOutlineSort") private var sortRaw = PadOutlineSort.standard.rawValue
     @AppStorage("corptie.mobile.projectOutlineView") private var viewMode = "groups"
     @AppStorage("corptie.mobile.groupProjectsByHost") private var groupByHost = true
@@ -363,13 +365,20 @@ struct PadProjectOutline: View {
                 if viewMode != "tasks", !otherHosts.isEmpty || !relayHosts.isEmpty {
                     Toggle("按主机分组", isOn: $groupByHost)
                 }
+                if let openTab, !unpinnedTabs.isEmpty {
+                    Section("更多功能") {
+                        ForEach(unpinnedTabs) { tab in
+                            Button(tab.title, systemImage: tab.symbol) { openTab(tab) }
+                        }
+                    }
+                }
             } label: {
                 PlatformProjectOutlineToolbarGlyph(
                     symbol: viewMode == "tasks" ? "rectangle.grid.2x2" : "rectangle.3.group"
                 )
             }
             .platformProjectOutlineToolbarControl()
-            .accessibilityLabel("切换视图")
+            .accessibilityLabel(unpinnedTabs.isEmpty ? "切换视图" : "切换视图与更多功能")
             .accessibilityValue(viewMode == "tasks" ? "卡片" : "项目分组")
             .accessibilityIdentifier("project-outline-view")
             Button {

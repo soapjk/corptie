@@ -308,7 +308,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
     },
     createProject(identity, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
-      return { schemaVersion: 1, requestId: input.requestId, kind: "project_create", status: "completed" };
+      return { schemaVersion: 1, requestId: input.requestId, kind: "project_create", status: "completed",
+        entityResult: { projectId: "project:new", name: input.name } };
     },
     createTask(identity, sessionId, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
@@ -497,15 +498,27 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(repairedLocal.body.state, "ready");
     assert.equal(repairedLocal.body.worktreeId, "tree:one");
     assert.equal((await call(localPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
+    const branchPath = "/client/v1/worktrees/repositories/repo%3Aone/branches";
+    gateway.worktreeAPI.branches = async (repositoryId, target) => ({ repositoryId, target });
+    assert.equal((await call(branchPath)).status, 401);
+    assert.deepEqual((await call(branchPath + "?comparisonTarget=release", { token: creds.accessToken })).body,
+      { repositoryId: "repo:one", target: "release" });
+    assert.equal((await call(branchPath + "?unexpected=1", { token: creds.accessToken })).status, 403);
     const candidatePath = "/client/v1/worktrees/repositories/repo%3Aone/integration-candidates";
     const candidate = await call(candidatePath, { token: creds.accessToken, method: "POST", value: {} });
+    assert.equal(candidate.status, 200);
     assert.equal(candidate.body.candidate.id, "candidate:one");
     const repositoryJobsPath = "/client/v1/worktrees/repositories/repo%3Aone/integration-jobs";
     assert.equal((await call(repositoryJobsPath, { token: creds.accessToken })).status, 404);
+    const taskScope = { version: 1, rootTaskId: "task:one", action: "sync_main",
+      expectedHierarchyRevision: 2, expectedBindingRevision: 3 };
     const startedJob = await call(repositoryJobsPath, {
-      token: creds.accessToken, method: "POST", value: { idempotencyKey: "start:one" }
+      token: creds.accessToken, method: "POST", value: { idempotencyKey: "start:one", taskScope, syncStrategy: "merge" }
     });
+    assert.equal(startedJob.status, 202);
     assert.equal(startedJob.body.job.id, "job:started");
+    assert.deepEqual(startedJob.body.job.input.taskScope, taskScope);
+    assert.equal(startedJob.body.job.input.syncStrategy, "merge");
     gateway.worktreeAPI.startCandidate = async () => {
       throw Object.assign(new Error("Resolve blocking Worktree risks."), {
         code: "PREFLIGHT_RISKS_UNRESOLVED",
@@ -524,11 +537,22 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(blockedStart.status, 409);
     gateway.worktreeAPI.startCandidate = async () => {
       throw Object.assign(new Error("busy"),{code:"TASK_HIERARCHY_BUSY",statusCode:409,
+        diagnosis:{taskId:"task:one",reason:"UNSETTLED_DELIVERY",rawPayload:"secret"},
         busyContext:{sessionTitle:"Busy Session",reason:"UNSETTLED_DELIVERY",count:3,rawPayload:"secret"}});
     };
     const busyStart=await call(repositoryJobsPath,{token:creds.accessToken,method:"POST",value:{idempotencyKey:"start:busy"}});
     assert.equal(busyStart.status,409);
     assert.deepEqual(busyStart.body.busyContext,{sessionTitle:"Busy Session",reason:"UNSETTLED_DELIVERY",count:3});
+    assert.deepEqual(busyStart.body.diagnosis, { taskId: "task:one", reason: "UNSETTLED_DELIVERY" });
+    gateway.worktreeAPI.startCandidate = async () => {
+      throw Object.assign(new Error("Review new changes"), { code: "PLAN_REFRESH_REQUIRED", statusCode: 409,
+        candidate: { id: "candidate:two" }, diff: { added: ["feature"] } });
+    };
+    const refresh = await call(repositoryJobsPath, { token: creds.accessToken, method: "POST",
+      value: { idempotencyKey: "start:refresh" } });
+    assert.equal(refresh.status, 409);
+    assert.equal(refresh.body.candidate.id, "candidate:two");
+    assert.deepEqual(refresh.body.diff, { added: ["feature"] });
     gateway.worktreeAPI.startCandidate=async()=>{throw Object.assign(new Error("private"),{statusCode:500,
       busyContext:{sessionTitle:"secret",reason:"UNSETTLED_DELIVERY"}});};
     const internal=await call(repositoryJobsPath,{token:creds.accessToken,method:"POST",value:{idempotencyKey:"start:internal"}});
@@ -605,6 +629,12 @@ test("real TLS route boundary and authenticated local approval", async () => {
       value: { requestId: "chat_create_1", title: "Chat", agentId: "agent:test", providerId: "provider:a" } });
     assert.equal(newChat.status, 200);
     assert.equal(newChat.body.entityResult.sessionId, "session:new");
+    const creationHeaders = { accept: "application/json; profile=corptie-creation" };
+    const chatResult = await call(newChatPath, { token: creds.accessToken, method: "POST", headers: creationHeaders,
+      value: { requestId: "chat_create_2", title: "Chat", agentId: "agent:test", providerId: "provider:a" } });
+    assert.equal(chatResult.status, 200);
+    assert.equal(chatResult.body.receipt.entityResult.sessionId, "session:new");
+    assert.equal(chatResult.body.session, null);
     assert.equal((await call(`${newChatPath}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(newChatPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
     const newProjectPath = "/client/v1/projects/create";
@@ -624,6 +654,11 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const newProject = await call(newProjectPath, { token: creds.accessToken, method: "POST", value: { requestId: "project_create_1", name: "Project" } });
     assert.equal(newProject.status, 202);
     assert.equal(newProject.body.kind, "project_create");
+    const projectResult = await call(newProjectPath, { token: creds.accessToken, method: "POST", headers: creationHeaders,
+      value: { requestId: "project_create_2", name: "Project" } });
+    assert.equal(projectResult.status, 201);
+    assert.deepEqual(projectResult.body.project, { id: "project:new", name: "Project" });
+    assert.equal(projectResult.body.receipt.requestId, "project_create_2");
     assert.equal((await call(`${newProjectPath}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(newProjectPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
     const createInput = { requestId: "create_123", title: "Task" };

@@ -111,8 +111,7 @@ struct PadCreateChatSheet: View {
             options = next
             if !next.roles.contains(where: { $0.id == roleID }) { roleID = next.roles.first?.id ?? "" }
             if !next.providers.contains(where: { $0.id == providerID && $0.available }) {
-                providerID = next.providers.first(where: { $0.id == next.defaultProviderId && $0.available })?.id
-                    ?? next.providers.first(where: \.available)?.id ?? ""
+                providerID = next.preferredProvider ?? ""
             }
         } catch is CancellationError { return }
         catch let failure as ClientServiceFailure where ["CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE"].contains(failure.code) {
@@ -349,6 +348,7 @@ struct PadEditProjectSheet: View {
     let project: ClientProject
     let onFinished: () -> Void
     @State private var name: String
+    @State private var projectDescription: String
     @State private var submitting = false
     @State private var commandNotice: String?
     @State private var localState: ClientProjectLocalState?
@@ -361,6 +361,7 @@ struct PadEditProjectSheet: View {
         self.project = project
         self.onFinished = onFinished
         _name = State(initialValue: project.name)
+        _projectDescription = State(initialValue: project.description ?? "")
     }
 
     var body: some View {
@@ -368,6 +369,9 @@ struct PadEditProjectSheet: View {
             Form {
                 Section("项目名称") {
                     TextField("名称", text: $name)
+                }
+                Section("项目描述") {
+                    TextField("描述", text: $projectDescription, axis: .vertical).lineLimit(2...6)
                 }
                 if supportsLocalState {
                     Section("本地目录") {
@@ -420,13 +424,12 @@ struct PadEditProjectSheet: View {
                         submitting = true
                         commandNotice = nil
                         Task {
-                            var body = ClientProjectUpdate(requestId: "")
-                            body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let detail = projectDescription == (project.description ?? "") ? nil : projectDescription
                             let receipt = await commands.run(connection, target: .project(project.id), kind: "project_update", label: "编辑项目") { api, requestID in
-                                let update = ClientProjectUpdate(requestId: requestID)
-                                var req = update
-                                req.name = body.name
-                                return try await api.projectCommand(projectId: project.id, command: .update, body: req)
+                                let update = ClientProjectUpdate(requestId: requestID,
+                                    name: title == project.name ? nil : title, description: detail)
+                                return try await api.projectCommand(projectId: project.id, command: .update, body: update)
                             }
                             submitting = false
                             if receipt?.status == "completed" {
@@ -437,7 +440,9 @@ struct PadEditProjectSheet: View {
                             }
                         }
                     }
-                    .disabled(submitting || commands.isBusy || !EntityTitlePolicy.isValid(name))
+                    .disabled(submitting || commands.isBusy || !EntityTitlePolicy.isValid(name)
+                        || (name.trimmingCharacters(in: .whitespacesAndNewlines) == project.name
+                            && projectDescription == (project.description ?? "")))
                 }
             }
         }

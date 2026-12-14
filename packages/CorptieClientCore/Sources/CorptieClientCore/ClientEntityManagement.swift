@@ -137,27 +137,28 @@ public struct ClientProjectLocalState: Decodable, Sendable, Equatable {
 /// carries the fields the matching macOS action edits.
 public struct ClientTaskUpdate: Codable, Sendable, Equatable {
     public var titleSessionId: String?
-    public let requestId: String
+    public let requestId: String?
     public var title: String?
     public var autoTitleEnabled: Bool?
     public var coordinationEnabled: Bool?
+    public var lifecycleState: String?
     public var priority: String?
     public var mainRoleId: String?
-    public init(requestId: String) { self.requestId = requestId }
+    public init(requestId: String? = nil) { self.requestId = requestId }
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case requestId
         case title
         case autoTitleEnabled, titleSessionId
         case coordinationEnabled
-        case priority
+        case priority, lifecycleState
         case mainRoleId = "mainAgentId"
     }
 }
 public struct ClientTaskArchive: Codable, Sendable, Equatable {
-    public let requestId: String
+    public let requestId: String?
     public let archived: Bool
-    public init(requestId: String, archived: Bool) { self.requestId = requestId; self.archived = archived }
+    public init(requestId: String? = nil, archived: Bool) { self.requestId = requestId; self.archived = archived }
 }
 public struct ClientTaskDeletionOptions: Codable, Sendable, Equatable {
     public var stopRunning = false
@@ -192,10 +193,24 @@ public struct ClientTaskDeletion: Codable, Sendable, Equatable {
     public init(requestId: String) { self.requestId = requestId }
 }
 public struct ClientProjectUpdate: Codable, Sendable, Equatable {
-    public let requestId: String
+    public let requestId: String?
     public var name: String?
     public var description: String?
-    public init(requestId: String) { self.requestId = requestId }
+    public var profile: String?
+    public var tags: [String]?
+    public var workspaceId: String?
+    public var contributorRoleIds: [String]?
+
+    public init(requestId: String? = nil, name: String? = nil, description: String? = nil) {
+        self.requestId = requestId
+        self.name = name
+        self.description = description
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestId, name, description, profile, tags, workspaceId
+        case contributorRoleIds = "contributorAgentIds"
+    }
 }
 public struct ClientProjectCreationOptions: Decodable, Sendable {
     public let directoryBrowsing: Bool?
@@ -218,6 +233,10 @@ public struct ClientChatCreationOptions: Decodable, Sendable {
     public let roles: [ClientTaskCreationOptions.Resource]
     public let providers: [Provider]
     public let defaultProviderId: String?
+
+    public var preferredProvider: String? {
+        providers.first { $0.available && $0.id == defaultProviderId }?.id ?? providers.first(where: \.available)?.id
+    }
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -245,23 +264,73 @@ public struct ClientChatCreation: Encodable, Sendable {
     }
 }
 public struct ClientProjectCreation: Encodable, Sendable {
-    public let directoryPath: String?
-    public let requestId: String
+    public let requestId: String?
     public let name: String
-    public let description: String
+    public let description: String?
     public let contributorRoleIds: [String]
+    public let directoryPath: String?
+    private let id: String?
+    private let avatarPath: String?
+    private let profile: String?
+    private let tags: [String]?
+    private let workspaceId: String?
+
     public init(requestId: String, name: String, description: String, contributorRoleIds: [String], directoryPath: String? = nil) {
-        self.directoryPath = directoryPath
-        self.requestId = requestId; self.name = name; self.description = description
+        self.requestId = requestId
+        self.name = name
+        self.description = description
         self.contributorRoleIds = contributorRoleIds
+        self.directoryPath = directoryPath
+        id = nil
+        avatarPath = nil
+        profile = nil
+        tags = nil
+        workspaceId = nil
     }
-    // Legacy transport names remain stable; business code uses Role.
+
+    // A local workspace ID and an authorized remote directory are distinct inputs.
+    public init(localID: String?, name: String, description: String?, contributorRoleIds: [String],
+                avatarPath: String?, profile: String, tags: [String], workspaceId: String?) {
+        requestId = nil
+        directoryPath = nil
+        self.name = name
+        self.description = description
+        self.contributorRoleIds = contributorRoleIds
+        id = localID?.isEmpty == false ? localID : nil
+        self.avatarPath = avatarPath?.isEmpty == false ? avatarPath : nil
+        self.profile = profile
+        self.tags = tags.isEmpty ? nil : tags
+        self.workspaceId = workspaceId?.isEmpty == false ? workspaceId : nil
+    }
+
     enum CodingKeys: String, CodingKey {
-        case requestId
-        case name
-        case description
+        case requestId, name, description, directoryPath, id, avatarPath, profile, tags, workspaceId
         case contributorRoleIds = "contributorAgentIds"
-        case directoryPath
+    }
+}
+
+/// A single POST works with hosts returning either the original receipt or the
+/// shared creation envelope. Only the original receipt carries command identity.
+public struct ClientCreationReceipt: Decodable {
+    public static let accept = "application/json; profile=corptie-creation"
+    public let receipt: ClientCommandReceipt
+
+    enum CodingKeys: CodingKey { case receipt }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        receipt = fields.contains(.receipt) ? try fields.decode(ClientCommandReceipt.self, forKey: .receipt)
+            : try ClientCommandReceipt(from: decoder)
+    }
+}
+
+public struct ClientCreatedProject<Project: Decodable>: Decodable {
+    public let project: Project
+    enum CodingKeys: CodingKey { case project }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        project = fields.contains(.project) ? try fields.decode(Project.self, forKey: .project)
+            : try Project(from: decoder)
     }
 }
 public struct ClientProjectDirectory: Decodable, Sendable {

@@ -1,5 +1,15 @@
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 
+export const integrationJobAccepted = 202;
+
+export async function integrationCandidate(worktrees, repositoryId, input) {
+  return { candidate: await worktrees.createCandidate(repositoryId, input) };
+}
+
+export async function startIntegrationJob(worktrees, repositoryId, input) {
+  return { job: await worktrees.startCandidate(repositoryId, input) };
+}
+
 // Repository and repository operations are independent of Agent Provider adapters.
 export function handleRepositoryWorkspaceHttpRequest({
   request, response, url, repositoryApplicationService, developmentPreview = false,
@@ -137,8 +147,8 @@ export function handleRepositoryWorkspaceHttpRequest({
     Promise.resolve()
       .then(() => decodeRouteId(worktreeManagementCandidatesMatch[1], "INVALID_REPOSITORY_ID"))
       .then((repositoryId) => readJson(request)
-        .then((input) => worktreeIntegrationJobService.createCandidate(repositoryId, input)))
-      .then((candidate) => sendJson(response, 200, { candidate }))
+        .then((input) => integrationCandidate(worktreeIntegrationJobService, repositoryId, input)))
+      .then((result) => sendJson(response, 200, result))
       .catch((error) => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), worktreeErrorBody(error)));
     return true;
   }
@@ -146,8 +156,8 @@ export function handleRepositoryWorkspaceHttpRequest({
     Promise.resolve()
       .then(() => decodeRouteId(worktreeManagementRepositoryJobsMatch[1], "INVALID_REPOSITORY_ID"))
       .then((repositoryId) => readJson(request)
-        .then((input) => worktreeIntegrationJobService.startCandidate(repositoryId, input)))
-      .then((job) => sendJson(response, 202, { job }))
+        .then((input) => startIntegrationJob(worktreeIntegrationJobService, repositoryId, input)))
+      .then((result) => sendJson(response, integrationJobAccepted, result))
       .catch((error) => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), worktreeErrorBody(error)));
     return true;
   }

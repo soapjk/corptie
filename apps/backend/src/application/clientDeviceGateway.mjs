@@ -1,7 +1,8 @@
 import { workspacePath } from "./hostWorkspaceRelay.mjs";
 import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
-import { clientTaskDeletionPlan } from './clientEntityCommands.mjs';
+import { clientTaskDeletionPlan, projectCreationResult, wantsCreationResult } from './clientEntityCommands.mjs';
+import { chatCreationResult } from "./desktopChatCreationHttp.mjs";
 import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { handleSessionArtifactHttp } from './sessionArtifactHttp.mjs';
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
@@ -23,7 +24,7 @@ import { createDetailBusinessActionService } from "./detailBusinessActionComposi
 import { handleDetailActionHttp } from "./detailActionHttpAdapter.mjs";
 import { ClientResourceAPI } from "./clientResourceAPI.mjs";
 import { TaskIntegrationAcceptanceService } from "./taskIntegrationAcceptanceService.mjs";
-import { worktreeErrorBody } from "./repositoryWorkspaceHttpApi.mjs";
+import { integrationJobAccepted, worktreeErrorBody } from "./repositoryWorkspaceHttpApi.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 
 export const reply = (response, status, body) => {
@@ -262,6 +263,7 @@ export class ClientDeviceGateway {
       const worktreeService = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/development-service$/.exec(path);
       const worktreeServiceAction = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/development-service\/actions\/([^/]+)$/.exec(path);
       const worktreePlan = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-plans$/.exec(path);
+      const worktreeBranches = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/branches$/.exec(path);
       const worktreeCandidate = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-candidates$/.exec(path);
       const worktreeRepositoryJobs = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-jobs$/.exec(path);
       const worktreeJob = /^\/client\/v1\/worktrees\/jobs\/([^/]+)$/.exec(path);
@@ -278,6 +280,7 @@ export class ClientDeviceGateway {
       const queueCursor = queue && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("after");
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
       if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+          && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
           && !(["fork", "messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
@@ -608,8 +611,9 @@ export class ClientDeviceGateway {
         }
         if (request.method === "POST") {
           const input = await body(request);
-          return reply(response, 200, await this.sessionAPI.createChat(this.authenticateRequest(request),
-            input, () => this.authenticateRequest(request)));
+          const receipt = await this.sessionAPI.createChat(this.authenticateRequest(request),
+            input, () => this.authenticateRequest(request));
+          return reply(response, 200, wantsCreationResult(request) ? chatCreationResult(receipt) : receipt);
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
@@ -621,8 +625,10 @@ export class ClientDeviceGateway {
         }
         if (request.method === "POST") {
           const input = await body(request, 64 * 1024);
-          return reply(response, 202, await this.sessionAPI.createProject(this.authenticateRequest(request),
-            input, () => this.authenticateRequest(request)));
+          const receipt = await this.sessionAPI.createProject(this.authenticateRequest(request),
+            input, () => this.authenticateRequest(request));
+          if (!wantsCreationResult(request)) return reply(response, 202, receipt);
+          return reply(response, receipt.status === "completed" ? 201 : 202, projectCreationResult(null, receipt));
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
@@ -678,7 +684,7 @@ export class ClientDeviceGateway {
       }
       if (this.worktreeAPI && (worktreeLocalState || worktreeRepository || worktreePushStatus || worktreeDelete
           || worktreeWorkspaceAction || worktreeService || worktreeServiceAction || worktreePlan
-          || worktreeCandidate || worktreeRepositoryJobs || worktreeJob || worktreeJobAction)) {
+          || worktreeBranches || worktreeCandidate || worktreeRepositoryJobs || worktreeJob || worktreeJobAction)) {
         worktreeDiagnosticAllowed = true;
         let result;
         if (worktreeLocalState && ["GET", "POST"].includes(request.method)) {
@@ -686,6 +692,8 @@ export class ClientDeviceGateway {
           this.authenticateRequest(request);
           result = await this.worktreeAPI.localState(decode(worktreeLocalState[1], "INVALID_REPOSITORY_ID"),
             decode(worktreeLocalState[2], "INVALID_WORKTREE_ID"), input);
+        } else if (request.method === "GET" && worktreeBranches) {
+          result = await this.worktreeAPI.branches(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"), url.searchParams.get("comparisonTarget"));
         } else if (request.method === "GET" && worktreeRepository) {
           const forceFreshValues = url.searchParams.getAll("forceFresh");
           if ([...url.searchParams.keys()].some(key => key !== "forceFresh") || forceFreshValues.length > 1
@@ -708,7 +716,8 @@ export class ClientDeviceGateway {
         } else if (request.method === "POST") {
           const input = await body(request, 64 * 1024);
           this.authenticateRequest(request);
-          if (worktreeDelete) result = await this.worktreeAPI.deleteWorktree(
+          if (worktreeBranches) result = await this.worktreeAPI.checkoutBranch(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"), input);
+          else if (worktreeDelete) result = await this.worktreeAPI.deleteWorktree(
             decode(worktreeDelete[1], "INVALID_REPOSITORY_ID"), decode(worktreeDelete[2], "INVALID_WORKTREE_ID"), input
           );
           else if (worktreeWorkspaceAction) result = await this.worktreeAPI.workspaceAction(
@@ -736,7 +745,7 @@ export class ClientDeviceGateway {
           else throw deviceError("ROUTE_NOT_AVAILABLE", 404);
         } else throw deviceError("ROUTE_NOT_AVAILABLE", 404);
         this.authenticateRequest(request);
-        return reply(response, 200, result);
+        return reply(response, worktreeRepositoryJobs ? integrationJobAccepted : 200, result);
       }
       if (request.method === "GET" && search && this.sessionAPI?.search) {
         const result = await this.sessionAPI.search(identity, url.searchParams);
@@ -945,16 +954,27 @@ export class ClientDeviceGateway {
     } catch (error) {
       logError("device-gateway.request", error, { stage: "request" });
       const status = error.status ?? error.statusCode ?? 500;
-      let worktreeMessage;
       if (worktreeDiagnosticAllowed) {
         try {
           this.authenticateRequest(request);
-          worktreeMessage = worktreeErrorBody(error).error;
-        } catch { /* Revoked devices cannot receive operation diagnostics. */ }
+        } catch (authError) {
+          return reply(response, authError.status ?? authError.statusCode ?? 401, { code: authError.code ?? "INVALID_CREDENTIAL" });
+        }
+        const details = worktreeErrorBody(error);
+        const code = details.code ?? "DEVICE_SERVICE_ERROR";
+        // Internal errors may contain a redacted Git message, never resource details.
+        if (status >= 500 || status === 401 || status === 403) {
+          return reply(response, status, { code, error: details.error, retryable: details.retryable });
+        }
+        if (code !== "PLAN_REFRESH_REQUIRED") {
+          delete details.candidate;
+          delete details.diff;
+        }
+        return reply(response, status, { ...details, code });
       }
       reply(response, status, {
         code: error.code ?? "DEVICE_SERVICE_ERROR",
-        ...(status < 500 || worktreeMessage ? { error: worktreeMessage ?? error.message } : {}),
+        ...(status < 500 ? { error: error.message } : {}),
         ...(status < 500 && error.busyContext ? {busyContext:worktreeErrorBody(error).busyContext} : {}),
         ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
         ...(status < 500 && error.commitPolicyBlocker ? {commitPolicyBlocker:error.commitPolicyBlocker,commitReviewId:error.commitReviewId} : {}),

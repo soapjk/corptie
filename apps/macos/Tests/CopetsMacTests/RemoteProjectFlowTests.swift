@@ -24,6 +24,7 @@ private actor RemoteRequests {
             result["kind"] = "project_create"
             result["entityResult"] = ["projectId": "p", "name": "Demo"]
         case "/client/v1/projects/p/discussion":
+            result["kind"] = "open_project_discussion"
             result["discussionResult"] = ["sessionId": "source", "projectId": "p"]
         case "/client/v1/sessions/source/tasks":
             XCTAssertEqual(input?["projectId"] as? String, "p")
@@ -91,7 +92,7 @@ final class RemoteProjectFlowTests: XCTestCase {
                 data: { request in
                     let code = "PROJECT_REPOSITORY_ROOT_REQUIRED"
                     let body = status == 409 ? #"{"code":"\#(code)"}"# : """
-                    {"schemaVersion":1,"requestId":"\(input.requestId)","kind":"project_create","sessionId":"source",
+                    {"schemaVersion":1,"requestId":"\(try XCTUnwrap(input.requestId))","kind":"project_create","sessionId":"source",
                      "status":"rejected","updatedAt":"now","errorCode":"\(code)"}
                     """
                     return (Data(body.utf8), try XCTUnwrap(HTTPURLResponse(url: request.url!,
