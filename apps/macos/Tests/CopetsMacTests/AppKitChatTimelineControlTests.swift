@@ -3319,8 +3319,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
     func testNormalFlowEditorBoundsViewportAndOnlyQuickActionsReserveDocumentSpace() async throws {
         let rows = (0..<30).map { row(id: "flow-\($0)", text: "Message \($0)") }
         for (width, editorHeight) in [(CGFloat(420), CGFloat(96)), (680, 180), (1000, 96)] {
-            let host = NSHostingView(rootView: NormalFlowComposerFixture(rows: rows, editorHeight: editorHeight)
-                .frame(width: width, height: 600))
+            func page(target: String?) -> some View {
+                NormalFlowComposerFixture(rows: rows, editorHeight: editorHeight, navigationRowID: target)
+                    .frame(width: width, height: 600)
+            }
+            let host = NSHostingView(rootView: page(target: nil))
             let window = NSWindow(contentRect: NSRect(x: -10000, y: 0, width: width, height: 600),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.contentView = host
@@ -3342,11 +3345,17 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             XCTAssertEqual(viewportFrame.height, 600 - 48 - editorHeight, accuracy: 1)
             // In the reverse table row zero reserves the measured overlay, followed by the latest message.
             XCTAssertFalse(table.isFlipped)
-            XCTAssertEqual(table.numberOfRows, rows.count + 1)
+            XCTAssertEqual(scroll.optionalItem(at: 1)?.stableId.base as? String, rows.last?.id)
             XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
             XCTAssertEqual(table.rect(ofRow: 0).height, 40, accuracy: 1)
             let lastRow = table.convert(table.rect(ofRow: 1), to: nil)
             XCTAssertEqual(lastRow.minY, actionsFrame.maxY + 6, accuracy: 1)
+            // Opening at the tail loads one page. Navigate only after measuring it
+            // so the offscreen window can load history without display-link ticks.
+            host.rootView = page(target: rows.first?.id)
+            window.layoutIfNeeded()
+            await settleMainQueue()
+            XCTAssertEqual(table.numberOfRows, rows.count + 1)
             // History uses the full viewport, including the space behind the chips.
             let range = table.frame.height - scroll.contentView.bounds.height
             scroll.contentView.scroll(to: NSPoint(x: 0, y: range / 2))
@@ -5293,15 +5302,15 @@ private struct ChromeMarker: NSViewRepresentable {
 private struct NormalFlowComposerFixture: View {
     let rows: [AppKitChatTimelineRow]
     let editorHeight: CGFloat
+    let navigationRowID: String?
     var body: some View {
         SessionConversationPage {
             Color.clear.frame(height: 48)
         } timeline: { actionsHeight in
-            // An offscreen window has no display-link ticks to prepare older rows.
-            // Target the latest message to load the full scroll range at the bottom.
             AppKitChatTimelineView(sessionID: "normal-flow", rows: rows, scrollToBottomRevision: 0,
                 followsLatest: .constant(true), onToggleExpansion: { _ in },
-                navigationRowID: rows.last?.id, navigationRevision: 1, bottomClearance: actionsHeight)
+                navigationRowID: navigationRowID, navigationRevision: navigationRowID == nil ? 0 : 1,
+                bottomClearance: actionsHeight)
         } jump: {
             EmptyView()
         } actions: {
