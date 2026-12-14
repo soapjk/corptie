@@ -32,10 +32,10 @@ public struct WorktreeErrorDetailsView: View {
                     #else
                     UIPasteboard.general.string = diagnosticText
                     #endif
-                }.buttonStyle(.borderless)
+                }.buttonStyle(.corptieInline)
                 Button { expanded.toggle() } label: {
                     Label(localize("完整错误详情"), systemImage: expanded ? "chevron.down" : "chevron.right")
-                }.buttonStyle(.borderless)
+                }.buttonStyle(.corptieInline)
                     .accessibilityValue(localize(expanded ? "已展开" : "已折叠"))
                     .accessibilityIdentifier("worktree.error.disclosure")
             }
@@ -122,9 +122,9 @@ public struct GitEffectReviewSheet: View {
             }
             if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
             HStack {
-                Button(localize("刷新证据")) { onRefresh() }.disabled(busy)
+                Button(localize("刷新证据")) { onRefresh() }.buttonStyle(.corptieAction).disabled(busy)
                 Spacer()
-                Button(localize("关闭")) { onClose() }.disabled(busy)
+                Button(localize("关闭")) { onClose() }.buttonStyle(.corptieInline).disabled(busy)
             }
         }
         .padding(20)
@@ -155,7 +155,7 @@ public struct GitEffectReviewSheet: View {
                     .disabled(busy || !proof.commandSucceeded)
                     .help(proof.commandSucceeded ? localize("有成功证据：可确认该命令已完成") : localize("没有成功证据，不能确认已完成"))
                 Button(localize("确认失败并放行")) { onResolve(effect.effectId, "rejected") }.disabled(busy)
-            }.buttonStyle(.bordered).controlSize(.small)
+            }.buttonStyle(.corptieAction).controlSize(.small)
         }
         .padding(10)
         .background(Color.secondary.opacity(0.08))
@@ -248,10 +248,10 @@ public struct ConversationWorktreeCard: View {
                         .font(WorkbenchTypography.font(for: .cardTitle)).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .frame(minHeight: headerHeight).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityValue(localize(expanded ? "已展开" : "已收起"))
+                }.buttonStyle(.corptieInline).accessibilityValue(localize(expanded ? "已展开" : "已收起"))
                 if detail?.worktree?.dirty == true {
                     Button { Task { await prepareCommit() } } label: { ConversationDetailHeaderIcon(systemName: "checkmark.circle") }
-                        .buttonStyle(.plain).foregroundStyle(Color.accentColor).disabled(loading || mutating)
+                        .buttonStyle(.corptieInline).foregroundStyle(Color.accentColor).disabled(loading || mutating)
                         .help(localize("提交修改")).accessibilityLabel(localize("提交修改"))
                 }
                 if detail?.worktree?.isMain == false {
@@ -259,7 +259,7 @@ public struct ConversationWorktreeCard: View {
                     if detail?.worktree?.hierarchy?.role != "parent" { actionButton(.merge, icon: "arrow.triangle.merge", label: detail?.worktree?.hierarchy == nil ? "合并到主分支" : "合并到父分支") }
                 }
                 Button { Task { await reload() } } label: { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).disabled(loading || mutating).accessibilityLabel(localize("刷新 Worktree 状态"))
+                    .buttonStyle(.corptieInline).disabled(loading || mutating).accessibilityLabel(localize("刷新 Worktree 状态"))
             }
             if loading && detail == nil { ProgressView() }
             if let tree = detail?.worktree {
@@ -344,7 +344,7 @@ public struct ConversationWorktreeCard: View {
                 Text(localize("仅提交当前 Worktree，不合并、同步或推送。" )).font(.caption).foregroundStyle(.secondary)
                 TextField(localize("提交信息"), text: $commitMessage, axis: .vertical).lineLimit(3...6).textFieldStyle(.roundedBorder)
                 if draft.protection.requiresDecision {
-                    Picker(localize("私密文件"), selection: $privateFilesDecision) {
+                    CorptiePicker(localize("私密文件"), selection: $privateFilesDecision) {
                         Text(localize("请选择处理方式")).tag("")
                         Text(localize("忽略并继续")).tag("ignore")
                         Text(localize("包含并继续")).tag("include")
@@ -359,9 +359,10 @@ public struct ConversationWorktreeCard: View {
                 }
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 HStack {
-                    Button(localize("取消")) { commitReview = nil }.disabled(mutating)
+                    Button(localize("取消")) { commitReview = nil }.buttonStyle(.corptieInline).disabled(mutating)
                     Spacer()
                     Button(localize("提交")) { Task { await commit(draft) } }
+                        .buttonStyle(.corptiePrimary)
                         .disabled(mutating || commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (draft.protection.requiresDecision && privateFilesDecision.isEmpty))
                 }
             }.padding(20).frame(idealWidth: 400).interactiveDismissDisabled(mutating)
@@ -379,7 +380,7 @@ public struct ConversationWorktreeCard: View {
 
     private func actionButton(_ action: ClientWorktreePlanOperation, icon: String, label: String) -> some View {
         Button { Task { await prepare(action) } } label: { ConversationDetailHeaderIcon(systemName: icon) }
-            .buttonStyle(.plain).foregroundStyle(Color.accentColor).disabled(loading || mutating || detail?.canPerform(action) != true)
+            .buttonStyle(.corptieInline).foregroundStyle(Color.accentColor).disabled(loading || mutating || detail?.canPerform(action) != true)
             .help(localize(label)).accessibilityLabel(localize(label))
     }
     @MainActor private func prepareCommit() async {
@@ -510,13 +511,15 @@ public struct ConversationWorktreeCard: View {
         }
         HStack {
             if value.status == "awaiting_confirmation" {
-                Button(localize("查看计划")) { review = value }
+                Button(localize("查看计划")) { review = value }.buttonStyle(.corptieAction)
             }
             if ["paused", "failed"].contains(value.status) {
                 Button(localize("处理后重试")) { Task { await jobAction(value, action: "retry") } }
+                    .buttonStyle(.corptieAction)
             }
             if value.canCancel {
                 Button(localize("取消任务")) { Task { await jobAction(value, action: "cancel") } }
+                    .buttonStyle(.corptieAction)
             }
         }.font(.caption).disabled(mutating)
         if value.status == "paused" { Text(localize("请处理列出的冲突后重试；取消任务不会丢弃冲突现场。" )).font(.caption2).foregroundStyle(.secondary) }
@@ -547,9 +550,9 @@ public struct ConversationWorktreeCard: View {
             if value.plan.items.contains(where: { $0.dirty }) { Text(localize("请先处理当前或主 Worktree 的未提交修改")).foregroundStyle(.orange) }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             HStack {
-                Button(localize("取消")) { review = nil }
+                Button(localize("取消")) { review = nil }.buttonStyle(.corptieInline)
                 Spacer()
-                Button(localize("确认执行")) { Task { await confirm(value) } }
+                Button(localize("确认执行")) { Task { await confirm(value) } }.buttonStyle(.corptiePrimary)
                     .disabled(mutating || !value.plan.blockingRisks.isEmpty || value.plan.items.contains(where: { $0.dirty || $0.commitStatus != "not_needed" }))
             }
         }.padding(20).frame(idealWidth: 420).fixedSize(horizontal: false, vertical: true)

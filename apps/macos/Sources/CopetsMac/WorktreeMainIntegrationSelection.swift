@@ -87,11 +87,12 @@ struct WorktreeMainIntegrationSelection: View {
                 .foregroundStyle(.secondary)
             HStack {
                 Button(L10n("Select All")) { selected = Set(sources.map(\.id)) }
-                Button(L10n("Clear Selection")) { selected.removeAll() }
+                    .buttonStyle(.corptieAction)
+                Button(L10n("Clear Selection")) { selected.removeAll() }.buttonStyle(.corptieAction)
             }
             if let comparisonError {
                 Text(comparisonError).foregroundStyle(.secondary)
-                Button(L10n("Retry")) { attempt += 1 }
+                Button(L10n("Retry")) { attempt += 1 }.buttonStyle(.corptieAction)
             } else if comparedTarget != targetID {
                 ProgressView()
             } else if sources.isEmpty {
@@ -133,13 +134,13 @@ struct WorktreeMainIntegrationSelection: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                Button(L10n("Cancel"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n("Cancel"), role: .cancel) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L10n("Review Integration Plan")) {
                     onChoose(targetID, selected.sorted())
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .disabled(comparedTarget != targetID || selected.isEmpty || !choices.contains { $0.id == targetID })
                 .keyboardShortcut(.defaultAction)
             }
@@ -162,7 +163,7 @@ struct WorktreeSessionLinks: View {
                     AppTabRouter.shared.openSession(id, source: .userSelection)
                 }
                 .font(.caption)
-                .buttonStyle(.link)
+                .buttonStyle(.corptieLink)
                 .lineLimit(1)
             }
         }
@@ -197,6 +198,7 @@ struct WorktreeTargetPicker: View {
                 Button { expanded.toggle() } label: {
                     Label(target?.name ?? title, systemImage: "chevron.up.chevron.down")
                 }
+                .buttonStyle(.corptieInline)
                 .conversationCard(isPresented: $expanded) {
                     List(choices) { choice in
                         VStack(alignment: .leading, spacing: 2) {
@@ -209,7 +211,7 @@ struct WorktreeTargetPicker: View {
                                     Spacer()
                                     if selection == choice.id { Image(systemName: "checkmark") }
                                 }.contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.corptieInline)
                             WorktreeSessionLinks(associations: choice.worktree?.associations ?? []) {
                                 expanded = false
                                 beforeOpeningSession()

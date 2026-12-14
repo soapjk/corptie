@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import CorptieConversation
 import CorptieClientCore
 
 @MainActor
@@ -48,8 +49,10 @@ struct SearchMessageNavigationSurface: View {
         if target?.sessionID == sessionID, let index, !matches.isEmpty {
             HStack {
                 Text(L10n("Search match") + " \(index + 1)/\(matches.count)").font(.caption).foregroundStyle(.secondary)
-                Button(L10n("Previous match"), systemImage: "chevron.up") { step(-1) }.disabled(index == 0)
-                Button(L10n("Next match"), systemImage: "chevron.down") { step(1) }.disabled(index + 1 == matches.count)
+                Button(L10n("Previous match"), systemImage: "chevron.up") { step(-1) }.buttonStyle(.corptieAction)
+                    .disabled(index == 0)
+                Button(L10n("Next match"), systemImage: "chevron.down") { step(1) }.buttonStyle(.corptieAction)
+                    .disabled(index + 1 == matches.count)
                 Spacer()
             }.controlSize(.small)
         }

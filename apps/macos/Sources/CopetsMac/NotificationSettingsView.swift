@@ -1,6 +1,7 @@
 import AppKit
 import CorptieClientCore
 import SwiftUI
+import CorptieConversation
 @preconcurrency import UserNotifications
 
 struct NotificationSettingsView: View {
@@ -67,10 +68,12 @@ struct NotificationSettingsView: View {
                             Button(L10n("Allow Notifications")) {
                                 requestAuthorization()
                             }
+                            .buttonStyle(.corptieAction)
                         } else if authorizationStatus == .denied {
                             Button(L10n("Open System Settings")) {
                                 openSystemNotificationSettings()
                             }
+                            .buttonStyle(.corptieAction)
                         }
                     }
                     Text(L10n("If the final session event also makes every session wait, Corptie sends only the combined notification."))
@@ -82,6 +85,7 @@ struct NotificationSettingsView: View {
                             SessionCompletionSoundManager.sendTestNotification()
                             Task { await refreshAuthorizationStatus() }
                         }
+                        .buttonStyle(.corptieAction)
                         .disabled(systemNotificationsUnavailable)
                         Spacer()
                         Text(L10n("Per-session sounds are configured in Session Settings."))
@@ -121,7 +125,7 @@ struct NotificationSettingsView: View {
                 Label(L10n("Waiting Notification Sound"), systemImage: "speaker.wave.2")
                     .font(.system(size: 11, weight: .semibold))
                 Spacer(minLength: 12)
-                Picker("", selection: $allSessionsWaitingSoundId) {
+                CorptiePicker("", selection: $allSessionsWaitingSoundId) {
                     ForEach(SessionCompletionSoundManager.options) { option in
                         Text(L10n(option.label)).tag(option.id)
                     }
@@ -134,7 +138,7 @@ struct NotificationSettingsView: View {
                 } label: {
                     Image(systemName: "play.fill")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .disabled(selectedAllSessionsWaitingSoundOption.systemSoundName == nil)
                 .accessibilityLabel(L10n("Preview"))
                 .help(L10n("Preview the selected waiting notification sound"))

@@ -71,7 +71,7 @@ struct ThreadItemView: View {
                 .frame(height: 32)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .help(isCollaborationConfirmationExpanded ? "收起发送详情" : "展开发送详情")
@@ -145,8 +145,7 @@ struct ThreadItemView: View {
                                 )
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(CorptiePalette.softBlue)
+                            .buttonStyle(.corptiePrimary)
 
                             Button {
                                 backendClient.respondToCollaborationConfirmation(confirmationId: confirmationId, approve: false)
@@ -154,7 +153,7 @@ struct ThreadItemView: View {
                                 Text(L10n("取消"))
                                     .frame(minWidth: 52)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.corptieAction)
                         }
                         .controlSize(.small)
                         .disabled(backendClient.isSendingMessage)
@@ -303,7 +302,7 @@ struct ThreadItemView: View {
                 .frame(height: 32)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .help(isCollaborationExpanded ? "收起协作消息" : "展开跨会话协作消息")
@@ -351,7 +350,7 @@ struct ThreadItemView: View {
                         if preview.canExpand {
                             Button(isCollaborationBodyExpanded ? L10n("Collapse") : L10n("展开全文")) {
                                 isCollaborationBodyExpanded.toggle()
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.corptieInline)
                         }
 
                     }
@@ -566,7 +565,7 @@ struct ThreadItemView: View {
                                 .frame(maxWidth: item.type == "agentMessage" ? .infinity : nil, minHeight: 28, alignment: .leading)
                                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .background(optionBackground(for: option), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -718,7 +717,7 @@ struct ThreadItemView: View {
                 }
                 Spacer()
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.corptieAction)
             .controlSize(.small)
             .disabled(isDiffActionRunning)
         }
@@ -972,7 +971,7 @@ struct ThreadItemView: View {
                     .padding(.vertical, 5)
                     .background(Color.black.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
 
                 if isActivityExpanded {
                     Text(parsed.activity)

@@ -29,6 +29,7 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
                 Text(localize(title)).font(.caption.weight(.medium))
                 Spacer(minLength: 4)
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel(localize("刷新验收状态"))
             }
             if let title = status?.parentTaskTitle {
@@ -42,11 +43,11 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
                 Text(localize(reasonText(reason))).font(.caption).foregroundStyle(.secondary)
             }
             if let sessionID = status?.parentSessionId, let openParent {
-                Button(localize("前往父会话验证")) { openParent(sessionID) }
+                Button(localize("前往父会话验证")) { openParent(sessionID) }.buttonStyle(.corptieAction)
             }
             if status?.manualAcceptance == true && !["not_required", "not_applicable", "blocked"].contains(status?.state ?? "")
                 && !(status?.state == "passed" && status?.mayPromote == true) {
-                Button(localize("人工验收通过")) { Task { await prepare() } }
+                Button(localize("人工验收通过")) { Task { await prepare() } }.buttonStyle(.corptieAction)
                     .disabled(status?.reason == "CHILDREN_NOT_INTEGRATED")
             }
             actions(status)
@@ -144,8 +145,8 @@ private struct IntegrationUserApprovalSheet: View {
             if let failure { Text(localize(failure)).font(.caption).foregroundStyle(.orange) }
             HStack {
                 Spacer()
-                Button(localize("取消")) { dismiss() }.disabled(busy)
-                Button(localize("确认通过")) { Task { await confirm() } }
+                Button(localize("取消")) { dismiss() }.buttonStyle(.corptieInline).disabled(busy)
+                Button(localize("确认通过")) { Task { await confirm() } }.buttonStyle(.corptiePrimary)
                     .disabled(busy || (approval.automatedVerification == "failed" && !acknowledged))
             }
         }

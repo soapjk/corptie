@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import CorptieConversation
 
 struct SSHConnectionResource: Decodable, Identifiable, Hashable {
     let connectionId: String
@@ -249,7 +250,7 @@ struct SSHWorkspaceSetupView: View {
                     connectionForm
                 }
                 if savedConnection == nil && !input.canInspect && !connections.isEmpty {
-                    Picker(L10n("SSH 连接"), selection: $selectedConnection) {
+                    CorptiePicker(L10n("SSH 连接"), selection: $selectedConnection) {
                         Text(L10n("请选择连接")).tag("")
                         ForEach(connections) { connection in
                             Text("\(connection.label) · \(connection.hostAlias)").tag(connection.connectionId)
@@ -259,6 +260,7 @@ struct SSHWorkspaceSetupView: View {
                 }
                 if !selectedConnection.isEmpty {
                     Button(L10n("删除已保存的连接"), role: .destructive) { confirmingRemoval = true }
+                        .buttonStyle(.corptieAction)
                 }
                 if !hostSetup && !selectedConnection.isEmpty {
                     TextField(L10n("远端仓库绝对根目录"), text: $rootPath, prompt: Text("/home/user/project"))
@@ -289,13 +291,14 @@ struct SSHWorkspaceSetupView: View {
                 if isBusy { ProgressView().controlSize(.small) }
                 Spacer()
                 Button(savedConnection == nil ? L10n("取消") : L10n("完成")) { operation?.cancel(); dismiss() }
+                    .buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                 if hostSetup {
-                    Button(L10n("测试主机连接")) { run(checkBackend) }
+                    Button(L10n("测试主机连接")) { run(checkBackend) }.buttonStyle(.corptieAction)
                         .disabled(isBusy || selectedConnection.isEmpty)
                         .accessibilityIdentifier("ssh.connection.checkHost")
                 } else if !selectedConnection.isEmpty {
-                    Button(L10n("保存配置")) { run(saveWorkspace) }
+                    Button(L10n("保存配置")) { run(saveWorkspace) }.buttonStyle(.corptiePrimary)
                         .keyboardShortcut(.defaultAction)
                         .disabled(isBusy || selectedConnection.isEmpty || !rootPath.hasPrefix("/"))
                         .accessibilityIdentifier("ssh.workspace.save")
@@ -324,7 +327,7 @@ struct SSHWorkspaceSetupView: View {
         VStack(alignment: .leading, spacing: 10) {
             TextField(L10n("SSH 命令"), text: Binding(get: { input.command }, set: { input.enterCommand($0); invalidateSelection() }), prompt: Text("ssh -p 22 user@host"))
                 .accessibilityIdentifier("ssh.connection.command")
-            Picker(L10n("或选择 OpenSSH Host"), selection: Binding(get: { input.alias }, set: { input.selectAlias($0); invalidateSelection() })) {
+            CorptiePicker(L10n("或选择 OpenSSH Host"), selection: Binding(get: { input.alias }, set: { input.selectAlias($0); invalidateSelection() })) {
                 Text(L10n("请选择 Host")).tag("")
                 ForEach(aliases, id: \.self) { Text($0).tag($0) }
             }
@@ -335,6 +338,7 @@ struct SSHWorkspaceSetupView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Button(L10n("测试连接")) { run { try await input.test(using: client) } }
+                .buttonStyle(.corptieAction)
                 .disabled(!input.canInspect)
                 .accessibilityIdentifier("ssh.connection.test")
             if let serviceDetected = input.serviceDetected {
@@ -342,7 +346,7 @@ struct SSHWorkspaceSetupView: View {
                     .font(.callout)
                     .accessibilityIdentifier("ssh.connection.result")
                 Button(L10n("确认连接")) { run(registerConnection) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.corptiePrimary)
                     .accessibilityIdentifier("ssh.connection.confirm")
             }
         }

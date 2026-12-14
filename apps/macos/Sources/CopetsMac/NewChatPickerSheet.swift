@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import CorptieClientCore
 
 enum NewSessionKind: String, CaseIterable, Identifiable {
@@ -154,7 +155,7 @@ struct NewSessionCreationSheet: View {
                         .lineLimit(3)
                 }
                 Spacer()
-                Button(L10n("取消")) { dismiss() }
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline)
                     .disabled(isCreating)
                 Button {
                     createSession()
@@ -165,6 +166,7 @@ struct NewSessionCreationSheet: View {
                         Text(L10n("创建"))
                     }
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate || isCreating)
             }
@@ -221,7 +223,7 @@ struct NewSessionCreationSheet: View {
             Text(L10n("Provider"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Picker(L10n("Provider"), selection: $selectedProviderId) {
+            CorptiePicker(L10n("Provider"), selection: $selectedProviderId) {
                 ForEach(creatableProviders) { provider in
                     Text(provider.isExecutionEnabled ? provider.displayName : "\(provider.displayName) · \(L10n("已关闭"))").tag(provider.id)
                 }
@@ -294,6 +296,7 @@ struct NewSessionCreationSheet: View {
                     Button(L10n("重试")) {
                         Task { await loadCorptieTasks() }
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 .frame(maxWidth: .infinity, minHeight: 120)
             } else if tasks.isEmpty {

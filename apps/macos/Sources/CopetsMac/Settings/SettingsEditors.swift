@@ -108,7 +108,7 @@ struct ParserModelPicker: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
             } else {
-                Picker(L10n(""), selection: normalizedSelection) {
+                CorptiePicker(L10n(""), selection: normalizedSelection) {
                     if allowAutomatic {
                         Text(L10n("Auto")).tag("")
                     }
@@ -120,7 +120,6 @@ struct ParserModelPicker: View {
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.menu)
                 .help(L10n("Choose parser model"))
             }
         }

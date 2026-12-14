@@ -50,14 +50,15 @@ public struct ConversationSessionAbilities: View {
                     }
                 }
                 if rows.count > preview.count && !showAll {
-                    Button("显示全部 \(rows.count) 项") { showAll = true }
+                    Button("显示全部 \(rows.count) 项") { showAll = true }.buttonStyle(.corptieAction)
                 }
                 if loaded && rows.isEmpty { Text("尚未安装 Skill 或 MCP").font(.caption) }
                 if pending { ProgressView("正在保存并核对…") }
                 if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 HStack {
-                    Button("刷新") { Task { await reload() } }
+                    Button("刷新") { Task { await reload() } }.buttonStyle(.corptieAction)
                     Button("全部关闭") { Task { await submit(["reset": .bool(true)]) } }
+                        .buttonStyle(.corptieAction)
                 }.disabled(pending)
                 Text("关闭后停止后续提供、加载和调用；已进入历史的内容无法撤回，正在执行的调用不会强制取消。")
                     .font(.caption).foregroundStyle(.secondary)

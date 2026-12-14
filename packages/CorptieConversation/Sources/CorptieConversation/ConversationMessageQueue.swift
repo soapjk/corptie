@@ -45,6 +45,7 @@ public struct ConversationMessageQueue: View {
                             } icon: { Image(systemName: summary.paused ? "play.fill" : "pause.fill") }
                         }
                     }
+                    .buttonStyle(.corptieInline)
                     .accessibilityIdentifier("message-queue-toggle")
                     .disabled(!connected || action != nil)
                 }
@@ -53,6 +54,7 @@ public struct ConversationMessageQueue: View {
                         Text(LocalizedStringKey(failure), bundle: .module)
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Button { Task { await load() } } label: { Text("重试", bundle: .module) }
+                            .buttonStyle(.corptieInline)
                             .disabled(!connected || loadID != nil)
                     }
                 }
@@ -69,7 +71,8 @@ public struct ConversationMessageQueue: View {
                                 Button { Task { await load(after: next) } } label: {
                                     if loadID != nil { ProgressView().controlSize(.small) }
                                     else { Text("加载更多", bundle: .module) }
-                                }.disabled(!connected || loadID != nil || action != nil)
+                                }.buttonStyle(.corptieAction)
+                                .disabled(!connected || loadID != nil || action != nil)
                             }
                         }
                     }
@@ -117,6 +120,7 @@ public struct ConversationMessageQueue: View {
                 .frame(minWidth: 44, minHeight: 44)
                 #endif
             }
+            .buttonStyle(.corptieAction)
             .disabled(!connected || action != nil)
             .accessibilityLabel(Text("取消排队消息", bundle: .module) + Text(" \(position)"))
             .accessibilityHint(Text(verbatim: item.text))

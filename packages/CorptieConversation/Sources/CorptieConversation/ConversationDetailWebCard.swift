@@ -27,7 +27,7 @@ struct ConversationDetailWebCard: View {
                     .onAppear { model.resume() }.onDisappear { model.suspend() }
                 if let error = model.error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
-                    Button("重新加载卡片") { model.reload() }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    Button("重新加载卡片") { model.reload() }.buttonStyle(.corptieInline).foregroundStyle(Color.accentColor)
                 }
             } else {
                 Label("网页卡片版本不可用", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)

@@ -40,7 +40,7 @@ struct OrphanedWorkspaceRecoveryView: View {
                     Button(L10n("Rebuild Workspace")) {
                         backendClient.recoverSelectedWorkspace(action: "rebuild")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.corptiePrimary)
                     .controlSize(.small)
                     .disabled(backendClient.isRecoveringWorkspace)
                 }
@@ -57,6 +57,7 @@ struct OrphanedWorkspaceRecoveryView: View {
                         }
                     }
                 }
+                .corptieMenuStyle()
                 .controlSize(.small)
                 .disabled(status.worktrees.isEmpty || backendClient.isRecoveringWorkspace)
 
@@ -66,6 +67,7 @@ struct OrphanedWorkspaceRecoveryView: View {
                     Button(L10n("Delete Session Only"), role: .destructive) {
                         backendClient.delete(session: session)
                     }
+                    .buttonStyle(.corptieAction)
                     .controlSize(.small)
                     .disabled(backendClient.isRecoveringWorkspace)
                 }
@@ -183,7 +185,7 @@ struct ChatUsageBar: View {
                     )
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .help(isDraft ? L10n("最近记录的额度") : "\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityLabel("\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityIdentifier("conversation-usage-quota")

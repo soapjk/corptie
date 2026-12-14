@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 // 助手对话（03 §16.4 / 07 assistant.chat）：first-run 首屏 + 侧栏「助手」入口常驻。
 // 对话式元操作——用户自然语言建目标/建工作项/查记忆，助手回执卡片。
@@ -91,7 +92,7 @@ struct AssistantConversationView: View {
                     Text("发送")
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.corptiePrimary)
             .disabled(trimmedDraft.isEmpty || isSending)
         }
         .padding()

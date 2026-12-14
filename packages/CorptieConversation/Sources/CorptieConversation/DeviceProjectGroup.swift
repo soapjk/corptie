@@ -73,7 +73,7 @@ public struct DeviceProjectGroup<Route>: View {
         DisclosureGroup(isExpanded: $expanded) {
             if let route = pages.route {
                 ForEach(pages.items) { project in
-                    Button(project.name) { choose(route, project) }
+                    Button(project.name) { choose(route, project) }.buttonStyle(.corptieAction)
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
@@ -81,9 +81,9 @@ public struct DeviceProjectGroup<Route>: View {
                 ProgressView(localize("正在读取项目…"))
             } else if let failure = pages.failure {
                 Text(failure).foregroundStyle(.secondary)
-                Button(localize("重试")) { request += 1 }
+                Button(localize("重试")) { request += 1 }.buttonStyle(.corptieAction)
             } else if pages.cursor != nil {
-                Button(localize("加载更多")) { request += 1 }
+                Button(localize("加载更多")) { request += 1 }.buttonStyle(.corptieAction)
             } else if pages.route != nil && pages.items.isEmpty {
                 Text(localize("暂无项目")).foregroundStyle(.secondary)
             }

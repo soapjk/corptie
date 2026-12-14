@@ -95,6 +95,7 @@ struct ProjectDeviceMenu: View {
                 } label: {
                     Text(selection?.label ?? L10n(allowsLocal ? "本机" : "选择远端设备")).lineLimit(1)
                 }
+                .corptieMenuStyle()
                 if loading { ProgressView().controlSize(.small) }
             }
             if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
@@ -137,14 +138,14 @@ struct RemoteDirectoryPicker: View {
             HStack {
                 Button { if let parent = listing?.parent { browse(parent) } } label: {
                     Label(L10n("上一级"), systemImage: "arrow.up")
-                }.disabled(listing?.parent == nil)
+                }.buttonStyle(.corptieAction).disabled(listing?.parent == nil)
                 if roots.count > 1 {
                     Menu(L10n("根目录")) {
                         ForEach(roots, id: \.self) { root in Button(root) { browse(root) } }
-                    }.fixedSize()
+                    }.corptieMenuStyle().fixedSize()
                 }
                 TextField(L10n("远端路径"), text: $path).onSubmit { browse(path) }
-                Button(L10n("前往")) { browse(path) }
+                Button(L10n("前往")) { browse(path) }.buttonStyle(.corptieAction)
             }.disabled(loading)
             if loading { ProgressView(L10n("正在读取目录…")).controlSize(.small) }
             if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
@@ -159,14 +160,15 @@ struct RemoteDirectoryPicker: View {
                     if let listing { browse((listing.path as NSString).appendingPathComponent(name)) }
                 } label: {
                     Label(name, systemImage: "folder").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(.corptieInline)
             }.disabled(loading)
             HStack {
-                Button(L10n("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L10n("选择此目录")) {
                     if let listing { choose(listing.path); dismiss() }
-                }.disabled(loading || listing?.canSelect(input: path) != true || failure != nil)
+                }.buttonStyle(.corptieAction)
+                .disabled(loading || listing?.canSelect(input: path) != true || failure != nil)
             }
         }
         .padding().frame(width: 500, height: 420)
@@ -198,18 +200,20 @@ struct DesktopProjectChoices: View {
 
     var body: some View {
         List {
-            Button(L10n("聊天")) { close(); draft.selectProject(nil) }
-            Button(L10n("新建项目")) { close(); draft.editingProject = true }
+            Button(L10n("聊天")) { close(); draft.selectProject(nil) }.buttonStyle(.corptieRow)
+            Button(L10n("新建项目")) { close(); draft.editingProject = true }.buttonStyle(.corptieRow)
             Section(L10n("本机")) {
                 ForEach(client.projects.prefix(limit)) { value in
                     Button(value.name) { close(); draft.selectProject(value.id) }
+                        .buttonStyle(.corptieRow)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 if client.projects.count > limit {
-                    Button(L10n("加载更多")) { limit += 50 }
+                    Button(L10n("加载更多")) { limit += 50 }.buttonStyle(.corptieRow)
                 } else if let error = client.projectsLoadError {
                     Text(error)
                     Button(L10n("重试")) { Task { await client.refreshProjects() } }
+                        .buttonStyle(.corptieRow)
                 } else if client.projects.isEmpty {
                     Text(L10n("暂无项目")).foregroundStyle(.secondary)
                 }
@@ -227,7 +231,7 @@ struct DesktopProjectChoices: View {
             }
             if let failure {
                 Text(failure)
-                Button(L10n("重试")) { attempt += 1 }
+                Button(L10n("重试")) { attempt += 1 }.buttonStyle(.corptieRow)
             }
         }
         .listStyle(.plain)
@@ -387,7 +391,7 @@ struct RemoteSessionTimeline: View {
                                     self.before = page.nextBefore
                                 } catch { failure = error.localizedDescription }
                             }
-                        }.disabled(fetching)
+                        }.buttonStyle(.corptieAction).disabled(fetching)
                     }
                     ForEach(earlier + messages) { message in
                         if !message.text.isEmpty {

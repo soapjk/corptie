@@ -53,7 +53,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                                     Text(L10n(notice.name))
                                     Text(notice.summary).foregroundStyle(.secondary).lineLimit(2)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.corptieInline)
                             Divider()
                         }
                     }
@@ -96,6 +96,7 @@ private struct ConversationChildList: View {
                 }
                 if entities.taskChildrenCursors[parent.id] != nil {
                     Button("更多") { Task { await entities.loadTaskChildren(parent, more: true); refresh() } }
+                        .buttonStyle(.corptieAction)
                 }
             }
         }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
@@ -110,7 +111,7 @@ private struct ConversationChildList: View {
                 Spacer()
                 Text(status).foregroundStyle(.secondary)
             }
-        }.buttonStyle(.plain)
+        }.buttonStyle(.corptieInline)
     }
 
     private func refresh() { children = entities.tasks.filter { $0.parentTaskId == parent.id } }

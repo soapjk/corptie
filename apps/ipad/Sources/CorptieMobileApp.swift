@@ -87,7 +87,7 @@ private struct PadOfflineProjects: View {
                     if primary.restoringConnection {
                         ProgressView("正在恢复上次连接…")
                     } else {
-                        Button("连接设备") { pairing = true }
+                        Button("连接设备") { pairing = true }.buttonStyle(.corptieAction)
                     }
                     ForEach(hostIDs, id: \.self) { id in
                         if let address = PadPairedHosts.shared.addresses[id] {
@@ -156,6 +156,7 @@ struct PairingView: View {
                             Button("刷新设备列表", systemImage: "arrow.clockwise") {
                                 Task { await connection.refreshCloudDevices() }
                             }
+                            .buttonStyle(.corptieRow)
                             let mobileDevices = connection.cloudDevices.filter { $0.kind == .mobile && $0.revokedAt == nil }
                             if !mobileDevices.isEmpty {
                                 ForEach(mobileDevices) { device in
@@ -168,17 +169,19 @@ struct PairingView: View {
                             Button("退出 Cloud 账号", role: .destructive) {
                                 Task { await connection.signOutCloud() }
                             }
+                            .buttonStyle(.corptieRow)
                         } else if connection.cloudAccountState == .storageUnavailable {
                             Text(connection.cloudAccountStatus)
                             Button("重试读取账号凭据", systemImage: "arrow.clockwise") {
                                 Task { await connection.retryCloudRestore() }
                             }
+                            .buttonStyle(.corptieRow)
                         } else {
                             if connection.cloudAccountState == .reauthenticationRequired {
                                 Text(connection.cloudAccountStatus)
                             }
                             Button("登录 Corptie Cloud", systemImage: "person.crop.circle") { startCloudSignIn() }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.corptiePrimary)
                                 .disabled(connection.cloudSignInPreparing)
                             Text("登录后可在外网连接同账号下的 Mac。账号凭据保存在系统钥匙串，通信内容端到端加密。")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -196,11 +199,13 @@ struct PairingView: View {
                 if !cloudOnly {
                     Section {
                         Button("扫码配对主机", systemImage: "qrcode.viewfinder") { scanner = .camera }
+                            .buttonStyle(.corptieRow)
                             .disabled(connection.claim != nil)
                         Text("扫描目标主机提供的配对二维码，再在该主机上批准。")
                             .font(.footnote).foregroundStyle(.secondary)
                         if connection.claim == nil, !connection.pairingID.isEmpty, !connection.secret.isEmpty {
                             Button("重试申请配对") { Task { await connection.requestPairing() } }
+                                .buttonStyle(.corptieRow)
                                 .accessibilityIdentifier("pairing-retry-request")
                         }
                         if connection.busy { ProgressView("正在连接主机…") }
@@ -251,9 +256,11 @@ struct PairingView: View {
                             .disabled(connection.claim != nil)
                         if connection.claim != nil {
                             Button("重试完成配对") { Task { await connection.finishPairing() } }
-                            Button("重新填写配对信息") { connection.claim = nil }
+                                .buttonStyle(.corptieRow)
+                            Button("重新填写配对信息") { connection.claim = nil }.buttonStyle(.corptieRow)
                         } else {
                             Button("请求配对") { Task { await connection.requestPairing() } }
+                                .buttonStyle(.corptieRow)
                                 .disabled(connection.pairingID.isEmpty || connection.secret.isEmpty)
                         }
                     }
@@ -261,7 +268,8 @@ struct PairingView: View {
                         Section {
                             Text("等待主机批准，批准后将自动连接。")
                             Button("重试连接") { Task { await connection.finishPairing() } }
-                            Button("取消配对") { connection.claim = nil }
+                                .buttonStyle(.corptieRow)
+                            Button("取消配对") { connection.claim = nil }.buttonStyle(.corptieRow)
                         }
                     }
                     Section {
@@ -275,7 +283,7 @@ struct PairingView: View {
             .disabled(connection.busy)
             .navigationTitle(addingLANHost ? "添加局域网主机" : "连接 Corptie")
             .toolbar {
-                if addingLANHost { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+                if addingLANHost { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
             }
             .onChange(of: connection.connected) { _, connected in
                 if addingLANHost, connected { dismiss() }
@@ -581,7 +589,7 @@ struct WorkspaceView: View {
                     .frame(width: 44, height: 44)
                     .padGlassSurface(in: Circle(), interactive: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityLabel("返回聊天")
             .accessibilityIdentifier("conversation-detail-back")
             Spacer(minLength: 0)
@@ -618,7 +626,7 @@ struct WorkspaceView: View {
                     if commands.pending != nil {
                         Button("核对") { Task { await commands.reconcile(connection) } }
                             .font(.caption2.weight(.semibold))
-                            .buttonStyle(.plain)
+                            .buttonStyle(.corptieInline)
                             .disabled(commands.checking)
                     }
                 }
@@ -1156,7 +1164,7 @@ struct ConversationView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel("返回项目")
                 .accessibilityIdentifier("conversation-back")
             }
@@ -1173,7 +1181,7 @@ struct ConversationView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityLabel("复制标题：\(title)")
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("conversation-task-title")
@@ -1188,7 +1196,7 @@ struct ConversationView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel("打开 Detail")
                 .accessibilityIdentifier("conversation-open-detail")
             }
@@ -1238,8 +1246,9 @@ struct ConversationView: View {
                     .font(.caption).textSelection(.enabled)
                 HStack {
                     Button("查询回执") { Task { await workspace.reconcile(connection) } }
+                        .buttonStyle(.corptieAction)
                         .disabled(connection.busy || pending.serverID != connection.serverID || pending.address != connection.address)
-                    Button("已人工核对…") { confirmForget = true }.disabled(connection.busy)
+                    Button("已人工核对…") { confirmForget = true }.buttonStyle(.corptieAction).disabled(connection.busy)
                 }
             }
             if let catalog = workspace.commandCatalog,
@@ -1261,7 +1270,7 @@ struct ConversationView: View {
                                     .padGlassSurface(in: Capsule(), interactive: true,
                                                      fallbackUsesMaterial: false)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.corptieInline)
                                 .accessibilityIdentifier("command-suggestion-\(cmd.name)")
                             }
                         }
@@ -1591,7 +1600,7 @@ private struct PadCommandConfirmationView: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .disabled(submitting || connection.busy)
                 .accessibilityIdentifier("confirm-conversation-command")
             }
@@ -1600,7 +1609,7 @@ private struct PadCommandConfirmationView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(submitting)
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline).disabled(submitting)
                 }
             }
         }
@@ -1932,7 +1941,7 @@ private struct PadApprovalCard: View {
             }
             if message.status == "pending" && !submitted, !(message.options ?? []).isEmpty {
                 ForEach(message.options ?? []) { option in
-                    Button(option.label) { Task { await respond(option) } }
+                    Button(option.label) { Task { await respond(option) } }.buttonStyle(.corptieAction)
                         .disabled(submitting)
                         .accessibilityIdentifier("approval-option-\(option.id)")
                 }
@@ -2075,11 +2084,11 @@ private struct PadCollaborationCard: View {
                         Button("授权") {
                             Task { await respond(approve: true) }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                         .disabled(submitting)
                         .accessibilityIdentifier("collaboration-confirm")
                         Button("取消", role: .cancel) { Task { await respond(approve: false) } }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.corptieAction)
                             .disabled(submitting)
                             .accessibilityIdentifier("collaboration-reject")
                     }
@@ -2482,7 +2491,7 @@ private struct MobileMessageBubble: View {
                                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }
                         }
-                        .buttonStyle(.plain).foregroundStyle(.tint)
+                        .buttonStyle(.corptieInline).foregroundStyle(.tint)
                         .onAppear {
                             if resource.isImage {
                                 images.ensure(sessionID: resourceSessionID, managedPath: resource.path,
@@ -2559,7 +2568,7 @@ private struct MobileMessageBubble: View {
                     } label: {
                         MessageImageThumbnail(state: thumbnailState(attachment), index: index,
                             size: frame.size, fits: true, extraCount: index == 3 ? max(0, count - 4) : 0)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.corptieInline)
                         .offset(x: frame.minX, y: frame.minY)
                         .accessibilityIdentifier("message-attachment-\(index)")
                         .onAppear { images.ensure(sessionID: resourceSessionID, managedPath: attachment.managedPath, connection: connection, pin: attachment.pin, localPreview: localPreview(attachment)) }
@@ -2572,7 +2581,7 @@ private struct MobileMessageBubble: View {
                     } label: {
                         MessageImageThumbnail(state: resourceThumbnail(resource), index: index,
                             size: frame.size, fits: true, extraCount: index == 3 ? max(0, count - 4) : 0)
-                    }.buttonStyle(.plain).offset(x: frame.minX, y: frame.minY)
+                    }.buttonStyle(.corptieInline).offset(x: frame.minX, y: frame.minY)
                         .onAppear { images.ensure(sessionID: resourceSessionID, managedPath: path, connection: connection, itemID: message.id) }
                 }
             }
@@ -2703,19 +2712,23 @@ private struct MobileImageGalleryViewer: View {
             .navigationTitle(gallery.resources[gallery.selection].name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button { gallery.selection -= 1 } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(.corptieInline)
                         .disabled(gallery.selection == 0)
                     Spacer()
                     Button(gallery.canSave ? "原图已加载" : (gallery.failure == nil ? "加载原图" : "重试原图")) { gallery.requestOriginal(connection: connection) }
+                        .buttonStyle(.corptieInline)
                         .disabled(gallery.loading || gallery.canSave)
                         .accessibilityIdentifier("load-original-image")
                     Spacer()
                     Button { Task { await gallery.save() } } label: { Image(systemName: "square.and.arrow.down") }
+                        .buttonStyle(.corptieInline)
                         .disabled(!gallery.canSave || gallery.saving).accessibilityLabel("保存原图到相册")
                     Spacer()
                     Button { gallery.selection += 1 } label: { Image(systemName: "chevron.right") }
+                        .buttonStyle(.corptieInline)
                         .disabled(gallery.selection == gallery.resources.count - 1)
                 }
             }

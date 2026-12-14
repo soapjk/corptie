@@ -119,10 +119,8 @@ struct ConversationDetailComponentView: View {
                 .accessibilityLabel(action.label.fallback)
                 .help(action.reason?.fallback ?? action.label.fallback)
             switch component.presentationRole {
-            case "primary", "link": button.buttonStyle(.plain).foregroundStyle(Color.accentColor)
-            case "secondary": button.buttonStyle(.plain)
-            case "destructive": button
-            default: button // Frozen profile1 preserves platform defaults.
+            case "primary": button.buttonStyle(.corptieEmbedded)
+            default: button.buttonStyle(.corptieInline)
             }
         }
     }
@@ -273,7 +271,7 @@ private struct ConversationDetailForm: View {
                     Toggle(control.label.fallback, isOn: Binding(get: { draft.values[control.field] == .bool(true) },
                         set: { draft.edit(control.field, value: .bool($0)) }))
                 case "picker":
-                    Picker(control.label.fallback, selection: Binding(get: { draft.values[control.field]?.text ?? "" },
+                    CorptiePicker(control.label.fallback, selection: Binding(get: { draft.values[control.field]?.text ?? "" },
                         set: { draft.edit(control.field, value: .string($0)) })) {
                         ForEach(control.options ?? [], id: \.value) { Text($0.label.fallback).tag($0.value) }
                     }
@@ -283,9 +281,11 @@ private struct ConversationDetailForm: View {
             if draft.conflict {
                 Label("Resource changed. Reload before submitting.", systemImage: "exclamationmark.triangle").font(.caption)
                 Button("Reload") { draft.reload(values: source, resourceRevision: action?.expectedResourceRevision) }
+                    .buttonStyle(.corptieAction)
             }
             if let action {
                 Button(action.label.fallback) { actions.perform(action, draft.values) }
+                    .buttonStyle(.corptieAction)
                     .disabled(draft.conflict || !valid || !action.available || !actions.canPerform(action))
             }
         }

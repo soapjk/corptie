@@ -56,7 +56,7 @@ public struct ProjectDirectoryRestrictionView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let mainPath = restriction.mainPath {
                 DirectoryPathLabel(mainPath)
-                Button(localize("前往主工作树")) { browse(mainPath) }
+                Button(localize("前往主工作树")) { browse(mainPath) }.buttonStyle(.corptieAction)
             } else {
                 Text(localize("无法确认可访问的主工作树路径，请选择其他目录。"))
                     .foregroundStyle(.secondary)

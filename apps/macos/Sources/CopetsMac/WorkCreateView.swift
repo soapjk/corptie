@@ -98,12 +98,12 @@ struct ProjectCreateView: View {
     @ViewBuilder private var remoteResources: some View {
         if let remoteError {
             Text(remoteError).foregroundStyle(.red)
-            Button(L10n("重试")) { changeDevice(remoteHost) }
+            Button(L10n("重试")) { changeDevice(remoteHost) }.buttonStyle(.corptieAction)
         } else if let route, let options {
             if options.directoryBrowsing == false {
                 Text(L10n("此设备不支持目录浏览")).foregroundStyle(.red)
             } else {
-                Button(L10n("选择远端目录")) { pickingDirectory = true }
+                Button(L10n("选择远端目录")) { pickingDirectory = true }.buttonStyle(.corptieAction)
                     .sheet(isPresented: $pickingDirectory) {
                         RemoteDirectoryPicker(api: ClientSessionAPI(transport: route),
                             roots: options.directoryRoots ?? [], initial: remotePath) {
@@ -157,9 +157,10 @@ struct ProjectCreateView: View {
                     if !isFirstRun && remoteHost == nil {
                         HStack(spacing: 12) {
                             projectAvatar(path: avatarSourcePath, size: 52)
-                            Button(L10n("选择头像")) { chooseAvatar() }
+                            Button(L10n("选择头像")) { chooseAvatar() }.buttonStyle(.corptieAction)
                             if avatarSourcePath != nil {
                                 Button(L10n("清除头像")) { avatarSourcePath = nil }
+                                    .buttonStyle(.corptieAction)
                             }
                         }
 
@@ -213,12 +214,14 @@ struct ProjectCreateView: View {
             HStack {
                 Spacer()
                 if let creationError { Text(creationError).font(.caption).foregroundStyle(.red) }
-                Button(L10n("取消")) { if let onCancel { onCancel() } else { dismiss() } }.disabled(isCreating)
+                Button(L10n("取消")) { if let onCancel { onCancel() } else { dismiss() } }.buttonStyle(.corptieInline)
+                    .disabled(isCreating)
                 Button(L10n(isCreating ? "正在创建…" : "创建")) {
                     if let remoteHost { createRemote(remoteHost) }
                     else if isFirstRun { createFirstProject() }
                     else if create() { dismiss() }
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     isCreating || !EntityNamePolicy.isValid(name)

@@ -47,12 +47,13 @@ private struct PadWorktreeLocalStateSheet: View {
                             }
                         }
                     }
+                    .buttonStyle(.corptieRow)
                     .disabled(state?.isReady == true || (state == nil && error == nil))
                     .accessibilityIdentifier("worktree.local-state.repair")
                 }
             }
             .navigationTitle("检查本地目录")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
             .task {
                 do {
                     let api = ClientWorktreeAPI(transport: try await connection.transport())
@@ -237,7 +238,7 @@ struct PadWorktreeManagementView: View {
                     HStack {
                         Text("Worktree 操作失败").font(.headline)
                         Spacer()
-                        Button("关闭") { manager.errorMessage = nil }
+                        Button("关闭") { manager.errorMessage = nil }.buttonStyle(.corptieInline)
                     }
                     WorktreeErrorDetailsView(error)
                 }.padding().background(.background)
@@ -261,10 +262,11 @@ struct PadWorktreeManagementView: View {
                     }
                 }
             } label: { Label("管理", systemImage: "ellipsis.circle") }
+            .corptieIconMenuStyle()
             .disabled(manager.detail == nil || manager.planning || manager.jobBusy)
             Button("刷新", systemImage: "arrow.clockwise") {
                 Task { await manager.load(repository.id, connection: connection, force: true) }
-            }.disabled(manager.loading)
+            }.buttonStyle(.corptieInline).disabled(manager.loading)
         }
     }
 
@@ -294,7 +296,7 @@ struct PadWorktreeManagementView: View {
                         }
                     } label: {
                         Image(systemName: expandedParentWorktrees.contains(worktree.worktreeId) ? "chevron.down" : "chevron.right")
-                    }.buttonStyle(.plain).accessibilityLabel("展开子 Worktree")
+                    }.buttonStyle(.corptieInline).accessibilityLabel("展开子 Worktree")
                 }
                 if worktree.hierarchy?.role == "child" { Image(systemName:"arrow.turn.down.right").font(.caption) }
                 Image(systemName: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
@@ -330,14 +332,13 @@ struct PadWorktreeManagementView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if detail.inventory.worktrees.count > 1 {
-                    Picker("Worktree", selection: Binding(get: { manager.selectedWorktreeID ?? "" }, set: { id in
+                    CorptiePicker("Worktree", selection: Binding(get: { manager.selectedWorktreeID ?? "" }, set: { id in
                         Task { await manager.select(id, connection: connection) }
                     })) {
                         ForEach(detail.inventory.worktrees) { worktree in
                             Text((worktree.hierarchy?.role == "child" ? "↳ " : "") + (worktree.branchName ?? worktree.path)).tag(worktree.worktreeId)
                         }
                     }
-                    .pickerStyle(.menu)
                     .labelsHidden()
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -375,7 +376,7 @@ struct PadWorktreeManagementView: View {
                 Label(scanningMainRepository ? "正在扫描工作树…" : "一键合并至 main", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.corptiePrimary)
             .disabled(scanningMainRepository || manager.planning || manager.jobBusy
                 || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
             .accessibilityIdentifier("worktree.integrate.preflight")
@@ -384,7 +385,7 @@ struct PadWorktreeManagementView: View {
                 Text("\(inventory.pendingWorktreeCount) 个待合并 Worktree")
                     .font(.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Button("自选范围…") { planScope = .custom }
+                Button("自选范围…") { planScope = .custom }.buttonStyle(.corptieAction)
                     .font(.footnote)
                     .disabled(manager.planning || manager.jobBusy)
             }
@@ -442,7 +443,7 @@ struct PadWorktreeManagementView: View {
                             Image(systemName: "chevron.right").foregroundStyle(.tertiary)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .disabled(association.sessionId == nil)
                 }
             }
@@ -456,16 +457,17 @@ struct PadWorktreeManagementView: View {
                     localStateWorktree = PadWorktreeLocalStateTarget(repositoryID: repositoryID, worktree: worktree)
                 }
             }
+                .buttonStyle(.corptieAction)
                 .disabled(worktree.availability != "available")
                 .accessibilityIdentifier("worktree.local-state.inspect")
             let busy = manager.busyWorktreeIDs.contains(worktree.worktreeId)
             if worktree.operationState != nil {
                 Button("继续 Git 操作", systemImage: "play.fill") {
                     pendingGitOperation = .init(worktree: worktree, action: "continue")
-                }.disabled(busy || !worktree.conflictFiles.isEmpty)
+                }.buttonStyle(.corptieAction).disabled(busy || !worktree.conflictFiles.isEmpty)
                 Button("中止 Git 操作", systemImage: "xmark.circle", role: .destructive) {
                     pendingGitOperation = .init(worktree: worktree, action: "abort")
-                }.disabled(busy)
+                }.buttonStyle(.corptieAction).disabled(busy)
             }
             if let hierarchy=worktree.hierarchy {
                 ConversationHierarchyActions(hierarchy:hierarchy,api:{
@@ -477,17 +479,21 @@ struct PadWorktreeManagementView: View {
             }
             if worktree.isMain {
                 Button("提交主 Worktree 修改", systemImage: "checkmark.circle") { prepare(worktree) }
+                    .buttonStyle(.corptieAction)
                     .disabled(busy || worktree.dirty != true)
             } else {
-                Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.disabled(busy)
+                Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.buttonStyle(.corptieAction)
+                    .disabled(busy)
                 Button("从本地主分支同步", systemImage: "arrow.triangle.2.circlepath") {
                     pendingSync = worktree
-                }.disabled(busy || worktree.availability != "available" || (worktree.behindMain ?? 0) == 0)
+                }.buttonStyle(.corptieAction)
+                .disabled(busy || worktree.availability != "available" || (worktree.behindMain ?? 0) == 0)
             }
             if let push = manager.pushStatuses[worktree.worktreeId] {
                 Button("推送到 GitHub", systemImage: "arrow.up.circle") {
                     Task { await manager.push(worktree, connection: connection) }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(busy || !push.available || !push.pending)
                 if let destination = push.destinationUrl { Text(destination).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 if let error = push.error { Text(error).font(.caption).foregroundStyle(.orange) }
@@ -496,7 +502,7 @@ struct PadWorktreeManagementView: View {
             Button(worktree.isStaleRegistration ? "清理失效登记" : "删除 Worktree 与本地分支", systemImage: "trash", role: .destructive) {
                 if deletionBlocker(worktree) == nil { pendingDelete = worktree }
                 else { manager.errorMessage = deletionBlocker(worktree) }
-            }.disabled(busy || worktree.isMain)
+            }.buttonStyle(.corptieAction).disabled(busy || worktree.isMain)
         }
     }
 
@@ -513,26 +519,31 @@ struct PadWorktreeManagementView: View {
             })) {
                 ForEach(status.toolset.profiles) { profile in Text(profile.label).tag(profile.id) }
             }
+            .corptiePickerStyle()
             .disabled(manager.serviceBusy || status.toolset.profiles.isEmpty)
             HStack {
                 if status.service.running == true {
                     Button("重新构建并启动", systemImage: "hammer") {
                         Task { await manager.serviceAction("restart", profileID: status.toolset.selectedProfile, connection: connection) }
                     }
+                    .buttonStyle(.corptieAction)
                     Button("停止", systemImage: "stop.fill", role: .destructive) {
                         Task { await manager.serviceAction("stop", connection: connection) }
                     }
+                    .buttonStyle(.corptieAction)
                 } else {
                     Button("构建并启动", systemImage: "play.fill") {
                         Task { await manager.serviceAction("start", profileID: status.toolset.selectedProfile, connection: connection) }
                     }
+                    .buttonStyle(.corptieAction)
                 }
             }.disabled(manager.serviceBusy || !status.toolset.configured)
             Button(status.toolset.requiresUpdate ? "更新 Corptie Scripts Toolset" : "初始化 Toolset",
                    systemImage: "shippingbox") {
                 Task { await manager.serviceAction(status.toolset.requiresUpdate ? "update" : "initialize",
                                                    profileID: status.toolset.selectedProfile, connection: connection) }
-            }.disabled(manager.serviceBusy || (status.toolset.installed && !status.toolset.requiresUpdate))
+            }.buttonStyle(.corptieAction)
+            .disabled(manager.serviceBusy || (status.toolset.installed && !status.toolset.requiresUpdate))
             if let error = status.service.configurationError { Text(error).font(.footnote).foregroundStyle(.orange) }
             if let detail = status.service.verificationDetail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
         }
@@ -570,6 +581,7 @@ struct PadWorktreeManagementView: View {
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },openParent:openSession) { status in
                     Button("继续合并到主分支") { Task { await manager.jobAction("retry",connection:connection) } }
+                        .buttonStyle(.corptieAction)
                         .disabled(status?.mayPromote != true || manager.jobBusy)
                 }
             }
@@ -598,6 +610,7 @@ struct PadWorktreeManagementView: View {
             HStack {
                 if job.status == "awaiting_confirmation" {
                     Button("查看并确认计划", systemImage: "checkmark.seal") { showingJobReview = true }
+                        .buttonStyle(.corptieAction)
                 }
                 if job.supports("repreflight") {
                     Button("重新校验并生成后续计划", systemImage: "arrow.triangle.merge") {
@@ -606,25 +619,30 @@ struct PadWorktreeManagementView: View {
                                manager.visibleJob?.status == "awaiting_confirmation" { showingJobReview = true }
                         }
                     }
+                    .buttonStyle(.corptieAction)
                 } else if job.supports("resolve_commit_policy") || job.supports("resolve_commit_policy_residue") {
                     Button("处理 Markdown 并继续", systemImage: "doc.badge.gearshape") {
                         markdownJob = job
                     }
+                    .buttonStyle(.corptieAction)
                     .accessibilityIdentifier("worktree.commit-policy.open")
                 } else if job.status == "paused",job.phase != "awaiting_integration_acceptance" {
                     if job.supports("retry") {
                     Button("重新验证并继续", systemImage: "arrow.clockwise") {
                         Task { await manager.jobAction("retry", connection: connection) }
                     }
+                    .buttonStyle(.corptieAction)
                     }
                     if job.supports("resolve_conflict_with_agent") {
                         Button("交给角色解决冲突", systemImage: "person.crop.circle.badge.gearshape") {
                             Task { await manager.jobAction("resolve-conflict", connection: connection) }
                         }
+                        .buttonStyle(.corptieAction)
                     }
                 }
                 if job.supports("resume") {
                     Button("继续合并") { Task { await manager.jobAction("resume", connection: connection) } }
+                        .buttonStyle(.corptieAction)
                 }
                 if job.canCancel {
                     Button(job.supports("rollback") ? "查看回滚范围" : "取消任务", role: .destructive) {
@@ -634,6 +652,7 @@ struct PadWorktreeManagementView: View {
                             rollbackJob = job
                         }
                     }
+                    .buttonStyle(.corptieAction)
                 }
             }.disabled(manager.jobBusy || manager.planning)
             if let session = job.conflictResolution?.sessionId ?? job.conflictAutomation?.sessionId {
@@ -642,6 +661,7 @@ struct PadWorktreeManagementView: View {
                     processingTarget = .init(sessionID: session, messageID: notice?.messageId,
                                              title: "Worktree 合并处理", reason: notice?.body ?? job.error ?? job.phase, jobID: job.id)
                 }
+                .buttonStyle(.corptieAction)
             }
             if let recovery = job.recovery { Text(recovery.message).font(.footnote).textSelection(.enabled) }
         }
@@ -728,7 +748,7 @@ struct PadWorktreeManagementView: View {
                 .frame(minHeight: 32)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityHint("打开 Worktree 操作")
         .disabled(!manager.busyWorktreeIDs.isEmpty || manager.planning
                   || worktree.availability != "available" || worktree.operationState != nil)
@@ -794,6 +814,7 @@ private struct PadWorktreeOperationSheet: View {
                             Text("合并到主分支后同步回来").tag(PadWorktreeOperationDraft.Operation.mergeAndSync)
                         }
                     }
+                    .corptiePickerStyle()
                 }
                 if draft.worktree.dirty == true && [.commit, .merge, .mergeAndSync].contains(draft.operation) {
                     Section("提交修改") {
@@ -809,7 +830,7 @@ private struct PadWorktreeOperationSheet: View {
                                     if draft.commitMessage == original { draft.commitMessage = result }
                                 } catch { messageError = error.localizedDescription }
                             }
-                        }.disabled(generating)
+                        }.buttonStyle(.corptieRow).disabled(generating)
                         if let messageError { Text(messageError).font(.caption).foregroundStyle(.red) }
                         if draft.protection?.requiresDecision == true {
                             Picker("私密文件", selection: Binding(get: { draft.privateFilesDecision ?? "" },
@@ -818,6 +839,7 @@ private struct PadWorktreeOperationSheet: View {
                                 Text("忽略并继续").tag("ignore")
                                 Text("包含并继续").tag("include")
                             }
+                            .corptiePickerStyle()
                             Toggle("以后不再提醒", isOn: $draft.neverRemindPrivateFiles)
                             ForEach(draft.protection?.protectedPaths ?? [], id: \.self) { Text($0).font(.caption.monospaced()) }
                         }
@@ -831,9 +853,9 @@ private struct PadWorktreeOperationSheet: View {
             }
             .navigationTitle(draft.worktree.isMain ? "提交修改" : "Worktree 操作")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("执行") { confirm(draft); dismiss() }
+                    Button("执行") { confirm(draft); dismiss() }.buttonStyle(.corptieInline)
                         .disabled(!draft.canExecute)
                 }
             }
@@ -887,14 +909,16 @@ private struct PadWorktreePlanSheet: View {
                         Text("仅同步分支").tag(ClientWorktreePlanOperation.synchronize)
                         Text("收敛到目标分支").tag(ClientWorktreePlanOperation.converge)
                     }
+                    .corptiePickerStyle()
                 }
                 Section("来源 Worktree") {
                     HStack {
                         Button(scope == .main ? "全选" : "全选待合并") {
                             sources = scope == .main ? scope.candidates(in: inventory).map(\.worktreeId) : PadWorktreePlanDefaults.sources(in: inventory)
                         }
+                        .buttonStyle(.corptieAction)
                         Spacer()
-                        Button("清空") { sources = [] }
+                        Button("清空") { sources = [] }.buttonStyle(.corptieAction)
                     }
                     .font(.footnote)
                     ForEach(scope.candidates(in: inventory)) { tree in
@@ -927,13 +951,15 @@ private struct PadWorktreePlanSheet: View {
                             Text(tree.branchName ?? tree.path).tag(tree.worktreeId)
                         }
                     }
+                    .corptiePickerStyle()
                 }
             }
             .navigationTitle(scope == .main ? "选择合并至 main 的 Worktree" : "生成集成计划")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("生成审查计划") { submit(operation, scope == .main ? sources.sorted() : sources, target); dismiss() }
+                        .buttonStyle(.corptieInline)
                         .disabled((try? ClientWorktreePlanRequest(operation: operation, sources: sources, target: target)) == nil
                             || sources.contains(target))
                 }
@@ -1027,6 +1053,7 @@ private struct PadWorktreeJobReview: View {
                                 Text("请选择处理方式").tag("")
                                 Text("忽略").tag("ignore"); Text("包含").tag("include")
                             }
+                            .corptiePickerStyle()
                             ForEach(item.commitProtection?.protectedPaths ?? [], id: \.self) { Text($0).font(.caption.monospaced()) }
                             Toggle("以后不再提醒", isOn: Binding(
                                 get: { neverRemind.contains(item.worktreeId) },
@@ -1044,7 +1071,7 @@ private struct PadWorktreeJobReview: View {
                     Button("取消计划") {
                         submitting = true
                         Task { if await cancel() { dismiss() }; submitting = false }
-                    }.disabled(submitting || job.status != "awaiting_confirmation")
+                    }.buttonStyle(.corptieInline).disabled(submitting || job.status != "awaiting_confirmation")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认并执行") {
@@ -1056,7 +1083,8 @@ private struct PadWorktreeJobReview: View {
                         }
                         submitting = true
                         Task { if await confirm(selected) { dismiss() }; submitting = false }
-                    }.disabled(!job.plan.blockingRisks.isEmpty || job.status != "awaiting_confirmation"
+                    }.buttonStyle(.corptieInline)
+                    .disabled(!job.plan.blockingRisks.isEmpty || job.status != "awaiting_confirmation"
                                || submitting || job.plan.items.contains { item in
                                    item.commitProtection?.requiresDecision == true
                                        && !["ignore", "include"].contains(decisions[item.worktreeId] ?? "")

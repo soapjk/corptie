@@ -453,7 +453,7 @@ private struct PadResidentTabPage: View {
                     HStack {
                         Text(page.title).font(.headline)
                         Spacer()
-                        Button("完成") { navigation.secondaryTab = nil }
+                        Button("完成") { navigation.secondaryTab = nil }.buttonStyle(.corptieAction)
                     }
                     .padding()
                 }
@@ -689,7 +689,7 @@ private struct PadSettingsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .listRowBackground(selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
                     .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
                     .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
@@ -744,7 +744,7 @@ private struct PadSettingsView: View {
     private var doneToolbar: some ToolbarContent {
         if showsDoneButton {
             ToolbarItem(placement: .confirmationAction) {
-                Button("完成") { dismiss() }
+                Button("完成") { dismiss() }.buttonStyle(.corptieInline)
             }
         }
     }
@@ -804,7 +804,7 @@ private struct PadTabConfigurationView: View {
                      : "工作台固定最前，设置固定最后。关闭 Tab 不会禁用对应功能，仍可通过业务入口打开。")
             }
             Section {
-                Button("恢复默认") { preferences.restoreDefaults() }
+                Button("恢复默认") { preferences.restoreDefaults() }.buttonStyle(.corptieRow)
                     .accessibilityIdentifier("settings.tabs.restore-defaults")
             } footer: {
                 Text("默认显示工作台、Worktree 和设置。配置只保存在本机。")
@@ -882,6 +882,7 @@ private struct PadDeviceSettingsView: View {
                     Button("局域网配对…") { pairing = PadConnection(additionalHost: true) }
                     Button("通过 Cloud 账号连接…") { showAccount = true }
                 }
+                .corptieMenuStyle()
             }
             if connection.connected {
                 DisclosureGroup("当前主机详情", isExpanded: $showDetails) {
@@ -909,12 +910,13 @@ private struct PadDeviceSettingsView: View {
                     }
                     if !connection.cloudNotice.isEmpty { Text(connection.cloudNotice).foregroundStyle(.secondary) }
                     Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
+                        .buttonStyle(.corptieRow)
                     Button("退出 Cloud 账号", role: .destructive) {
                         Task {
                             await connection.signOutCloud()
                             disconnected()
                         }
-                    }.disabled(connection.busy)
+                    }.buttonStyle(.corptieRow).disabled(connection.busy)
                 }
                 if !connection.cloudSignedIn {
                     NavigationLink("登录 Corptie Cloud") { PairingView(connection: connection, cloudOnly: true) }
@@ -980,10 +982,11 @@ private struct PadPairedHostDetails: View {
                 } else if !connection.lanConnectionNotice.isEmpty {
                     Text(connection.lanConnectionNotice)
                     Button("重试") { Task { await connection.connectIfNeeded() } }
+                        .buttonStyle(.corptieRow)
                 }
             }
             .navigationTitle("设备详情")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
             .task {
                 await connection.connectIfNeeded()
             }
@@ -1042,6 +1045,7 @@ private struct PadNotificationSettingsView: View {
                     Text("默认").tag(true)
                     Text("关闭").tag(false)
                 }
+                .corptiePickerStyle()
                 .disabled(!preferences.notifyWhenAllSessionsWaiting)
 
                 notificationToggle(
@@ -1067,8 +1071,9 @@ private struct PadNotificationSettingsView: View {
                     Spacer()
                     if authorizationStatus == .notDetermined {
                         Button("允许通知") { Task { await requestAuthorization() } }
+                            .buttonStyle(.corptieAction)
                     } else if authorizationStatus == .denied {
-                        Button("打开系统设置") { openSystemSettings() }
+                        Button("打开系统设置") { openSystemSettings() }.buttonStyle(.corptieAction)
                     }
                 }
                 Button("发送测试通知") {
@@ -1077,6 +1082,7 @@ private struct PadNotificationSettingsView: View {
                         await refreshAuthorizationStatus()
                     }
                 }
+                .buttonStyle(.corptieRow)
             } footer: {
                 Text("如果最后一个会话的终态同时使全部会话停止运行，Corptie 只发送一条合并通知。当前正在查看目标会话时不会重复弹出横幅。")
             }
@@ -1149,11 +1155,11 @@ private struct PadOperationResultView: View {
                     }
                 }
                 if event.repositoryID != nil || event.sessionID != nil {
-                    Section { Button("查看详情") { dismiss() } }
+                    Section { Button("查看详情") { dismiss() }.buttonStyle(.corptieRow) }
                 }
             }
             .navigationTitle("操作结果")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
         }
     }
 }

@@ -93,7 +93,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
         HStack {
             if let connect {
                 Button(action: connect) { Text(name).lineLimit(1) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel("连接 \(name)")
             } else {
                 Text(name).lineLimit(1)
@@ -115,7 +115,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
             }.font(.caption).foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
             if hasActions {
-                Menu { actions } label: { Image(systemName: "ellipsis.circle") }
+                Menu { actions } label: { Image(systemName: "ellipsis.circle") }.corptieIconMenuStyle()
                     .menuIndicator(.hidden)
                     .accessibilityLabel("管理设备 \(name)")
             }

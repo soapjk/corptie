@@ -62,7 +62,7 @@ struct RoleDetailView: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Button(L10n("Close")) { close() }.keyboardShortcut(.cancelAction)
+                        Button(L10n("Close")) { close() }.buttonStyle(.corptieInline).keyboardShortcut(.cancelAction)
                         Spacer()
                     }.padding(16)
                     Divider()
@@ -100,7 +100,7 @@ struct RoleDetailView: View {
                 HStack {
                     Text(L10n("Role Long-term Memory")).font(.headline)
                     Spacer()
-                    Button(L10n("Close")) { showMemoryManager = false }
+                    Button(L10n("Close")) { showMemoryManager = false }.buttonStyle(.corptieInline)
                         .keyboardShortcut(.cancelAction)
                 }
                 MemoryManagementView(scope: .owner(type: "agent", id: agent.roleId))
@@ -134,6 +134,7 @@ struct RoleDetailView: View {
                 // The registry toolbar belongs in its own viewport. Keep the
                 // narrow profile bounded and defer Memory loading until opened.
                 Button(L10n("Role Long-term Memory")) { showMemoryManager = true }
+                    .buttonStyle(.corptieAction)
                     .accessibilityIdentifier("role-memory-\(agent.roleId)")
             } else {
                 MemoryManagementView(scope: .owner(type: "agent", id: agent.roleId),
@@ -175,7 +176,7 @@ struct RoleDetailView: View {
                         .padding(4)
                         .background(Circle().fill(Color.black.opacity(0.55)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .help(L10n("设置头像"))
                 .accessibilityIdentifier("role-edit-avatar-picker")
                 .conversationCard(isPresented: $showsAvatarPicker) {
@@ -258,7 +259,7 @@ struct RoleDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button(L10n("Manage MCP")) { showMcpManager = true }
+                    Button(L10n("Manage MCP")) { showMcpManager = true }.buttonStyle(.corptieAction)
                         .accessibilityIdentifier("role-manage-mcp")
                 }
             }
@@ -282,7 +283,7 @@ struct RoleDetailView: View {
             } label: {
                 Label(L10n("开始新会话"), systemImage: "bubble.left.and.bubble.right")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.corptieAction)
             .disabled(!canStartSession || agent.status == "unavailable")
 
             if !embedded { Spacer() }
@@ -291,7 +292,7 @@ struct RoleDetailView: View {
                 Button(L10n("清除头像")) {
                     Task { if await client.clearRoleAvatar(roleId: agent.roleId) == nil { saveError = client.errorMessage } }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.corptieAction)
             }
 
             Button {
@@ -322,6 +323,7 @@ struct RoleDetailView: View {
                     Text(L10n("保存"))
                 }
             }
+            .buttonStyle(.corptiePrimary)
             .keyboardShortcut(.defaultAction)
             .disabled(isSaving || !(draft.name == agent.name || EntityNamePolicy.isValid(draft.name)))
         }
@@ -350,6 +352,7 @@ struct RoleDetailView: View {
                 Label(L10n("删除 角色"), systemImage: "trash")
                     .foregroundStyle(.red)
             }
+            .buttonStyle(.corptieAction)
         }
     }
 

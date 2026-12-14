@@ -31,11 +31,13 @@ struct CorptieTaskBoardView: View {
                     } label: {
                         Label(L10n("讨论"), systemImage: "bubble.left.and.bubble.right")
                     }
+                    .buttonStyle(.corptieAction)
                     Button {
                         isCreating = true
                     } label: {
                         Label(L10n("新建工作项"), systemImage: "plus")
                     }
+                    .buttonStyle(.corptieAction)
                 }
             }
             HStack(alignment: .top, spacing: 12) {
@@ -62,6 +64,7 @@ struct CorptieTaskBoardView: View {
                 Button(L10n("加载更多工作项")) {
                     Task { await onRequestLoadMore() }
                 }
+                .buttonStyle(.corptieAction)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
@@ -132,7 +135,7 @@ struct CorptieTaskColumnView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
 
                 Spacer()
 

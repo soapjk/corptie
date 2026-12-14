@@ -79,7 +79,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 Text(L10n(reasoningUnavailableMessage(reason))).font(.caption)
             } else if levels.isEmpty {
                 Button(L10n("No reasoning options") + " · " + L10n("Reload models")) { reload += 1 }
-                    .buttonStyle(.link).font(.caption)
+                    .buttonStyle(.corptieLink).font(.caption)
             } else {
                 Menu {
                     if case .draft(_, let binding, _) = context {
@@ -94,7 +94,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 } label: {
                     Text(L10nFormat("Reasoning: %@", level.isEmpty ? L10n("Default") : L10n(ComposerModelLabel.reasoningTitle(level))))
                 }
-                .menuStyle(.borderlessButton)
+                .corptieMenuStyle()
                 .menuIndicator(.visible)
             }
         }
@@ -153,20 +153,18 @@ struct ComposerProviderModelPicker<Options: View>: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(6).contentShape(Rectangle())
-                            .background(target == provider.id ? Color.accentColor.opacity(0.14) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 5))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(CorptieInlineButtonStyle(selected: target == provider.id))
                         .accessibilityAddTraits(target == provider.id ? .isSelected : [])
                         .disabled(!provider.matches(context.provider) && context.session?.canSwitchProviderNow == false)
                     }
         } models: {
                         if case .draft = context {
                             Button(L10n("默认模型")) { apply(nil) }
-                                .buttonStyle(.link)
+                                .buttonStyle(.corptieLink)
                         } else if !current {
                             Button(L10n("Use this provider")) { apply(nil) }
-                                .buttonStyle(.link)
+                                .buttonStyle(.corptieLink)
                         }
                         ForEach(choices) { model in
                             ConversationModelRow(model.name, selected: current && model.id == activeModelID) { apply(model) }

@@ -60,7 +60,7 @@ public struct ConversationTaskCoordinationControl: View {
                         if let onRequestControl, let operation = request.controlAction {
                             Button(request.status == "failed" ? "重试" : "停止") {
                                 onRequestControl(request.requestId, operation)
-                            }.buttonStyle(.borderless)
+                            }.buttonStyle(.corptieInline)
                             .accessibilityLabel("\(request.status == "failed" ? "重试" : "停止")此请求")
                         }
                     }.font(.caption)
@@ -70,10 +70,10 @@ public struct ConversationTaskCoordinationControl: View {
                         Text("已显示 \(min(requestWindow.limit, requests.count))/\(requests.count) 条")
                             .foregroundStyle(.secondary)
                         if requestWindow.limit < min(requests.count, ConversationRequestWindow.maximumCount) {
-                            Button("显示更多") { requestWindow.showMore() }.buttonStyle(.borderless)
+                            Button("显示更多") { requestWindow.showMore() }.buttonStyle(.corptieInline)
                         }
                         if requestWindow.limit > ConversationRequestWindow.pageSize {
-                            Button("收起") { requestWindow.collapse() }.buttonStyle(.borderless)
+                            Button("收起") { requestWindow.collapse() }.buttonStyle(.corptieInline)
                         }
                     }.font(.caption)
                 }
@@ -187,7 +187,7 @@ struct ShadowCoordinationStatus: View {
                 Text(shadow.statusLabel).foregroundStyle(.secondary)
                 if shadow.canRecover == true {
                     Button("恢复汇总", action: recover)
-                        .buttonStyle(.borderless).disabled(!canRecover)
+                        .buttonStyle(.corptieInline).disabled(!canRecover)
                         .accessibilityIdentifier("task.shadow.recover")
                 }
             }

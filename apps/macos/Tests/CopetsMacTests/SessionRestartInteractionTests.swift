@@ -120,7 +120,7 @@ struct SessionRestartInteractionTests {
         #expect(row.contains(".accessibilityIdentifier(\"session.detail.actions\")"))
         #expect(row.contains(".accessibilityIdentifier(\"session.detail.toggle-column\")"))
         #expect(row.contains("visibility.wrappedValue.toggle()"))
-        #expect(row.contains(".menuStyle(.borderlessButton)"))
+        #expect(row.contains(".corptieIconMenuStyle()"))
         #expect(row.contains(".menuIndicator(.hidden)"))
         #expect(!row.contains(".conversationGlassControl()"))
     }

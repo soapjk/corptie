@@ -69,7 +69,7 @@ public struct ConversationInputFields: View {
                                 } label: {
                                     optionContent(option, question: question)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.corptieInline)
                                 .accessibilityAddTraits(isSelected(option.label, question: question) ? .isSelected : [])
                                 .accessibilityValue(isSelected(option.label, question: question) ? "已选择" : "未选择")
                                 .accessibilityIdentifier("user-input-option-\(question.id)-\(option.label)")

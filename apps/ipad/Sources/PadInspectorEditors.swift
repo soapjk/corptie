@@ -43,6 +43,7 @@ struct PadInspectorEditor: View {
                                 Text("请选择").tag("")
                                 ForEach(input.choices, id: \.0) { id, title in Text(title).tag(id) }
                             }
+                            .corptiePickerStyle()
                         } else if input.multiline {
                             TextEditor(text: binding(input.key)).frame(minHeight: 160).accessibilityLabel(input.label)
                         } else {
@@ -53,7 +54,7 @@ struct PadInspectorEditor: View {
             }
             .navigationTitle(edit.title)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("提交") {
                         var result = edit.fields
@@ -64,6 +65,7 @@ struct PadInspectorEditor: View {
                         }
                         submit(result); dismiss()
                     }
+                    .buttonStyle(.corptiePrimary)
                 }
             }
         }
@@ -113,6 +115,7 @@ struct PadInspectorDocumentView: View {
                                 Text("v\(Int(item["version"].number ?? 0))").tag(item["version"].number ?? 0)
                             }
                         }
+                        .corptiePickerStyle()
                         Text(parameters["contentHash"]?.text ?? "").font(.caption.monospaced()).textSelection(.enabled)
                         Text(content).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         if page["encoding"].text == "base64" { Text("二进制文档，请完整加载后导出到文件查看。").font(.caption) }
@@ -132,18 +135,18 @@ struct PadInspectorDocumentView: View {
                                         confirmation = .init(title: "将记忆恢复到此次变更前？", action: "memory.rollback",
                                             fields: ["id": document.value["id"], "auditId": row["id"], "expectedVersion": document.value["version"],
                                                      "confirmed": .bool(true)], destructive: true)
-                                    }.disabled(store.busy || store.pending != nil)
+                                    }.buttonStyle(.corptieAction).disabled(store.busy || store.pending != nil)
                                 }
                             }
                         }
                     }
                     if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                     if loading { ProgressView() }
-                    if nextPage != .null { Button("加载更多") { Task { await load(reset: false) } }.disabled(loading) }
+                    if nextPage != .null { Button("加载更多") { Task { await load(reset: false) } }.buttonStyle(.corptieAction).disabled(loading) }
                 }.padding(20)
             }
             .navigationTitle(document.title)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
             .task(id: version) {
                 if version == 0, let initial = document.parameters["version"]?.number {
                     version = initial
@@ -266,7 +269,8 @@ struct PadInspectorDocumentView: View {
 
     private var artifactActions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button("导出到 iPad 文件") { exporting = true }.disabled(!page["complete"].flag || loading)
+            Button("导出到 iPad 文件") { exporting = true }.buttonStyle(.corptieAction)
+                .disabled(!page["complete"].flag || loading)
             Button("编辑并发布新版本") {
                 var fields: [String: ClientInspectorValue] = ["id": document.value["artifactId"],
                     "expectedResourceVersion": document.value["resourceVersion"], "content": .string(content),
@@ -280,7 +284,8 @@ struct PadInspectorDocumentView: View {
                 }
                 editor = .init(title: "发布新版本", action: "artifact.publish", fields: fields,
                     inputs: [.init(key: "title", label: "标题"), .init(key: "summary", label: "摘要"), .init(key: "content", label: "正文", multiline: true)])
-            }.disabled(!page["complete"].flag || loading || page["encoding"].text == "base64" || version != document.parameters["version"]?.number)
+            }.buttonStyle(.corptieAction)
+            .disabled(!page["complete"].flag || loading || page["encoding"].text == "base64" || version != document.parameters["version"]?.number)
             ForEach(currentReferences, id: \.inspectorID) { reference in
                 Text("\(reference["relation"].text ?? "引用") · v\(Int(reference["pinnedVersion"].number ?? 0))\(reference["required"].flag ? " · 必需" : "")").font(.caption)
                 if reference["pendingVersion"] != .null {
@@ -288,20 +293,24 @@ struct PadInspectorDocumentView: View {
                         confirmation = .init(title: "确认已审查版本更新影响？", action: "artifact.acknowledge",
                             fields: ["id": reference["referenceId"], "confirmed": .bool(true)])
                     }
+                    .buttonStyle(.corptieAction)
                 }
                 Button("移除此会话的引用", role: .destructive) {
                     confirmation = .init(title: "移除引用？", action: "artifact.unreference",
                         fields: ["id": reference["referenceId"], "confirmed": .bool(true)], destructive: true)
                 }
+                .buttonStyle(.corptieAction)
             }
             Button("标记为已取代", role: .destructive) {
                 confirmation = .init(title: "标记此 Artifact 已被取代？", action: "artifact.supersede",
                     fields: ["id": document.value["artifactId"], "confirmed": .bool(true)], destructive: true)
             }
+            .buttonStyle(.corptieAction)
             Button("撤销 Artifact", role: .destructive) {
                 confirmation = .init(title: "撤销 Artifact？", action: "artifact.revoke",
                     fields: ["id": document.value["artifactId"], "confirmed": .bool(true)], destructive: true)
             }
+            .buttonStyle(.corptieAction)
         }.disabled(store.busy || store.pending != nil)
     }
 }

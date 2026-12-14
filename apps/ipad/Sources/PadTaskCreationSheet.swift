@@ -48,13 +48,14 @@ struct PadTaskCreationSheet: View {
                                 ForEach(workspace.tasks.filter{$0.projectId == state.projectID && $0.hierarchy?.canCreateChild == true}) {
                                     Text($0.title).tag(Optional($0.id))
                                 }
-                            }.disabled(state.pending != nil || state.submitting)
+                            }.corptiePickerStyle().disabled(state.pending != nil || state.submitting)
                         }
                     }
                     Section("执行配置") {
                         Picker("角色", selection: $state.draft.roleID) {
                             ForEach(options.roles) { Text($0.name).tag($0.id) }
                         }
+                        .corptiePickerStyle()
                         Picker("Provider", selection: provider) {
                             ForEach(options.providers) { item in
                                 Text(item.available ? item.name : "\(item.name)（不可用）")
@@ -64,18 +65,22 @@ struct PadTaskCreationSheet: View {
                                 Text("\(state.draft.providerID)（不可用）").tag(state.draft.providerID)
                             }
                         }
+                        .corptiePickerStyle()
                         Picker("优先级", selection: $state.draft.priority) {
                             ForEach(options.priorities, id: \.self) { Text($0).tag($0) }
                         }
+                        .corptiePickerStyle()
                         Picker("模型", selection: $state.draft.model) {
                             Text("使用默认模型").tag("")
                             ForEach(options.models) { Text($0.name).tag($0.id) }
                         }
+                        .corptiePickerStyle()
                         if let model = options.models.first(where: { $0.id == state.draft.model }), !model.reasoningLevels.isEmpty {
                             Picker("推理强度", selection: $state.draft.reasoning) {
                                 Text("使用默认设置").tag("")
                                 ForEach(model.reasoningLevels, id: \.self) { Text($0).tag($0) }
                             }
+                            .corptiePickerStyle()
                         }
                     }
                     .disabled(state.pending != nil || state.submitting || !state.matches(connection))
@@ -91,22 +96,26 @@ struct PadTaskCreationSheet: View {
                             guard state.matches(connection) else { return }
                             workspace.selection = result.sessionId
                             dismiss()
-                        }.disabled(!state.matches(connection))
-                        Button("再创建一个 Task") { state.startAnother() }
+                        }.buttonStyle(.corptiePrimary).disabled(!state.matches(connection))
+                        Button("再创建一个 Task") { state.startAnother() }.buttonStyle(.corptieRow)
                             .disabled(!state.matches(connection))
                     } else if let taskId = state.failedTaskID {
                         Button("启动状态与恢复") { startupRecoveryTarget = .init(id: taskId) }
+                            .buttonStyle(.corptieRow)
                             .disabled(!state.matches(connection))
                         Text("Task 已保留，请在任务列表中查看，不要重复创建。")
                             .font(.caption).foregroundStyle(.secondary)
                         Text(taskId).font(.caption2.monospaced()).textSelection(.enabled)
                     } else if state.pending != nil {
                         Button("核对创建结果") { Task { await state.reconcile(connection) } }
+                            .buttonStyle(.corptieRow)
                             .disabled(state.checking || !state.matches(connection))
                     } else {
                         Button("重新加载执行选项") { Task { await state.loadOptions(connection, refresh: true) } }
+                            .buttonStyle(.corptieRow)
                             .disabled(state.loading || !state.matches(connection))
                         Button("创建 Task 与配套会话") { Task { await state.submit(connection) } }
+                            .buttonStyle(.corptiePrimary)
                             .disabled(!state.canSubmit || !state.matches(connection))
                             .accessibilityIdentifier("task-create-submit")
                     }
@@ -117,7 +126,7 @@ struct PadTaskCreationSheet: View {
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { state.flush(); dismiss() }
+                    Button("关闭") { state.flush(); dismiss() }.buttonStyle(.corptieInline)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -217,6 +226,7 @@ struct PadConversationCreationPage: View {
     var body: some View {
         VStack(alignment: .leading) {
             Button(action: close) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel("返回").disabled(busy || sendingTo != nil)
             ScrollView {
                 VStack {
@@ -240,6 +250,7 @@ struct PadConversationCreationPage: View {
                                     Button { images.removeAll { $0.id == image.id } } label: {
                                         Label(image.fileName, systemImage: "xmark.circle").lineLimit(1)
                                     }
+                                    .buttonStyle(.corptieInline)
                                 }
                             }
                         } destination: {
@@ -251,6 +262,7 @@ struct PadConversationCreationPage: View {
                                     Label([remote?.address, project?.name ?? selectedName ?? "选择项目"]
                                         .compactMap { $0 }.joined(separator: " · "), systemImage: "folder").lineLimit(1)
                                 }
+                                .buttonStyle(.corptieInline)
                                 Menu {
                                     ForEach(roles) { role in
                                         Button(role.name) {
@@ -258,6 +270,7 @@ struct PadConversationCreationPage: View {
                                         }
                                     }
                                 } label: { Label(roles.first { $0.id == roleID }?.name ?? "选择角色", systemImage: "person.crop.circle").lineLimit(1) }
+                                .corptieMenuStyle()
                                 Spacer(minLength: 0)
                             }
                         } notice: { notices }
@@ -353,6 +366,7 @@ struct PadConversationCreationPage: View {
     private var toolbar: some View {
         HStack {
             Button { pickingImages = true } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel("添加图片").disabled(importing)
             Spacer()
             Menu {
@@ -380,7 +394,9 @@ struct PadConversationCreationPage: View {
                     ?? chat?.providers.first { $0.id == providerID }?.name
                 Label(label ?? "默认模型", systemImage: "chevron.up.chevron.down").lineLimit(1)
             }
+            .corptieMenuStyle()
             Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44) }
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel("发送").disabled(!canSubmit)
         }
     }
@@ -389,22 +405,24 @@ struct PadConversationCreationPage: View {
         let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if !submitted, let id = taskState?.result?.sessionId {
-            Button("打开已创建的会话") { open(id) }
+            Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieAction)
         } else if let id = taskState?.failedTaskID {
-            Button("启动状态与恢复") { recoveryTask = .init(id: id) }
+            Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieAction)
         } else if let state = taskState, state.pending != nil, state.result == nil {
-            Button("核对创建结果") { Task { await state.reconcile(connection) } }.disabled(state.checking)
+            Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieAction)
+                .disabled(state.checking)
         } else if commands.pending != nil {
-            Button("核对创建结果") { Task { await commands.reconcile(connection) } }.disabled(commands.checking)
+            Button("核对创建结果") { Task { await commands.reconcile(connection) } }.buttonStyle(.corptieAction)
+                .disabled(commands.checking)
         } else if !submitted && !message.isEmpty {
-            Button("重新加载") { loadRevision += 1 }
+            Button("重新加载") { loadRevision += 1 }.buttonStyle(.corptieAction)
         }
     }
 
     private var projectChoices: some View {
         List {
-            Button("聊天") { select(primary, nil, nil) }
-            Button("新建项目") { choosingProject = false; addingProject = true }
+            Button("聊天") { select(primary, nil, nil) }.buttonStyle(.corptieRow)
+            Button("新建项目") { choosingProject = false; addingProject = true }.buttonStyle(.corptieRow)
             DeviceProjectGroup(name: primary.connectedCloudMacName ?? primary.address, route: primary,
                                items: primaryWorkspace.projects, cursor: primaryWorkspace.projectCursor) { _, cursor in
                 let api = ClientInventory(transport: try await primary.transport())

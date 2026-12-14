@@ -106,7 +106,7 @@ private struct ComposerImageChip: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, .black.opacity(0.66))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .offset(x: 5, y: -5)
             .help(L10n("Remove image"))
         }

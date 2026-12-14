@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 
 enum RoleSkillAssignment {
     static func installedSkills(from skills: [Skill], selectedSkillIds: Set<String>) -> [Skill] {
@@ -35,7 +36,7 @@ struct RoleInstalledSkillsView: View {
                     Image(systemName: "plus")
                         .frame(width: 18, height: 18)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .disabled(!isEnabled)
                 .help(L10n("添加 Skill"))
                 .accessibilityLabel(L10n("添加 Skill"))
@@ -58,7 +59,7 @@ struct RoleInstalledSkillsView: View {
                     Button(action: onAdd) {
                         Label(L10n("添加 Skill"), systemImage: "plus")
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.corptieInline)
                     .disabled(!isEnabled)
                 }
                 .padding(10)
@@ -102,7 +103,7 @@ struct RoleInstalledSkillsView: View {
             } label: {
                 Image(systemName: "minus.circle")
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.corptieInline)
             .disabled(!isEnabled)
             .help(L10nFormat("从 角色 移除 %@", skill.manifestName ?? skill.name))
             .accessibilityLabel(L10nFormat("从 角色 移除 %@", skill.manifestName ?? skill.name))
@@ -174,12 +175,12 @@ struct RoleSkillPickerView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(L10nFormat("已选择 %d 个 Skill", draftSelection.count))
                 Spacer()
-                Button(L10n("取消"), role: .cancel) { dismiss() }
+                Button(L10n("取消"), role: .cancel) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("确定")) {
                     onConfirm(draftSelection)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(draftSelection == selectedSkillIds)
                 .help(draftSelection == selectedSkillIds ? L10n("Skill 选择尚未更改") : L10n("确认 Skill 选择"))
@@ -214,7 +215,7 @@ struct RoleSkillPickerView: View {
             .contentShape(Rectangle())
             .padding(10)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityLabel(skill.manifestName ?? skill.name)
         .accessibilityValue(isSelected ? L10n("已选择") : L10n("未选择"))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -238,7 +239,7 @@ struct RoleSkillSelectionView: View {
                     Label(L10n("登记"), systemImage: "plus")
                         .font(.caption)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .disabled(!isEnabled)
             }
 
@@ -284,7 +285,7 @@ struct RoleSkillSelectionView: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .disabled(!isEnabled)
                         .padding(.vertical, 2)
                     }

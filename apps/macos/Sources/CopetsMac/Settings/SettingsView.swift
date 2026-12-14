@@ -295,10 +295,11 @@ struct SettingsView: View {
                         Button(L10n("Cancel"), role: .cancel) {
                             dataRootMigrationDialog = nil
                         }
+                        .buttonStyle(.corptieInline)
                         Button(L10n("Migrate and Restart")) {
                             Task { await confirmDataRootMigration() }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                         .keyboardShortcut(.defaultAction)
                     case .migrating:
                         EmptyView()
@@ -306,11 +307,13 @@ struct SettingsView: View {
                         Button(L10n("Done")) {
                             dataRootMigrationDialog = nil
                         }
+                        .buttonStyle(.corptiePrimary)
                         .keyboardShortcut(.defaultAction)
                     case .failed:
                         Button(L10n("Close")) {
                             dataRootMigrationDialog = nil
                         }
+                        .buttonStyle(.corptieInline)
                         .keyboardShortcut(.defaultAction)
                     }
                 }
@@ -365,6 +368,7 @@ struct SettingsView: View {
                 } label: {
                     Label(L10n("Category") + ": " + L10n(selectedTab.titleKey), systemImage: "line.3.horizontal")
                 }
+                .corptieIconMenuStyle()
                 .accessibilityIdentifier("settings.categoryMenu")
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -404,7 +408,7 @@ struct SettingsView: View {
         if let error = draft.loadError {
             VStack(alignment: .leading, spacing: 8) {
                 Label(error, systemImage: "exclamationmark.triangle")
-                Button(L10n("Retry")) { Task { await loadSettings() } }
+                Button(L10n("Retry")) { Task { await loadSettings() } }.buttonStyle(.corptieAction)
             }
             .font(WorkbenchTypography.font(for: .help))
         } else {
@@ -422,6 +426,7 @@ struct SettingsView: View {
                 } label: {
                     Label(L10nFormat("%lld categories have unsaved changes", draft.dirtyTabs.count), systemImage: "pencil.circle")
                 }
+                .corptieIconMenuStyle()
                 .accessibilityIdentifier("settings.unsaved")
             } else if selectedTab.hasSharedSettings {
                 if let date = draft.lastSavedAt {
@@ -434,11 +439,11 @@ struct SettingsView: View {
             }
             if foundationDraft.isDirty {
                 Button(L10n("Background model has changes to save separately")) { selectedTab = .provider }
-                    .buttonStyle(.link)
+                    .buttonStyle(.corptieLink)
             }
             if !newFeishuAppId.isEmpty || !newFeishuAppSecret.isEmpty {
                 Button(L10n("Bot credentials have not been added")) { selectedTab = .gateway }
-                    .buttonStyle(.link)
+                    .buttonStyle(.corptieLink)
             }
         }
         .font(WorkbenchTypography.font(for: .help))
@@ -447,7 +452,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var saveActions: some View {
         if !draft.dirtyTabs.isEmpty {
-            Button(L10n("Discard Changes")) { discardConfirmation = true }
+            Button(L10n("Discard Changes")) { discardConfirmation = true }.buttonStyle(.corptieAction)
                 .disabled(draft.isSaving)
                 .accessibilityIdentifier("settings.discard")
         }
@@ -460,7 +465,7 @@ struct SettingsView: View {
                     Text(L10n(draft.isSaving ? "Saving…" : "Save Settings"))
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.corptiePrimary)
             .keyboardShortcut("s", modifiers: .command)
             .disabled(!draft.canSave)
             .accessibilityIdentifier("settings.save")
@@ -485,7 +490,7 @@ struct SettingsView: View {
                 selectedTab = .general
                 dataRootFocused = true
             } label: { Label(error, systemImage: "exclamationmark.circle") }
-                .buttonStyle(.link)
+                .buttonStyle(.corptieLink)
         }
     }
 
@@ -515,7 +520,7 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityLabel(categoryLabel(tab))
                     .accessibilityIdentifier("settings.tab.\(tab)")
                     .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
@@ -577,18 +582,17 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 24) {
                 SettingsSectionHeading(title: L10n("Language and tools"), mode: L10n("Language changes immediately; code diff requires Save Settings."))
                 SettingsOptionRow(title: L10n("Language")) {
-                    Picker(L10n("Language"), selection: $appLanguage.selection) {
+                    CorptiePicker(L10n("Language"), selection: $appLanguage.selection) {
                         ForEach(AppLanguage.allCases) { language in
                             Text(verbatim: language.displayName).tag(language)
                         }
-                    }
-                    .pickerStyle(.menu).labelsHidden()
+                    }.labelsHidden()
                     .accessibilityIdentifier("settings.language")
                 }
 
                 SettingsOptionRow(title: L10n("Code Diff Tool"),
                                   explanation: L10n("Used when reviewing files changed during a session.")) {
-                    Picker(L10n("Code Diff Tool"), selection: $draft.codeDiff.tool) {
+                    CorptiePicker(L10n("Code Diff Tool"), selection: $draft.codeDiff.tool) {
                         Text(L10n("Automatic")).tag("automatic")
                         Text(L10n("Git Difftool")).tag("git-difftool")
                         Text(L10n("FileMerge")).tag("filemerge")
@@ -651,6 +655,7 @@ struct SettingsView: View {
                         } label: {
                             Image(systemName: "folder")
                         }
+                        .buttonStyle(.corptieInline)
                         .disabled(draft.isReadOnly)
                         .help(L10n("Choose data root"))
                         .accessibilityLabel(L10n("Choose data root"))
@@ -673,6 +678,7 @@ struct SettingsView: View {
                     SettingsOptionRow(title: L10n("Archived Sessions"),
                                       explanation: L10n("View or restore sessions removed from the main screen.")) {
                         Button(L10n("View…"), systemImage: "archivebox") { selectedTab = .archivedSessions }
+                            .buttonStyle(.corptieAction)
                             .accessibilityIdentifier("settings.archivedSessions.open")
                     }
                 }

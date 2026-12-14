@@ -507,7 +507,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                     Button { performAction(marker.action) } label: {
                         Image(systemName: "brain.head.profile")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                 } else {
                     Menu {
                         ForEach(Array(memoryMarkers.enumerated()), id: \.element.itemID) { index, item in
@@ -516,7 +516,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                             }
                         }
                     } label: { Image(systemName: "brain.head.profile") }
-                    .menuStyle(.borderlessButton)
+                    .corptieIconMenuStyle()
                     .fixedSize()
                 }
             }
@@ -585,7 +585,7 @@ private struct MacScheduledTriggerCard: View {
                     .frame(width: width, height: nil)
                 if triggerCanExpand {
                     Button(L10n(trigger.isExpanded ? "收起消息" : "展开消息"), action: toggle)
-                    .buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tint)
+                    .buttonStyle(.corptieInline).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tint)
                     .frame(height: 20)
                     .accessibilityIdentifier("chat.timeline.scheduled-trigger-toggle")
                 }
@@ -790,7 +790,7 @@ private struct MacMessageImageThumbnail: View {
             MessageImageThumbnail(state: loadedImage.map { .loaded(Image(nsImage: $0)) } ?? (loadFailed ? .missing : .loading),
                 index: index, size: size, fits: fits, extraCount: extraCount)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .help("打开图片")
         .accessibilityLabel("附加图片 \(index + 1)")
         .task(id: MessageImageLoadKey(url: displayURL, retry: retry)) {
@@ -1281,7 +1281,7 @@ private struct MacRequestFailureButton: View {
             UserMessageStatusIcon(status: Self.failureStatus)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityLabel(L10n("请求未完成"))
         .help(L10n("请求未完成"))
         .conversationCard(isPresented: $showing) { MacRequestFailureDetails(details: details) }

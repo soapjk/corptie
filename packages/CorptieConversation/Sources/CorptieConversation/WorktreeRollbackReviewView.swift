@@ -98,12 +98,13 @@ public struct WorktreeRollbackReviewView: View {
             }
             if let error { WorktreeErrorDetailsView(error) }
             HStack {
-                Button("关闭") { dismiss() }.disabled(executing)
+                Button("关闭") { dismiss() }.buttonStyle(.corptieInline).disabled(executing)
                 if let requestStop {
                     Button("停止任务，保留已合并结果") {
                         requestStop()
                         dismiss()
                     }
+                    .buttonStyle(.corptieAction)
                     .disabled(loading || executing)
                     .accessibilityIdentifier("worktree.rollback.stop-keep")
                 }
@@ -115,11 +116,11 @@ public struct WorktreeRollbackReviewView: View {
                             catch { self.error = error.localizedDescription }
                             executing = false
                         }
-                    }.disabled(loading || executing || preview == nil)
+                    }.buttonStyle(.corptieAction).disabled(loading || executing || preview == nil)
                 }
             }
             HStack {
-                Button("刷新回滚范围") { generation += 1 }.disabled(loading || executing)
+                Button("刷新回滚范围") { generation += 1 }.buttonStyle(.corptieAction).disabled(loading || executing)
                 Spacer()
                 if executing { ProgressView("正在回滚并核验…") }
                 Button("确认取消并回滚", role: .destructive) {
@@ -137,6 +138,7 @@ public struct WorktreeRollbackReviewView: View {
                         executing = false
                     }
                 }
+                .buttonStyle(.corptieAction)
                 .disabled(loading || executing || preview == nil || needsGitRecovery
                     || hasEdits && !discardChanges || hasAdditionalHistory && !includeAdditionalCommits)
                 .accessibilityIdentifier("worktree.rollback.confirm")

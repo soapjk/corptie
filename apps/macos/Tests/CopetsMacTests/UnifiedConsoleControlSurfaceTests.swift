@@ -908,7 +908,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("navigationModeOption(.projectRail"))
         #expect(source.contains("navigationModeOption(.projectOutline, title: \"分组\")"))
         #expect(source.contains("navigationModeOption(.taskCards, title: \"卡片 · 实验\")"))
-        #expect(source.contains(".menuStyle(.borderlessButton)"))
+        #expect(source.contains(".corptieIconMenuStyle()"))
         #expect(!source.contains(".overlay(alignment: .bottomLeading)"))
         #expect(source.contains(".accessibilityValue(navigationMode.accessibilityValue)"))
     }

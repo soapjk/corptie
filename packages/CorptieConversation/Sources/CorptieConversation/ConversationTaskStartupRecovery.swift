@@ -40,10 +40,10 @@ public struct ConversationTaskStartupRecovery: View {
                 Button { Task { await load(nil) } } label: {
                     Label(localize("刷新状态"), systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.corptieInline)
                 .disabled(busy)
                 Spacer()
-                Button(localize("关闭")) { dismiss() }
+                Button(localize("关闭")) { dismiss() }.buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 20)
@@ -83,10 +83,11 @@ public struct ConversationTaskStartupRecovery: View {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 if let sessionId = value.sessionId, value.status == "ready" {
                     Button(localize("打开会话")) { openSession(sessionId); dismiss() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.corptiePrimary)
                 }
                 if value.canRetry, let operation = value.startupOperationId {
                     Button(localize("重试启动")) { Task { await load(operation) } }
+                        .buttonStyle(.corptieAction)
                         .accessibilityIdentifier("task.startup.retry")
                 }
                 if let cleanup = value.cleanup {
@@ -94,22 +95,25 @@ public struct ConversationTaskStartupRecovery: View {
                     if let code = cleanup.errorCode { Text(verbatim: code).font(.caption.monospaced()) }
                     if cleanup.state == "failed", cleanup.retryable {
                         Button(localize("重试清理")) { Task { await load(cleanup.operationId) } }
+                            .buttonStyle(.corptieAction)
                     }
                 } else if value.status == "failed", value.parentTaskId != nil {
                     if let delivery, let id = delivery.preservableStartupId {
                         Button(localize("保留工作树和分支，仅清理失败子任务")) {
                             Task { await reclaim(preserving: (id,delivery.operationId)) }
                         }
+                        .buttonStyle(.corptieAction)
                     } else if let reclamationBatch {
                         Text(verbatim: reclamationBatch).font(.caption.monospaced()).textSelection(.enabled)
                     } else {
                         Button(localize("回收此子任务")) { Task { await reclaim() } }
+                            .buttonStyle(.corptieAction)
                             .accessibilityIdentifier("task.startup.reclaim")
                     }
                 }
                 if let parent = value.parentTaskId, let openParent {
                     Button(localize("打开父任务")) { openParent(parent); dismiss() }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.corptieInline)
                 }
             }
             if let failure { Text(failure).foregroundStyle(.secondary).textSelection(.enabled) }

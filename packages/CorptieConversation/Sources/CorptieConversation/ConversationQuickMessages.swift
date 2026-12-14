@@ -69,7 +69,7 @@ public struct ConversationQuickMessages: View {
                 content.draggable(ConversationQuickMessageDrag(scope: dragScope, text: item.text))
             } else { content }
         case .click:
-            Button { send(item.text) } label: { label(item) }.buttonStyle(.plain)
+            Button { send(item.text) } label: { label(item) }.buttonStyle(.corptieInline)
         }
     }
 }

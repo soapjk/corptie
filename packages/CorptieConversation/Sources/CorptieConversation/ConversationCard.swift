@@ -19,7 +19,7 @@ struct ConversationCardButton<Label: View, Detail: View>: View {
 
     var body: some View {
         Button { presented = true } label: { label() }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .conversationCard(isPresented: $presented) {
                 detail { presented = false }
             }

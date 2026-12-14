@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CorptieConversation
 import Observation
 
 struct ProviderCredentialSource: Decodable, Equatable, Identifiable {
@@ -127,7 +128,7 @@ struct ProviderRuntimeSettingsView: View {
                             }
                             .padding(.vertical, 6).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain).help(source.path)
+                        .buttonStyle(.corptieInline).help(source.path)
                         .accessibilityLabel(sourceName(source))
                         .accessibilityValue(L10n(selection?.id == source.id ? "已选择" : "未选择"))
                         Divider()
@@ -150,7 +151,7 @@ struct ProviderRuntimeSettingsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 6)
                     }
-                    .menuStyle(.borderlessButton)
+                    .corptieMenuStyle()
                     .accessibilityIdentifier("provider.source.add")
                 }
             }
@@ -167,6 +168,7 @@ struct ProviderRuntimeSettingsView: View {
                     Button(L10n("在 Finder 中显示")) {
                         NSWorkspace.shared.open(URL(fileURLWithPath: runtime.runtimeDirectory, isDirectory: true))
                     }
+                    .buttonStyle(.corptieAction)
                     if runtime.sourceKinds.isEmpty {
                         Text(L10n(runtime.message)).font(.caption).foregroundStyle(.secondary)
                     }
@@ -194,7 +196,7 @@ struct ProviderRuntimeSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(L10n("服务地址"), text: $editor.endpoint).textFieldStyle(.roundedBorder)
                 .accessibilityLabel(L10n("服务地址"))
-            Picker(L10n("认证方式"), selection: $editor.authType) {
+            CorptiePicker(L10n("认证方式"), selection: $editor.authType) {
                 Text("Bearer Token").tag("authToken")
                 Text("API Key").tag("apiKey")
             }
@@ -204,6 +206,7 @@ struct ProviderRuntimeSettingsView: View {
                 .accessibilityLabel(L10n("模型名称"))
             HStack {
                 Button(L10n("取消")) { editor.showConnection = false; editor.credential = "" }
+                    .buttonStyle(.corptieInline)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(L10n("添加到列表")) {
@@ -214,6 +217,7 @@ struct ProviderRuntimeSettingsView: View {
                         credential: key.isEmpty ? connectionDraft?.credential : key))
                     editor.showConnection = false
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(editor.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || editor.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

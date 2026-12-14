@@ -50,7 +50,7 @@ struct SkillRegisterView: View {
                         TextField(L10n("选择项目目录"), text: $localPath)
                             .textFieldStyle(.roundedBorder)
                             .disabled(isBusy)
-                        Button(L10n("浏览…")) { chooseDirectory() }
+                        Button(L10n("浏览…")) { chooseDirectory() }.buttonStyle(.corptieAction)
                             .disabled(isBusy)
                     }
                 }
@@ -66,7 +66,7 @@ struct SkillRegisterView: View {
             }
 
             HStack(spacing: 8) {
-                Button(L10n("扫描可安装 Skill")) { scanSelectedSource() }
+                Button(L10n("扫描可安装 Skill")) { scanSelectedSource() }.buttonStyle(.corptieAction)
                     .disabled(isBusy || !canSubmit)
                 if isBusy {
                     ProgressView()
@@ -126,7 +126,8 @@ struct SkillRegisterView: View {
             HStack {
                 Spacer()
                 Button(L10n(installationOperationID == nil ? "取消" : "关闭")) { dismiss() }
-                Button(L10n("登记")) { register() }
+                    .buttonStyle(.corptieAction)
+                Button(L10n("登记")) { register() }.buttonStyle(.corptiePrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(isBusy || !canSubmit)
             }
@@ -267,7 +268,7 @@ struct SkillRegisterView: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
             }
         }
         .padding(8)

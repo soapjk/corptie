@@ -247,7 +247,7 @@ private struct CompactWindowLayoutPanel: View {
                 ForEach(cells.indices, id: \.self) { index in
                     Button { place(cells[index].0) } label: {
                         placementIcon(cells[index].0).frame(width: 46, height: 34)
-                    }.buttonStyle(.borderless).help(L10n(cells[index].2)).accessibilityLabel(L10n(cells[index].2))
+                    }.buttonStyle(.corptieInline).help(L10n(cells[index].2)).accessibilityLabel(L10n(cells[index].2))
                 }
             }
             Divider()
@@ -255,14 +255,14 @@ private struct CompactWindowLayoutPanel: View {
                 Button(L10n("填满窗口"), systemImage: "rectangle.fill") { place(.fill) }
                 Spacer()
                 Button(L10n("还原大小"), action: restore)
-            }.buttonStyle(.borderless)
+            }.buttonStyle(.corptieInline)
             Divider()
-            Button(L10n("全屏幕"), systemImage: "arrow.up.left.and.arrow.down.right", action: fullscreen).buttonStyle(.borderless)
+            Button(L10n("全屏幕"), systemImage: "arrow.up.left.and.arrow.down.right", action: fullscreen).buttonStyle(.corptieInline)
             if screens.count > 1 {
                 Divider()
                 Menu(L10n("移到其他屏幕")) {
                     ForEach(screens.indices, id: \.self) { index in Button(screens[index]) { moveScreen(index) } }
-                }.menuStyle(.borderlessButton)
+                }.corptieMenuStyle()
             }
         }.padding(16).frame(width: 280)
     }

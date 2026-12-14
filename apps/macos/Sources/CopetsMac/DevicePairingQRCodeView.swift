@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import CoreImage.CIFilterBuiltins
 import CorptieClientCore
 
@@ -25,7 +26,7 @@ struct DevicePairingQRCodeView: View {
             if invite.address == nil {
                 TextField("iPad 可访问的 HTTPS 地址（含端口）", text: $address)
                     .textFieldStyle(.roundedBorder)
-                Button("显示配对二维码") { generate() }
+                Button("显示配对二维码") { generate() }.buttonStyle(.corptieAction)
             }
             if let image {
                 Image(decorative: image, scale: 1)

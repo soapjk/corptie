@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CorptieConversation
 
 /// Camera coordinates are screen points; card coordinates never depend on zoom.
 struct ProjectCanvasCamera: Equatable {
@@ -197,7 +198,7 @@ struct InfiniteProjectCanvasViewport<Content: View>: View {
                                              selectedID: selectedCardID)
                     } else { viewportState.reset() }
                 }
-                    .font(.caption2.monospacedDigit()).buttonStyle(.bordered).controlSize(.mini)
+                    .font(.caption2.monospacedDigit()).buttonStyle(.corptieAction).controlSize(.mini)
                     .help("重置画布位置与缩放").padding(8)
             }
         }

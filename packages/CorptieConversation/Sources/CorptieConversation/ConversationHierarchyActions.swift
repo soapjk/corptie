@@ -39,6 +39,7 @@ public struct ConversationHierarchyActions: View {
                 Divider()
                 ConversationIntegrationAcceptance(taskID: hierarchy.rootLogicalSessionId ?? "", api: api, openParent: openParent, localize: localize) { status in
                     Button(localize("合并到主分支")) { Task { await prepare("promote_parent",status?.receiptId) } }
+                        .buttonStyle(.corptieAction)
                         .disabled(!hierarchy.actions.promoteToMain.available)
                 }
                 .id(scopeID)
@@ -50,7 +51,8 @@ public struct ConversationHierarchyActions: View {
         .onDisappear { activeScope=nil }
     }
     private func operation(_ label: String,_ action: String,_ capability: TaskHierarchyAction)->some View {
-        Button(localize(label)) { Task { await prepare(action,nil) } }.disabled(!capability.available)
+        Button(localize(label)) { Task { await prepare(action,nil) } }.buttonStyle(.corptieAction)
+            .disabled(!capability.available)
             .help(capability.reason ?? "").accessibilityHint(capability.reason ?? "")
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import UniformTypeIdentifiers
 import CorptieClientCore
 
@@ -40,11 +41,12 @@ struct ProjectDetailView: View {
 
                     HStack(spacing: 12) {
                         projectAvatar
-                        Button(L10n("选择头像")) { chooseAvatar() }
+                        Button(L10n("选择头像")) { chooseAvatar() }.buttonStyle(.corptieAction)
                         if currentAvatarPath != nil {
                             Button(L10n("清除头像")) {
                                 Task { await client.clearProjectAvatar(projectId: project.id) }
                             }
+                            .buttonStyle(.corptieAction)
                         }
                     }
 
@@ -96,6 +98,7 @@ struct ProjectDetailView: View {
                                     }
                                 }) { dismiss() }
                             }
+                            .buttonStyle(.corptieAction)
                             .disabled(localState?.isReady == true || (localState == nil && !localStateUnavailable))
                             .accessibilityIdentifier("project.local-state.repair")
                         }
@@ -116,6 +119,7 @@ struct ProjectDetailView: View {
                         AppTabRouter.shared.openResource(.init(id: "", projectId: project.id))
                         dismiss()
                     }
+                    .buttonStyle(.corptieAction)
 
                     DisclosureGroup(L10n("高级选项"), isExpanded: $showAdvanced) {
                         VStack(alignment: .leading, spacing: 12) {
@@ -138,11 +142,13 @@ struct ProjectDetailView: View {
                     Label(L10n("删除"), systemImage: "trash")
                         .foregroundStyle(.red)
                 }
+                .buttonStyle(.corptieAction)
                 Spacer()
-                Button(L10n("取消")) { dismiss() }
+                Button(L10n("取消")) { dismiss() }.buttonStyle(.corptieInline)
                 Button(L10n("保存")) {
                     save()
                 }
+                .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSaveName)
             }

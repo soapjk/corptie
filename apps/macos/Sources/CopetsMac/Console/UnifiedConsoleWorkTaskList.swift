@@ -88,7 +88,7 @@ extension UnifiedConsoleView {
                 OutlineActivityLabel(activity: child.activity)
             }.contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityHint(child.activity.reason)
         .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
     }
@@ -120,7 +120,7 @@ extension UnifiedConsoleView {
                 Button { Task { await entityClient.loadTaskChildren(task, more: true) } } label: {
                     Image(systemName: "ellipsis")
                 }
-                .buttonStyle(.plain).consoleHoverFeedback().accessibilityLabel(L10n("加载更多子任务"))
+                .buttonStyle(.corptieInline).consoleHoverFeedback().accessibilityLabel(L10n("加载更多子任务"))
             }
         }
     }

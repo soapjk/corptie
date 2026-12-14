@@ -96,7 +96,7 @@ struct CoordinationBlockerActions: View {
                                   delivery?.id, gitJob?.id, startup?.startupOperationId].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             } label: { Text("复制阻塞详情", bundle: .module) }
         }
-        .buttonStyle(.borderless).font(.caption)
+        .buttonStyle(.corptieInline).font(.caption)
         .disabled(busy)
         .task(id: item.id) { await inspect() }
     }
@@ -225,8 +225,8 @@ private struct CollisionChoices: View {
             List(review.differentFiles, id: \.self) { path in
                 VStack(alignment: .leading) {
                     Text(verbatim: path).textSelection(.enabled)
-                    Button("查看并合并文本") { edit(path) }
-                    Picker("版本", selection: Binding(get: { choices[path] ?? review.selections?[path] ?? "" }, set: { if $0 == "merged" { choices.removeValue(forKey:path) } else if !$0.isEmpty { choices[path] = $0 } })) {
+                    Button("查看并合并文本") { edit(path) }.buttonStyle(.corptieAction)
+                    CorptiePicker("版本", selection: Binding(get: { choices[path] ?? review.selections?[path] ?? "" }, set: { if $0 == "merged" { choices.removeValue(forKey:path) } else if !$0.isEmpty { choices[path] = $0 } })) {
                         if review.selections?[path] == "merged" { Text("已合并文本").tag("merged") }
                         Text("请选择").tag("")
                         Text("保留父版本").tag("parent")
@@ -236,13 +236,15 @@ private struct CollisionChoices: View {
             }
             if let failure { Text(verbatim: failure).textSelection(.enabled) }
             HStack {
-                Button("关闭") { dismiss() }
-                Button("上一页") { change(choices.isEmpty ? "page" : "save", max(0,offset-100)) }.disabled(offset == 0)
+                Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
+                Button("上一页") { change(choices.isEmpty ? "page" : "save", max(0,offset-100)) }.buttonStyle(.corptieAction)
+                    .disabled(offset == 0)
                 Text("\(offset + 1)–\(offset + review.differentFiles.count) / \(total)")
-                Button("下一页") { change(choices.isEmpty ? "page" : "save",offset+100) }.disabled(offset+100 >= total)
+                Button("下一页") { change(choices.isEmpty ? "page" : "save",offset+100) }.buttonStyle(.corptieAction)
+                    .disabled(offset+100 >= total)
                 Spacer()
-                Button("保存本页") { change("save",offset) }.disabled(choices.isEmpty)
-                Button("应用选择并继续原作业") { change("apply",offset) }
+                Button("保存本页") { change("save",offset) }.buttonStyle(.corptieAction).disabled(choices.isEmpty)
+                Button("应用选择并继续原作业") { change("apply",offset) }.buttonStyle(.corptiePrimary)
                     .disabled((review.selectedCount ?? 0) + choices.keys.filter { review.selections?[$0] == nil }.count != total)
             }
         }
@@ -255,7 +257,7 @@ private struct CollisionChoices: View {
                 TextEditor(text:$mergedText).font(.system(.body,design:.monospaced))
                 if let failure { Text(failure).foregroundStyle(.red) }
                 HStack {
-                    Button("取消") { editPath = nil }
+                    Button("取消") { editPath = nil }.buttonStyle(.corptieInline)
                     Button("保存合并结果") {
                         guard let path = editPath else { return }
                         busy = true
@@ -270,6 +272,7 @@ private struct CollisionChoices: View {
                             } catch { failure = error.localizedDescription }
                         }
                     }
+                    .buttonStyle(.corptiePrimary)
                 }.disabled(busy)
             }.padding().frame(idealWidth:640,idealHeight:480)
         }

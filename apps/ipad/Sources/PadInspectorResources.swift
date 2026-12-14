@@ -130,7 +130,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     .padding()
                 }
                 .navigationTitle("资源管理与审计")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { resourceManagementPresented = false } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { resourceManagementPresented = false }.buttonStyle(.corptieInline) } }
             }
         }
         .sheet(item: $editor) { edit in
@@ -194,9 +194,10 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         }
         if let error = store.error { Text(error).font(.footnote).foregroundStyle(.red).textSelection(.enabled) }
         if store.pending != nil {
-            Button("核对原操作结果（不重发）") { Task { await store.reconcile(connection: connection) } }.disabled(store.busy)
+            Button("核对原操作结果（不重发）") { Task { await store.reconcile(connection: connection) } }.buttonStyle(.corptieAction)
+                .disabled(store.busy)
             Text(store.pending?.requestID ?? "").font(.caption2.monospaced()).textSelection(.enabled)
-            Button("已人工核对，处理未知结果…") { acknowledgingUnknown = true }.disabled(store.busy)
+            Button("已人工核对，处理未知结果…") { acknowledgingUnknown = true }.buttonStyle(.corptieAction).disabled(store.busy)
         }
         ForEach((store.snapshot?.errors.keys.sorted() ?? []).filter { $0 != "schedules" }, id: \.self) { key in
             Text("\(key)：\(store.snapshot?.errors[key] ?? "")（保留旧数据）").font(.caption).foregroundStyle(.orange)
@@ -265,12 +266,14 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     Button(title) { editor = referenceEditor(type: type, title: title) }
                 }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
+                .corptieIconMenuStyle()
                 .accessibilityLabel("添加引用")
                 .disabled(locked)
             if items.count > 2 {
                 Button { allReferences.toggle() } label: {
                     ConversationDetailHeaderIcon(systemName: allReferences ? "chevron.up" : "chevron.down")
                 }
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel(allReferences ? "收起引用" : "展开全部引用（\(items.count)）")
             }
         }) {
@@ -313,7 +316,8 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 Button("移除引用", role: .destructive) {
                     confirm("移除引用？", action: "reference.delete", id: reference["referenceId"])
                 }
-            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 44) }.disabled(locked)
+            } label: { Image(systemName: "ellipsis").frame(width: 32, height: 44) }.corptieIconMenuStyle()
+            .disabled(locked)
                 .accessibilityLabel("引用操作")
         }
     }
@@ -341,12 +345,14 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 Button("创建 Artifact") { createArtifact() }
                 Button("导入本地文档") { importAsArtifact = true; importing = true }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
+                .corptieIconMenuStyle()
                 .accessibilityLabel("添加 Artifact")
                 .disabled(locked)
             if values.count > 2 || section("artifacts")["hasMore"].flag {
                 Button { allArtifacts.toggle() } label: {
                     ConversationDetailHeaderIcon(systemName: allArtifacts ? "chevron.up" : "chevron.down")
                 }
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel(allArtifacts ? "收起 Artifact" : "展开全部 Artifact")
             }
         }) {
@@ -363,10 +369,11 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         revoked: artifact["status"].text == "revoked",
                         required: references.contains { $0["required"].flag },
                         pendingVersion: references.contains { $0["pendingVersion"] != .null })
-                }.buttonStyle(.plain).disabled(focus == nil)
+                }.buttonStyle(.corptieInline).disabled(focus == nil)
             }
             if allArtifacts, let offset = (nextArtifactOffset ?? section("artifacts")["nextOffset"]).number {
-                Button("加载更多 Artifact") { Task { await loadMoreArtifacts(offset) } }.disabled(loadingMore)
+                Button("加载更多 Artifact") { Task { await loadMoreArtifacts(offset) } }.buttonStyle(.corptieAction)
+                    .disabled(loadingMore)
             }
         }
     }
@@ -428,6 +435,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     .init(key: "kind", label: "类型", choices: ["fact", "lesson", "preference", "procedure", "dev_experience", "feedback", "episodic", "skill"].map { ($0, $0) }),
                     .init(key: "content", label: "内容", multiline: true), .init(key: "tags", label: "标签（逗号分隔）")])
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
+                .buttonStyle(.corptieInline)
                 .accessibilityLabel("记录记忆")
                 .disabled(locked)
         }) {
@@ -437,20 +445,21 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     sourceType: memory["sourceType"].text ?? "",
                     trustLevel: memory["trustLevel"].text ?? "") {
                     Button("查看审计") { document = .init(title: "记忆审计", resource: "memory-audit", value: memory, parameters: ["id": memory["id"]]) }
+                        .buttonStyle(.corptieAction)
                     Button("编辑记忆") {
                         editor = .init(title: "编辑记忆", action: "memory.update", fields: ["id": memory["id"], "expectedVersion": memory["version"],
                             "content": memory["content"], "tags": .string(memory["tags"].items.compactMap(\.text).joined(separator: ","))],
                             inputs: [.init(key: "content", label: "内容", multiline: true), .init(key: "tags", label: "标签（逗号分隔）")])
-                    }.disabled(locked || memory["revokedAt"] != .null)
+                    }.buttonStyle(.corptieAction).disabled(locked || memory["revokedAt"] != .null)
                     Button(memory["revokedAt"] == .null ? "撤销记忆" : "恢复记忆") {
                         confirmation = .init(title: memory["revokedAt"] == .null ? "撤销这条记忆？" : "恢复这条记忆？",
                             action: memory["revokedAt"] == .null ? "memory.revoke" : "memory.restore",
                             fields: ["id": memory["id"], "expectedVersion": memory["version"], "confirmed": .bool(true)], destructive: memory["revokedAt"] == .null)
-                    }.disabled(locked)
+                    }.buttonStyle(.corptieAction).disabled(locked)
                 }
             }
             if (nextMemoryCursor ?? section("memories")["nextCursor"]) != .null {
-                Button("加载更多记忆") { Task { await loadMoreMemories() } }.disabled(loadingMore)
+                Button("加载更多记忆") { Task { await loadMoreMemories() } }.buttonStyle(.corptieAction).disabled(loadingMore)
             }
         }
     }
@@ -493,7 +502,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                    let parentSession=workspace.detailSession(parentID)?.id {
                     Button { workspace.selection=parentSession } label: {
                         ConversationDetailHeaderIcon(systemName:"arrow.up.backward")
-                    }.accessibilityLabel("打开父任务").disabled(locked)
+                    }.buttonStyle(.corptieAction).accessibilityLabel("打开父任务").disabled(locked)
                 }
                 if let definition {
                     Button {
@@ -510,6 +519,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         editor?.fields.removeValue(forKey: "parentLogicalSessionId")
                         editor?.fields.removeValue(forKey: "hierarchy")
                     } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
+                        .buttonStyle(.corptieAction)
                         .accessibilityLabel("编辑 Task")
                         .disabled(locked)
                 }
@@ -543,7 +553,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .disabled(id == nil)
                 .accessibilityLabel("打开计划任务：\(task["name"].text ?? "计划任务")")
                 .accessibilityIdentifier("inspector-automation-\(id ?? "unavailable")")
@@ -566,6 +576,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 Button { Task { await inspectWorktree() } } label: {
                     ConversationDetailHeaderIcon(systemName: "arrow.clockwise")
                 }
+                .buttonStyle(.corptieAction)
                 .accessibilityLabel("检查 Worktree 状态")
                 .disabled(locked)
             }
@@ -580,7 +591,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     Button("回收 Worktree", role: .destructive) {
                         confirmation = .init(title: "回收已合并的 Worktree 和本地分支？会话历史会保留。", action: "task.reclaimWorktree",
                             fields: ["confirmed": .bool(true)], destructive: true)
-                    }.disabled(locked)
+                    }.buttonStyle(.corptieAction).disabled(locked)
                 }
             }
         }

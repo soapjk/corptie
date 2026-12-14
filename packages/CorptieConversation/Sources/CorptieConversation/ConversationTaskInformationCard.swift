@@ -225,7 +225,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                                 .frame(maxWidth: .infinity, minHeight: disclosureHeight)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .accessibilityLabel(isExpanded ? collapseLabel : expandLabel)
                         .accessibilityIdentifier("task-information-disclosure")
                     }

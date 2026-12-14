@@ -24,6 +24,7 @@ struct PadScheduleMessageView: View {
                         Text("每天").tag(86400)
                         Text("每周").tag(604800)
                     }
+                    .corptiePickerStyle()
                     ScheduleExpirationPicker("设置过期时间", expiresAt: $expiresAt,
                                              firstRunAt: runAt, pickerID: "scheduled-session.editor.expires-at")
                     if interval > 0 && expiresAt == nil {
@@ -36,7 +37,7 @@ struct PadScheduleMessageView: View {
             }
             .navigationTitle("定时消息").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(submitting) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.buttonStyle(.corptieInline).disabled(submitting) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("创建") {
                         submitting = true
@@ -46,7 +47,8 @@ struct PadScheduleMessageView: View {
                             submitting = false
                             if workspace.pending != nil || (workspace.drafts[sessionID] ?? "").isEmpty { dismiss() }
                         }
-                    }.disabled(submitting || connection.busy || workspace.selection != sessionID
+                    }.buttonStyle(.corptiePrimary)
+                    .disabled(submitting || connection.busy || workspace.selection != sessionID
                         || runAt <= Date() || expiresAt.map { $0 <= runAt } == true)
                 }
             }

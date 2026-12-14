@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CorptieConversation
 
 /// Hide only the disclosure geometry, retaining AppKit's collapse capability.
 /// Returning false from shouldShowOutlineCellForItem also disables collapse
@@ -441,7 +442,7 @@ struct ConsoleRowDisclosureButton: View {
             .frame(minWidth: 24, minHeight: 24)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .consoleHoverFeedback()
         .accessibilityLabel(L10n(isExpanded ? "收起" : "展开"))
     }

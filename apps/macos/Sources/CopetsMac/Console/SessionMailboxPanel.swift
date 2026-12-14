@@ -166,11 +166,11 @@ struct SessionMailboxPanel: View {
                 Text("待处理 \(model.pendingCount)").monospacedDigit().font(.caption).foregroundStyle(.secondary)
                 Button { Task { await model.load(sessionID: sessionID, filter: filter, source: source) } }
                     label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).help("刷新信箱").accessibilityLabel("刷新信箱")
+                    .buttonStyle(.corptieInline).help("刷新信箱").accessibilityLabel("刷新信箱")
                     .disabled(model.loading)
                 if let onClose {
                     Button(action: onClose) { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).help("关闭信箱").accessibilityLabel("关闭信箱")
+                        .buttonStyle(.corptieInline).help("关闭信箱").accessibilityLabel("关闭信箱")
                 }
             }
             HStack(spacing: 8) {
@@ -198,7 +198,7 @@ struct SessionMailboxPanel: View {
                     Text(filter == "pending" ? "新的待处理消息会显示在这里" : "当前筛选下没有消息")
                         .font(.caption).multilineTextAlignment(.center)
                     if filter != "all" || !source.isEmpty {
-                        Button("查看全部消息") { filter = "all"; source = "" }.font(.caption)
+                        Button("查看全部消息") { filter = "all"; source = "" }.buttonStyle(.corptieAction).font(.caption)
                     }
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 24)
             }
@@ -214,7 +214,7 @@ struct SessionMailboxPanel: View {
                             }
                             Text(message.preview).font(.callout).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                         }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.corptieInline)
                     Text(stateName(message)).font(.caption).foregroundStyle(.secondary)
                     if let full = model.expanded[message.id] {
                         Text(full.body ?? full.preview).font(.callout).textSelection(.enabled)
@@ -226,6 +226,7 @@ struct SessionMailboxPanel: View {
                                 AppTabRouter.shared.openSession(targetSession, source: .userSelection)
                                 UnifiedSearchNavigation.shared.request(sessionID: targetSession, messageID: itemID)
                             }
+                            .buttonStyle(.corptieAction)
                             .font(.caption)
                             .accessibilityIdentifier("session-mailbox.processing.\(message.id)")
                         }
@@ -233,13 +234,15 @@ struct SessionMailboxPanel: View {
                     if message.canHandle && model.canWrite {
                         HStack {
                             Button("立即处理") { Task { await model.perform("process", messageID: message.id) } }
+                                .buttonStyle(.corptieAction)
                             Spacer()
                             Button("忽略", role: .destructive) { ignoreMessage = message }
+                                .buttonStyle(.corptieAction)
                         }.font(.caption).disabled(model.loading)
                     }
                 }.padding(10).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             }
-            if model.hasMore { Button("加载更早消息") { Task { await model.load(sessionID: sessionID, filter: filter, source: source, older: true) } }.disabled(model.loading) }
+            if model.hasMore { Button("加载更早消息") { Task { await model.load(sessionID: sessionID, filter: filter, source: source, older: true) } }.buttonStyle(.corptieAction).disabled(model.loading) }
                 }.padding(.bottom, 8)
             }
         }
@@ -264,7 +267,7 @@ struct SessionMailboxPanel: View {
         }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
     }
     private var sourcePicker: some View {
-        Picker("来源", selection: $source) {
+        CorptiePicker("来源", selection: $source) {
             Text("全部来源").tag(""); Text("会话协作").tag("channel"); Text("自动化").tag("automation")
             Text("后台作业").tag("background"); Text("系统").tag("system")
         }.labelsHidden().controlSize(.small).fixedSize()

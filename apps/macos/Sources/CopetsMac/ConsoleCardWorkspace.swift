@@ -145,6 +145,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                         browsing = nil
                         isLoading = false
                     }
+                    .buttonStyle(.corptieAction)
                     .padding(.horizontal, 10)
             }
                     GeometryReader { viewport in
@@ -156,6 +157,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 if let loadError { Text(loadError).foregroundStyle(.red) }
                                 if hasMore || loadError != nil {
                                     Button(isLoading ? "加载中…" : "加载更多") { loadPage(browsing, reset: false) }
+                                        .buttonStyle(.corptieAction)
                                         .disabled(isLoading)
                                 }
                                 if isLoading { ProgressView().controlSize(.small) }
@@ -387,7 +389,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                     Button {
                                         if !expandedChildGroups.insert(task.id).inserted {expandedChildGroups.remove(task.id)}
                                     } label:{Label("\(count) \(L10n("子任务"))",systemImage:expandedChildGroups.contains(task.id) ? "chevron.down" : "chevron.right")}
-                                    .font(.caption).buttonStyle(.plain)
+                                    .font(.caption).buttonStyle(.corptieInline)
                                     .accessibilityLabel(L10n(expandedChildGroups.contains(task.id) ? "收起子任务" : "展开子任务"))
                                 }
                             }.padding(.leading,CGFloat(min(hierarchy.depths[task.id] ?? 0,6))*14)
@@ -585,7 +587,7 @@ private struct CompactProjectCard<Content: View>: View {
                         .frame(width: 20, height: 18)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.corptieInline)
                 .consoleHoverFeedback()
                 .focused($isCreateTaskFocused)
                 .opacity(isHovering || isCreateTaskFocused ? 1 : 0)

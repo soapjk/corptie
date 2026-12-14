@@ -51,7 +51,7 @@ struct NewPtyAgentTaskSheet: View {
                         .font(.system(size: 11, weight: .bold))
                         .frame(width: 26, height: 26)
                 }
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(.corptieInline)
                 .help(L10n("Close"))
             }
 
@@ -98,7 +98,7 @@ struct NewPtyAgentTaskSheet: View {
                             .font(.system(size: 12, weight: .bold))
                             .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(IconButtonStyle())
+                    .buttonStyle(.corptieEmbedded)
                     .disabled(isBindingExistingSession)
                     .opacity(isBindingExistingSession ? 0.45 : 1)
                     .help(L10n("Choose workspace folder"))
@@ -151,7 +151,7 @@ struct NewPtyAgentTaskSheet: View {
                 Label(isShowingAdvanced ? L10n("Hide Advanced Settings") : L10n("Advanced Settings"), systemImage: "slider.horizontal.3")
                     .font(.system(size: 12, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .foregroundStyle(CorptiePalette.secondaryText)
             .help(isShowingAdvanced ? L10n("Hide advanced settings") : L10n("Show advanced settings"))
 
@@ -188,13 +188,12 @@ struct NewPtyAgentTaskSheet: View {
                                 Text(L10n("Permission"))
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(Color.black)
-                                Picker(L10n(""), selection: $sandboxMode) {
+                                CorptiePicker(L10n(""), selection: $sandboxMode) {
                                     Text(L10n("Workspace Write")).tag("workspace-write")
                                     Text(L10n("Full Access")).tag("danger-full-access")
                                     Text(L10n("Read Only")).tag("read-only")
                                 }
                                 .labelsHidden()
-                                .pickerStyle(.menu)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .help(L10n("Controls the Agent filesystem sandbox mode"))
                             }
@@ -203,14 +202,13 @@ struct NewPtyAgentTaskSheet: View {
                                 Text(L10n("Approvals"))
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundStyle(Color.black)
-                                Picker(L10n(""), selection: $approvalPolicy) {
+                                CorptiePicker(L10n(""), selection: $approvalPolicy) {
                                     Text(L10n("Ask")).tag("on-request")
                                     Text(L10n("Ask for Risky Actions")).tag("ask-risky")
                                     Text(L10n("Never Ask")).tag("never")
                                     Text(L10n("On Failure")).tag("on-failure")
                                 }
                                 .labelsHidden()
-                                .pickerStyle(.menu)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .help(L10n("Controls when the Session asks before running privileged actions"))
                             }
@@ -229,7 +227,7 @@ struct NewPtyAgentTaskSheet: View {
                             Label(L10n("Set as Future Default"), systemImage: "checkmark.seal")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.corptieInline)
                         .foregroundStyle(CorptiePalette.softBlue)
                         .help(L10n("Use the selected model, reasoning, permission, and approval settings for future new sessions"))
 
@@ -268,7 +266,7 @@ struct NewPtyAgentTaskSheet: View {
                             .frame(width: 30, height: 30)
                     }
                 }
-                .buttonStyle(IconButtonStyle())
+                .buttonStyle(.corptieEmbedded)
                 .disabled(isCreateDisabled)
                 .help(L10n("Create task"))
             }
@@ -375,7 +373,7 @@ struct NewPtyAgentTaskSheet: View {
                 .padding(.vertical, 8)
                 .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                Picker(L10n(""), selection: $selectedModelId) {
+                CorptiePicker(L10n(""), selection: $selectedModelId) {
                     if !selectedModelId.isEmpty,
                        !modelCatalog.codexModels.contains(where: { $0.id == selectedModelId }) {
                         Text(selectedModelId).tag(selectedModelId)
@@ -388,7 +386,6 @@ struct NewPtyAgentTaskSheet: View {
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.menu)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(L10n("Choose the model for this new session"))
             }
@@ -403,7 +400,7 @@ struct NewPtyAgentTaskSheet: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Color.black)
 
-                Picker(L10n(""), selection: $selectedReasoningLevel) {
+                CorptiePicker(L10n(""), selection: $selectedReasoningLevel) {
                     if !selectedReasoningLevel.isEmpty,
                        !currentReasoningLevels.contains(selectedReasoningLevel) {
                         Text(newSessionReasoningLabel(selectedReasoningLevel))
@@ -418,7 +415,6 @@ struct NewPtyAgentTaskSheet: View {
                     }
                 }
                 .labelsHidden()
-                .pickerStyle(.menu)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(L10n("Choose the reasoning strength for this new session"))
             }
@@ -734,7 +730,7 @@ private struct PresetButton: View {
                 .frame(height: 26)
                 .padding(.horizontal, 10)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .foregroundStyle(isSelected ? Color.black : CorptiePalette.primaryText)
         .background(isSelected ? CorptiePalette.softBlue.opacity(0.72) : Color.white.opacity(isDisabled ? 0.07 : 0.13), in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(isSelected ? 0.28 : 0.16), lineWidth: 1))

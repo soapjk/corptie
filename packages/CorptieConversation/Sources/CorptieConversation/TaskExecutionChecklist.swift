@@ -118,7 +118,7 @@ public struct TaskExecutionChecklist: View {
                             .labelStyle(.titleAndIcon)
                             .fixedSize()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.corptieAction)
                         .controlSize(.small)
                         .font(.caption)
                         .disabled(busy)
@@ -165,7 +165,7 @@ public struct TaskExecutionChecklist: View {
             }
         }
         .font(.system(size: 12))
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .disabled(busy)
         .sheet(item: $editor) { entry in
             ChecklistEditor(entryText: entry.text, entryCondition: entry.condition) { title, condition in
@@ -237,7 +237,7 @@ public struct TaskExecutionChecklist: View {
                         }
                         .font(.caption2)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .conversationCard(isPresented: Binding(
                         get: { verificationItemID == item.stepId },
                         set: { if !$0 && verificationItemID == item.stepId { verificationItemID = nil } }
@@ -319,7 +319,7 @@ private struct ChecklistEditor: View {
             Text("清单事项").font(.headline)
             TextField("要做的事情", text: $entryText, axis: .vertical).lineLimit(2...4)
             TextField("完成条件（可选）", text: $entryCondition, axis: .vertical).lineLimit(2...4)
-            HStack { Spacer(); Button("取消") { dismiss() }; Button("保存") { save(entryText, entryCondition) }
+            HStack { Spacer(); Button("取消") { dismiss() }.buttonStyle(.corptieInline); Button("保存") { save(entryText, entryCondition) }.buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction).disabled(entryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || entryText.count > 2000 || entryCondition.count > 2000) }
         }.padding(20).frame(width: 360)
     }
@@ -349,7 +349,7 @@ public struct ConversationDetailChecklist<Content: View>: View {
                         Label("执行清单", systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
                         Text(failed ? "清单暂时无法加载" : "模型开始执行时将在这里建立清单")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        if failed, let retry { Button("重试", action: retry).font(.system(size: 11)) }
+                        if failed, let retry { Button("重试", action: retry).buttonStyle(.corptieAction).font(.system(size: 11)) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

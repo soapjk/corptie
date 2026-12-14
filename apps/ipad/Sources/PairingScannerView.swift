@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieConversation
 import VisionKit
 import AVFoundation
 
@@ -23,7 +24,7 @@ struct PairingScannerView: View {
                 } else { ProgressView("正在准备相机") }
             }
             .navigationTitle("扫码配对").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
             .task {
                 guard DataScannerViewController.isSupported else {
                     error = "此设备不支持系统扫码，请返回手动填写配对信息。"; return

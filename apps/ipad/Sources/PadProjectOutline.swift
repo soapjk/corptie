@@ -102,7 +102,7 @@ struct PadProjectOutline: View {
                         Spacer(minLength: 8)
                         if connection.connected, connection.networkAvailable, connection.recoveryBlockedMessage == nil {
                             Button("重试") { connection.retryRealtimeRecovery() }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.corptieInline)
                                 .frame(minHeight: 44)
                                 .accessibilityLabel("重新连接服务器")
                         }
@@ -424,7 +424,7 @@ struct PadProjectOutline: View {
             .padding(.bottom, PlatformProjectOutlineLayout.verticalInset)
         }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .environment(\.layoutDirection, .leftToRight)
     }
 
@@ -450,7 +450,7 @@ struct PadProjectOutline: View {
                 .padding(.vertical, headerPadding)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityLabel("聊天")
             .accessibilityValue(isChatExpanded || hasSearch ? "已展开" : "已折叠")
             .accessibilityIdentifier("outline-chat-header")
@@ -534,7 +534,7 @@ struct PadProjectOutline: View {
             .padding(.vertical, rowPadding)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .accessibilityValue(showsPersistentSelection && workspace.selection == session.id ? "已选中" : "")
         .accessibilityIdentifier("outline-session-\(session.id)")
     }
@@ -600,7 +600,7 @@ struct PadProjectOutline: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.corptieInline)
             .accessibilityLabel(project.name)
             .accessibilityValue(isExpanded ? "已展开" : "已折叠")
             .accessibilityIdentifier("project-header-\(project.id)")
@@ -632,7 +632,7 @@ struct PadProjectOutline: View {
                         isActive: isActive, hasUnread: discussions.contains { workspace.unreadSessionIDs.contains($0.id) },
                         title: discussions.count > 1 ? "讨论 \(discussions.count)" : "讨论", minimumHitHeight: 44)
                 }
-                .buttonStyle(.plain)
+                .corptieIconMenuStyle()
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .fixedSize()
@@ -702,7 +702,7 @@ struct PadProjectOutline: View {
                 .padding(.vertical, rowPadding)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent + 24)
         .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
     }
@@ -724,7 +724,7 @@ struct PadProjectOutline: View {
                         Label(activity.title, systemImage: activity.symbol)
                             .font(.caption).frame(minHeight: 44)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .accessibilityHint("打开合并冲突处理会话")
                 }
                 if parent || task.hierarchy?.reclamationBatch != nil {
@@ -742,7 +742,7 @@ struct PadProjectOutline: View {
                         }
                         .foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.corptieInline)
                     .disabled(hasSearch)
                     .accessibilityLabel("\(expanded ? "收起" : "展开")\(task.title)的子任务")
                     .accessibilityValue(expanded ? "已展开" : "已收起")
@@ -772,7 +772,7 @@ struct PadProjectOutline: View {
                 Button("重试加载子任务") {
                     Task { await workspace.loadTaskChildren(parent, connection: connection,
                         more: workspace.taskChildrenCursors[parent.id] != nil, force: true) }
-                }.font(.caption).frame(minHeight: 44).buttonStyle(.plain)
+                }.font(.caption).frame(minHeight: 44).buttonStyle(.corptieInline)
                     .accessibilityIdentifier("task-children-retry-\(parent.id)")
             }
         } else if workspace.taskChildrenCursors[parent.id] != nil {
@@ -783,7 +783,7 @@ struct PadProjectOutline: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.corptieInline)
                 .accessibilityIdentifier("task-children-more-\(parent.id)")
         } else if workspace.loadedTaskChildrenVersions[parent.id] != nil,
                   (hierarchyProjection.childCountByParent[parent.id] ?? 0) == 0 {
@@ -828,7 +828,7 @@ struct PadProjectOutline: View {
             .padding(.vertical, rowPadding)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.corptieInline)
         .disabled(isDeleting)
         .accessibilityValue(Text(LocalizedStringKey(isDeleting ? "回收中" : reclamation?.title ?? activity.labelKey)))
         .accessibilityIdentifier("project-task-\(task.id)")
@@ -919,6 +919,7 @@ private struct PadProjectHostHeader: View {
             Button(action: create) {
                 Image(systemName: "folder.badge.plus").frame(minWidth: 44, minHeight: 44)
             }
+            .buttonStyle(.corptieAction)
             .accessibilityLabel("在 \(name) 新建项目")
         }
         .font(.subheadline).foregroundStyle(.secondary)
@@ -958,7 +959,7 @@ struct PadPairedHostProjects: View {
             }
             if let failure {
                 if !useSharedReads || relayHost == nil { Text(grouped ? failure : "\(address) · \(failure)").font(.caption).foregroundStyle(.secondary) }
-                Button("重试直连") { revision += 1 }
+                Button("重试直连") { revision += 1 }.buttonStyle(.corptieAction)
                 if let relayHost {
                     if useSharedReads {
                         PadSharedHostProjects(connection: gateway, host: relayHost, query: query, grouped: grouped, sort: sort)
@@ -983,17 +984,18 @@ struct PadPairedHostProjects: View {
                                 if !grouped { Text(address).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                             }
                         }
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.corptieInline)
                 } discussion: { EmptyView() } actions: {
                     Menu {
                         Button("打开项目") { openedProject = project }
                         Button("编辑项目") { route = .editProject(project) }
                         Button("在此主机新建项目") { route = .createProject }
                     } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }
+                    .corptieIconMenuStyle()
                 }
                 .disabled(failure != nil || commands == nil)
                 if expanded.contains(project.id), failure == nil {
-                    Button("打开项目工作区") { openedProject = project }
+                    Button("打开项目工作区") { openedProject = project }.buttonStyle(.corptieAction)
                         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
                     PadPairedProjectTasks(connection: connection, project: project, revision: revision) {
                         route = .editTask($0)
@@ -1002,10 +1004,11 @@ struct PadPairedHostProjects: View {
                 }
             }
             if !grouped, projects.isEmpty, commands != nil, failure == nil {
-                Button("在 \(address) 新建项目") { route = .createProject }
+                Button("在 \(address) 新建项目") { route = .createProject }.buttonStyle(.corptieAction)
             }
             if let commands, commands.pending != nil {
                 Button("核对操作状态") { Task { await commands.reconcile(connection) } }
+                    .buttonStyle(.corptieAction)
                     .disabled(commands.checking)
             }
         }
@@ -1087,14 +1090,14 @@ private struct PadPairedProjectTasks: View {
             if loading { ProgressView().controlSize(.small) }
             else if let error {
                 Text(error).font(.caption).foregroundStyle(.secondary)
-                Button("重试") { retry += 1 }
+                Button("重试") { retry += 1 }.buttonStyle(.corptieAction)
             } else if tasks.isEmpty {
                 Text("暂无进行中的 Task").font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(tasks) { task in
                     Button { editTask(task) } label: {
                         Label(task.title, systemImage: "checklist").frame(minHeight: 44)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.corptieInline)
                 }
             }
         }
@@ -1141,7 +1144,7 @@ private struct PadHostSessionCreation: View {
                 ProgressView("正在连接 " + address)
             } else {
                 Text(connection.lanConnectionNotice)
-                Button("重试") { attempt += 1 }
+                Button("重试") { attempt += 1 }.buttonStyle(.corptieAction)
             }
         }.task(id: attempt) { await connection.connectIfNeeded() }
     }
@@ -1166,8 +1169,8 @@ private struct PadHostProjectCreation: View {
                 VStack {
                     Text(address)
                     Text(error).foregroundStyle(.secondary)
-                    Button("重试") { retry += 1 }
-                    Button("取消") { dismiss() }
+                    Button("重试") { retry += 1 }.buttonStyle(.corptieAction)
+                    Button("取消") { dismiss() }.buttonStyle(.corptieInline)
                 }
             } else { ProgressView("正在连接 \(address)…") }
         }
@@ -1216,11 +1219,12 @@ private struct PadSharedHostProjects: View {
                     Button("刷新项目") { revision += 1 }
                     Button("浏览项目目录") { browsing = true }
                 } label: { Image(systemName: "ellipsis.circle").frame(minHeight: 44) }
+                .corptieIconMenuStyle()
                 .accessibilityLabel("管理 " + host.name)
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.secondary)
-                Button("重试") { revision += 1 }
+                Button("重试") { revision += 1 }.buttonStyle(.corptieAction)
             } else if loading { ProgressView() }
             else if projects.isEmpty { Text("暂无项目").font(.caption).foregroundStyle(.secondary) }
             ForEach(sort.projects(projects).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) { project in
@@ -1235,7 +1239,7 @@ private struct PadSharedHostProjects: View {
                         if !grouped { Text(host.name).font(.caption2).foregroundStyle(.secondary) }
                     }
                     }.frame(minHeight: 44)
-                }.buttonStyle(.plain).disabled(!host.canOperate)
+                }.buttonStyle(.corptieInline).disabled(!host.canOperate)
             }
         }
         .sheet(item: $selectedProject, onDismiss: { revision += 1 }) { project in
@@ -1290,19 +1294,20 @@ struct PadSharedHostDirectory: View {
             List {
                 if let error {
                     Text(error)
-                    Button("重试") { retry += 1 }
+                    Button("重试") { retry += 1 }.buttonStyle(.corptieRow)
                 } else if let listing {
                     DirectoryPathLabel(listing.path)
-                    if let parent = listing.parent { Button("上一级") { path = parent } }
+                    if let parent = listing.parent { Button("上一级") { path = parent }.buttonStyle(.corptieRow) }
                     ForEach(listing.directories, id: \.self) { name in
                         Button { path = (listing.path as NSString).appendingPathComponent(name) } label: {
                             DirectoryPathLabel(name)
                         }
+                        .buttonStyle(.corptieRow)
                     }
                 } else { ProgressView() }
             }
             .navigationTitle(host.name)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.buttonStyle(.corptieInline) } }
             .task(id: [path ?? "", String(retry)]) {
                 listing = nil
                 error = nil
@@ -1342,7 +1347,7 @@ struct PadHostProjectWorkspace: View {
                     Text(hostName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button("完成") { dismiss() }
+                Button("完成") { dismiss() }.buttonStyle(.corptieAction)
             }.padding(.horizontal).padding(.vertical, 8)
             WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: openRequest,
                 onCompactRootChange: { _ in }, onOpenWorktrees: { controlTab = .worktrees },
