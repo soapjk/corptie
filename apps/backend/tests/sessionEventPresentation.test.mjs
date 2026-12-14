@@ -79,6 +79,32 @@ test("receipt actions project display text only and never repeat the main messag
   assert.equal(publicClientMessage(legacy).automationReceipt.plan.message, "Main");
 });
 
+test("condition labels use only known file tests and never expose script text or paths", () => {
+  for (const [script, kind] of [
+    ['test -f "/private/project files/verify1.done"', "verificationMarker"],
+    ["test -f 'job.done'", "completionMarker"],
+    ["test -f /tmp/ready", "fileExists"],
+    ["test -f /tmp/verify1.done && echo matched", "custom"],
+    ['test -f "$WORKDIR/verify.done"', "custom"],
+    ["echo ok", "custom"]
+  ]) {
+    const task = { taskId: "watch", trigger: { type: "condition", condition: { script, checkIntervalSeconds: 8 } } };
+    const [item] = automationTimelineItems([{ eventId: "c", type: "ScheduledSessionTaskCreated", payload: { task } }]);
+    const message = publicClientMessage(item);
+    const { original, ...display } = message.automationReceipt.plan;
+    assert.equal(display.conditionKind, kind);
+    assert.equal(message.automationConditionCheckIntervalSeconds, 8);
+    assert.equal(JSON.parse(original).trigger.condition.script, script);
+    assert.doesNotMatch(JSON.stringify(display), /private|verify|job\.done|\/tmp|WORKDIR|echo/);
+    const legacy = structuredClone(item);
+    delete legacy.automationReceipt.plan.conditionKind;
+    assert.equal(publicClientMessage(legacy).automationReceipt.plan.conditionKind, kind);
+    assert.equal(legacy.automationReceipt.plan.conditionKind, undefined);
+    legacy.automationReceipt.plan.original = "not JSON";
+    assert.equal(publicClientMessage(legacy).automationReceipt.plan.conditionKind, undefined);
+  }
+});
+
 test("run receipts carry raw condition, stage, failure and retry information without routing metadata", () => {
   const task = { taskId: "t", name: "Watch", trigger: { type: "condition", condition: { script: "echo ok" } },
     message: { text: "Do this" } };

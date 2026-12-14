@@ -133,15 +133,30 @@ function supplementalActions(actions, requested) {
   });
 }
 
+// Only classify a standalone literal file test. A command, path or script
+// fragment must never become a display label, even in a historical receipt.
+function conditionKind(script) {
+  if (typeof script !== "string") return "custom";
+  const match = /^test[ \t]+-f[ \t]+(?:"([\w./ -]+)"|'([\w./ -]+)'|([\w./-]+))$/.exec(script.trim());
+  if (!match) return "custom";
+  const path = match[1] ?? match[2] ?? match[3];
+  if (/(?:^|\/)(?:verify|verification|validation)[\w.-]*\.done$/i.test(path)) return "verificationMarker";
+  return /\.done$/i.test(path) ? "completionMarker" : "fileExists";
+}
+
 export function publicAutomationReceipt(receipt) {
   const { plan } = receipt;
-  if (plan.supplementalActions) return receipt;
-  // Older receipts stored notification text only in the frozen plan. Recover
-  // it on sync without consulting today's schedule or changing stored records.
-  let actions;
-  try { actions = JSON.parse(plan.original)?.actions; }
+  const needsCondition = plan.triggerType === "condition" && !plan.conditionKind;
+  if (plan.supplementalActions && !needsCondition) return receipt;
+  // Backfill only from the frozen plan, never from today's schedule.
+  let original;
+  try { original = JSON.parse(plan.original); }
   catch { return receipt; }
-  return { ...receipt, plan: { ...plan, supplementalActions: supplementalActions(actions) } };
+  return { ...receipt, plan: {
+    ...plan,
+    supplementalActions: plan.supplementalActions ?? supplementalActions(original?.actions),
+    ...(needsCondition ? { conditionKind: conditionKind(original?.trigger?.condition?.script) } : {})
+  } };
 }
 
 function automationReceipt(event, task, run, trigger, triggerType, requested, message) {
@@ -153,6 +168,7 @@ function automationReceipt(event, task, run, trigger, triggerType, requested, me
     runAt: task.runAt ?? trigger.at ?? trigger.startAt,
     intervalSeconds: task.intervalSeconds ?? trigger.intervalSeconds,
     triggerType, expiresAt: task.expiresAt ?? null, misfire: policy?.misfire ?? task.missedPolicy,
+    ...(triggerType === "condition" ? { conditionKind: conditionKind(condition?.script) } : {}),
     message, supplementalActions: supplementalActions(task.actions, requested)
   };
   const original = {

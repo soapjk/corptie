@@ -39,7 +39,7 @@ struct AutomationReceiptTests {
         #expect(try message(plan: plan, type: "userMessage").automationReceipt == nil)
     }
 
-    @Test func conditionUsesFiveCompactFieldsAndOmitsDiagnosticParameters() throws {
+    @Test func legacyConditionPreservesCopyFieldsAndOmitsDiagnosticParameters() throws {
         let client = try message(plan: [
             "triggerType": "condition", "timezone": "Asia/Shanghai",
             "createdAt": "2026-12-13T14:47:50.353Z", "runAt": "2026-12-13T14:47:50.353Z",
@@ -50,6 +50,7 @@ struct AutomationReceiptTests {
         let receipt = try #require(client.automationReceipt)
         let card = receipt.presentation(title: "缩放验证", words: chinese, conditionInterval: 8)
         #expect(card.status == "已创建")
+        #expect(card.schedule?.value == "自定义检查通过")
         #expect(card.fields.map(\.label) == ["执行计划", "时区", "创建时间", "过期时间", "执行策略"])
         #expect(card.fields.first?.value == "条件满足时执行 · 每 8 秒检查一次")
         #expect(card.fields.contains { $0.value.contains("22:47:50") })
@@ -57,6 +58,71 @@ struct AutomationReceiptTests {
         #expect(card.fields.last?.value == "恢复后补一次 · 最多重试 5 次 · 超时 1 小时")
         #expect(card.messages.map(\.label) == ["计划消息"])
         #expect(!card.copyText.contains("internal"))
+    }
+
+    @Test func conditionAndCadenceAreDistinctFromTitleAndMetadata() throws {
+        let stamp = "2026-12-13T14:47:50.353Z"
+        let now = try #require(ConversationTimestampText.date(from: stamp))
+        let instruction = "读取验证结果。\n\n" + String(repeating: "保留全文", count: 900) + "最后一行"
+        let client = try message(plan: [
+            "triggerType": "condition", "conditionKind": "verificationMarker", "timezone": "Asia/Shanghai",
+            "createdAt": stamp, "runAt": stamp, "expiresAt": "2026-12-13T15:22:50.353Z",
+            "misfire": "coalesce_once", "maxRetries": 5, "timeoutSeconds": 3600,
+            "message": instruction, "original": "private diagnostics"
+        ])
+        let receipt = try #require(client.automationReceipt)
+        let card = receipt.presentation(title: "缩放验证", words: chinese, conditionInterval: 8, now: now)
+        #expect(card.title == "缩放验证")
+        #expect(card.schedule?.kind == .condition)
+        #expect(card.schedule?.label == "触发条件")
+        #expect(card.schedule?.value == "检测到验证完成标记")
+        #expect(card.schedule?.note == "每 8 秒检查")
+        #expect(card.metadata.map(\.label) == ["错过执行", "重试上限", "执行超时", "创建", "过期", "时区"])
+        #expect(card.metadata.map(\.value) == ["补 1 次", "5 次", "1 小时", "12/13 22:47:50", "12/13 23:22:50", "UTC+8"])
+        #expect(card.metadata.filter(\.secondary).map(\.label) == ["创建", "过期", "时区"])
+        let displayed = try #require(card.messages.first)
+        #expect(!displayed.preview.contains("\n"))
+        #expect(displayed.preview.count <= 161)
+        #expect(displayed.value == instruction)
+        #expect(card.copyText.contains("Asia/Shanghai"))
+        #expect(card.copyText.contains("检测到验证完成标记"))
+        #expect(card.copyText.hasSuffix(instruction))
+        #expect(!card.copyText.contains("private diagnostics"))
+    }
+
+    @Test func fixedTimesIntervalsAndClockOffsetsUsePlanTime() throws {
+        let now = try #require(ConversationTimestampText.date(from: "2026-12-14T00:00:00Z"))
+        let client = try message(plan: [
+            "triggerType": "at", "timezone": "Asia/Kathmandu", "runAt": "2026-12-13T17:15:00Z",
+            "createdAt": "2025-10-18T02:15:20Z", "expiresAt": "2027-01-01T10:45:00Z", "original": "{}"
+        ])
+        let receipt = try #require(client.automationReceipt)
+        let card = receipt.presentation(title: "提醒", words: chinese, now: now)
+        #expect(card.schedule?.kind == .time)
+        #expect(card.schedule?.label == "执行时间")
+        #expect(card.schedule?.value == "12/13 23:00")
+        #expect(card.schedule?.note == nil)
+        #expect(card.metadata.map(\.value) == ["2025/10/18 08:00:20", "01/01 16:30:00", "UTC+5:45"])
+
+        let recurring = try message(plan: [
+            "triggerType": "interval", "intervalSeconds": 600, "timezone": "America/New_York",
+            "runAt": "2026-12-15T15:00:00Z", "expiresAt": "2027-06-15T15:00:00Z", "original": "{}"
+        ])
+        let interval = try #require(recurring.automationReceipt).presentation(title: "Timer", words: english, now: now)
+        #expect(interval.schedule?.kind == .interval)
+        #expect(interval.schedule?.value == "10 min")
+        #expect(interval.metadata.contains { $0.value == "America/New_York" })
+        #expect(interval.metadata.contains { $0.label == "First run" && $0.value == "12/15 10:00:00" })
+    }
+
+    @Test func unknownConditionNeverRendersUntrustedText() throws {
+        let client = try message(plan: ["triggerType": "condition", "conditionKind": "do-not-show",
+                                        "original": #"{"script":"hidden"}"#])
+        let card = try #require(client.automationReceipt).presentation(title: "Check", words: english)
+        #expect(card.schedule?.value == "Custom check passes")
+        #expect(card.schedule?.note == nil)
+        #expect(!card.copyText.contains("do-not-show"))
+        #expect(!card.copyText.contains("hidden"))
     }
 
     @Test func executionKeepsDistinctMessagesTimesAndFailureWithoutRawRecords() throws {
@@ -72,6 +138,9 @@ struct AutomationReceiptTests {
         let receipt = try #require(client.automationReceipt)
         let card = receipt.presentation(title: "Watch", words: english, processInterval: 60)
         #expect(card.status == "Failed")
+        #expect(card.executionStatus == "failed")
+        #expect(card.schedule?.value == "Monitored process exits")
+        #expect(card.schedule?.note == "Check every 1 min")
         #expect(card.error == "Request timed out")
         #expect(card.fields.first?.value.contains("Check every 1 min") == true)
         #expect(card.fields.contains { $0.label == "First check" && $0.value == "delayed" })
