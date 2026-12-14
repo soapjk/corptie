@@ -1941,13 +1941,17 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let user = AppKitChatTimelineRow(id: "user-edge", contentRevision: 1, nativeText: "User", copyText: "User",
             nativeStyle: .user, title: "", metadata: "", expandableTurnId: nil, isExpanded: false)
         for skin in ConversationSkin.allCases {
-            let left = ReplyLeadingLayout.cardLeading(for: user, skin: skin)
-            XCTAssertEqual(left, 12)
+            let trailing = ReplyLeadingLayout.cardLeading(for: user, skin: skin)
+            XCTAssertEqual(trailing, 12)
             var longUser = user
             longUser.nativeText = String(repeating: "Wide user message ", count: 150)
             for width: CGFloat in [240, 420, 1000] {
                 let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: longUser, columnWidth: width, skin: skin)
-                XCTAssertEqual(width - ReplyLeadingLayout.contentLeading - layout.cardWidth, left)
+                // Long user messages fill two thirds of the usable lane, even in wide windows.
+                let lane = width - ReplyLeadingLayout.additionalCardInset(for: longUser, skin: skin)
+                let limit = MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: lane * (2.0 / 3.0))
+                XCTAssertEqual(layout.cardWidth, limit, accuracy: 0.5)
+                XCTAssertGreaterThan(width - trailing - layout.cardWidth, trailing)
             }
         }
     }
@@ -1959,13 +1963,15 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         answer.replyIdentity = identity
         harness.coordinator.apply(rows: [answer])
         let originalHeight = harness.tableView.rect(ofRow: 0).height
+        let headerHeight = answer.replyIdentityHeight
+        XCTAssertGreaterThan(headerHeight, 0)
         let cell = try XCTUnwrap(harness.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
         XCTAssertTrue(cell.subviews.contains { $0 is NSHostingView<MacReplyIdentityHeader> })
         var earlier = row(id: "identity-earlier", text: "Earlier commentary", showsHeader: false)
         earlier.replyIdentity = identity
         answer.replyIdentity = nil
         harness.coordinator.apply(rows: [earlier, answer])
-        XCTAssertEqual(harness.tableView.rect(ofRow: 1).height, originalHeight - 44)
+        XCTAssertEqual(harness.tableView.rect(ofRow: 1).height, originalHeight - headerHeight)
         let surviving = try XCTUnwrap(harness.tableView.view(atColumn: 0, row: 1, makeIfNecessary: true))
         XCTAssertFalse(surviving.subviews.contains { $0 is NSHostingView<MacReplyIdentityHeader> })
         let inserted = try XCTUnwrap(harness.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
@@ -2034,12 +2040,18 @@ final class AppKitChatTimelineControlTests: XCTestCase {
 
     func testHiddenReadingTypographyDefersReflowAndLatestStillFollows() async throws {
         let harness = makeHarness(followsLatest: true, height: 240)
-        let rows = (0..<60).map { row(id: "hidden-reading-\($0)", text: "中文 Reading response \($0)", showsHeader: false) }
+        let rows = (0..<60).map {
+            row(id: "hidden-reading-\($0)", text: String(repeating: "中文 Reading response \($0) ", count: 3), showsHeader: false)
+        }
         harness.coordinator.apply(rows: rows)
         harness.coordinator.scrollToBottom()
         await settleMainQueue()
         let before = harness.tableView.rect(ofRow: 59).height
         harness.coordinator.setPresentationActive(false)
+        // The active skin is already codexFlat. Narrow the hidden page to
+        // require a real text reflow when it becomes active again.
+        harness.window.setContentSize(NSSize(width: 240, height: 240))
+        harness.window.layoutIfNeeded()
         harness.coordinator.updateSkin(.codexFlat)
         XCTAssertEqual(harness.tableView.rect(ofRow: 59).height, before)
         harness.coordinator.setPresentationActive(true)
@@ -3004,10 +3016,13 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertTrue(messageActions.isHidden)
         XCTAssertTrue(timestamp.title.contains("08/17 20:30"))
         XCTAssertEqual(copy.title, L10n("Copy Message"))
-        XCTAssertLessThan(
-            harness.tableView.rect(ofRow: 0).height - harness.tableView.intercellSpacing.height,
-            40
-        )
+        let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+        let textHeight = body.intrinsicContentSize.height
+        XCTAssertGreaterThan(textHeight, 0)
+        // A menu-only timestamp and copy action must not reserve a header or footer.
+        let insets = message.topRowInset + message.contentTopInset + MessageCardMetrics.contentInset + message.bottomRowInset
+        XCTAssertEqual(harness.tableView.rect(ofRow: 0).height - harness.tableView.intercellSpacing.height,
+                       textHeight + insets, accuracy: 1)
     }
 
     func testOrdinaryMessageContextMenusAreExcludedFromExecutionRows() throws {
@@ -3191,13 +3206,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 cell.layoutSubtreeIfNeeded()
                 let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
                 let bodyFrame = body.convert(body.bounds, to: harness.scrollView.contentView)
-                // The main-window skin has a reading-lane gutter; the card
-                // itself keeps the same 10pt padding plus 2pt trailing inset.
+                // The text is inset inside the trailing edge of the painted bubble.
                 let viewportWidth = harness.scrollView.contentView.bounds.width
-                let lane = CGRect(x: 0, y: 0, width: viewportWidth, height: 0)
                 XCTAssertEqual(harness.scrollView.contentView.bounds.maxX - bodyFrame.maxX,
-                    viewportWidth - lane.maxX + 12, accuracy: 1)
-                XCTAssertEqual(harness.tableView.tableColumns[0].width, lane.width, accuracy: 1)
+                    ReplyLeadingLayout.contentLeading + MessageCardMetrics.contentInset, accuracy: 1)
+                XCTAssertEqual(harness.tableView.tableColumns[0].width, viewportWidth, accuracy: 1)
             }
         }
     }
@@ -3435,22 +3448,27 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             }
             .frame(width: 420, height: 320))
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            contentRect: NSRect(x: -10000, y: 0, width: 420, height: 320),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
         window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        window.layoutIfNeeded()
+        await settleMainQueue()
         window.layoutIfNeeded()
         await settleMainQueue()
 
         func descendants(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap(descendants)
         }
-        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? FirstLayoutRestoringScrollView }.first)
-        let document = try XCTUnwrap(scroll.documentView)
-        let table = try XCTUnwrap(document.subviews.compactMap { $0 as? NSTableView }.first)
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
         XCTAssertEqual(scroll.frame.height, 224, accuracy: 2)
-        XCTAssertEqual(table.frame.height, table.rect(ofRow: rows.count - 1).maxY, accuracy: 1)
-        XCTAssertEqual(scroll.contentView.documentRect.height, document.frame.height, accuracy: 1)
+        XCTAssertTrue(scroll.isAtBottom)
+        XCTAssertEqual(scroll.optionalItem(at: 1)?.stableId.base as? String, rows.last?.id)
+        XCTAssertEqual(table.frame.height, table.rect(ofRow: table.numberOfRows - 1).maxY, accuracy: 1)
+        XCTAssertEqual(scroll.contentView.documentRect.height, table.frame.height, accuracy: 1)
     }
 
     func testNativeDocumentClearanceKeepsLatestRowAboveGlassWithoutShrinkingViewport() async {
@@ -3627,7 +3645,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let host = NSHostingView(rootView: MeasuredComposerTimelineFixture(rows: rows)
             .frame(width: 420, height: 320))
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            contentRect: NSRect(x: -10000, y: 0, width: 420, height: 320),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
@@ -3643,15 +3661,15 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         func descendants(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap(descendants)
         }
-        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? FirstLayoutRestoringScrollView }.first)
-        let document = try XCTUnwrap(scroll.documentView)
-        let table = try XCTUnwrap(document.subviews.compactMap { $0 as? NSTableView }.first)
-        let lastRowBottom = table.rect(ofRow: rows.count - 1).maxY
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
         XCTAssertEqual(scroll.frame.height, 320, accuracy: 2)
         XCTAssertEqual(scroll.contentInsets.bottom, 0, accuracy: 2)
-        XCTAssertEqual(table.frame.height, lastRowBottom, accuracy: 2)
-        XCTAssertEqual(document.frame.height, lastRowBottom + 96, accuracy: 2)
-        XCTAssertLessThanOrEqual(lastRowBottom, scroll.contentView.bounds.maxY - 96 + 2)
+        XCTAssertFalse(table.isFlipped)
+        XCTAssertEqual(table.frame.height, table.rect(ofRow: table.numberOfRows - 1).maxY, accuracy: 2)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 96, accuracy: 1)
+        XCTAssertEqual(scroll.optionalItem(at: 1)?.stableId.base as? String, rows.last?.id)
+        XCTAssertEqual(table.rect(ofRow: 1).minY - scroll.contentView.bounds.minY, 96, accuracy: 2)
     }
 
     func testGrowingComposerInsetAndAppendingMessagePreservesLatestFollow() async {
