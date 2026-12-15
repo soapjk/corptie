@@ -13,6 +13,8 @@ private enum TaskRunningRingClock {
 }
 
 public struct TaskActivityIndicator: View {
+    public static let size: CGFloat = 12
+
     let activity: TaskSessionActivity
     let lifecycleState: String
     let label: String
@@ -56,7 +58,7 @@ public struct TaskActivityIndicator: View {
                     .foregroundStyle(color)
             }
         }
-            .frame(width: 12, height: 12)
+            .frame(width: Self.size, height: Self.size)
             .accessibilityLabel(label)
             .help(label)
     }
