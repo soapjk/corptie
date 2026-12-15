@@ -71,7 +71,8 @@ export function createCodexQuotaOverview({ accounts, monitor, runtime, now = Dat
     if (!valid(item, identity)) return null;
     const account = result?.account;
     const plan = account?.rateLimits?.planType ?? Object.values(account?.rateLimitsByLimitId ?? {}).find(l => l?.planType)?.planType;
-    const state = result?.failed ? "failed" : !account ? (item.current ? "unavailable" : "pending")
+    // On a cold read the client follows up once to join the monitor's first in-flight refresh.
+    const state = result?.failed ? "failed" : !account ? (item.current && refresh ? "unavailable" : "pending")
       : now() - result.observedAt > interval * 2 ? "stale" : "ready";
     return { ...item, state, account, observedAt: result?.observedAt ?? null,
       plan: typeof plan === "string" && /^[a-z0-9 _-]{1,50}$/i.test(plan) && !["unknown", "unspecified"].includes(plan.toLowerCase()) ? plan : null };

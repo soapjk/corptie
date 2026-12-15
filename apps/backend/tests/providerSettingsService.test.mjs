@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createCodexQuotaOverview } from "../src/adapters/codexQuotaOverview.mjs";
+import { createProviderRuntimeRegistryComposition } from "../src/agent-provider/bootstrap/providerRuntimeRegistryComposition.mjs";
+import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
+import { createAccountQuotaMonitor } from "../src/application/accountQuotaMonitor.mjs";
 import { FirstRunSetupService } from "../src/application/firstRunSetupService.mjs";
 import { ProviderSettingsService } from "../src/application/providerSettingsService.mjs";
 import { ProviderExecutableDiscovery } from "../src/application/providerExecutableDiscovery.mjs";
@@ -92,8 +95,8 @@ test("workspace proxy exposes the same authenticated device operations with exac
   }
 });
 
-function accountsFixture() {
-  const records = Object.fromEntries(["a", "b", "c"].map(id => [id, { id, profileId: id, kind: "chatgpt", identity: id }]));
+function accountsFixture(ids = ["a", "b", "c"]) {
+  const records = Object.fromEntries(ids.map(id => [id, { id, profileId: id, kind: "chatgpt", identity: id }]));
   const accounts = { state: { accounts: records }, registry: { current: { profileId: "a" } },
     settingsAccounts: () => Object.values(records).map(row => ({ id: row.id, current: row.id === "a", name: row.id })),
     profile: record => ({ mode: "isolated", profileId: record.id }),
@@ -173,19 +176,71 @@ test("source selection uses a target reference without exporting credentials or 
   assert.deepEqual(commits, []);
 });
 
-test("overview preserves independent engine status and omits credential scope from the wire", async () => {
-  const { overview } = accountsFixture();
-  const providers = ["codex", "claude", "other", "disabled"].map(id => ({ id, name: id }));
+function quotaService(readCodexQuotaOverview) {
+  const providers = ["codex-app-server", "claude-sdk", "openclacky", "disabled"].map(id => ({ id, name: id }));
   const setup = { providers, isEnabled: id => id !== "disabled" };
-  const registry = {
-    supports: (id, capability) => id === "codex" ? capability === caps.ACCOUNT_QUOTA_OVERVIEW_READ :
-      id === "claude" && capability === caps.ACCOUNT_USAGE_READ,
-    invoke: (_id, _capability, args) => overview(args)
-  };
-  const service = new ProviderSettingsService({ setup, registry });
-  const response = await service.quotas("mac", true);
-  assert.deepEqual(response.groups.map(g => g.state), ["available", "unavailable", "unsupported"]);
-  assert.equal(response.groups[0].accounts[0].plan, "pro");
-  assert.equal(response.groups[0].accounts[0].usage.rateLimits.primary.usedPercent, 18);
-  assert.ok(!JSON.stringify(response).includes("accountScope"));
+  const registry = createProviderRuntimeRegistryComposition(new Proxy({
+    claudeProviderRuntime: createClaudeAcpProvider({}), openClackyManager: {}, codexRuntime: {},
+    readCodexQuotaOverview
+  }, { get: (target, key) => key in target ? target[key] : () => assert.fail(String(key)) }));
+  return new ProviderSettingsService({ setup, registry });
+}
+
+test("production registry routes settings reads and targeted refreshes to the Codex account overview", async () => {
+  const f = accountsFixture();
+  const service = quotaService(f.overview);
+  const response = await service.quotas("mac");
+  assert.deepEqual(response.groups.map(g => [g.id, g.state]), [
+    ["codex-app-server", "available"], ["claude-sdk", "unsupported"], ["openclacky", "unsupported"]
+  ]);
+  const [codex, claude] = response.groups;
+  assert.equal(service.registry.supports(claude.id, caps.ACCOUNT_USAGE_READ), true);
+  assert.deepEqual(claude.accounts, []);
+  assert.deepEqual(codex.accounts.map(row => row.state), ["ready", "pending", "pending"]);
+  assert.equal(codex.accounts[0].plan, "pro");
+  assert.equal(codex.accounts[0].usage.rateLimits.primary.usedPercent, 18);
+  assert.equal(f.calls(), 0);
+
+  const refreshed = await service.quotas("mac", true, { providerId: codex.id, accountId: "b" });
+  assert.equal(f.calls(), 1);
+  const rows = refreshed.groups[0].accounts;
+  assert.deepEqual(rows.map(row => row.state), ["ready", "ready", "pending"]);
+  assert.equal(rows[1].usage.rateLimits.primary.usedPercent, 87);
+  assert.equal(f.accounts.registry.current.profileId, "a");
+  assert.ok(!JSON.stringify(refreshed).includes("accountScope"));
+});
+
+test("a single current account can join the first monitor read without starting a second upstream request", async () => {
+  const { accounts, runtime } = accountsFixture(["a"]);
+  const gate = Promise.withResolvers();
+  let reads = 0, snapshot;
+  const monitor = createAccountQuotaMonitor({
+    providerId: "codex-app-server", currentScope: () => "a",
+    store: { getRuntimeState: () => snapshot, setRuntimeState: (_, value) => { snapshot = value; } },
+    fetchQuota: () => { reads++; return gate.promise; }
+  });
+  const service = quotaService(createCodexQuotaOverview({ accounts, runtime, monitor }));
+  const empty = await service.quotas("mac", true);
+  assert.equal(empty.groups[0].accounts[0].state, "unavailable");
+  const initial = monitor.refresh();
+  const cached = await service.quotas("mac");
+  assert.equal(cached.groups[0].accounts[0].state, "pending");
+  const next = service.quotas("mac", true);
+  await new Promise(resolve => setImmediate(resolve));
+  gate.resolve({ available: true, rateLimits: { primary: { usedPercent: 23 } } });
+  const [updated] = await Promise.all([next, initial]);
+  assert.equal(updated.groups[0].accounts[0].state, "ready");
+  assert.equal(updated.groups[0].accounts[0].usage.rateLimits.primary.usedPercent, 23);
+  assert.equal(reads, 1);
+});
+
+test("settings distinguish a missing quota reader, an empty account list and a failed reader", async () => {
+  for (const [reader, state] of [
+    [undefined, "unsupported"],
+    [async () => [], "noAccounts"],
+    [async () => { throw new Error("offline"); }, "failed"]
+  ]) {
+    const { groups } = await quotaService(reader).quotas("mac", true);
+    assert.equal(groups.find(g => g.id === "codex-app-server").state, state);
+  }
 });
