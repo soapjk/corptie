@@ -451,6 +451,26 @@ test("repository operations reject mixed projects, stale targets and unavailable
   assert.deepEqual(removalInputs, []);
 });
 
+test("merge and sync distinguish a registered checkout outside the project from a vanished selection", async () => {
+  const { service, binding, worktrees, store, calls } = releaseProjectFixture();
+  const owner = store.getWorktreeProjectId;
+  store.getWorktreeProjectId = id => id === "wt:external" ? null : owner(id);
+  worktrees.push({ ...worktrees[1], worktreeId: "wt:external", path: "/external", branchName: "external" });
+  for (const operationType of ["batch_merge", "one_way_sync"]) {
+    const candidate = id => service.createCandidate(binding.repositoryId, {
+      operationType, sourceWorktreeIds: ["wt:feature", id], targetWorktreeId: binding.worktreeId
+    });
+    await assert.rejects(candidate("wt:external"), { code: "PROJECT_GIT_SCOPE_MISMATCH", statusCode: 409 });
+    await assert.rejects(candidate("wt:missing"), error => {
+      assert.equal(error.code, "WORKTREE_NOT_FOUND");
+      assert.equal(error.statusCode, 404);
+      assert.doesNotMatch(error.message, /wt:missing/);
+      return true;
+    });
+  }
+  assert.deepEqual(calls, []);
+});
+
 test("child integration stays on the parent Worktree even with a linked maintenance target", async () => {
   const { service, binding, tasks, worktrees } = releaseProjectFixture();
   const task = { id: "task:parent", project_id: binding.projectId, hierarchy_revision: 3 };

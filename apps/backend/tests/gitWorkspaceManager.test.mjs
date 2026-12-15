@@ -2798,6 +2798,41 @@ test("linked maintenance checkout is the Task base, session comparison, sync and
   }
 });
 
+test("integration distinguishes a selected external checkout from a missing one without excluding it from repository operations", async () => {
+  const f = await createFixture("integration-scope", { activeFeatureWorktree: true });
+  try {
+    const { worktrees } = await createGitWorkspaceSnapshot(f.repository);
+    const main = worktrees.find(tree => tree.isMain);
+    const task = worktrees.find(tree => !tree.isMain);
+    const binding = { projectId: "work:one", repositoryId: f.repositoryId, worktreeId: main.worktreeId,
+      branchName: main.branchName, revision: 1, status: "ready" };
+    const manager = new GitWorkspaceManager({ store: {
+      listProjectGitBindings: () => [binding],
+      getProjectGitBinding: () => binding,
+      getWorktreeProjectId: id => worktrees.some(tree => tree.worktreeId === id) ? binding.projectId : null,
+      listLogicalSessionsByWorkspaceId: () => []
+    } });
+    const externalPath = join(f.directory, "external");
+    await git(["worktree", "add", "-b", "external", externalPath, "HEAD"], f.repository);
+    const list = await manager.managementInspectionForRepository(f.repository, f.repositoryId);
+    const external = list.worktrees.find(tree => tree.branchName === "external");
+    assert.equal(external.availability, "available");
+    assert.equal(external.projectGitBinding, undefined);
+    assert.deepEqual(list.worktrees.find(tree => tree.worktreeId === task.worktreeId).projectGitBinding, binding);
+    const inspect = worktreeIds => manager.integrationInspectionForRepository(f.repository, f.repositoryId,
+      { projectId: binding.projectId, projectGitBinding: binding, worktreeIds });
+    await assert.rejects(inspect([main.worktreeId, task.worktreeId, external.worktreeId]),
+      { code: "PROJECT_GIT_SCOPE_MISMATCH", statusCode: 409 });
+    const project = await inspect([main.worktreeId, task.worktreeId, "worktree:gone"]);
+    assert.deepEqual(new Set(project.worktrees.map(tree => tree.worktreeId)), new Set([main.worktreeId, task.worktreeId]));
+    const unbound = await manager.integrationInspectionForRepository(f.repository, f.repositoryId,
+      { worktreeIds: [external.worktreeId] });
+    assert.ok(unbound.worktrees.some(tree => tree.worktreeId === external.worktreeId));
+  } finally {
+    await f.close();
+  }
+});
+
 async function createFixture(label, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), `corptie-git-workspace-${label}-`));
   const repository = join(directory, options.repositoryName ?? "main repo");

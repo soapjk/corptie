@@ -203,6 +203,25 @@ struct WorktreeIntegrationCandidateTests {
     }
 
     @MainActor
+    @Test func staleOrMixedSelectionsRefreshInventoryInsteadOfResendingInvalidIDs() async {
+        for (status, code) in [(404, "WORKTREE_NOT_FOUND"), (409, "PROJECT_GIT_SCOPE_MISMATCH")] {
+            let recorder = CandidateRequestRecorder(candidateResponses: [
+                (status, #"{"error":"Select again","code":"\#(code)"}"#)
+            ])
+            let client = makeClient(recorder)
+            client.selection.repositoryId = "repository:one"
+            await client.prepareBranchOperation(operationType: "one_way_sync",
+                sourceWorktreeIds: ["wt:task", "wt:external"], targetWorktreeId: "wt:main")
+            #expect(client.candidatePreparationError == "Select again")
+            #expect(!client.canRetryCandidatePreparation)
+            #expect(recorder.paths.contains("/worktree-management/repositories/repository:one"))
+            await client.retryCandidatePreparation()
+            #expect(recorder.candidateBodies.count == 1)
+            #expect(recorder.startBodies.isEmpty)
+        }
+    }
+
+    @MainActor
     @Test func failedPreparationStaysInReviewAndRetriesTheSameRequest() async throws {
         let recorder = CandidateRequestRecorder(candidateResponses: [
             (500, "{\"error\":\"preflight unavailable\",\"code\":\"TEMPORARY\"}"),

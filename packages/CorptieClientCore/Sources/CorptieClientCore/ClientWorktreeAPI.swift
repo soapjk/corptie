@@ -67,6 +67,25 @@ public struct ClientManagedGitRepository: Decodable, Equatable, Sendable {
     public let worktrees: [ClientManagedWorktree]
 }
 
+/// The repository inventory also contains checkouts outside any Corptie project.
+/// A nil binding can participate in repository operations with other unbound checkouts.
+public struct ClientWorktreeProjectBinding: Decodable, Equatable, Sendable {
+    public let projectId: String
+    public let worktreeId: String?
+    public let branchName: String?
+    public let revision: Int?
+    public let status: String
+
+    public var isReady: Bool {
+        status == "ready" && revision != nil && worktreeId?.isEmpty == false && branchName?.isEmpty == false
+    }
+
+    public static func allows(source: Self?, target: Self?, targetID: String?, converging: Bool = false) -> Bool {
+        guard let source else { return target == nil }
+        return source.isReady && source == target && (converging || source.worktreeId == targetID)
+    }
+}
+
 public struct ClientManagedWorktree: Identifiable, Decodable, Equatable, Sendable {
     public var hierarchy: WorktreeHierarchy? = nil
     public var id: String { worktreeId }
@@ -74,6 +93,7 @@ public struct ClientManagedWorktree: Identifiable, Decodable, Equatable, Sendabl
     public let path: String
     public let isMain: Bool
     public var isProjectMaintenance: Bool? = nil
+    public var projectGitBinding: ClientWorktreeProjectBinding? = nil
     public var isMaintenanceRoot: Bool { isMain || isProjectMaintenance == true }
     public let availability: String
     public let headOid: String?

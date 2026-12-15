@@ -653,9 +653,8 @@ export class WorktreeIntegrationJobService {
       : [...operation.sourceWorktreeIds, operation.targetWorktreeId];
     const hierarchyPlan=await this.hierarchy.resolveOperationScope(repository.id,{...operation,operationType:operation.type},inspection);
     const uniqueIds = [...new Set(selectedIds)];
-    const missingId = uniqueIds.find((id) => !byId.has(id));
-    if (missingId) {
-      throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND", `The selected Worktree no longer exists: ${missingId}.`, 404);
+    if (uniqueIds.some(id => !byId.has(id))) {
+      throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND", "所选工作树已不在仓库中，请刷新列表后重新选择。", 404);
     }
     const target = byId.get(operation.targetWorktreeId);
     if (operation.type === "converge" && target && target.worktreeId === inspection.projectGitBinding?.worktreeId) {

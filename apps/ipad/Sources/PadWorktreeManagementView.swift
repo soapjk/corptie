@@ -321,7 +321,11 @@ struct PadWorktreeManagementView: View {
 
     private func hierarchyWorktrees(_ inventory: ClientManagedGitRepository) -> [ClientManagedWorktree] {
         // The inventory already scopes these edges to one repository.
-        let groups = Dictionary(grouping: inventory.worktrees, by: { $0.hierarchy?.parentWorktreeId })
+        let rows = inventory.worktrees.filter { $0.availability != "missing" }
+        let ids = Set(rows.map(\.worktreeId))
+        let groups = Dictionary(grouping: rows) { tree in
+            tree.hierarchy?.parentWorktreeId.flatMap { ids.contains($0) ? $0 : nil }
+        }
         var stack = Array((groups[nil] ?? []).reversed())
         var visible: [ClientManagedWorktree] = []
         var seen = Set<String>()
@@ -338,11 +342,12 @@ struct PadWorktreeManagementView: View {
     private func detailPane(_ detail: ClientManagedRepositoryDetail) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if detail.inventory.worktrees.count > 1 {
+                let available = detail.inventory.worktrees.filter { $0.availability != "missing" }
+                if available.count > 1 {
                     CorptiePicker("Worktree", selection: Binding(get: { manager.selectedWorktreeID ?? "" }, set: { id in
                         Task { await manager.select(id, connection: connection) }
                     })) {
-                        ForEach(detail.inventory.worktrees) { worktree in
+                        ForEach(available) { worktree in
                             Text((worktree.hierarchy?.role == "child" ? "↳ " : "") + (worktree.branchName ?? worktree.path)).tag(worktree.worktreeId)
                         }
                     }
@@ -886,7 +891,17 @@ enum PadWorktreePlanDefaults {
             && !tree.isDetached && tree.operationState == nil && tree.conflictFiles.isEmpty
     }
     static func sources(in inventory: ClientManagedGitRepository) -> [String] {
-        inventory.worktrees.filter { eligible($0) && $0.pendingIntegration }.map(\.worktreeId)
+        PadWorktreePlanScope.custom.candidates(in: inventory).filter(\.pendingIntegration).map(\.worktreeId)
+    }
+
+    static func targets(in inventory: ClientManagedGitRepository, operation: ClientWorktreePlanOperation) -> [ClientManagedWorktree] {
+        inventory.worktrees.filter { tree in
+            if operation == .converge { return eligible(tree) && tree.projectGitBinding?.isReady != false }
+            guard tree.hierarchy == nil, tree.availability == "available", tree.branchName != nil, !tree.isDetached,
+                  tree.operationState == nil, tree.conflictFiles.isEmpty else { return false }
+            guard let binding = tree.projectGitBinding else { return true }
+            return binding.isReady && binding.worktreeId == tree.worktreeId && binding.branchName == tree.branchName
+        }
     }
 }
 
@@ -894,8 +909,15 @@ enum PadWorktreePlanScope: String, Identifiable {
     case main, custom
     var id: Self { self }
 
-    func candidates(in inventory: ClientManagedGitRepository) -> [ClientManagedWorktree] {
-        inventory.worktrees.filter { self == .main ? !$0.isMaintenanceRoot && $0.availability == "available" && !$0.isDetached && $0.branchName != nil : PadWorktreePlanDefaults.eligible($0) }
+    func candidates(in inventory: ClientManagedGitRepository, targetID: String? = nil, converging: Bool = false) -> [ClientManagedWorktree] {
+        guard let target = inventory.worktrees.first(where: { $0.worktreeId == (targetID ?? inventory.mainWorktreeId) }) else { return [] }
+        return inventory.worktrees.filter { tree in
+            guard tree.worktreeId != target.worktreeId,
+                  ClientWorktreeProjectBinding.allows(source: tree.projectGitBinding,
+                    target: target.projectGitBinding, targetID: target.worktreeId, converging: converging) else { return false }
+            return self == .main ? !tree.isMaintenanceRoot && tree.availability == "available" && !tree.isDetached && tree.branchName != nil
+                : PadWorktreePlanDefaults.eligible(tree)
+        }
     }
 }
 
@@ -907,6 +929,14 @@ private struct PadWorktreePlanSheet: View {
     @State private var operation = ClientWorktreePlanOperation.merge
     @State private var sources: [String]
     @State private var target: String
+
+    private var targets: [ClientManagedWorktree] {
+        PadWorktreePlanDefaults.targets(in: inventory, operation: operation)
+    }
+
+    private var candidates: [ClientManagedWorktree] {
+        scope.candidates(in: inventory, targetID: target, converging: operation == .converge)
+    }
 
     init(inventory: ClientManagedGitRepository, scope: PadWorktreePlanScope, submit: @escaping (ClientWorktreePlanOperation, [String], String) -> Void) {
         self.inventory = inventory
@@ -931,14 +961,14 @@ private struct PadWorktreePlanSheet: View {
                 Section("来源 Worktree") {
                     HStack {
                         Button(scope == .main ? "全选" : "全选待合并") {
-                            sources = scope == .main ? scope.candidates(in: inventory).map(\.worktreeId) : PadWorktreePlanDefaults.sources(in: inventory)
+                            sources = candidates.filter { scope == .main || $0.pendingIntegration }.map(\.worktreeId)
                         }
                         .buttonStyle(.corptieAction)
                         Spacer()
                         Button("清空") { sources = [] }.buttonStyle(.corptieAction)
                     }
                     .font(.footnote)
-                    ForEach(scope.candidates(in: inventory)) { tree in
+                    ForEach(candidates) { tree in
                         Toggle(isOn: Binding(
                             get: { sources.contains(tree.worktreeId) },
                             set: { enabled in
@@ -964,7 +994,7 @@ private struct PadWorktreePlanSheet: View {
                 }
                 if scope == .custom {
                     Picker("目标分支", selection: $target) {
-                        ForEach(inventory.worktrees.filter { $0.hierarchy == nil && $0.availability == "available" && $0.branchName != nil && !$0.isDetached && $0.operationState == nil && $0.conflictFiles.isEmpty }) { tree in
+                        ForEach(targets) { tree in
                             Text(tree.branchName ?? tree.path).tag(tree.worktreeId)
                         }
                     }
@@ -978,10 +1008,21 @@ private struct PadWorktreePlanSheet: View {
                     Button("审查分支操作") { submit(operation, scope == .main ? sources.sorted() : sources, target); dismiss() }
                         .buttonStyle(.corptieInline)
                         .disabled((try? ClientWorktreePlanRequest(operation: operation, sources: sources, target: target)) == nil
-                            || sources.contains(target))
+                            || !targets.contains { $0.worktreeId == target }
+                            || !Set(sources).isSubset(of: Set(candidates.map(\.worktreeId))))
                 }
             }
-        }.presentationDetents([.large])
+        }
+        .onChange(of: targets.map(\.worktreeId), initial: true) { _, ids in
+            if !ids.contains(target) {
+                target = ids.contains(inventory.mainWorktreeId) ? inventory.mainWorktreeId : (ids.first ?? "")
+            }
+        }
+        .onChange(of: candidates.map(\.worktreeId)) { _, ids in
+            let allowed = Set(ids)
+            sources.removeAll { !allowed.contains($0) }
+        }
+        .presentationDetents([.large])
     }
 }
 
@@ -1160,7 +1201,13 @@ private struct PadBranchIntegrationFlow: View {
 
     init(inventory: ClientManagedGitRepository, branches: [String], connection: PadConnection, manager: PadWorktreeStore) {
         self.inventory = inventory
-        self.branches = branches
+        let targets = Set(inventory.worktrees.compactMap { tree -> String? in
+            guard let binding = tree.projectGitBinding else { return tree.branchName }
+            return binding.isReady && binding.worktreeId == tree.worktreeId && binding.branchName == tree.branchName
+                ? tree.branchName : nil
+        })
+        let checkedOut = Set(inventory.worktrees.compactMap(\.branchName))
+        self.branches = branches.filter { !checkedOut.contains($0) || targets.contains($0) }
         self.connection = connection
         self.manager = manager
         _target = State(initialValue: inventory.worktrees.first(where: \.isMain)?.branchName ?? inventory.mainBranch ?? "")
@@ -1232,11 +1279,18 @@ private struct PadBranchIntegrationFlow: View {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             let comparisons = try await api.compareBranches(inventory.repositoryId, target: branch)
             guard !Task.isCancelled, target == branch else { return }
-            let available = Set(branches)
+            let destination = inventory.worktrees.first { $0.branchName == branch }
+            let byName = Dictionary(grouping: inventory.worktrees, by: \.branchName)
+            let available = Set(branches + inventory.worktrees.filter {
+                $0.availability == "available" && !$0.isDetached
+            }.compactMap(\.branchName))
             let dirty = Set(inventory.worktrees.filter { $0.dirty == true }.compactMap(\.branchName))
             let maintenance = Set(inventory.worktrees.compactMap { $0.isProjectMaintenance == true ? $0.branchName : nil })
             rows = comparisons.filter {
-                available.contains($0.name) && $0.isMergeSource(for: branch, dirty: dirty.contains($0.name),
+                available.contains($0.name)
+                    && ClientWorktreeProjectBinding.allows(source: byName[$0.name]?.first?.projectGitBinding,
+                        target: destination?.projectGitBinding, targetID: destination?.worktreeId)
+                    && $0.isMergeSource(for: branch, dirty: dirty.contains($0.name),
                                                                 isProjectMaintenance: maintenance.contains($0.name))
             }
             selected = Set(rows.map(\.name))

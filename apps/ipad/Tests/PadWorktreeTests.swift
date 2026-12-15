@@ -342,6 +342,21 @@ struct PadWorktreeTests {
         #expect(PadWorktreePlanDefaults.sources(in: inventory) == ["one", "two"])
     }
 
+    @Test func branchOperationsOnlyOfferSourcesForTheSelectedMaintenanceOrExternalTarget() throws {
+        let binding = #"{"projectId":"p","worktreeId":"main","branchName":"main","revision":1,"status":"ready"}"#
+        func tree(_ id: String, bound: Bool) -> String {
+            #"{"worktreeId":"\#(id)","path":"/repo/\#(id)","isMain":\#(id == "main"),"projectGitBinding":\#(bound ? binding : "null"),"availability":"available","branchName":"\#(id)","isDetached":false,"isLocked":false,"state":"clean","changedFiles":[],"conflictFiles":[],"pendingIntegration":true,"associations":[]}"#
+        }
+        let rows = [tree("main", bound: true), tree("task", bound: true), tree("external", bound: false), tree("peer", bound: false)]
+        let json = #"{"repositoryId":"repo","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":3,"worktrees":["#
+            + rows.joined(separator: ",") + "]}"
+        let inventory = try JSONDecoder().decode(ClientManagedGitRepository.self, from: Data(json.utf8))
+        #expect(PadWorktreePlanDefaults.sources(in: inventory) == ["task"])
+        #expect(PadWorktreePlanDefaults.targets(in: inventory, operation: .synchronize).map(\.worktreeId) == ["main", "external", "peer"])
+        #expect(PadWorktreePlanScope.custom.candidates(in: inventory, targetID: "external").map(\.worktreeId) == ["peer"])
+        #expect(PadWorktreePlanScope.custom.candidates(in: inventory, targetID: "gone").isEmpty)
+    }
+
     @Test func individualOperationUsesStateAwareDefaultsAndRequiresExplicitProtectionDecision() throws {
         let json = #"{"worktreeId":"source","path":"/repo/source","isMain":false,"availability":"available","branchName":"source","isDetached":false,"isLocked":false,"state":"readyToMerge","dirty":true,"changedFiles":["secret.txt"],"conflictFiles":[],"mergedIntoMain":false,"synchronizedWithMain":false,"pendingIntegration":true,"associations":[]}"#
         let protectionJSON = #"{"repositoryRoot":"/repo/source","requiresDecision":true,"protectedPaths":["secret.txt"],"suggestedIgnorePatterns":["secret.txt"],"warningEnabled":true}"#

@@ -75,6 +75,7 @@ final class WorktreeManagementClient: ObservableObject {
     var candidate: WorktreeIntegrationCandidate? { candidateReview.candidate }
     var candidateRefreshDiff: WorktreeIntegrationCandidateDiff? { candidateReview.refreshDiff }
     var candidatePreparationError: String? { candidateReview.preparationError }
+    var canRetryCandidatePreparation: Bool { lastBranchSelection != nil || lastCandidatePreparationBody != nil }
     var jobPollingTaskID: String? {
         job.map { "\($0.id):\(jobPollingGeneration)" }
     }
@@ -723,7 +724,12 @@ final class WorktreeManagementClient: ObservableObject {
 
     func prepareFreshPlan() async {
         guard let inventory = detail?.inventory else { await prepareCandidate(body: .automatic); return }
-        let sources = inventory.worktrees.filter { !$0.isMaintenanceRoot && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
+        let main = inventory.worktrees.first { $0.worktreeId == inventory.mainWorktreeId }
+        let sources = inventory.worktrees.filter {
+            !$0.isMaintenanceRoot && $0.availability == "available" && ($0.pendingIntegration || $0.hierarchy != nil)
+                && ClientWorktreeProjectBinding.allows(source: $0.projectGitBinding,
+                    target: main?.projectGitBinding, targetID: inventory.mainWorktreeId)
+        }.map(\.worktreeId)
         guard !sources.isEmpty else { await prepareCandidate(body: .automatic); return }
         await prepareMainIntegration(sourceWorktreeIds: sources)
     }
@@ -891,13 +897,22 @@ final class WorktreeManagementClient: ObservableObject {
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.prepareCandidate")
             guard planPreparationId == preparationId else { return }
-            let message = error.localizedDescription
+            let failure = error as? WorktreeManagementClientError
+            let needsSelection = ["WORKTREE_NOT_FOUND", "PROJECT_GIT_SCOPE_MISMATCH", "PROJECT_GIT_BINDING_CHANGED"]
+                .contains(failure?.code ?? "")
+            if needsSelection {
+                lastBranchSelection = nil
+                lastCandidatePreparationBody = nil
+                await loadRepository(repositoryId, force: true, presentsLoadingState: false)
+                guard planPreparationId == preparationId, selection.repositoryId == repositoryId else { return }
+            }
+            let message = needsSelection ? (failure?.message ?? error.localizedDescription) : error.localizedDescription
             setCandidateReview(WorktreeIntegrationCandidateReviewState(
                 candidate: nil,
                 refreshDiff: nil,
                 preparationError: message,
                 wasRefreshed: false,
-                diagnosis: (error as? WorktreeManagementClientError)?.diagnosis
+                diagnosis: failure?.diagnosis
             ))
             errorMessage = nil
         }

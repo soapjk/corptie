@@ -55,9 +55,11 @@ struct WorktreeMainIntegrationSelection: View {
     }
 
     private var sources: [IntegrationBranchChoice] {
-        guard comparedTarget == targetID else { return [] }
+        guard comparedTarget == targetID, let target = choices.first(where: { $0.id == targetID }) else { return [] }
         return choices.filter { branch in
-            branch.shouldOffer(asSourceFor: targetID, comparison: comparisons[branch.name])
+            ClientWorktreeProjectBinding.allows(source: branch.worktree?.projectGitBinding,
+                target: target.worktree?.projectGitBinding, targetID: target.worktree?.worktreeId)
+                && branch.shouldOffer(asSourceFor: targetID, comparison: comparisons[branch.name])
         }
     }
 
@@ -80,7 +82,10 @@ struct WorktreeMainIntegrationSelection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L10n("Merge into Target Branch")).font(.title2.weight(.semibold))
-            WorktreeTargetPicker(title: L10n("Target Branch"), choices: choices, selection: $targetID, beforeOpeningSession: { dismiss() })
+            WorktreeTargetPicker(title: L10n("Target Branch"), choices: choices.filter {
+                guard let binding = $0.worktree?.projectGitBinding else { return true }
+                return binding.isReady && binding.worktreeId == $0.worktree?.worktreeId && binding.branchName == $0.name
+            }, selection: $targetID, beforeOpeningSession: { dismiss() })
             Text(L10n("Choose any subset. Parent and child dependencies will be shown in the next review before anything runs."))
                 .foregroundStyle(.secondary)
             HStack {

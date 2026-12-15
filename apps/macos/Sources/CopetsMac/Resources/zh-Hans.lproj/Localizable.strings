@@ -1441,6 +1441,8 @@
 "Deselect" = "取消选择";
 "%d selected" = "已选择 %d 个";
 "Select All Available" = "全选可用项";
+"Only Worktrees in the same project can be selected together." = "每次只能选择同一项目的工作树。未关联项目的工作树可以单独成组。";
+"No compatible target is available for these Worktrees." = "没有可用的目标分支，请检查所选工作树的项目归属和状态。";
 "Done" = "完成";
 "Select Worktrees" = "选择 Worktree";
 "Merge Into…" = "合并到…";

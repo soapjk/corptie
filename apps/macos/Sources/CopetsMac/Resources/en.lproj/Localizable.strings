@@ -1054,6 +1054,8 @@
 "Deselect" = "Deselect";
 "%d selected" = "%d selected";
 "Select All Available" = "Select All Available";
+"Only Worktrees in the same project can be selected together." = "Select Worktrees from one project at a time. Unassigned Worktrees can be selected together.";
+"No compatible target is available for these Worktrees." = "No compatible target is available for these Worktrees.";
 "Done" = "Done";
 "Select Worktrees" = "Select Worktrees";
 "Merge Into…" = "Merge Into…";

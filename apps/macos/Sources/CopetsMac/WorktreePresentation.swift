@@ -42,7 +42,8 @@ enum WorktreeStatusFilter: String, CaseIterable {
         }
     }
     func includes(_ tree: ManagedWorktree) -> Bool {
-        switch self {
+        if tree.availability == "missing" { return self == .unavailable }
+        return switch self {
         case .all: true
         case .attention: tree.availability != "available" || tree.dirty == nil || tree.isLocked
             || tree.operationState != nil || !tree.conflictFiles.isEmpty || tree.pendingIntegration
@@ -61,6 +62,7 @@ enum WorktreePresentationPolicy {
 
     static func batchBlocker(_ tree: ManagedWorktree) -> String? {
         if tree.isProjectMaintenance == true { return "请在项目设置中发起跨版本交付。" }
+        if tree.projectGitBinding?.isReady == false { return L10n("This Worktree is unavailable.") }
         if tree.hierarchy != nil { return L10n("Use the parent-child integration actions for this Worktree.") }
         if tree.availability != "available" { return L10n("This Worktree is unavailable.") }
         if tree.isDetached || tree.branchName == nil { return L10n("This Worktree has no named branch.") }
@@ -93,6 +95,8 @@ struct WorktreeListProjection {
     let parentIDs: Set<String>
     let isFiltering: Bool
     let eligibleMatches: [String]
+    private let byID: [String: ManagedWorktree]
+    private let eligibleIDs: Set<String>
     private let roots: [ManagedWorktree]
     private let childrenByParent: [String: [ManagedWorktree]]
 
@@ -103,6 +107,7 @@ struct WorktreeListProjection {
             WorktreePresentationPolicy.matches(query, values: [$0.branchName ?? "", $0.path]) && filter.includes($0)
         }.map(\.worktreeId))
         let byID = Dictionary(uniqueKeysWithValues: trees.map { ($0.worktreeId, $0) })
+        self.byID = byID
         var parents = Set<String>()
         for id in matches {
             var next = byID[id]?.hierarchy?.parentWorktreeId
@@ -114,12 +119,32 @@ struct WorktreeListProjection {
         }
         parentIDs = parents
         let matchedIDs = matches
-        let filtering = isFiltering
-        eligibleMatches = trees.filter { matchedIDs.contains($0.worktreeId) && WorktreePresentationPolicy.batchBlocker($0) == nil }.map(\.worktreeId)
-        let included = filtering ? trees.filter { matchedIDs.contains($0.worktreeId) || parents.contains($0.worktreeId) } : trees
+        let eligible = WorktreeBatchSelectionPolicy.eligibleSources(in: trees)
+        eligibleIDs = Set(eligible.map(\.worktreeId))
+        eligibleMatches = eligible.filter { matchedIDs.contains($0.worktreeId) }.map(\.worktreeId)
+        let included = trees.filter { matchedIDs.contains($0.worktreeId) || (parents.contains($0.worktreeId) && $0.availability != "missing") }
         let index = TaskHierarchyIndex(nodes: included.map { .init(id: $0.worktreeId, projectId: "inventory", parentTaskId: $0.hierarchy?.parentWorktreeId) })
         roots = (index.rootIDsByProject["inventory"] ?? []).compactMap { byID[$0] }
         childrenByParent = index.childrenByParentID.mapValues { ids in ids.compactMap { byID[$0] } }
+    }
+
+    func batchBlocker(_ tree: ManagedWorktree, selected: [String]) -> String? {
+        if let reason = WorktreePresentationPolicy.batchBlocker(tree) { return reason }
+        guard eligibleIDs.contains(tree.worktreeId) else {
+            return L10n("No compatible target is available for these Worktrees.")
+        }
+        if let first = selected.first.flatMap({ byID[$0] }), first.projectGitBinding != tree.projectGitBinding {
+            return L10n("Only Worktrees in the same project can be selected together.")
+        }
+        return nil
+    }
+
+    func batchMatches(selected: [String], mainID: String) -> [String] {
+        let matches = eligibleMatches.compactMap { byID[$0] }
+        let first = selected.first.flatMap { byID[$0] }
+            ?? matches.first { $0.projectGitBinding?.worktreeId == mainID }
+            ?? matches.first
+        return matches.filter { $0.projectGitBinding == first?.projectGitBinding }.map(\.worktreeId)
     }
 
     func visible(expanded: Set<String>, repositoryID: String) -> [ManagedWorktree] {
@@ -141,9 +166,44 @@ struct WorktreeListProjection {
 
 @MainActor
 enum WorktreeBatchSelectionPolicy {
+    private static func canTarget(_ tree: ManagedWorktree) -> Bool {
+        tree.availability == "available" && !tree.isDetached && tree.branchName != nil
+            && tree.hierarchy == nil && tree.operationState == nil && tree.conflictFiles.isEmpty
+    }
+
+    static func eligibleSources(in trees: [ManagedWorktree]) -> [ManagedWorktree] {
+        // Search limits sources only. A valid target can be outside the visible results.
+        let targets = trees.filter { canTarget($0) }
+        let unassigned = targets.filter { $0.projectGitBinding == nil }.count
+        let byID = Dictionary(uniqueKeysWithValues: targets.map { ($0.worktreeId, $0) })
+        return trees.filter { tree in
+            guard WorktreePresentationPolicy.batchBlocker(tree) == nil else { return false }
+            guard let binding = tree.projectGitBinding else { return unassigned > 1 }
+            guard let id = binding.worktreeId, let target = byID[id], id != tree.worktreeId else { return false }
+            return target.projectGitBinding == binding && target.branchName == binding.branchName
+        }
+    }
+
     static func reconcile(_ ids: [String], trees: [ManagedWorktree]) -> [String] {
-        let eligible = Set(trees.filter { WorktreePresentationPolicy.batchBlocker($0) == nil }.map(\.worktreeId))
-        return ids.filter { eligible.contains($0) }
+        let eligible = Dictionary(uniqueKeysWithValues: eligibleSources(in: trees).map { ($0.worktreeId, $0) })
+        let available = ids.compactMap { eligible[$0] }
+        return available.filter { $0.projectGitBinding == available.first?.projectGitBinding }.map(\.worktreeId)
+    }
+
+    static func targets(for ids: [String], trees: [ManagedWorktree], converging: Bool) -> [ManagedWorktree] {
+        let selected = Set(ids)
+        let sources = trees.filter { selected.contains($0.worktreeId) }
+        guard let first = sources.first, sources.count == ids.count, sources.allSatisfy({
+            WorktreePresentationPolicy.batchBlocker($0) == nil && $0.projectGitBinding == first.projectGitBinding
+        }) else { return [] }
+        return trees.filter { tree in
+            guard canTarget(tree) else { return false }
+            if converging { return selected.contains(tree.worktreeId) }
+            if ids.count == 1 && selected.contains(tree.worktreeId) { return false }
+            if let binding = tree.projectGitBinding, binding.branchName != tree.branchName { return false }
+            return ClientWorktreeProjectBinding.allows(source: first.projectGitBinding,
+                target: tree.projectGitBinding, targetID: tree.worktreeId)
+        }
     }
 
     static func adding(_ matches: [String], to selected: [String]) -> [String] {

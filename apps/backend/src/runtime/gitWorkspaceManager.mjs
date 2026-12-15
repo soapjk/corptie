@@ -418,7 +418,15 @@ export class GitWorkspaceManager {
     const targets = new Map(snapshot.worktrees.map(row => [row.worktreeId, row]));
     const scoped = selectWorktreesForInspection(snapshot.worktrees, options, main.worktreeId);
     const selectedWorktrees = binding && !String(options.inspectionLevel).startsWith("session:")
-      ? await asyncFilter(scoped, async row => row.worktreeId === binding.worktreeId || await ownerOf(row.worktreeId) === binding.projectId)
+      ? await asyncFilter(scoped, async row => {
+        if (row.worktreeId === binding.worktreeId || await ownerOf(row.worktreeId) === binding.projectId) return true;
+        // The scoped snapshot can also contain the physical main checkout.
+        // Reject only explicitly requested, existing participants outside the project.
+        if (options.inspectionLevel === "integration" && participants.has(row.worktreeId) && row.availability === "available") {
+          throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
+        }
+        return false;
+      })
       : scoped;
     let managementSessions;
     if (options.inspectionLevel === "management" && this.store.listWorktreeManagementSessions) {

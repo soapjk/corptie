@@ -89,7 +89,39 @@ final class WorktreePresentationTests: XCTestCase {
         XCTAssertEqual(WorktreePresentationPolicy.localState(missing).symbol, "exclamationmark.triangle")
         XCTAssertTrue(WorktreeStatusFilter.unavailable.includes(missing))
         XCTAssertNotNil(WorktreePresentationPolicy.batchBlocker(missing))
+        XCTAssertTrue(WorktreeListProjection(trees: [missing]).visible(expanded: [], repositoryID: "r").isEmpty)
         XCTAssertEqual(WorktreeListProjection(trees: [missing], filter: .unavailable).visible(expanded: [], repositoryID: "r").map(\.worktreeId), ["missing"])
+    }
+
+    func testProjectAndExternalWorktreesUseSeparateBatchSelectionsAndTargets() throws {
+        let binding = try JSONDecoder().decode(ClientWorktreeProjectBinding.self,
+            from: Data(#"{"projectId":"p","worktreeId":"main","branchName":"main","revision":1,"status":"ready"}"#.utf8))
+        var main = try tree("main")
+        main.isProjectMaintenance = true
+        main.projectGitBinding = binding
+        var one = try tree("task-one"), two = try tree("task-two")
+        one.projectGitBinding = binding
+        two.projectGitBinding = binding
+        let external = try tree("external"), peer = try tree("peer")
+        let trees = [main, external, one, peer, two]
+        let projection = WorktreeListProjection(trees: trees)
+        XCTAssertEqual(projection.batchMatches(selected: [], mainID: "main"), ["task-one", "task-two"])
+        XCTAssertEqual(projection.batchMatches(selected: ["peer"], mainID: "main"), ["external", "peer"])
+        XCTAssertNotNil(projection.batchBlocker(external, selected: ["task-one"]))
+        XCTAssertNil(projection.batchBlocker(external, selected: ["peer"]))
+        let noPeer = WorktreeListProjection(trees: [main, one, external])
+        XCTAssertNotNil(noPeer.batchBlocker(external, selected: []))
+        XCTAssertEqual(noPeer.eligibleMatches, ["task-one"])
+        XCTAssertEqual(WorktreeBatchSelectionPolicy.reconcile(["task-one", "external", "task-two"], trees: trees),
+                       ["task-one", "task-two"])
+        func targets(_ ids: [String], converging: Bool = false) -> [String] {
+            WorktreeBatchSelectionPolicy.targets(for: ids, trees: trees, converging: converging).map(\.worktreeId)
+        }
+        XCTAssertEqual(targets(["task-one", "task-two"]), ["main"])
+        XCTAssertEqual(targets(["task-one", "task-two"], converging: true), ["task-one", "task-two"])
+        XCTAssertEqual(targets(["external"]), ["peer"])
+        XCTAssertTrue(targets(["task-one", "external"]).isEmpty)
+        XCTAssertTrue(targets(["task-one", "gone"]).isEmpty)
     }
 
     func testFilteringChildRetainsAncestorsWithoutSelectingContextRows() throws {

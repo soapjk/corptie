@@ -126,7 +126,7 @@ final class PadWorktreeStore {
             guard connection.automationNotificationScope == owner else { return }
             async let loadedService = try? api.developmentService(repositoryID)
             guard token == generation, !Task.isCancelled else { return }
-            if selectedWorktreeID == nil || !next.inventory.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID }) {
+            if !next.inventory.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID && $0.availability != "missing" }) {
                 selectedWorktreeID = next.inventory.mainWorktreeId
             }
             detail = next
@@ -146,7 +146,7 @@ final class PadWorktreeStore {
                 pendingNotificationJobID = nil
             }
             if let id = pendingNotificationWorktreeID {
-                if next.inventory.worktrees.contains(where: { $0.worktreeId == id }) { selectedWorktreeID = id }
+                if next.inventory.worktrees.contains(where: { $0.worktreeId == id && $0.availability != "missing" }) { selectedWorktreeID = id }
                 pendingNotificationWorktreeID = nil
             }
             if !navigatingToJob, let savedID = UserDefaults.standard.string(forKey: recoveryKey), savedID != nextJob?.id,

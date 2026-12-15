@@ -905,9 +905,12 @@ struct WorktreeManagementView: View {
                     .font(.caption.weight(.semibold))
                 Menu(L10n("Selection")) {
                     Button(L10n(projection.isFiltering ? "Select Available Results" : "Select All Available")) {
-                        selectedWorktreeIds = WorktreeBatchSelectionPolicy.adding(projection.eligibleMatches, to: selectedWorktreeIds)
+                        let matches = projection.batchMatches(selected: selectedWorktreeIds, mainID: inventory.mainWorktreeId)
+                        selectedWorktreeIds = WorktreeBatchSelectionPolicy.adding(matches, to: selectedWorktreeIds)
+                        selectionNotice = matches.count == projection.eligibleMatches.count ? nil
+                            : L10n("Only Worktrees in the same project can be selected together.")
                     }
-                    Button(L10n("Clear Selection")) { selectedWorktreeIds = [] }
+                    Button(L10n("Clear Selection")) { selectedWorktreeIds = []; selectionNotice = nil }
                 }.corptieMenuStyle().controlSize(.small)
                 Spacer()
                 Button(L10n("Done")) { endBatchSelection() }.buttonStyle(.corptieAction)
@@ -973,13 +976,20 @@ struct WorktreeManagementView: View {
             }
             .map(\.worktreeId)
         guard !selected.isEmpty else { return }
-        let mainId = inventory.mainWorktreeId
-        let target = kind == .synchronize && selected.count > 1 ? selected[0] : mainId
-        batchOperationDraft = WorktreeBatchOperationDraft(kind: kind, sourceWorktreeIds: selected, targetWorktreeId: target)
+        let targets = WorktreeBatchSelectionPolicy.targets(for: selected, trees: inventory.worktrees, converging: false)
+        let preferred = kind == .synchronize && selected.count > 1 ? selected[0] : inventory.mainWorktreeId
+        let target = targets.first { $0.worktreeId == preferred } ?? targets.first
+        guard let target else {
+            selectionNotice = L10n("No compatible target is available for these Worktrees.")
+            return
+        }
+        selectionNotice = nil
+        batchOperationDraft = WorktreeBatchOperationDraft(kind: kind, sourceWorktreeIds: selected, targetWorktreeId: target.worktreeId)
     }
 
     private func toggleBatchSelection(_ worktree: ManagedWorktree) {
         guard isBatchEligible(worktree) else { return }
+        selectionNotice = nil
         if let index = selectedWorktreeIds.firstIndex(of: worktree.worktreeId) {
             selectedWorktreeIds.remove(at: index)
         } else {
@@ -990,14 +1000,15 @@ struct WorktreeManagementView: View {
     private func endBatchSelection() {
         isBatchSelecting = false
         selectedWorktreeIds = []
+        selectionNotice = nil
     }
 
     private func isBatchEligible(_ worktree: ManagedWorktree) -> Bool {
-        WorktreePresentationPolicy.batchBlocker(worktree) == nil
+        projection.batchBlocker(worktree, selected: selectedWorktreeIds) == nil
     }
 
     private func batchEligibilityExplanation(_ worktree: ManagedWorktree) -> String {
-        WorktreePresentationPolicy.batchBlocker(worktree) ?? L10n("Include this Worktree in a batch operation.")
+        projection.batchBlocker(worktree, selected: selectedWorktreeIds) ?? L10n("Include this Worktree in a batch operation.")
     }
 
     private var detailColumn: some View {
@@ -2777,9 +2788,9 @@ private struct WorktreeBatchOperationFlowSheet: View {
             }
         }
         .interactiveDismissDisabled(client.isPreparingPlan || client.isMutating)
-        .onChange(of: synchronizationMode) { _, mode in
-            if mode == "converge", !sourceWorktreeIds.contains(targetWorktreeId) {
-                targetWorktreeId = sourceWorktreeIds.first ?? ""
+        .onChange(of: synchronizationMode) { _, _ in
+            if !targetCandidates.contains(where: { $0.worktreeId == targetWorktreeId }) {
+                targetWorktreeId = targetCandidates.first?.worktreeId ?? ""
             }
         }
     }
@@ -2800,6 +2811,9 @@ private struct WorktreeBatchOperationFlowSheet: View {
             }
 
             WorktreeTargetPicker(title: targetLabel, worktrees: targetCandidates, selection: $targetWorktreeId, beforeOpeningSession: onClose)
+            if !hasValidTarget {
+                Text(L10n("No compatible target is available for these Worktrees.")).foregroundStyle(.secondary)
+            }
 
             Text(L10n("Recommended order — drag to adjust"))
                 .font(.headline)
@@ -2841,7 +2855,7 @@ private struct WorktreeBatchOperationFlowSheet: View {
                     }
                 }
                 .buttonStyle(.corptiePrimary)
-                .disabled(submittedSourceIds.isEmpty || targetWorktreeId.isEmpty)
+                .disabled(orderedSourceIds.isEmpty || !hasValidTarget)
                 .accessibilityIdentifier("worktree.batch.generate-plan")
             }
         }
@@ -2858,13 +2872,11 @@ private struct WorktreeBatchOperationFlowSheet: View {
     }
 
     private var targetCandidates: [ManagedWorktree] {
-        let available = worktrees.filter {
-            $0.availability == "available" && $0.branchName != nil && !$0.isDetached
-        }
-        if isConvergence {
-            return available.filter { sourceWorktreeIds.contains($0.worktreeId) }
-        }
-        return available
+        WorktreeBatchSelectionPolicy.targets(for: sourceWorktreeIds, trees: worktrees, converging: isConvergence)
+    }
+
+    private var hasValidTarget: Bool {
+        targetCandidates.contains { $0.worktreeId == targetWorktreeId }
     }
 
     private var orderedSourceIds: [String] {
@@ -2953,10 +2965,12 @@ private struct WorktreeIntegrationFlowSheet: View {
                         Button(L10n("Return to Worktree Selection")) { isPresented = false }
                             .buttonStyle(.corptieAction)
                             .keyboardShortcut(.cancelAction)
-                        Button(L10n("Retry")) {
-                            Task { await client.retryCandidatePreparation() }
+                        if client.canRetryCandidatePreparation {
+                            Button(L10n("Retry")) {
+                                Task { await client.retryCandidatePreparation() }
+                            }
+                            .buttonStyle(.corptiePrimary)
                         }
-                        .buttonStyle(.corptiePrimary)
                     }
                 }
                 .frame(width: 520, height: client.candidateReview.diagnosis == nil ? 300 : 420)
