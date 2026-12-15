@@ -13,17 +13,11 @@ extension EnvironmentValues {
     }
 }
 
-/// The desktop `ThreadMetaView` on iPad: readiness light (tap for the reason),
-/// execution state, activity text, then context / quota usage at the trailing
-/// edge. All values come from the capabilities projection and the usage read.
+/// Session readiness and execution state in the mobile header.
 struct PadThreadMetaView: View {
     let executionStatus: String?
     let activity: String?
     let capabilities: ClientSessionCapabilities?
-    let usage: ClientSessionUsage?
-    let refreshAccount: () async -> ClientSessionUsage?
-    var compactUsage = false
-    var hostID: String? = nil
     var queuePaused = false
 
     private var isReady: Bool {
@@ -33,22 +27,34 @@ struct PadThreadMetaView: View {
 
     var body: some View {
         let reason = capabilities?.notReadyReason
-        ConversationComposerStatusRow(
+        ConversationHeaderStatusRow(
             isReady: isReady,
             readinessTitle: SessionReadinessPresentation.title(code: reason?.code),
             readinessMessage: SessionReadinessPresentation.message(code: reason?.code, fallback: reason?.message),
             readinessCode: reason?.code,
             executionState: SessionExecutionState(executionStatus: executionStatus),
-            activity: activity, compact: compactUsage, queuePaused: queuePaused
-        ) {
-            if let usage {
-                PadUsageBar(usage: usage, compact: compactUsage, hostID: hostID, refreshAccount: refreshAccount)
+            activity: activity, queuePaused: queuePaused
+        )
+    }
+}
+
+/// Keep usage updates independent of the editor and its send controls.
+struct PadComposerUsage: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    let sessionID: String
+    let compact: Bool
+
+    var body: some View {
+        if workspace.selection == sessionID, let usage = workspace.selectedSessionUsage {
+            PadUsageBar(usage: usage, compact: compact, hostID: connection.serverID) {
+                await workspace.refreshFreshAccountUsage(connection, sessionID: sessionID)
             }
+            .id(sessionID)
         }
     }
 }
 
-/// Desktop `ChatUsageBar`: context tokens and remaining plan quota as 10pt rings.
 private struct PadUsageBar: View {
     @Environment(\.openProviderQuota) private var openQuota
     @Environment(\.colorScheme) private var scheme
@@ -72,10 +78,10 @@ private struct PadUsageBar: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: compact ? 4 : 10) {
+        HStack(alignment: .center, spacing: compact ? 3 : 10) {
             if let context = usage.context?.displayValues {
                 ConversationComposerUsageSlot(compact: compact) {
-                    SessionUsageItem.context(used: context.used, percent: context.percent)
+                    SessionUsageItem.context(used: context.used, percent: context.percent, compact: compact)
                 }
                 .accessibilityLabel("Context: \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window)) · \(SessionUsagePolicy.percent(context.percent, maximumFractionDigits: 2))% used")
                 .accessibilityIdentifier("conversation-usage-context")
@@ -86,7 +92,7 @@ private struct PadUsageBar: View {
                     quotaSlot(remaining: quota.remaining).contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
-                .conversationCard(isPresented: $isResetNoticePresented, above: false) {
+                .conversationCard(isPresented: $isResetNoticePresented, above: true) {
                     resetNoticePopover(window: quota.window)
                 }
                 .task(id: isResetNoticePresented) {
@@ -110,7 +116,7 @@ private struct PadUsageBar: View {
                 .accessibilityIdentifier("conversation-usage-quota")
             }
         }
-        .font(.system(size: 11, weight: .semibold))
+        .font(.system(size: compact ? 10 : 11, weight: .semibold))
         .lineLimit(1)
     }
 
@@ -121,7 +127,7 @@ private struct PadUsageBar: View {
                 value: "\(SessionUsagePolicy.percent(remaining))%",
                 progress: remaining / 100,
                 color: ProviderQuotaColor.color(remaining, scheme: scheme),
-                caption: .quota)
+                compact: compact, caption: .quota)
         }
     }
 

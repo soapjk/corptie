@@ -99,6 +99,8 @@ struct ComposerShellMetricsTests {
         func height(at width: CGFloat) -> CGFloat {
             let toolbar = SessionComposerToolbar {
                 Color.clear.frame(width: 165, height: 28)
+            } usage: {
+                EmptyView()
             } voice: {
                 Image(systemName: "mic.fill").frame(width: 28, height: 28)
             } action: {
@@ -160,25 +162,16 @@ struct ComposerShellMetricsTests {
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
-    @Test @MainActor func headerUsageAndComposerActionsFitEvenInNarrowColumns() throws {
+    @Test @MainActor func composerUsageSharesToolbarWhileStatusStaysAboveEditor() throws {
         let mounts = Mounts()
         let queue = ClientMessageQueueState(sessionID: "s")
         let json = #"{"schemaVersion":1,"count":1,"paused":true,"generation":1,"revision":1}"#
         queue.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: Data(json.utf8)))
-        func surface(action: ComposerPrimaryAction) -> some View {
+        func surface(action: ComposerPrimaryAction, compact: Bool) -> some View {
             VStack(spacing: 8) {
-                ConversationComposerStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
-                    readinessCode: nil, executionState: .running, activity: nil, queuePaused: action == .resume) {
-                    HStack(spacing: 6) {
-                        ConversationComposerUsageSlot {
-                            SessionUsageItem.context(used: 70_700, percent: 70.7)
-                        }
-                        ConversationComposerUsageSlot {
-                            SessionUsageItem(icon: "bolt.fill", value: "36%", progress: 0.36,
-                                             color: .secondary, caption: .quota)
-                        }
-                    }.lineLimit(1)
-                }.background(EditorProbe(mounts: mounts, identifier: "usage"))
+                ConversationHeaderStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
+                    readinessCode: nil, executionState: .running, activity: nil, queuePaused: action == .resume)
+                    .background(EditorProbe(mounts: mounts, identifier: "status"))
                 HStack {
                     Color.clear.frame(height: 30)
                     Image(systemName: "plus").frame(width: 28, height: 28)
@@ -187,6 +180,19 @@ struct ComposerShellMetricsTests {
                 SessionComposerToolbar {
                     ComposerModelMenuLabel(modelLabel: "GPT-6.1", reasoningShortLabel: "中",
                         isBusy: false, maxWidth: 176, showsSurface: false, presentation: .regular)
+                        .background(EditorProbe(mounts: mounts, identifier: "model"))
+                } usage: {
+                    HStack(spacing: compact ? 3 : 6) {
+                        ConversationComposerUsageSlot(compact: compact) {
+                            SessionUsageItem.context(used: 70_700, percent: 70.7, compact: compact)
+                        }
+                        ConversationComposerUsageSlot(compact: compact) {
+                            SessionUsageItem(icon: "bolt.fill", value: "96.5%", progress: 0.965,
+                                             color: .secondary, compact: compact, caption: .quota)
+                        }
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .background(EditorProbe(mounts: mounts, identifier: "usage"))
                 } voice: {
                     Image(systemName: "mic.fill").frame(width: 28, height: 28)
                         .background(EditorProbe(mounts: mounts, identifier: "voice"))
@@ -206,23 +212,28 @@ struct ComposerShellMetricsTests {
             return view.subviews.lazy.compactMap { find(id, $0) }.first
         }
         for action in [ComposerPrimaryAction.send, .stop, .resume] {
-            let host = NSHostingView(rootView: surface(action: action))
+            let host = NSHostingView(rootView: surface(action: action, compact: true))
             func rect(_ id: String) throws -> CGRect {
                 let view = try #require(find(id, host))
                 return view.convert(view.bounds, to: host)
             }
             for width: CGFloat in [264, 320, 390, 560, 740] {
+                host.rootView = surface(action: action, compact: width < ComposerToolbarDensity.collapseBelow)
                 host.frame = CGRect(x: 0, y: 0, width: width, height: 120)
                 host.layoutSubtreeIfNeeded()
                 let usage = try rect("usage"), controls = try rect("controls"), add = try rect("add")
                 let mic = try rect("voice"), primary = try rect("primary")
-                for frame in [usage, controls, add, mic, primary] {
+                let status = try rect("status"), model = try rect("model")
+                for frame in [status, model, usage, controls, add, mic, primary] {
                     #expect(frame.minX >= -1 && frame.maxX <= width + 1)
                     #expect(!frame.isEmpty)
                 }
-                #expect(usage.intersection(controls).isEmpty)
-                #expect(usage.intersection(add).isEmpty)
+                #expect(status.intersection(controls).isEmpty)
+                #expect(status.intersection(add).isEmpty)
                 #expect(add.intersection(controls).isEmpty)
+                #expect(abs(usage.midY - controls.midY) < 1)
+                #expect(model.maxX <= usage.minX)
+                #expect(usage.maxX <= mic.minX)
                 #expect(mic.maxX <= primary.minX)
                 #expect(abs(mic.midY - primary.midY) < 1)
                 #expect(abs(primary.midX - add.midX) < 1)

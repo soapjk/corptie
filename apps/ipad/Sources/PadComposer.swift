@@ -229,6 +229,8 @@ struct PadComposer: View {
                     PadModelMenu(connection: connection, workspace: workspace, sessionID: sessionID,
                                  maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
                 }
+            } usage: {
+                PadComposerUsage(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
             } voice: {
                 voiceButton
             } action: {

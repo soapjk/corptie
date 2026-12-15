@@ -8,10 +8,10 @@ import AppKit
 
 @MainActor @Suite(.serialized)
 struct ConversationStatusInteractionTests {
-    private func status(_ state: SessionExecutionState?, _ activity: String?, compact: Bool = false,
-                        ready: Bool = true) -> ConversationComposerStatusRow<EmptyView> {
-        ConversationComposerStatusRow(isReady: ready, readinessTitle: "未就绪", readinessMessage: "请重新连接",
-            readinessCode: nil, executionState: state, activity: activity, compact: compact) { EmptyView() }
+    private func status(_ state: SessionExecutionState?, _ activity: String?,
+                        ready: Bool = true) -> ConversationHeaderStatusRow {
+        ConversationHeaderStatusRow(isReady: ready, readinessTitle: "未就绪", readinessMessage: "请重新连接",
+            readinessCode: nil, executionState: state, activity: activity)
     }
 
     @Test func onlyFailuresAndBlockedTurnsOfferAdditionalInformation() {
@@ -19,13 +19,13 @@ struct ConversationStatusInteractionTests {
             #expect(status(state, "正在同步").executionDetail == nil)
         }
         for state in [SessionExecutionState.failed, .blocked] {
-            let title = ConversationComposerStatusRow<EmptyView>.compactStatus(for: state)
+            let title = ConversationHeaderStatusRow.compactStatus(for: state)
             for activity: String? in [nil, "", " \n\t", " \(title) ", title + "。", state.label, state.rawValue] {
                 #expect(status(state, activity).executionDetail == nil)
             }
         }
         #expect(status(.blocked, "\n 等待用户输入 ").executionDetail == "等待用户输入")
-        #expect(status(.failed, "已失败：连接超时", compact: true).executionDetail == "已失败：连接超时")
+        #expect(status(.failed, "已失败：连接超时").executionDetail == "已失败：连接超时")
     }
 
     private func handler(_ title: String = "影子会话", session: String? = nil,
@@ -57,8 +57,8 @@ struct ConversationStatusInteractionTests {
     #if os(macOS)
     // SwiftPM's host has no assistive technology client requesting the tree.
     private func accessibleStatus(_ state: SessionExecutionState?, _ activity: String?,
-                                  compact: Bool = false, ready: Bool = true) -> some View {
-        status(state, activity, compact: compact, ready: ready)
+                                  ready: Bool = true) -> some View {
+        status(state, activity, ready: ready)
             .environment(\.accessibilityEnabled, true)
     }
 
@@ -546,13 +546,13 @@ struct ConversationStatusInteractionTests {
         window.sendEvent(event)
     }
 
-    @Test func compactStatusStaysReadableAndDropsItsCardOnRecovery() async throws {
-        let host = NSHostingView(rootView: accessibleStatus(.running, "正在同步", compact: true))
+    @Test func headerStatusStaysReadableAndDropsItsCardOnRecovery() async throws {
+        let host = NSHostingView(rootView: accessibleStatus(.running, "正在同步"))
         let window = mount(host)
         defer { window.contentView = nil; window.close() }
         try await settle(host)
-        let compactWidth = host.fittingSize.width
-        #expect(host.fittingSize.height == 32)
+        let statusWidth = host.fittingSize.width
+        #expect(host.fittingSize.height == 18)
         let label = controls(host).first
         #expect(label?.role == .staticText, "Status elements: \(String(describing: host.accessibilityChildren()))")
         #expect(label?.text.contains("执行中") == true)
@@ -562,26 +562,27 @@ struct ConversationStatusInteractionTests {
         try await settle(host)
         #expect(card(window) == nil)
 
-        host.rootView = accessibleStatus(.blocked, "请确认工作区", compact: true)
+        host.rootView = accessibleStatus(.blocked, "请确认工作区")
         try await settle(host)
         #expect(controls(host).first?.role == .button)
         try click(host, in: window)
         try await settle(host)
         #expect(card(window) != nil)
-        host.rootView = accessibleStatus(.blocked, "待处理", compact: true)
+        host.rootView = accessibleStatus(.blocked, "待处理")
         try await settle(host)
         #expect(card(window) == nil)
         #expect(controls(host).first?.role == .staticText)
         host.rootView = accessibleStatus(.failed, "连接失败")
         try await settle(host)
         #expect(card(window) == nil)
-        #expect(host.fittingSize.width > compactWidth)
+        #expect(host.fittingSize.height == 18)
         try click(host, in: window)
         try await settle(host)
         #expect(card(window) != nil)
         host.rootView = accessibleStatus(.running, nil, ready: false)
         try await settle(host)
         #expect(card(window) == nil)
+        #expect(host.fittingSize.width > statusWidth)
         let readiness = controls(host).filter { $0.role == .button }
         #expect(readiness.count == 1)
         #expect(readiness.first?.identifier == "conversation-readiness")

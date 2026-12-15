@@ -3,33 +3,48 @@ import CorptieClientCore
 import CorptieConversation
 import SwiftUI
 
-/// Keep queue and usage observation local to the second line of the header.
+/// Keep queue observation local to the second line of the header.
 struct ComposerStatusSurface: View {
     let sessionID: String
     let status: TaskStatus?
     let isReady: Bool
     let notReadyReason: SessionNotReadyReason?
     let renderInputs: SessionPageRenderInputs?
-    var compact = false
 
     var body: some View {
         let timeline = SessionTimelineRepository.shared.state(for: sessionID)
         if let page = renderInputs {
-            ConversationComposerStatusRow(isReady: isReady,
+            ConversationHeaderStatusRow(isReady: isReady,
                 readinessTitle: notReadyReason?.presentationTitle ?? L10n("Session Not Ready"),
                 readinessMessage: notReadyReason?.presentationMessage ?? L10n("This Session cannot accept messages right now."),
                 readinessCode: notReadyReason?.code, executionState: status?.sharedExecutionState,
-                activity: page.restart?.text ?? page.syncActivity ?? timeline.syncActivity, compact: compact,
-                queuePaused: timeline.messageQueue.pausedGeneration != nil) {
-                    ChatUsageBar(sessionID: sessionID, usage: page.usage?.matching(provider: page.session.external?.provider, model: page.session.external?.currentModel), loadState: page.usageLoadState, inline: true, compact: compact, accountSupported: page.providers.first { $0.id == page.session.external?.provider }?.supports("usage.account.read"),
-                        contextSupported: page.providers.first { $0.id == page.session.external?.provider }?.supports("usage.session.read"))
-                }
+                activity: page.restart?.text ?? page.syncActivity ?? timeline.syncActivity,
+                queuePaused: timeline.messageQueue.pausedGeneration != nil)
         } else {
             ThreadMetaView(sessionID: sessionID, status: status, isReady: isReady,
                 notReadyReason: notReadyReason, activityStatus: timeline.syncActivity)
         }
     }
+}
 
+struct ComposerUsageSurface: View {
+    let sessionID: String
+    let renderInputs: SessionPageRenderInputs?
+    let compact: Bool
+
+    var body: some View {
+        if let page = renderInputs {
+            let external = page.session.external
+            let provider = page.providers.first { $0.id == external?.provider }
+            ChatUsageBar(sessionID: sessionID,
+                usage: page.usage?.matching(provider: external?.provider, model: external?.currentModel),
+                loadState: page.usageLoadState, inline: true, compact: compact,
+                accountSupported: provider?.supports("usage.account.read"),
+                contextSupported: provider?.supports("usage.session.read"))
+        } else {
+            ThreadUsageView(sessionID: sessionID, compact: compact)
+        }
+    }
 }
 
 struct ComposerModelSelectionSurface: View {

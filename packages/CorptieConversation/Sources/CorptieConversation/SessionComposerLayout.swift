@@ -35,14 +35,16 @@ public enum ComposerToolbarDensity {
     }
 }
 
-public struct SessionComposerToolbar<Configuration: View, Voice: View, Action: View>: View {
+public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: View, Action: View>: View {
     let configuration: Configuration
+    let usage: Usage
     let voice: Voice
     let action: Action
 
-    public init(@ViewBuilder configuration: () -> Configuration,
+    public init(@ViewBuilder configuration: () -> Configuration, @ViewBuilder usage: () -> Usage,
                 @ViewBuilder voice: () -> Voice, @ViewBuilder action: () -> Action) {
         self.configuration = configuration()
+        self.usage = usage()
         self.voice = voice()
         self.action = action()
     }
@@ -51,6 +53,7 @@ public struct SessionComposerToolbar<Configuration: View, Voice: View, Action: V
         HStack(spacing: 4) {
             configuration
             Spacer(minLength: 0)
+            usage.foregroundStyle(ComposerPalette.secondaryText)
             voice.fixedSize()
             action.fixedSize()
         }

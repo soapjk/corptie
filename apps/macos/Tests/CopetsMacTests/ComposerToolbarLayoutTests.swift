@@ -167,13 +167,14 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         print("[perf] model trigger layout p95_ms=\(samples.sorted()[56]) samples=\(samples.count)")
     }
 
-    func testInlineUsageAndStatusKeepOneToolbarRowForDataMissingAndFailure() throws {
+    func testInlineUsageFitsComposerForDataMissingAndFailure() throws {
         let data = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
             #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":25}}},"context":{"usedTokens":80,"contextWindow":100}}"#.utf8))
         for width in [240.0, 420.0, 700.0] {
             for state in [UsageLoadState.ready, .loading, .failed] {
                 for snapshot in [data, nil] as [SessionUsageResponse?] {
-                    let usage = ChatUsageBar(sessionID: "fixture", usage: snapshot, loadState: state, inline: true)
+                    let usage = ChatUsageBar(sessionID: "fixture", usage: snapshot, loadState: state,
+                        inline: true, compact: width < ComposerToolbarDensity.collapseBelow)
                     // "No data" hides the element entirely; loading / failure /
                     // unsupported keep their caption but still fit one row.
                     let showsNoData = snapshot == nil && state == .ready
@@ -183,30 +184,33 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                     } else if let image = ImageRenderer(content: usage.frame(width: width)).nsImage {
                         XCTAssertLessThanOrEqual(image.size.height, 32, "Usage must fit the existing toolbar interaction height")
                     }
-                    let status = ConversationComposerStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
-                        readinessCode: nil, executionState: nil, activity: nil) { usage }.frame(width: width)
-                    let statusImage = try XCTUnwrap(ImageRenderer(content: status).nsImage)
-                    XCTAssertLessThanOrEqual(statusImage.size.height, 32)
                 }
             }
         }
     }
 
-    func testCompactUsageAndStatusKeepOneToolbarRow() throws {
+    func testCompactUsageFitsBesideComposerControlsAndStatusStaysInHeader() throws {
         let data = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
             #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":25}}},"context":{"usedTokens":80,"contextWindow":100}}"#.utf8))
         for width in [240.0, 340.0, 420.0] {
             let usage = ChatUsageBar(sessionID: "fixture", usage: data, loadState: .ready,
                 inline: true, compact: true)
-            let usageImage = try XCTUnwrap(ImageRenderer(content: usage.frame(width: width)).nsImage)
-            XCTAssertLessThanOrEqual(usageImage.size.height, 32,
-                "Compact usage must stay on one 32pt toolbar row at \(width)pt")
-
-            let status = ConversationComposerStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
-                readinessCode: nil, executionState: .complete, activity: nil, compact: true) { usage }
+            let toolbar = SessionComposerToolbar {
+                Color.clear.frame(width: 60, height: 28)
+            } usage: {
+                usage
+            } voice: {
+                Image(systemName: "mic.fill").frame(width: 28, height: 28)
+            } action: {
+                ComposerStopControl(disabled: false, stopping: false) {}
+            }
+            let size = NSHostingView(rootView: toolbar).fittingSize
+            XCTAssertLessThanOrEqual(size.width, width)
+            XCTAssertLessThanOrEqual(size.height, 32)
+            let status = ConversationHeaderStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
+                readinessCode: nil, executionState: .complete, activity: nil)
             let statusImage = try XCTUnwrap(ImageRenderer(content: status.frame(width: width)).nsImage)
-            XCTAssertLessThanOrEqual(statusImage.size.height, 32,
-                "Compact status must stay on one 32pt toolbar row at \(width)pt")
+            XCTAssertLessThanOrEqual(statusImage.size.height, 18)
         }
     }
 
