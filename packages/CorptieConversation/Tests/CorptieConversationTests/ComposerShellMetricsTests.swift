@@ -65,10 +65,16 @@ struct ComposerShellMetricsTests {
         let json = #"{"schemaVersion":1,"count":123,"paused":true,"generation":1,"revision":125}"#
         state.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: Data(json.utf8)))
         let bar = ConversationShortcutBar(checklistBadge: "123/200", childCount: 300, runningChildren: false,
-            noticeCount: 99, showsQuickMessages: true, messageQueue: ConversationMessageQueue(state: state) {
+            noticeCount: 99, showsQuickMessages: true, scheduledTaskCount: 123,
+            messageQueue: ConversationMessageQueue(state: state) {
                 Issue.record("Collapsed queue performed a request")
                 throw CancellationError()
-            }, quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+            }, quickMessages: { _ in EmptyView() }, panel: { _, _ in
+                ConversationScheduledTasks(logicalSessionID: "logical:s", count: 123, connected: true, api: {
+                    Issue.record("Collapsed schedules performed a request")
+                    throw CancellationError()
+                }, open: { _ in })
+            })
         for width: CGFloat in [240, 320, 820] {
             let host = NSHostingView(rootView: bar.frame(width: width))
             host.layoutSubtreeIfNeeded()

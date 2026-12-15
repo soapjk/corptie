@@ -717,9 +717,12 @@ struct SessionConversationSurface: View {
     }
 
     private var floatingDock: some View {
-        VStack(spacing: 0) {
-            if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true {
+        let scheduledTaskCount = selectedSession?.activeScheduledTaskCount ?? 0
+        return VStack(spacing: 0) {
+            if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true || scheduledTaskCount > 0 {
                 ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
+                    scheduledTaskCount: scheduledTaskCount,
+                    connected: displayedOnline && acceptsPresentationUpdates,
                     messageQueue: timelineState.messageQueue,
                     childProgress: childProgress,
                     plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,

@@ -215,6 +215,8 @@ final class PadConnection {
     private var credentials: DeviceCredentials? { didSet { if oldValue?.deviceId != credentials?.deviceId { retireDetailBusinessOwner() } } }
     @ObservationIgnored private weak var relayGateway: PadConnection?
     private var relayHost: ClientSharedHost?
+    // Workspace-only relays do not expose the host's management API.
+    var supportsAutomationList: Bool { relayHost == nil }
     private var relayScope: String?
     private var relayParentTransport: BackendTransport?
     var deviceID: String? { relayHost?.principalId?.uuidString.lowercased() ?? credentials?.deviceId }

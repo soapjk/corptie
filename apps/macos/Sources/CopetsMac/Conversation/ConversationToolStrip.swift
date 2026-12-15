@@ -5,6 +5,8 @@ import CorptieConversation
 struct ConversationToolStrip<QuickMessages: View>: View {
     let sessionID: String
     let taskID: String?
+    let scheduledTaskCount: Int
+    let connected: Bool
     let messageQueue: ClientMessageQueueState
     let childProgress: ConversationChildProgress?
     let plan: ConversationExecutionPlan?
@@ -29,6 +31,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
             childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
             noticeCount: notices.count, showsQuickMessages: showsQuickMessages,
+            scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: messageQueue) {
                 ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
             }, childProgress: childProgress, quickMessages: quickMessages) { tool, close in
@@ -42,6 +45,14 @@ struct ConversationToolStrip<QuickMessages: View>: View {
                 } else { delivery }
             case .children:
                 if let parent { ConversationChildList(parent: parent, shadows: shadows, close: close) }
+            case .schedules:
+                ConversationScheduledTasks(logicalSessionID: ownerID, count: scheduledTaskCount,
+                    connected: connected, api: {
+                        ClientControlAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                    }) { task in
+                        close()
+                        AppTabRouter.shared.openAutomation(task.id)
+                    }
             case .notices:
                 ScrollView {
                     LazyVStack(alignment: .leading) {

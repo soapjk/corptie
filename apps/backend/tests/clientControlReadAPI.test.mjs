@@ -48,6 +48,39 @@ test("control query boundaries and cross-resource cursors reject ambiguous reque
   await assert.rejects(api.list("__proto__"), { code: "ROUTE_NOT_AVAILABLE" });
 });
 
+test("session shortcut scopes active automations before paging and binds the cursor to the owner", async () => {
+  const logicalSessionId = "logical:target";
+  const records = Array.from({length: 60}, (_, i) => ({
+    taskId: `a:${i}`, logicalSessionId: "logical:other", status: "active"
+  }));
+  records.push(
+    { taskId: "b", logicalSessionId, status: "cancelled" },
+    { taskId: "c", logicalSessionId, status: "active", name: "First", message: { text: "private" } },
+    { taskId: "d", logicalSessionId, status: "active", name: "Second", actions: [{ command: "private" }] }
+  );
+  const api = new ClientControlReadAPI({
+    lists: { automations: scope => { assert.equal(scope, logicalSessionId); return records; }, agents: () => [] },
+    resolveSession: id => id === logicalSessionId ? "session:target" : null
+  });
+  const params = new URLSearchParams({activeForLogicalSession: logicalSessionId, limit: "1"});
+  const first = await api.list("automations", params);
+  assert.deepEqual(first.items.map(r => [r.id, r.sessionId]), [["c", "session:target"]]);
+  assert.doesNotMatch(JSON.stringify(first), /private/);
+  params.set("cursor", first.nextCursor);
+  const second = await api.list("automations", params);
+  assert.deepEqual(second.items.map(r => r.id), ["d"]);
+  assert.equal(second.hasMore, false);
+  assert.doesNotMatch(JSON.stringify(second), /private/);
+  params.set("activeForLogicalSession", "logical:other");
+  await assert.rejects(api.list("automations", params), {code: "INVALID_CURSOR"});
+  await assert.rejects(api.list("agents", params), {code: "INVALID_QUERY"});
+  params.delete("activeForLogicalSession");
+  await assert.rejects(api.list("automations", params), {code: "INVALID_CURSOR"});
+  for (const query of ["activeForLogicalSession=", "activeForLogicalSession=a&activeForLogicalSession=b"]) {
+    await assert.rejects(api.list("automations", new URLSearchParams(query)), {code: "INVALID_QUERY"});
+  }
+});
+
 test("Skill device summaries distinguish managed packages without disclosing paths", async () => {
   const api = new ClientControlReadAPI({ lists: { skills: () => [
     { skillId: "skill:1", name: "Managed", sourceType: "url", managedPackagePath: "/private/managed/package" },

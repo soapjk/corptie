@@ -5,6 +5,34 @@ import CorptieClientCore
 
 @Suite(.serialized) @MainActor
 struct PadControlTests {
+    @Test func shortcutFollowsSessionSelectionAndCanOpenATaskBeyondTheManagementPage() throws {
+        let workspace = PadWorkspace()
+        workspace.sessions = try JSONDecoder().decode([ClientSession].self, from: Data("""
+        [{"id":"s1","logicalSessionId":"logical:1","title":"One","executionStatus":"complete",
+          "activeScheduledTaskCount":2,"updatedAt":"now"},
+         {"id":"s2","title":"Two","executionStatus":"complete","updatedAt":"now"}]
+        """.utf8))
+        workspace.rebuildGroups()
+        #expect(workspace.detailSession("s1")?.activeScheduledTaskCount == 2)
+        #expect(workspace.detailSession("s2")?.activeScheduledTaskCount == 0)
+        let store = PadControlStore()
+        let item = try JSONDecoder().decode(ClientControlItem.self, from: Data(
+            #"{"id":"scheduled:z","logicalSessionId":"logical:1","name":"检查","status":"active"}"#.utf8))
+        let page = try JSONDecoder().decode(ClientControlUpdate.self, from: Data(
+            #"{"kind":"automations","items":[{"id":"scheduled:a","name":"First"}],"nextCursor":"more"}"#.utf8))
+        store.apply([.automations: page])
+        #expect(store.selectAutomation(id: item.id, preview: item) == .automations)
+        #expect(store.routes[.automations]?.id == item.id)
+        #expect(store.visibleItems(.automations).map(\.id) == ["scheduled:z", "scheduled:a"])
+        #expect(store.items[.automations]?.map(\.id) == ["scheduled:a"])
+        #expect(store.cursors[.automations] == "more")
+        store.items[.automations]?.append(item)
+        #expect(store.visibleItems(.automations).map(\.id) == ["scheduled:a", "scheduled:z"])
+        store.apply([.automations: try JSONDecoder().decode(ClientControlUpdate.self, from:
+            Data(#"{"kind":"automations","items":[]}"#.utf8))])
+        #expect(store.visibleItems(.automations).isEmpty)
+    }
+
     @Test func inspectorScheduleRoutesToExactAutomationAndPreservesOtherTabs() throws {
         let store = PadControlStore()
         let other = PadControlSelection(kind: .roles, id: "agent:keep")
@@ -54,6 +82,7 @@ struct PadControlTests {
         #expect(inspector.contains("PadControlPresentation.date(time)"))
         let workspace = try String(contentsOf: sources.appendingPathComponent("CorptieMobileApp.swift"), encoding: .utf8)
         #expect(workspace.components(separatedBy: "onOpenAutomation: onOpenAutomation").count == 3)
+        #expect(workspace.components(separatedBy: "openScheduledTask: openScheduledTask").count == 4)
         let control = try String(contentsOf: sources.appendingPathComponent("PadControlView.swift"), encoding: .utf8)
         #expect(control.contains("NavigationSplitView(preferredCompactColumn: $preferredCompactColumn)"))
         #expect(control.contains("proxy.scrollTo(route, anchor: .center)"))

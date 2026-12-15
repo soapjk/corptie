@@ -50,8 +50,24 @@ public struct ClientControlAPI: Sendable {
     private let transport: BackendTransport
     public init(transport: BackendTransport) { self.transport = transport }
     public func list(_ kind: ClientControlKind, cursor: String? = nil) async throws -> ClientInventoryPage<ClientControlItem> {
+        try await list(kind, cursor: cursor, activeForLogicalSession: nil)
+    }
+    public func activeAutomations(logicalSessionID: String, cursor: String? = nil) async throws -> ClientInventoryPage<ClientControlItem> {
+        guard !logicalSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ClientConnectionError.invalidResponse
+        }
+        let page = try await list(.automations, cursor: cursor, activeForLogicalSession: logicalSessionID)
+        guard page.items.allSatisfy({ $0.logicalSessionId == logicalSessionID && $0.status == "active" && !$0.id.isEmpty }),
+              Set(page.items.map(\.id)).count == page.items.count,
+              !page.hasMore || (!page.items.isEmpty && page.nextCursor != cursor) else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return page
+    }
+    private func list(_ kind: ClientControlKind, cursor: String?, activeForLogicalSession: String?) async throws -> ClientInventoryPage<ClientControlItem> {
         let query = [URLQueryItem(name: "limit", value: "50")]
             + (cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+            + (activeForLogicalSession.map { [URLQueryItem(name: "activeForLogicalSession", value: $0)] } ?? [])
         let request = try transport.endpoint.request(path: ["client", "v1", "control", kind.rawValue], query: query)
         let (data, _) = try await transport.data(for: request)
         let page = try JSONDecoder().decode(ClientInventoryPage<ClientControlItem>.self, from: data)

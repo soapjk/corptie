@@ -354,6 +354,12 @@
 "快捷消息" = "Quick messages";
 "通知" = "Notifications";
 "子任务" = "Subtasks";
+"计划任务" = "Scheduled tasks";
+"重新连接后可查看计划任务" = "Reconnect to view scheduled tasks.";
+"条件满足时执行" = "Runs when the condition is met";
+"进程退出时执行" = "Runs when the process exits";
+"无法读取计划任务" = "Could not load scheduled tasks.";
+"暂无启用中的计划任务" = "No active scheduled tasks.";
 "加载更多" = "Load more";
 "后台协调异常" = "Coordination issues";
 "未提供详细原因" = "No details provided";

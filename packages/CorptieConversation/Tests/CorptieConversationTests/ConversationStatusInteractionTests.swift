@@ -153,18 +153,107 @@ struct ConversationStatusInteractionTests {
     }
 
     @Test func shortcutAnimationTracksMembershipNotBadges() {
-        func tools(_ badge: String?, children: Int = 0, notices: Int = 0, quick: Bool = true) -> [ConversationShortcut] {
+        func tools(_ badge: String?, children: Int = 0, notices: Int = 0, quick: Bool = true, schedules: Int = 0) -> [ConversationShortcut] {
             ConversationShortcutBar(checklistBadge: badge, childCount: children, runningChildren: children > 0,
-                noticeCount: notices, showsQuickMessages: quick, quickMessages: { _ in EmptyView() },
+                noticeCount: notices, showsQuickMessages: quick, scheduledTaskCount: schedules, quickMessages: { _ in EmptyView() },
                 panel: { _, _ in EmptyView() }).visibleShortcuts
         }
         #expect(tools(nil, quick: false).isEmpty)
+        #expect(tools(nil, quick: false, schedules: 1) == [.schedules])
+        #expect(tools(nil, schedules: 1) == tools(nil, schedules: 30))
+        #expect(tools("1/2", children: 1, notices: 2, schedules: 3) == [.checklist, .children, .schedules, .quick, .notices])
         #expect(tools("") == [.checklist, .quick])
         #expect(tools("1/4", children: 1) == [.checklist, .children, .quick])
         #expect(tools("1/4", children: 1) == tools("2/4", children: 2))
         #expect(tools("2/4", notices: 1) == [.checklist, .quick, .notices])
         #expect(ConversationShortcut.changeAnimation(reduceMotion: false) != nil)
         #expect(ConversationShortcut.changeAnimation(reduceMotion: true) == nil)
+    }
+
+    @Test func scheduledTaskQueryRequiresAnActiveTaskInTheExactSession() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
+        let api = ClientControlAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/control/automations")
+            let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            #expect(query.first { $0.name == "activeForLogicalSession" }?.value == "logical:one")
+            let cursor = query.first { $0.name == "cursor" }?.value
+            let taskOwner = cursor == "other" ? "logical:two" : "logical:one"
+            let status = cursor == "ended" ? "completed" : "active"
+            let body = """
+            {"schemaVersion":1,"items":[{"id":"scheduled:1","logicalSessionId":"\(taskOwner)",
+             "status":"\(status)","name":"Task"}],"hasMore":false}
+            """
+            return (Data(body.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw CancellationError() }))
+        let page = try await api.activeAutomations(logicalSessionID: "logical:one")
+        #expect(page.items.map(\.id) == ["scheduled:1"])
+        for cursor in ["other", "ended"] {
+            await #expect(throws: ClientConnectionError.invalidResponse) {
+                try await api.activeAutomations(logicalSessionID: "logical:one", cursor: cursor)
+            }
+        }
+    }
+
+    @Test func scheduledTaskShortcutLoadsOnDemandAndDropsThePanelWhenTheLastTaskEnds() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
+        let api = ClientControlAPI(transport: BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            let body = """
+            {"schemaVersion":1,"items":[{"id":"scheduled:1","logicalSessionId":"logical:one",
+             "status":"active","name":"A long task title that wraps in a narrow conversation"}],"hasMore":false}
+            """
+            return (Data(body.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw CancellationError() }))
+        var reads = 0
+        var opened: String?
+        func bar(_ count: Int) -> some View {
+            ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+                noticeCount: 0, showsQuickMessages: false, scheduledTaskCount: count,
+                quickMessages: { _ in EmptyView() }) { _, close in
+                    ConversationScheduledTasks(logicalSessionID: "logical:one", count: count, connected: true,
+                        api: { reads += 1; return api }) { item in close(); opened = item.id }
+                }
+                .frame(width: 320, height: 320, alignment: .bottomLeading)
+                .environment(\.layoutDirection, .leftToRight).environment(\.accessibilityEnabled, true)
+        }
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: bar(1))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 320),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func scroll(_ view: NSView) -> NSScrollView? {
+            if let area = view as? NSScrollView, area.bounds.height > 12 { return area }
+            for child in view.subviews { if let area = scroll(child) { return area } }
+            return nil
+        }
+        func expand() async throws {
+            let pill: AnyObject = try #require(controls(host).first { $0.identifier == "scheduled-tasks-shortcut" }?.element)
+            try #require(pill.accessibilityPerformPress?() == true)
+            try await settle(host)
+        }
+        try await settle(host)
+        #expect(reads == 0)
+        try await expand()
+        #expect(reads == 1)
+        let area = try #require(scroll(host))
+        let document = try #require(area.documentView)
+        let bounds = area.documentVisibleRect
+        try click(document, in: window, point: .init(x: 24, y: bounds.midY))
+        try await settle(host)
+        #expect(opened == "scheduled:1")
+        #expect(scroll(host) == nil)
+        try await expand()
+        host.rootView = bar(0)
+        try await settle(host)
+        host.rootView = bar(1)
+        try await settle(host)
+        #expect(scroll(host) == nil)
+        #expect(reads == 2)
     }
 
     @Test func subtaskShortcutKeepsProgressReachableWithAndWithoutTheTaskIndex() async throws {

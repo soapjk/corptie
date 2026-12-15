@@ -23,7 +23,8 @@ struct PadControlView: View {
                         if let error = store.errors[kind] {
                             Text(error).font(.footnote).foregroundStyle(.secondary)
                         }
-                        ForEach(store.items[kind] ?? []) { item in
+                        let visibleItems = store.visibleItems(kind)
+                        ForEach(visibleItems) { item in
                             NavigationLink(value: PadControlSelection(kind: kind, id: item.id)) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.name)
@@ -35,7 +36,7 @@ struct PadControlView: View {
                             .id(PadControlSelection(kind: kind, id: item.id))
                         }
                         if store.loading.contains(kind) { ProgressView().accessibilityLabel("正在同步") }
-                        else if store.items[kind]?.isEmpty == true, store.errors[kind] == nil {
+                        else if visibleItems.isEmpty, store.items[kind] != nil, store.errors[kind] == nil {
                             Text("暂无内容").foregroundStyle(.secondary)
                         }
                         if store.cursors[kind] != nil {
@@ -69,7 +70,7 @@ struct PadControlView: View {
             }
         } detail: {
             if let route = selection.wrappedValue {
-                if let item = store.items[route.kind]?.first(where: { $0.id == route.id }) {
+                if let item = store.visibleItems(route.kind).first(where: { $0.id == route.id }) {
                     detail(item, kind: route.kind)
                 } else if store.items[route.kind] == nil || store.loading.contains(route.kind) {
                     ProgressView("正在同步…")

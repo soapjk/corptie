@@ -78,7 +78,7 @@ const foundationalDelegates = Object.freeze({
   automationRepository: [
     "createScheduledSessionTask", "getScheduledSessionTask", "listScheduledSessionTasks",
     "listTaskIdsWithPendingScheduledWake", "hasPendingScheduledWakeForTask",
-    "listSessionIdsWithPendingScheduledWake", "updateScheduledSessionTask",
+    "listSessionIdsWithPendingScheduledWake", "sessionScheduleIndicators", "updateScheduledSessionTask",
     "claimDueScheduledSessionTasks", "listExpiredActiveScheduledSessionTasks",
     "createScheduledSessionRun", "getScheduledSessionRun", "getScheduledSessionRunByKey",
     "getScheduledSessionRunForAgentTask", "listScheduledSessionRuns",

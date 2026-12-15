@@ -694,7 +694,8 @@ import class TGUIKit.TableView
         let original = language.selection
         defer { language.selection = original }
         let id = UUID().uuidString
-        let bar = ConversationToolStrip(sessionID: id, taskID: nil, messageQueue: .init(sessionID: id),
+        let bar = ConversationToolStrip(sessionID: id, taskID: nil, scheduledTaskCount: 2, connected: false,
+            messageQueue: .init(sessionID: id),
             childProgress: nil, plan: nil, hasDeliveries: true, showsQuickMessages: true, delivery: nil) { _ in EmptyView() }
         let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: "en")))
         // Keep both translations wider than the viewport so the document measures the actual labels.

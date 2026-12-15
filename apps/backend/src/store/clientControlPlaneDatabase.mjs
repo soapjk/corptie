@@ -29,11 +29,11 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const pendingScheduledWakeTaskIds = new Set(store.listTaskIdsWithPendingScheduledWake({
       environment: environmentName
     }));
-    const pendingWakeSessionIds = new Set(store.listSessionIdsWithPendingScheduledWake({ environment: environmentName }));
+    const schedules = store.sessionScheduleIndicators({ environment: environmentName });
     const sessionsById = new Map(persisted.map((session) => [
       session.id,
       presentControlPlaneSession(session, {
-        hasPendingScheduledWake: pendingWakeSessionIds.has(session.id),
+        schedules,
         latestMessageTime: latestMessageTimes.get(session.id),
         messageCursor: messageCursors.get(session.id),
         timelineRevision: timelineRevisions.get(session.id)
@@ -67,15 +67,16 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
   }
 
   function presentControlPlaneSession(session, {
-    hasPendingScheduledWake = store.listSessionIdsWithPendingScheduledWake({
-      environment: environmentName, sessionId: session.id
-    }).length > 0,
+    schedules = store.sessionScheduleIndicators({ environment: environmentName, sessionIds: [session.id] }),
     latestMessageTime = null,
     messageCursor = null,
     timelineRevision = 0
   } = {}) {
+    const indicators = schedules.get(session.id);
     return withSessionMessageCursors(
-      withLastMessageTimestamp({ ...decorateSessionForClient(session), hasPendingScheduledWake }, latestMessageTime),
+      withLastMessageTimestamp({ ...decorateSessionForClient(session),
+        hasPendingScheduledWake: indicators?.hasPendingScheduledWake ?? false,
+        activeScheduledTaskCount: indicators?.activeScheduledTaskCount ?? 0 }, latestMessageTime),
       messageCursor,
       timelineRevision
     );

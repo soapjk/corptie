@@ -114,6 +114,45 @@ test('real Worker device inventory projects task deletion flags and authoritativ
  }
 });
 
+test("desktop and device shortcuts follow the owning session without loading its inspector", async t => {
+  const { seed, store, addSession } = await clientProjectionFixture(t);
+  const owner = addSession();
+  const other = addSession("session:chat", {sessionKind: "assistantChat", taskId: null});
+  const logicalSessionId = `logical:${owner.id}`;
+  const create = (taskId, changes = {}) => seed.createScheduledSessionTask({
+    taskId, logicalSessionId, scheduleType: "condition", timezone: "UTC",
+    sourceType: "session", sourceId: logicalSessionId, message: {text: "private schedule body"},
+    missedPolicy: "coalesce_once", environment: environmentName, ...changes
+  });
+  const before = seed.stateRevision();
+  create("scheduled:active");
+  create("scheduled:expired", {expiresAt: "2000-01-01T00:00:00.000Z"});
+  create("scheduled:elsewhere", {environment: "another-environment"});
+  const desktop = await store.readClientControlPlaneSnapshot({});
+  const device = await store.readClientInventorySnapshot();
+  for (const sessions of [desktop.state.sessions, device.sessions]) {
+    assert.equal(sessions.find(row => row.id === owner.id).activeScheduledTaskCount, 1);
+    assert.equal(sessions.find(row => row.id === other.id).activeScheduledTaskCount, 0);
+    assert.doesNotMatch(JSON.stringify(sessions), /private schedule body/);
+  }
+  assert.equal(desktop.state.sessions.find(row => row.id === owner.id).hasPendingScheduledWake, false);
+  async function expectCount(after, count) {
+    const full = await store.readClientControlPlaneChanges(after, {});
+    const mobile = await store.readClientInventoryChanges(after);
+    for (const change of [full, mobile]) {
+      assert.deepEqual(change.upserts.sessions.map(row => [row.id, row.activeScheduledTaskCount]), [[owner.id, count]]);
+    }
+  }
+  await expectCount(before, 1);
+  const first = seed.stateRevision();
+  create("scheduled:second", {nextRunAt: "2099-01-01T00:00:00.000Z"});
+  await expectCount(first, 2);
+  const both = seed.stateRevision();
+  seed.updateScheduledSessionTask("scheduled:active", {status: "completed"});
+  seed.updateScheduledSessionTask("scheduled:second", {status: "cancelled", nextRunAt: null});
+  await expectCount(both, 0);
+});
+
 test("archived device rows are paged as Sessions with their individual titles", async t => {
   const f = await clientProjectionFixture(t);
   const api = new ClientReadAPI(f.store);

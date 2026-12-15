@@ -45,6 +45,7 @@ const projectors = {
     ...(row.archived === true ? { archived: true } : {}),
     sessionPurpose: row.sessionPurpose, processingSource: row.processingSource ?? null, taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
     runningRequestShadowCount: row.runningRequestShadowCount,
+    activeScheduledTaskCount: context.schedules.get(row.id)?.activeScheduledTaskCount ?? 0,
     hasRunningRequestShadow: row.hasRunningRequestShadow === true,
     ...(row.logicalSessionId ? { parentLogicalSessionId: row.parentLogicalSessionId ?? null,
       routingVersion: row.external?.routingVersion ?? null, lifecycleState: row.lifecycleState ?? null } : {}),
@@ -95,6 +96,7 @@ export class ClientInventoryDatabase {
     // One wake / read-cursor query per page instead of one per row.
     const context = { readVerificationPause:this.readVerificationPause,pendingWakeTaskIds: new Set(), messageCursors: new Map(), messageTimes: new Map() };
     if (kind === "tasks") context.hierarchySummaries = this.store.hierarchySummaries?.(rows.map(row => row.id));
+    if (kind === "sessions") context.schedules = this.store.sessionScheduleIndicators({ sessionIds: rows.map(row => row.id) });
     if (kind === "tasks" && rows.length > 0 && typeof this.store.listTaskIdsWithPendingScheduledWake === "function") {
       context.pendingWakeTaskIds = new Set(this.store.listTaskIdsWithPendingScheduledWake());
     }

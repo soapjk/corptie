@@ -29,7 +29,10 @@ export class ClientControlReadAPI {
   }
   async list(kind, params = new URLSearchParams()) {
     if (!Object.hasOwn(projections, kind) || !this.lists[kind]) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
-    if ([...params.keys()].some(key => !["limit", "cursor"].includes(key))
+    const scope = params.get("activeForLogicalSession");
+    if (scope != null && (kind !== "automations" || !scope.trim() || scope.length > 512))
+      throw deviceError("INVALID_QUERY", 400);
+    if ([...params.keys()].some(key => !["limit", "cursor", "activeForLogicalSession"].includes(key))
         || [...params.keys()].some(key => params.getAll(key).length !== 1)) throw deviceError("INVALID_QUERY", 400);
     const limitText = params.get("limit") ?? "50";
     const limit = Number(limitText);
@@ -40,19 +43,25 @@ export class ClientControlReadAPI {
         const raw = params.get("cursor");
         if (!raw || raw.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(raw)) throw new Error();
         const cursor = JSON.parse(Buffer.from(raw, "base64url").toString());
-        if (cursor.version !== 1 || cursor.kind !== kind || typeof cursor.id !== "string" || !cursor.id) throw new Error();
+        if (cursor.version !== 1 || cursor.kind !== kind || (cursor.scope ?? null) !== scope
+            || typeof cursor.id !== "string" || !cursor.id) throw new Error();
         after = cursor.id;
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }
-    const rows = (await this.lists[kind]()).map(projections[kind])
+    const source = scope == null ? await this.lists[kind]() : (await this.lists.automations(scope))
+      .filter(row => row.logicalSessionId === scope && row.status === "active");
+    const rows = source.map(projections[kind])
       .filter(row => row.id > after).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const items = rows.slice(0, limit);
-    if (kind === "automations") {
+    if (scope && items.length) {
+      const sessionId = await this.resolveSession(scope);
+      for (const item of items) item.sessionId = sessionId;
+    } else if (kind === "automations") {
       for (const item of items) item.sessionId ??= await this.resolveSession(item.logicalSessionId);
     }
     const hasMore = rows.length > limit;
     const result = { schemaVersion: 1, items, hasMore, nextCursor: hasMore
-      ? Buffer.from(JSON.stringify({ version: 1, kind, id: items.at(-1).id })).toString("base64url") : null };
+      ? Buffer.from(JSON.stringify({ version: 1, kind, id: items.at(-1).id, ...(scope && { scope }) })).toString("base64url") : null };
     return bounded(result);
   }
   async repository(id) {
