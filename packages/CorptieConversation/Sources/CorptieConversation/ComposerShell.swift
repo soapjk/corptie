@@ -556,9 +556,6 @@ public struct ComposerModelMenuLabel: View {
                     .layoutPriority(1)
             }
             if isBusy && presentation == .regular { activity }
-            if !showsSurface && presentation == .compact {
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-            }
         }
         .foregroundStyle(ComposerPalette.primaryText)
     }

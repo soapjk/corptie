@@ -341,8 +341,6 @@
 "取消加载语音" = "Cancel loading voice message";
 "语音设备忙，点击重试" = "Audio busy. Tap to retry.";
 "播放失败，点击重试" = "Playback failed. Tap to retry.";
-"上下文已用" = "Context used";
-"套餐额度剩余" = "Plan remaining";
 "队列恢复未确认" = "Resume unconfirmed";
 "发送并继续队列" = "Send and resume queue";
 "发送" = "Send";

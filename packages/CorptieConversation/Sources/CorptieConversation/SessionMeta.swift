@@ -262,10 +262,8 @@ public struct SessionUsageRing: View {
     }
 }
 
-/// Use rings and percentages in compact toolbars, with captions when space permits.
+/// Ring and percentage for context usage or remaining quota at every toolbar width.
 public struct SessionUsageItem: View {
-    public enum Caption { case context, quota }
-    private let caption: Caption?
     private let icon: String
     private let value: String
     private let progress: Double
@@ -274,8 +272,7 @@ public struct SessionUsageItem: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(icon: String, value: String, progress: Double, color: Color,
-                numericValue: Double? = nil, compact: Bool = false, caption: Caption? = nil) {
-        self.caption = compact ? nil : caption
+                numericValue: Double? = nil) {
         self.icon = icon
         self.value = value
         self.progress = progress
@@ -283,28 +280,23 @@ public struct SessionUsageItem: View {
         self.numericValue = numericValue ?? progress
     }
 
-    public static func context(used: Double, percent: Double, compact: Bool = false) -> Self {
+    public static func context(used: Double, percent: Double) -> Self {
         Self(icon: "text.alignleft", value: "\(SessionUsagePolicy.percent(percent))%",
              progress: percent / 100, color: SessionMetaPalette.color(for: SessionUsagePolicy.contextTone(usedPercent: percent)),
-             numericValue: used, compact: compact, caption: .context)
+             numericValue: used)
+    }
+
+    public static func quota(remainingPercent: Double) -> Self {
+        Self(icon: "bolt.fill", value: "\(SessionUsagePolicy.percent(remainingPercent))%",
+             progress: remainingPercent / 100,
+             color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remainingPercent)))
     }
 
     public var body: some View {
-        HStack(spacing: caption == nil ? 2 : 4) {
-            if let caption {
-                ViewThatFits(in: .horizontal) {
-                    Group {
-                        switch caption {
-                        case .context: Text("上下文已用", bundle: .module)
-                        case .quota: Text("套餐额度剩余", bundle: .module)
-                        }
-                    }.fixedSize()
-                    SessionUsageRing(icon: icon, progress: progress, color: color)
-                }
-            } else {
-                SessionUsageRing(icon: icon, progress: progress, color: color)
-            }
+        HStack(spacing: 4) {
+            SessionUsageRing(icon: icon, progress: progress, color: color)
             Text(value)
+                .font(.system(size: 9, weight: .semibold))
                 .fixedSize()
                 .foregroundStyle(color)
                 .monospacedDigit()

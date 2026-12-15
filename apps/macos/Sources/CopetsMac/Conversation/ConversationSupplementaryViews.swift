@@ -152,7 +152,7 @@ struct ChatUsageBar: View {
     private var usageItems: some View {
         if !isDraft, contextSupported != false, let context = usage?.context?.displayValues {
             ConversationComposerUsageSlot(compact: compact) {
-                SessionUsageItem.context(used: context.used, percent: context.percent, compact: compact)
+                SessionUsageItem.context(used: context.used, percent: context.percent)
             }
             .help("\(L10n("Context")): \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window))")
             .accessibilityLabel("\(L10n("Context")): \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window))")
@@ -172,13 +172,7 @@ struct ChatUsageBar: View {
                 isResetNoticePresented.toggle()
             } label: {
                 ConversationComposerUsageSlot(compact: compact) {
-                    SessionUsageItem(
-                        icon: "bolt.fill",
-                        value: "\(SessionUsagePolicy.percent(remainingPercent))%",
-                        progress: remainingPercent / 100,
-                        color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remainingPercent)),
-                        compact: compact, caption: isDraft ? nil : .quota
-                    )
+                    SessionUsageItem.quota(remainingPercent: remainingPercent)
                 }
             }
             .buttonStyle(.corptieInline)

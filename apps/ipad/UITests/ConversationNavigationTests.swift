@@ -344,16 +344,22 @@ final class ConversationNavigationTests: XCTestCase {
             XCTAssertLessThanOrEqual(model.frame.maxX, mic.frame.minX)
             XCTAssertEqual(model.frame.midY, primary.frame.midY, accuracy: 1)
         }
+        let superMode = app.descendants(matching: .any)["composer.superMode"].firstMatch
+        let nextControl = model.exists ? model : mic
+        if superMode.exists {
+            XCTAssertLessThanOrEqual(superMode.frame.maxX, nextControl.frame.minX)
+            XCTAssertEqual(superMode.frame.midY, primary.frame.midY, accuracy: 1)
+        }
         let status = app.descendants(matching: .any)["conversation-execution-state"].firstMatch
         if status.exists {
             XCTAssertLessThan(status.frame.maxY, input.frame.minY)
         }
         let context = app.descendants(matching: .any)["conversation-usage-context"].firstMatch
         let quota = app.buttons["conversation-usage-quota"].firstMatch
+        let firstControl = superMode.exists ? superMode : nextControl
         for item in [context, quota] where item.exists {
             XCTAssertEqual(item.frame.midY, mic.frame.midY, accuracy: 1)
-            XCTAssertLessThanOrEqual(item.frame.maxX, mic.frame.minX)
-            if model.exists { XCTAssertLessThanOrEqual(model.frame.maxX, item.frame.minX) }
+            XCTAssertLessThanOrEqual(item.frame.maxX, firstControl.frame.minX)
         }
         if context.exists && quota.exists {
             XCTAssertLessThanOrEqual(context.frame.maxX, quota.frame.minX)

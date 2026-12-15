@@ -122,7 +122,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testModelTriggerFitsItsWholeBudgetWithATightDisclosureIndicator() throws {
+    func testModelTriggerHugsLogoAndNameWithoutDisclosureArrow() throws {
         func size(_ name: String, provider: String = "codex", fast: Bool = false, busy: Bool = false,
                   compact: Bool = false, limit: CGFloat = 176) -> CGSize {
             NSHostingView(rootView: ComposerModelPickerButton(currentProvider: provider, providers: [],
@@ -132,9 +132,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         let text = NSHostingView(rootView: Text("6.3 Astra")
             .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize
         let short = size("6.3 Astra")
-        let arrow = NSHostingView(rootView: Image(systemName: "chevron.down")
-            .font(.system(size: 8, weight: .semibold))).fittingSize.width
-        XCTAssertEqual(short.width, 3 + 18 + 3 + text.width + 3 + arrow + 3, accuracy: 1)
+        XCTAssertEqual(short.width, 3 + 18 + 3 + text.width + 3, accuracy: 1)
         XCTAssertEqual(short.height, 30)
         XCTAssertEqual(size("6.3 Astra", limit: 240), short)
         let long = String(repeating: "Long model ", count: 8)
@@ -145,7 +143,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                 XCTAssertEqual(full.height, short.height)
             }
             let compact = size(long, provider: provider, compact: true)
-            XCTAssertEqual(compact.width, 14 + 3 + arrow, accuracy: 1)
+            XCTAssertEqual(compact.width, ComposerShellMetrics.actionGlyphEdge, accuracy: 1)
             XCTAssertEqual(compact.height, 30)
         }
     }
@@ -189,24 +187,65 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testCompactUsageFitsBesideComposerControlsAndStatusStaysInHeader() throws {
+    func testUsageLeadsComposerWhileConfigurationStaysBesideVoiceAndSend() async throws {
+        _ = NSApplication.shared
         let data = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
-            #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":25}}},"context":{"usedTokens":80,"contextWindow":100}}"#.utf8))
-        for width in [240.0, 340.0, 420.0] {
-            let usage = ChatUsageBar(sessionID: "fixture", usage: data, loadState: .ready,
-                inline: true, compact: true)
+            #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":18}}},"context":{"usedTokens":368,"contextWindow":1000}}"#.utf8))
+        for width: CGFloat in [240, 340, 420, 700] {
+            let compact = width < ComposerToolbarDensity.collapseBelow
+            let usage = NSView(), mode = NSView(), permission = NSView(), model = NSView()
+            let mic = NSView(), send = NSView()
             let toolbar = SessionComposerToolbar {
-                Color.clear.frame(width: 60, height: 28)
+                ComposerSuperModeControl(ownerID: nil, enabled: false, compact: compact,
+                    available: true, isActive: true) { _, _ in nil }
+                    .background(BoundsProbe(view: mode))
+                ComposerPermissionMenu(selection: .init(sandbox: "workspace-write", approval: "on-request"),
+                    disabled: false, compact: compact) { _ in }
+                    .background(BoundsProbe(view: permission))
+                ComposerModelPickerButton(currentProvider: "codex", providers: [], currentModelLabel: "GPT-6",
+                    reasoning: "高", serviceTier: nil, maxWidth: 176, compact: compact) { EmptyView() }
+                    .background(BoundsProbe(view: model))
             } usage: {
-                usage
+                ChatUsageBar(sessionID: "fixture", usage: data, inline: true, compact: compact)
+                    .background(BoundsProbe(view: usage))
             } voice: {
-                Image(systemName: "mic.fill").frame(width: 28, height: 28)
+                ComposerVoiceControl(available: true, model: { nil }, submit: { _ in false })
+                    .background(BoundsProbe(view: mic))
             } action: {
-                ComposerStopControl(disabled: false, stopping: false) {}
+                ComposerSendControl(disabled: false, busy: false) {}
+                    .background(BoundsProbe(view: send))
             }
-            let size = NSHostingView(rootView: toolbar).fittingSize
-            XCTAssertLessThanOrEqual(size.width, width)
-            XCTAssertLessThanOrEqual(size.height, 32)
+            let host = NSHostingView(rootView: toolbar.padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Color.white).environment(\.colorScheme, .light))
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width + 28, height: 48),
+                styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            window.orderBack(nil)
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(host.fittingSize.width, width + 28)
+            XCTAssertLessThanOrEqual(host.fittingSize.height, 48)
+            let usageFrame = usage.convert(usage.bounds, to: host)
+            XCTAssertFalse(usageFrame.isEmpty)
+            XCTAssertEqual(usageFrame.minX, 14, accuracy: 1)
+            var rightEdge = usageFrame.maxX
+            for control in [mode, permission, model, mic, send] {
+                let frame = control.convert(control.bounds, to: host)
+                XCTAssertFalse(frame.isEmpty)
+                XCTAssertEqual(frame.midY, usageFrame.midY, accuracy: 1)
+                if control === mode { XCTAssertGreaterThanOrEqual(frame.minX, rightEdge) }
+                else { XCTAssertEqual(frame.minX - rightEdge, 4, accuracy: 1) }
+                rightEdge = frame.maxX
+            }
+            XCTAssertEqual(rightEdge, width + 14, accuracy: 1)
+            if let path = ProcessInfo.processInfo.environment["CORPTIE_CONTROL_PREVIEW_DIR"] {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let bytes = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try bytes.write(to: URL(fileURLWithPath: path).appendingPathComponent("toolbar-\(Int(width)).png"))
+            }
             let status = ConversationHeaderStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
                 readinessCode: nil, executionState: .complete, activity: nil)
             let statusImage = try XCTUnwrap(ImageRenderer(content: status.frame(width: width)).nsImage)
