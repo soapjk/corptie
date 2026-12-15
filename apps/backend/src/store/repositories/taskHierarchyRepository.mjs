@@ -231,7 +231,8 @@ export class TaskHierarchyRepository {
     for (let offset = 0; offset < ids.length; offset += 400) {
       const batch = ids.slice(offset, offset + 400);
       const placeholders = batch.map(() => "?").join(",");
-      const outline = readChildOutlineActivity((sql,args) => this.selectAll(sql,args), batch);
+      const participation = this.readTaskDeliveryParticipation({parentTaskIds:batch});
+      const outline = readChildOutlineActivity((sql,args) => this.selectAll(sql,args), batch, participation.byTaskId);
       const reclaimBatches = new Map();
       for (const progress of this.selectAll(`SELECT r.parent_task_id, d.progress_batch_id,
           count(*) total, count(r.completed_at) completed
@@ -245,7 +246,7 @@ export class TaskHierarchyRepository {
         FROM task_integration_acceptances a JOIN task_integration_snapshots s ON s.snapshot_id=a.snapshot_id
         JOIN task_presentation t ON t.id=a.task_id LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
         WHERE t.id IN (${placeholders}) AND a.receipt_id=json_extract(CASE WHEN json_valid(t.acceptance_assessment_json) THEN t.acceptance_assessment_json ELSE '{}' END,'$.integrationReceiptId')`,batch).map(row=>[row.task_id,row]));
-      const childrenByParent=new Map([...this.readTaskDeliveryParticipation({parentTaskIds:batch}).byParentTaskId]
+      const childrenByParent=new Map([...participation.byParentTaskId]
         .map(([id,children])=>[id,children.filter(child=>child.participates)]));
       const rows = this.selectAll(`SELECT t.*, p.hierarchy_revision AS root_revision,
         p.project_id AS parent_project_id, p.parent_task_id AS grandparent_task_id,

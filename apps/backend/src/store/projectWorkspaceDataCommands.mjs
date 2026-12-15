@@ -118,6 +118,12 @@ export const projectWorkspaceDataHandlers={
   if(!task)fail('TASK_NOT_FOUND');
   if(task.current_session_id || task.deletion_status || task.project_id!==target.projectId
     || (task.parent_task_id??null)!==target.parentTaskId || task.main_agent_id!==target.agentId)fail('TASK_SESSION_BINDING_CHANGED');
+  // Binding consumes task_start_title_inputs. Keep the original request for
+  // replay without replacing a previously recorded creation intent.
+  if(task.creation_intent_json==null && task.creation_intent_fingerprint==null && typeof target.requestedTitle==='string'){
+    store.db.run('UPDATE tasks SET creation_intent_json=? WHERE id=? AND creation_intent_json IS NULL',
+      [JSON.stringify({version:1,request:{title:target.requestedTitle}}),taskId]);
+  }
   return store.setTaskCreationState(taskId,'pending');
  },
  commitTaskCreationReady(store,taskId,sessionId){const pair=verifiedTaskCreationPair(store,taskId,sessionId);const changed=pair.task.creation_state!=='ready';const task=store.setTaskCreationState(taskId,'ready');return {...pair,task,changed};},

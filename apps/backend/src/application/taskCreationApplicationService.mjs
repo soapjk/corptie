@@ -113,7 +113,7 @@ async function createTaskAndSessionOnce({
 
     await revalidate();
     const pending = await projectService.store.markTaskCreationPending(taskId, { projectId: task.project_id,
-      parentTaskId: task.parent_task_id ?? null, agentId });
+      parentTaskId: task.parent_task_id ?? null, agentId, requestedTitle: normalizedTaskInput.title });
     const started = await startProjectSession({
       taskId,
       assigneeAgentId: agentId,
@@ -193,9 +193,12 @@ function assertTaskCreationReplay(existing, input) {
   if ((existing?.parent_task_id ?? existing?.parentTaskId ?? null) !== (input.parentTaskId ?? null)) {
     throw coded("ENTITY_CREATION_CONFLICT", "Task creation parent differs from the original request.", 409);
   }
+  // Once a Worker is bound the presentation title follows the Session.
+  // Older Tasks without a saved request still use the original comparison.
+  const request = existing.creation_intent_json ? JSON.parse(existing.creation_intent_json)?.request : null;
   const comparisons = [
     ["projectId", existing.project_id, input.projectId],
-    ["title", existing.title, input.title],
+    ["title", request?.title ?? existing.title, input.title],
     ["priority", existing.priority, input.priority],
     ["mainAgentId", existing.main_agent_id, input.mainAgentId]
   ];

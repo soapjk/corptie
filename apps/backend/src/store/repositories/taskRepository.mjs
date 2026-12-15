@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { associationError, validateTaskInput } from "../../domain/projectTaskValidation.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
+import { unstartedChildFailure } from "../unstartedChildCreation.mjs";
 import { requiredText, optionalStoredText, storeDomainError } from "../validation.mjs";
 
 // Uses the Store-owned connection and transaction coordinator; owns no connection lifecycle.
@@ -232,9 +233,9 @@ export class TaskRepository {
     if (Boolean(task.archived) === archived) return task;
     if (task.deletion_status === "deleting") reject("TASK_DELETING", "Task deletion is in progress.");
     if (archived) {
-      if (this.selectOne(`SELECT 1 FROM tasks c WHERE c.parent_task_id=? AND
-        (c.deletion_status IS NOT 'deleted' OR EXISTS (SELECT 1 FROM child_reclamation_receipts r
-        WHERE r.task_id=c.id AND r.completed_at IS NULL) OR EXISTS (SELECT 1 FROM coordination_shadow_reclamation s WHERE s.task_id=c.id)) LIMIT 1`,[id])) reject("TASK_HAS_CHILDREN", "Handle child Tasks before archiving the parent.");
+      if (this.selectOne(`SELECT 1 FROM tasks t WHERE t.parent_task_id=? AND NOT (${unstartedChildFailure}) AND
+        (t.deletion_status IS NOT 'deleted' OR EXISTS (SELECT 1 FROM child_reclamation_receipts r
+        WHERE r.task_id=t.id AND r.completed_at IS NULL) OR EXISTS (SELECT 1 FROM coordination_shadow_reclamation s WHERE s.task_id=t.id)) LIMIT 1`,[id])) reject("TASK_HAS_CHILDREN", "Handle child Tasks before archiving the parent.");
       if (task.lifecycle_state === "done") reject("TASK_COMPLETED", "Completed Tasks are already archived.");
       if (["running", "blocked", "queued", "starting"].includes(task.execution_status)
         || this.listSessionsByTask(id).some((session) => ["running", "processing", "blocked", "queued", "starting"].includes(session.executionStatus ?? session.status))) {

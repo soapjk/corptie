@@ -92,9 +92,25 @@ test("common Task creation applies configured runtime for every Provider without
     const saved = { providerId, model: "chosen-model", reasoningLevel: "high" };
     const store = { settings: () => ({ newSessionDefaults: { taskCreation: saved } }),
       getTask: () => task, getSession: id => ({ id, taskId: task.id, projectId: task.projectId }),
-      setTaskCreationState: (_id, state) => Object.assign(task, { creation_state: state }) };
+      markTaskCreationPending(id, target) {
+        assert.equal(id, task.id);
+        assert.equal(target.requestedTitle, task.title);
+        return Object.assign(task, { creation_state: "pending" });
+      },
+      readTaskCreationPair(id, sessionId) {
+        assert.equal(id, task.id);
+        assert.equal(sessionId, task.current_session_id);
+        return { task, session: store.getSession(sessionId) };
+      },
+      commitTaskCreationReady(id, sessionId) {
+        const pair = store.readTaskCreationPair(id, sessionId);
+        const changed = task.creation_state !== "ready";
+        task.creation_state = "ready";
+        return { ...pair, changed };
+      },
+      recordTaskCreationFailure: (_id, { code }) => assert.fail(`Unexpected creation failure: ${code}`) };
     const projectService = { store, createTask: input => (task = { ...input, project_id: input.projectId, main_agent_id: input.mainAgentId, resource_version: 1 }), getTask: () => task };
-    const options = { projectService, taskInput: { projectId: "work:one", title: "New", mainAgentId: "agent:one" }, sourceSessionId: "session:source",
+    const options = { projectService, settings: store.settings, taskInput: { projectId: "work:one", title: "New", mainAgentId: "agent:one" }, sourceSessionId: "session:source",
       idempotencyKey: "test", startProjectSession: async input => { command = input; task.current_session_id = "session:new"; return { status: "ready", session: { id: "session:new" } }; } };
     await createTaskAndSession(options);
     assert.equal(command.providerId, saved.providerId);

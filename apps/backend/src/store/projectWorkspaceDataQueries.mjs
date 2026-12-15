@@ -1,5 +1,6 @@
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { unstartedChildFailure } from "./unstartedChildCreation.mjs";
 
 export function readParentDeliveryWorktree(store, worktreeId) {
   const parent = store.selectOne(`SELECT p.worktree_id FROM task_delivery_worktrees c
@@ -66,7 +67,10 @@ export function readPriorFailedTaskDeletion(store,p0) { return store.selectOne("
 export function readTaskActiveStartup(store,p0) { return store.selectOne(`SELECT startup_operation_id FROM project_session_startup_operations WHERE task_id=?
        AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,[p0]); }
 export function readTaskActiveExecutionSpace(store,p0) { return store.selectOne("SELECT execution_space_id FROM execution_spaces WHERE task_id=? AND status IN ('pending','preparing','binding') LIMIT 1",[p0]); }
-export function readDeletionChildTasks(store,p0) { return store.selectAll("SELECT id FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY id",[p0]); }
+export function readDeletionChildTasks(store, parentId) {
+  return store.selectAll(`SELECT id FROM tasks t WHERE parent_task_id=? AND deletion_status IS NOT 'deleted'
+    AND NOT (${unstartedChildFailure}) ORDER BY id`, [parentId]);
+}
 export function readDeletionWorktreeTasks(store,p0) { return store.selectAll("SELECT task_id AS id FROM task_delivery_worktrees WHERE worktree_id=?",[p0]); }
 export function readWorktreeOwnedByStartup(store,p0,p1) { return store.selectOne(`SELECT worktree_id FROM git_worktrees
        WHERE repository_id=? AND created_by_startup_operation_id=? AND dedicated=1
