@@ -310,7 +310,9 @@ struct SessionConversationHeaderSurface: View {
                         HStack(spacing: 4) {
                             Text(repositoryName ?? URL(fileURLWithPath: cwd).lastPathComponent)
                                 .lineLimit(1)
-                            copyConfirmation(visible: didCopyWorkspacePath)
+                            if didCopyWorkspacePath {
+                                copyConfirmation(visible: true)
+                            }
                         }
                         .font(WorkbenchTypography.font(for: .conversationMetadata))
                         .foregroundStyle(.secondary)
@@ -325,7 +327,7 @@ struct SessionConversationHeaderSurface: View {
                 }
                 if hasWorktreeTarget, workspacePath != nil || session?.external?.workspace?.id != nil {
                     Button(action: openWorktreeManagement) {
-                        Image(systemName: "arrow.up.forward.square")
+                        Image(systemName: "arrow.triangle.branch")
                             .font(WorkbenchTypography.font(for: .conversationMetadata))
                             .frame(width: 20)
                             .contentShape(Rectangle())
