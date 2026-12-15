@@ -9,8 +9,15 @@ import { createServer } from "node:http";
 import { WebSocket } from "ws";
 import { Readable } from "node:stream";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { startQueueMessage } from "../src/store/messageQueue.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ClientDeviceAuthority, deviceError } from "../src/application/clientDeviceAuthority.mjs";
+import { voiceWave } from "./helpers/voiceClip.mjs";
+import { readVoiceClip } from "../src/application/voiceClip.mjs";
+import { publicClientMessage } from "../src/application/publicClientMessage.mjs";
+import { ChatResourceService } from "../src/application/chatResourceService.mjs";
+import { normalizeConversationMessage } from "../src/application/conversationMessage.mjs";
+import { acpPromptContent } from "../src/adapters/acpConversation.mjs";
 import { acceptReliableMessage } from "../src/application/clientReliableMessages.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 
@@ -181,11 +188,26 @@ test("image chunks resume after restart, reject cross-device access and commit o
   } finally { await f.close(); }
 });
 
-test("desktop HTTP image upload and WebSocket send share ownership and a durable receipt", async t => {
+for (const voice of [false, true]) test(`desktop HTTP ${voice ? "voice" : "image"} upload and WebSocket send share ownership and a durable receipt`, async t => {
   const f = await fixture();
   t.after(() => f.close());
   const imported = [];
-  const api = makeAPI(f.store, { images: { available: () => true, import: async (_session, image) => {
+  const resources = new ChatResourceService({ environmentRoot: dirname(f.path.dbPath) });
+  await resources.initialize();
+  const ref = { sessionId: "session:reliable" };
+  const api = makeAPI(f.store, { audio: {
+    available: () => voice,
+    read: async (id, clip) => {
+      assert.equal(id, ref.sessionId);
+      return readVoiceClip(await resources.resolveAudio(ref, clip));
+    },
+    import: async (id, bytes, upload) => {
+      assert.equal(id, ref.sessionId);
+      imported.push(bytes);
+      return resources.importAudio(ref, bytes, upload);
+    }
+  }, composer: { read: async () => ({ currentModel: "native", models: [{ id: "native", audioInput: true }] }) },
+  images: { available: () => !voice, import: async (_session, image) => {
     imported.push(Buffer.from(image.dataBase64, "base64"));
     return { managedPath: "managed:test.png", fileName: image.fileName };
   } } });
@@ -202,9 +224,9 @@ test("desktop HTTP image upload and WebSocket send share ownership and a durable
   const host = `127.0.0.1:${server.address().port}`;
   const headers = { authorization: `Bearer ${admin}`, "x-corptie-local-client": "desktop", "content-type": "application/json" };
   const path = `http://${host}/client/v1/sessions/session%3Areliable/image-uploads`;
-  const uploadId = "desktop_image_1";
-  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
-  const metadata = { schemaVersion: 1, uploadId, fileName: "test.png", byteLength: bytes.length, sha256: digest(bytes) };
+  const uploadId = voice ? "desktop_voice_1" : "desktop_image_1";
+  const bytes = voice ? voiceWave() : Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const metadata = { schemaVersion: 1, uploadId, fileName: voice ? "voice.wav" : "test.png", byteLength: bytes.length, sha256: digest(bytes) };
   assert.equal((await fetch(path, { method: "POST", headers, body: JSON.stringify(metadata) })).status, 200);
   const chunk = { schemaVersion: 1, offset: 0, dataBase64: bytes.toString("base64"), sha256: digest(bytes) };
   assert.equal((await fetch(path + "/" + uploadId, { method: "PUT", headers, body: JSON.stringify(chunk) })).status, 200);
@@ -221,11 +243,47 @@ test("desktop HTTP image upload and WebSocket send share ownership and a durable
     assert.equal((await exchange({ type: "hello", version: 1 })).type, "ready");
     const frame = { type: "command", operation: "send", commandId: "desktop-image-send", sessionId: "session:reliable",
       params: { clientMessageId: "local-image", createdAt: new Date().toISOString(), text: "", imageUploadIds: [uploadId] } };
+    if (voice) {
+      delete frame.params.imageUploadIds;
+      frame.params.audioUpload = { uploadId, sha256: digest(bytes), model: "native" };
+      const changed = structuredClone(frame);
+      changed.params.audioUpload.model = "unsupported";
+      assert.equal((await exchange(changed)).error.code, "AUDIO_INPUT_UNSUPPORTED");
+      const mixed = structuredClone(frame);
+      mixed.params.text = "unrelated";
+      assert.equal((await exchange(mixed)).error.code, "INVALID_AUDIO");
+    }
     const receipt = await exchange(frame);
     assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
     assert.equal((await exchange(frame)).messageId, receipt.messageId);
     assert.deepEqual(imported, [bytes]);
-    assert.equal(f.store.listQueuedAgentTasksForSession(frame.sessionId).length, 1);
+    const tasks = f.store.listQueuedAgentTasksForSession(frame.sessionId);
+    assert.equal(tasks.length, 1);
+    if (voice) {
+      const message = tasks[0].source.messageContent;
+      assert.equal(message.text, "🎙 0:01");
+      assert.equal(message.audio.sha256, digest(bytes));
+      assert.ok(JSON.stringify(message).length < 300);
+      const clip = await resources.resolveAudio(ref, message.audio);
+      const blocks = await acpPromptContent(message.text, message.images, clip);
+      assert.ok(blocks.length === 1 && blocks[0].data === bytes.toString("base64"));
+      startQueueMessage(f.store, tasks[0]);
+      const item = f.store.getSessionItem(frame.sessionId, receipt.messageId, false);
+      const projected = publicClientMessage(item);
+      assert.deepEqual(projected.audio, { sampleCount: clip.sampleCount });
+      assert.ok(!JSON.stringify(projected).includes(clip.sha256));
+      const playback = path.replace("image-uploads", "audio") + "?itemId=" + encodeURIComponent(receipt.messageId);
+      const response = await fetch(playback, { headers });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), "audio/wav");
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+      for (const extra of ["&itemId=fake", "&path=other", "&sha256=" + clip.sha256]) {
+        assert.equal((await fetch(playback + extra, { headers })).status, 404);
+      }
+      frame.params.audioUpload.sha256 = "0".repeat(64);
+      assert.equal((await exchange(frame)).error.code, "IDEMPOTENCY_CONFLICT");
+    }
   } finally {
     ws.terminate();
   }
@@ -290,10 +348,13 @@ async function fixture() {
 }
 function makeAPI(store, overrides = {}) {
   return new ClientSessionAPI({ store, actions: () => ({ send: { available: true } }),
-    admitReliableMessage: (sessionId, message, source) => store.createUserMessageDelivery({
-      deliveryId: `delivery:${source.messageId}`, messageId: source.messageId, sessionId, binding,
-      agentId: "agent:reliable", text: message.text, content: message, source
-    }), ...overrides });
+    admitReliableMessage: (sessionId, input, source) => {
+      const message = input.audio ? normalizeConversationMessage(input) : input;
+      return store.createUserMessageDelivery({
+        deliveryId: `delivery:${source.messageId}`, messageId: source.messageId, sessionId, binding,
+        agentId: "agent:reliable", text: message.text, content: message, source
+      });
+    }, ...overrides });
 }
 
 test("durable receipt, user message and queued work commit once; lost ACK and process restart are safe", async () => {

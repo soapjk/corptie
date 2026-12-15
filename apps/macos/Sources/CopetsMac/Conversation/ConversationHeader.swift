@@ -293,6 +293,10 @@ struct SessionConversationHeaderSurface: View {
             }
             HStack(alignment: .center, spacing: 6) {
                 if let selectedSession = session {
+                    ComposerStatusSurface(sessionID: selectedSession.id,
+                        status: selectedSession.executionTaskStatus, isReady: selectedSession.isReady,
+                        notReadyReason: selectedSession.notReadyReason, renderInputs: renderInputs)
+                        .layoutPriority(1)
                     SessionHeaderProviderIdentity(session: selectedSession, providers: providers)
                         .font(WorkbenchTypography.font(for: .conversationMetadata))
                 }

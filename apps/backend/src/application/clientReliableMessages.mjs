@@ -1,3 +1,4 @@
+import { validateAudioUpload, unsupportedAudio, invalidAudio, maximumVoiceBytes } from "./voiceClip.mjs";
 import { uploadPins } from "./attachmentPin.mjs";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createHash } from "node:crypto";
@@ -27,7 +28,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   const receivedAt = Date.now();
   if (!api.admitReliableMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   if (!input || Array.isArray(input) || input.schemaVersion !== 1
-      || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "imagePins", "mentions"].includes(key))
+      || Object.keys(input).some(key => !["schemaVersion", "requestId", "createdAt", "text", "images", "imageUploadIds", "imagePins", "audioUpload", "mentions"].includes(key))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")
       || typeof input.text !== "string" || input.text.length > 16000 || parseSlashCommand(input.text)) {
     throw deviceError("INVALID_MESSAGE", 400);
@@ -37,6 +38,11 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       || uploadIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(id))
       || (uploadIds.length && (input.images?.length ?? 0))) throw deviceError("INVALID_MESSAGE", 400);
   const pins = uploadPins(input.imagePins, uploadIds.length);
+  const audio = input.audioUpload;
+  if (audio !== undefined) {
+    validateAudioUpload(audio);
+    if (input.text || uploadIds.length || input.images?.length || input.mentions?.length) throw invalidAudio();
+  }
   // Accepted requests reconcile before staging is read: clients can release
   // uploads after the durable receipt without making a lost-ACK retry fail.
   const intentTime = syncIntent ? [syncIntent.clientMessageId, syncIntent.createdAt ?? null] : input.createdAt;
@@ -45,7 +51,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       ["uploads", uploadIds, ...(pins ? [pins] : [])], (input.mentions ?? []).map(mention => [mention?.targetType, mention?.targetId, mention?.displayName])])).digest("hex") : null;
   const images = input.images ?? [];
   const mentions = input.mentions ?? [];
-  if (!validImages(images) || (!input.text.trim() && !images.length && !uploadIds.length)
+  if (!validImages(images) || (!input.text.trim() && !images.length && !uploadIds.length && !audio)
       || !Array.isArray(mentions) || mentions.length > 8 || mentions.some(mention => !mention
         || Object.keys(mention).some(key => !["targetType", "targetId", "displayName"].includes(key))
         || !["project", "session", "skill", "mcp"].includes(mention.targetType)
@@ -60,7 +66,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
   // JSON object key order is not intent. Swift encoders may reorder keys on a
   // retry, so fingerprint ordered field tuples rather than raw decoded objects.
   const fingerprint = referenceFingerprint ?? createHash("sha256").update(JSON.stringify([targetId, intentTime, input.text,
-    images.map(image => [image.fileName, image.dataBase64]),
+    audio ? ["audio", audio.uploadId, audio.sha256, audio.model] : images.map(image => [image.fileName, image.dataBase64]),
     mentions.map(mention => [mention.targetType, mention.targetId, mention.displayName])])).digest("hex");
   const expiresAt = new Date(createdAt + reliableMessageLifetimeMs).toISOString();
   const trace = syncIntent && { traceId: syncIntent.clientMessageId, sessionId: targetId,
@@ -119,6 +125,20 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
         if (!(await api.images?.available(resolved.session))) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         sessionId = resolved.sessionId;
       }
+      let clip;
+      if (audio) {
+        const resolved = binding?.reference ? { sessionId: binding.sessionId, session: binding.reference.metadata.session } : await api.session(targetId);
+        if (!(await api.audio?.available(resolved.session))) throw unsupportedAudio();
+        sessionId = resolved.sessionId;
+        const catalog = await api.composer.read(sessionId);
+        if (catalog?.currentModel !== audio.model || !catalog.models?.some(m => m.id === audio.model && m.audioInput === true)) {
+          throw unsupportedAudio();
+        }
+        const staged = await api.imageUploads.resolve(identity, sessionId, audio.uploadId, { authenticate, audioMaxBytes: maximumVoiceBytes });
+        binding?.assertCurrent();
+        clip = await api.audio.import(sessionId, staged, audio, binding?.reference);
+        if (!clip || clip.sha256 !== audio.sha256 || clip.model !== audio.model) throw invalidAudio();
+      }
       const attachments = [];
       if (uploadIds.length) {
         let imageBytes = 0;
@@ -147,7 +167,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       known?.add(input.requestId);
       // A live admission acknowledges Provider submission while its projection is queued.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
-        ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
+        ...(clip && { audio: clip }), ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
       { type: "remote-client", deviceId: identity.deviceId,
         messageId: `client:${createHash("sha256").update(key).digest("hex")}`, clientReceipt: receipt,
         ...(syncIntent && {syncCommandId: syncIntent.commandId, syncClientMessageId: syncIntent.clientMessageId, syncSessionId: targetId}) }, trace || null, releaseAdmission, live);
@@ -171,8 +191,8 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       console.info(`[client-message] request=${input.requestId} phase=accepted`);
       void Promise.resolve().then(() => api.onReceiptChanged?.(identity.deviceId, result))
         .catch(error => console.warn("[client-message] receipt notification deferred", error?.code));
-      // Only release staging after the durable message owns its imported images.
-      for (const id of uploadIds) {
+      // Release staging only after the durable message owns its attachments.
+      for (const id of audio ? [audio.uploadId] : uploadIds) {
         void Promise.resolve(admitted?.projection).then(() => api.imageUploads.remove(identity, sessionId, id))
           .catch(() => console.warn(`[client-image] upload=${id} phase=cleanup-deferred`));
       }

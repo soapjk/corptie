@@ -9,6 +9,18 @@ import SwiftUI
 
 @Suite("Shared composer input height")
 struct ComposerShellMetricsTests {
+    @Test func primaryActionAlwaysPrefersContentThenQueueThenInterrupt() {
+        for paused in [false, true] {
+            for interruptible in [false, true] {
+                #expect(ComposerPrimaryAction.resolve(draftIsEmpty: false, queuePaused: paused,
+                    canStop: interruptible) == .send)
+                let expected: ComposerPrimaryAction = paused ? .resume : interruptible ? .stop : .disabled
+                #expect(ComposerPrimaryAction.resolve(draftIsEmpty: true, queuePaused: paused,
+                    canStop: interruptible) == expected)
+            }
+        }
+    }
+
     @Test func recommendationsDecodeTheSharedVersionedContract() throws {
         let data = Data(#"{"schemaVersion":1,"taskId":"task:a","items":[{"id":"a","text":"继续","scope":"task","count":3}]}"#.utf8)
         let value = try JSONDecoder().decode(ClientQuickMessageRecommendations.self, from: data)
@@ -77,14 +89,18 @@ struct ComposerShellMetricsTests {
         }
     }
 
-    @Test @MainActor func toolbarKeepsActionsAndContextInOneRow() {
+    @Test @MainActor func toolbarKeepsConfigurationMicrophoneAndOnePrimaryActionInOneRow() {
         func height(at width: CGFloat) -> CGFloat {
             let toolbar = SessionComposerToolbar {
-                Color.clear.frame(width: 28, height: 28)
-            } status: {
-                SessionUsageItem.context(used: 198059, percent: 76.65)
-            } controls: {
                 Color.clear.frame(width: 165, height: 28)
+            } voice: {
+                Image(systemName: "mic.fill").frame(width: 28, height: 28)
+            } action: {
+                ComposerActionSurface(canStop: true) {
+                    ComposerStopControl(disabled: false, stopping: false) {}
+                } send: {
+                    ComposerSendControl(disabled: false, busy: false, draftIsEmpty: true) {}
+                }
             }
             return NSHostingView(rootView: toolbar.frame(width: width)).fittingSize.height
         }
@@ -138,36 +154,44 @@ struct ComposerShellMetricsTests {
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
-    @Test @MainActor func footerReservesRealUsageWidthAndKeepsControlsSeparate() throws {
+    @Test @MainActor func headerUsageAndComposerActionsFitEvenInNarrowColumns() throws {
         let mounts = Mounts()
-        func surface(stopping: Bool) -> some View {
-            ComposerEditorRowLayout(minimumEditorWidth: 100, preservesLeadingContentWidth: true) {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus").frame(width: 28, height: 28)
-                    ConversationComposerStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
-                        readinessCode: nil, executionState: .complete, activity: nil) {
-                        HStack(spacing: 10) {
-                            ConversationComposerUsageSlot {
-                                SessionUsageItem(icon: "text.alignleft", value: "上下文已用 70.7%", progress: 0.707, color: .red)
-                            }
-                            ConversationComposerUsageSlot {
-                                SessionUsageItem(icon: "bolt.fill", value: "额度剩余 36%", progress: 0.36, color: .red)
-                            }
-                        }.font(.system(size: 9, weight: .semibold)).lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
+        let queue = ClientMessageQueueState(sessionID: "s")
+        let json = #"{"schemaVersion":1,"count":1,"paused":true,"generation":1,"revision":1}"#
+        queue.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: Data(json.utf8)))
+        func surface(action: ComposerPrimaryAction) -> some View {
+            VStack(spacing: 8) {
+                ConversationComposerStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
+                    readinessCode: nil, executionState: .running, activity: nil, queuePaused: action == .resume) {
+                    HStack(spacing: 6) {
+                        ConversationComposerUsageSlot {
+                            SessionUsageItem.context(used: 70_700, percent: 70.7)
+                        }
+                        ConversationComposerUsageSlot {
+                            SessionUsageItem(icon: "bolt.fill", value: "36%", progress: 0.36,
+                                             color: .secondary, caption: .quota)
+                        }
+                    }.lineLimit(1)
                 }.background(EditorProbe(mounts: mounts, identifier: "usage"))
-                HStack(spacing: 6) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "cpu").frame(width: 18, height: 18)
-                        ComposerModelMenuLabel(modelLabel: "GPT-6.1", reasoningShortLabel: "中",
-                            isBusy: false, maxWidth: 176, showsSurface: false, presentation: .regular)
-                    }
-                    .padding(.horizontal, 7)
-                    .frame(maxWidth: 176)
-                    .fixedSize(horizontal: true, vertical: false)
-                    if stopping { Color.red.frame(width: 32, height: 32) }
-                    Image(systemName: "arrow.up").frame(width: 28, height: 28)
+                HStack {
+                    Color.clear.frame(height: 30)
+                    Image(systemName: "plus").frame(width: 28, height: 28)
+                        .background(EditorProbe(mounts: mounts, identifier: "add"))
+                }
+                SessionComposerToolbar {
+                    ComposerModelMenuLabel(modelLabel: "GPT-6.1", reasoningShortLabel: "中",
+                        isBusy: false, maxWidth: 176, showsSurface: false, presentation: .regular)
+                } voice: {
+                    Image(systemName: "mic.fill").frame(width: 28, height: 28)
+                        .background(EditorProbe(mounts: mounts, identifier: "voice"))
+                } action: {
+                    ComposerActionSurface(canStop: true) {
+                        ComposerStopControl(disabled: false, stopping: false) {}
+                    } send: {
+                        ComposerSendControl(disabled: false, busy: false, draftIsEmpty: action != .send,
+                            queue: action == .resume ? queue : nil,
+                            queueAPI: { throw CancellationError() }) {}
+                    }.background(EditorProbe(mounts: mounts, identifier: "primary"))
                 }.background(EditorProbe(mounts: mounts, identifier: "controls"))
             }
         }
@@ -175,17 +199,28 @@ struct ComposerShellMetricsTests {
             if view.identifier?.rawValue == id { return view }
             return view.subviews.lazy.compactMap { find(id, $0) }.first
         }
-        for stopping in [false, true] {
-            let host = NSHostingView(rootView: surface(stopping: stopping))
+        for action in [ComposerPrimaryAction.send, .stop, .resume] {
+            let host = NSHostingView(rootView: surface(action: action))
+            func rect(_ id: String) throws -> CGRect {
+                let view = try #require(find(id, host))
+                return view.convert(view.bounds, to: host)
+            }
             for width: CGFloat in [264, 320, 390, 560, 740] {
                 host.frame = CGRect(x: 0, y: 0, width: width, height: 120)
                 host.layoutSubtreeIfNeeded()
-                let usage = try #require(find("usage", host)), controls = try #require(find("controls", host))
-                let left = usage.convert(usage.bounds, to: host), right = controls.convert(controls.bounds, to: host)
-                #expect(left.minX >= -1 && left.maxX <= width + 1)
-                #expect(right.minX >= -1 && right.maxX <= width + 1)
-                #expect(left.intersection(right).isEmpty)
-                if width == 740 { #expect(abs(left.midY - right.midY) < 1) }
+                let usage = try rect("usage"), controls = try rect("controls"), add = try rect("add")
+                let mic = try rect("voice"), primary = try rect("primary")
+                for frame in [usage, controls, add, mic, primary] {
+                    #expect(frame.minX >= -1 && frame.maxX <= width + 1)
+                    #expect(!frame.isEmpty)
+                }
+                #expect(usage.intersection(controls).isEmpty)
+                #expect(usage.intersection(add).isEmpty)
+                #expect(add.intersection(controls).isEmpty)
+                #expect(mic.maxX <= primary.minX)
+                #expect(abs(mic.midY - primary.midY) < 1)
+                #expect(abs(primary.midX - add.midX) < 1)
+                #expect(primary.width == ComposerShellMetrics.actionHitEdge)
             }
         }
     }

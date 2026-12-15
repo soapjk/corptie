@@ -41,12 +41,22 @@ struct PadStateTests {
         }
     }
 
-    @Test func quotaDetailsUseExclusiveLongPressAndFixedFourRows() throws {
+    @Test func headerUsageShowsUsedOrRemainingCountersWithoutInventingMissingValues() {
+        let first = ClientSessionUsage.Context(usedTokens: 25, contextWindow: 100, remainingTokens: nil, usedPercent: nil)
+        let second = ClientSessionUsage.Context(usedTokens: nil, contextWindow: 100, remainingTokens: 75, usedPercent: nil)
+        let empty = ClientSessionUsage.Context(usedTokens: nil, contextWindow: 100, remainingTokens: nil, usedPercent: nil)
+        #expect(first.displayValues?.percent == 25)
+        #expect(second.displayValues?.percent == 25)
+        #expect(empty.displayValues == nil)
+    }
+
+    @Test func headerQuotaDetailsUseTapAndFixedFourRows() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/PadThreadMetaView.swift"), encoding: .utf8)
-        #expect(source.contains("LongPressGesture().exclusively(before: TapGesture())"))
-        #expect(source.contains("case .second: focusComposer()"))
+        #expect(source.contains("Button(action: presentQuotaDetails)"))
+        #expect(source.contains("isPresented: $isResetNoticePresented, above: false"))
+        #expect(!source.contains("focusComposer()"))
         #expect(!source.contains("isResetNoticePresented.toggle()"))
         #expect(source.contains("loadingText: \"正在刷新\""))
         #expect(source.contains("refreshedText: \"已刷新\", fixedWidth: 280, rowHeight: 16"))
@@ -58,7 +68,9 @@ struct PadStateTests {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/PadComposer.swift"), encoding: .utf8)
-        #expect(source.contains(".environment(\\.padComposerFocus, { editor.focus() })"))
+        #expect(source.contains("ComposerActionGlyph(systemName: \"plus\""))
+        #expect(source.contains("ComposerActionSurface(canStop: canStop)"))
+        #expect(!source.contains("padComposerFocus"))
         #expect(source.contains("Button { editor.focus() } label:"))
         #expect(!source.contains(".simultaneousGesture(TapGesture()"))
     }

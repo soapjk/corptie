@@ -413,7 +413,7 @@ import class TGUIKit.TableView
         }
         let host = NSHostingView(rootView: SessionMessageComposerSurface(sessionId: inputs.scope.sessionID,
             draftRepository: drafts, modelCatalog: client.modelCatalog, backendClient: client,
-            compact: true, isReady: true, notReadyReason: nil, activityStatus: nil,
+            compact: true,
             renderInputs: inputs))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 600, height: 120),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -430,9 +430,13 @@ import class TGUIKit.TableView
         client.sessionSelectionController.select("unrelated-session")
         await settle(); host.layoutSubtreeIfNeeded(); await settle()
         XCTAssertEqual(SessionSwitchTrace.shared.snapshot?.metrics[.composerBody]?.count, before)
-        XCTAssertTrue(findEditor(host) === editor)
+        // A frozen page retains its editor but suspends unmarked text input.
+        XCTAssertTrue(editor.isDescendant(of: host))
+        XCTAssertFalse(editor.isEditable)
+        XCTAssertNil(findEditor(host))
         client.sessionSelectionController.select(inputs.scope.sessionID)
         inputs.resume(); await settle(); host.layoutSubtreeIfNeeded(); await settle()
+        XCTAssertTrue(editor.isEditable)
         XCTAssertTrue(findEditor(host) === editor)
     }
     private func findEditor(_ view: NSView) -> NSTextView? {

@@ -1536,6 +1536,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var localRetryMessageID: String? = nil
     var clientMessageId: String? = nil
     var rawMetadataJSON: String? = nil
+    var audio: ClientVoiceAttachment? = nil
     var messageHandlers: [MessageHandler]? = nil
     var syncCoordinationEvent: ConversationCoordinationEvent? = nil
     var syncReplyAssociation: ConversationMessageReply? = nil

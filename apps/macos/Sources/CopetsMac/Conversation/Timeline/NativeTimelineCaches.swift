@@ -346,7 +346,9 @@ final class NativeTimelineLayoutCache {
         } else {
             let natural = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography,
                 prepared: metrics, imageGeometries: imageGeometries, previousCardWidth: previousCardWidth)
-            let resolved = row.messageHandlers?.isEmpty == false ? max(natural, min(280, max(120, width - 8))) : natural
+            let minimum: CGFloat = row.messageHandlers?.isEmpty == false ? 280
+                : row.voice != nil ? ConversationVoicePlayback.minimumWidth + ChatBubbleWidthPolicy.horizontalPadding : 0
+            let resolved = max(natural, min(minimum, max(120, width - 8)))
             guard row.nativeStyle == .user else { return resolved }
             // A split view can propose zero width before the first layout.
             return min(resolved, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: width * (2.0 / 3.0)))
@@ -449,14 +451,15 @@ final class NativeTimelineLayoutCache {
             : row.isCollaboration && row.expandableTurnId != nil && !row.isExpanded
             ? NSAttributedString(string: row.nativeText, attributes: [
                 .font: NSFont.systemFont(ofSize: typography.bodySize), .foregroundColor: NSColor.labelColor])
-            : row.userInput != nil || row.executionPlan != nil || row.coordinationProgress != nil || row.isCoordinationCard
+            : row.voice != nil || row.userInput != nil || row.executionPlan != nil || row.coordinationProgress != nil || row.isCoordinationCard
             || !processBlocks.isEmpty || hasRich || (row.nativeStyle == .process && !row.isExpanded)
             ? NSAttributedString(string: "")
             : NativeMarkdownTextCache.shared.value(text: row.nativeText, style: row.nativeStyle, typography: typography))
         var content = Layout(typography: typography,
             imageLayout: MessageImageGalleryLayout.layout(geometries: geometry, width: textWidth),
             attributedText: text, richBlocks: rich, processBlocks: processBlocks,
-            cardWidth: cardWidth, textHeight: sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
+            cardWidth: cardWidth, textHeight: row.voice != nil ? ConversationVoicePlayback.height
+                : sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
             rawStatusHeight: 0, rowHeight: 0)
         content.heldTableWidth = heldTableWidth
         // A lone table has no width-dependent text outside its document.

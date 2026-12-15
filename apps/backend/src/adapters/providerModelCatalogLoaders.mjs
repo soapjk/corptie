@@ -30,6 +30,7 @@ export function acpModelCatalog(setup) {
     models: entries.map(model => ({
       id: model.value, name: model.name, description: model.description ?? "",
       ...reasoningFor(model, selected, effort),
+      ...(model._meta?.corptie?.audioInput === true && { audioInput: true }),
       serviceTiers: model.value === selected && options.some(option => option.id === "fast-mode"
         && option.category === "speed") ? [{ id: "priority", name: "Fast" }] : []
     }))

@@ -30,6 +30,7 @@ export function withSessionActions(session, providerOrDescriptor) {
     ...session,
     capabilities: {
       ...(session.capabilities ?? {}),
+      canSendAudio: providerSupports(providerOrDescriptor, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_AUDIO),
       canSendImages: providerSupports(
         providerOrDescriptor,
         AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE

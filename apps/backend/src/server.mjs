@@ -1956,7 +1956,9 @@ sessionApplicationService.coordinationTurns = new CoordinationTurnService({
   emitEvent, resolveReference: requireAsyncSessionReference
 });
 const coordinationRequestService = new CoordinationRequestService({ store: domainStore, nativeSession: sessionApplicationService,
-  resolveMessage: async (reference, message) => ({ ...message, images: await Promise.all((message.images ?? []).map(async image => {
+  resolveMessage: async (reference, message) => ({ ...message,
+    ...(message.audio && { audio: await chatResourceService.resolveAudio(reference, message.audio) }),
+    images: await Promise.all((message.images ?? []).map(async image => {
     const stored = await chatResourceService.readImage(reference, image.managedPath);
     return { ...image, absolutePath: stored.path, mimeType: stored.mimeType };
   })) }),

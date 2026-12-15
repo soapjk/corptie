@@ -116,7 +116,7 @@ export function createUserMessageDelivery(store, {
       priority,
       text,
       source: { ...source, messageId, deliveryId,
-        ...(content?.images?.length && !source.messageContent ? {messageContent:content} : {}),
+        ...((content?.images?.length || content?.audio) && !source.messageContent ? {messageContent:content} : {}),
         ...(dispatchStartedAt && { runtimeDispatchAttempted: true }) },
       localVisibility: "normal",
       createdAt
@@ -155,8 +155,8 @@ export function createUserMessageDelivery(store, {
         type: "userMessage",
         title,
         text,
-        rawMetadataJSON: source.syncCommandId || images.length ? JSON.stringify({
-          ...(images.length && {images}), ...(source.syncCommandId && {
+        rawMetadataJSON: source.syncCommandId || images.length || content?.audio ? JSON.stringify({
+          ...(content?.audio && { audio: content.audio }), ...(images.length && {images}), ...(source.syncCommandId && {
             commandId: source.syncCommandId, clientMessageId: source.syncClientMessageId
           })
         }) : null,

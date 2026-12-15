@@ -12,6 +12,7 @@ struct PadThreadMetaView: View {
     let usage: ClientSessionUsage?
     let refreshAccount: () async -> ClientSessionUsage?
     var compactUsage = false
+    var queuePaused = false
 
     private var isReady: Bool {
         // Older hosts do not project readiness; treat their sessions as ready like the desktop did.
@@ -26,7 +27,7 @@ struct PadThreadMetaView: View {
             readinessMessage: SessionReadinessPresentation.message(code: reason?.code, fallback: reason?.message),
             readinessCode: reason?.code,
             executionState: SessionExecutionState(executionStatus: executionStatus),
-            activity: activity, compact: compactUsage
+            activity: activity, compact: compactUsage, queuePaused: queuePaused
         ) {
             if let usage {
                 PadUsageBar(usage: usage, compact: compactUsage, refreshAccount: refreshAccount)
@@ -37,7 +38,6 @@ struct PadThreadMetaView: View {
 
 /// Desktop `ChatUsageBar`: context tokens and remaining plan quota as 10pt rings.
 private struct PadUsageBar: View {
-    @Environment(\.padComposerFocus) private var focusComposer
     let usage: ClientSessionUsage
     let compact: Bool
     let refreshAccount: () async -> ClientSessionUsage?
@@ -58,28 +58,20 @@ private struct PadUsageBar: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: compact ? 4 : 10) {
-            if let context = usage.context, let remaining = context.remainingTokens, let window = context.contextWindow, window > 0 {
-                let used = SessionUsagePolicy.contextUsed(usedTokens: context.usedTokens.map(Double.init),
-                                                          contextWindow: Double(window), remainingTokens: Double(remaining))
-                let usedPercent = SessionUsagePolicy.contextUsedPercent(reported: context.usedPercent, used: used, contextWindow: Double(window))
+            if let context = usage.context?.displayValues {
                 ConversationComposerUsageSlot(compact: compact) {
-                    SessionUsageItem.context(used: used, percent: usedPercent)
+                    SessionUsageItem.context(used: context.used, percent: context.percent)
                 }
-                .accessibilityLabel("Context: \(SessionUsagePolicy.exactTokens(used)) / \(SessionUsagePolicy.exactTokens(Double(window))) · \(SessionUsagePolicy.percent(usedPercent, maximumFractionDigits: 2))% used")
+                .accessibilityLabel("Context: \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window)) · \(SessionUsagePolicy.percent(context.percent, maximumFractionDigits: 2))% used")
                 .accessibilityIdentifier("conversation-usage-context")
             }
             if let quota {
                 // Quota details are supported by the usage data, not a Provider identifier.
-                quotaSlot(remaining: quota.remaining)
-                .contentShape(Rectangle())
-                .gesture(LongPressGesture().exclusively(before: TapGesture()).onEnded { result in
-                    switch result {
-                    case .first(true): presentQuotaDetails()
-                    case .second: focusComposer()
-                    default: break
-                    }
-                })
-                .conversationCard(isPresented: $isResetNoticePresented, above: true) {
+                Button(action: presentQuotaDetails) {
+                    quotaSlot(remaining: quota.remaining).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieInline)
+                .conversationCard(isPresented: $isResetNoticePresented, above: false) {
                     resetNoticePopover(window: quota.window)
                 }
                 .task(id: isResetNoticePresented) {
@@ -99,15 +91,12 @@ private struct PadUsageBar: View {
                     }
                 }
                 .accessibilityLabel(quotaAccessibilityLabel(remaining: quota.remaining))
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint("单击输入，长按查看额度详情")
-                .accessibilityAction { focusComposer() }
-                .accessibilityAction(named: "查看额度详情") { presentQuotaDetails() }
+                .accessibilityHint("查看额度详情")
                 .accessibilityIdentifier("conversation-usage-quota")
             }
         }
-        .font(.system(size: 9, weight: .semibold))
-        .fixedSize(horizontal: true, vertical: false)
+        .font(.system(size: 11, weight: .semibold))
+        .lineLimit(1)
     }
 
     private func quotaSlot(remaining: Double) -> some View {
@@ -116,7 +105,8 @@ private struct PadUsageBar: View {
                 icon: "bolt.fill",
                 value: "\(SessionUsagePolicy.percent(remaining))%",
                 progress: remaining / 100,
-                color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remaining)))
+                color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remaining)),
+                caption: .quota)
         }
     }
 

@@ -2435,6 +2435,19 @@ final class PadWorkspace {
                                  routingVersion: session.routingVersion, bindingID: session.bindingId)
     }
 
+    func sendVoice(_ clip: ClientVoiceClip, connection: PadConnection, sessionID: String,
+                   logicalID: String, bindingID: String?) async -> Bool {
+        guard sendControlEnabled(connection, sessionID: sessionID),
+              let binding = commandBinding(for: sessionID), binding.logicalID == logicalID,
+              binding.bindingID == bindingID, capabilities?.sendAudio == true,
+              capabilities?.reliableMessages?.messageIdentityVersion == 2 else { return false }
+        let generation = messageQueue.sessionID == sessionID && capabilities?.messageQueue != false
+            && !stopSubmissionInFlight ? messageQueue.pausedGeneration : nil
+        return await enqueueReliableMessage(connection, sessionID: logicalID, displaySessionID: sessionID,
+            text: clip.label, images: [], mentions: [], clearsDraft: false, voice: clip,
+            resumeQueueGeneration: generation)
+    }
+
     func command(_ connection: PadConnection, schedule: ClientMessageSchedule? = nil,
                  confirmation: CommandConfirmation? = nil, suggestedReply: String? = nil, expectedSessionID: String? = nil) async {
         guard expectedSessionID == nil || selection == expectedSessionID else { return }

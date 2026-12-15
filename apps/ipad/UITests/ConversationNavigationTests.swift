@@ -322,25 +322,27 @@ final class ConversationNavigationTests: XCTestCase {
         if usesRail {
             XCTAssertTrue(app.otherElements["navigation-rail"].exists,
                           "The iPad navigation rail must remain visible with the keyboard open")
-            XCTAssertTrue(app.buttons["conversation-composer-send"].exists)
         } else {
             XCTAssertFalse(app.buttons["navigation-settings"].exists,
                            "Compact bottom navigation must hide with the keyboard")
-            XCTAssertFalse(app.buttons["conversation-composer-send"].exists,
-                           "iPhone sends from the keyboard instead of a duplicate composer button")
-            XCTAssertGreaterThanOrEqual(input.frame.height, 36)
-            let model = app.buttons["conversation-composer-model"]
-            if model.exists {
-                XCTAssertLessThanOrEqual(model.frame.maxY, input.frame.minY,
-                                         "The iPhone model menu belongs in the status row above the editor")
-            }
-            let stop = app.buttons["conversation-stop"]
-            if stop.exists {
-                XCTAssertGreaterThanOrEqual(stop.frame.minX, input.frame.maxX,
-                                            "The iPhone stop button belongs in the former send slot")
-                XCTAssertLessThanOrEqual(stop.frame.maxY, input.frame.maxY,
-                                         "The iPhone stop button must stay inside the editor row")
-            }
+        }
+        let send = app.buttons["conversation-composer-send"]
+        let stop = app.buttons["conversation-stop"]
+        XCTAssertNotEqual(send.exists, stop.exists, "There is a single primary action")
+        let primary = stop.exists ? stop : send
+        let mic = app.buttons["conversation-composer-voice"]
+        let plus = app.descendants(matching: .any)["composer.more-actions"].firstMatch
+        XCTAssertTrue(plus.exists)
+        XCTAssertTrue(mic.exists)
+        XCTAssertGreaterThanOrEqual(plus.frame.midX, input.frame.maxX)
+        XCTAssertLessThan(plus.frame.midY, primary.frame.minY)
+        XCTAssertGreaterThanOrEqual(primary.frame.minY, input.frame.maxY)
+        XCTAssertLessThanOrEqual(mic.frame.maxX, primary.frame.minX)
+        XCTAssertEqual(mic.frame.midY, primary.frame.midY, accuracy: 1)
+        let model = app.buttons["conversation-composer-model"]
+        if model.exists {
+            XCTAssertLessThanOrEqual(model.frame.maxX, mic.frame.minX)
+            XCTAssertEqual(model.frame.midY, primary.frame.midY, accuracy: 1)
         }
         XCTAssertTrue(input.isHittable, "Composer must remain visible above the keyboard")
         XCTAssertLessThanOrEqual(input.frame.maxY, app.keyboards.firstMatch.frame.minY)

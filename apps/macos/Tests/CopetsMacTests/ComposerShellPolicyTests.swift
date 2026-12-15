@@ -115,7 +115,9 @@ final class ComposerShellPolicyTests: XCTestCase {
         let shared = try String(contentsOf: sources.appendingPathComponent("../../../../packages/CorptieConversation/Sources/CorptieConversation/SessionComposerLayout.swift"), encoding: .utf8)
         XCTAssertTrue(stop.contains("ComposerStopControl("))
         XCTAssertTrue(send.contains("ComposerSendControl("))
-        XCTAssertEqual(shared.components(separatedBy: ".frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)").count - 1, 2)
+        XCTAssertEqual(shared.components(separatedBy: ".frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)").count - 1, 1)
+        XCTAssertEqual(shared.components(separatedBy: "ComposerPrimaryGlyph(symbol:").count - 1, 2)
+        XCTAssertTrue(shared.contains(".frame(width: 44, height: 44)"))
         XCTAssertFalse(shared.contains("compact ? ComposerShellMetrics.actionHitEdge : 44"))
         XCTAssertEqual(ComposerShellMetrics.actionVisualEdge, 22)
     }

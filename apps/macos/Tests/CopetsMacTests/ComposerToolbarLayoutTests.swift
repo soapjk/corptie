@@ -83,13 +83,13 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             func hasInk(_ x: Int) -> Bool {
                 (0..<idle.pixelsHigh).contains { (idle.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.5 }
             }
-            // At 2x the 18pt mark ends at x=50. Check visible pixels, including asset insets.
-            let logoEdge = try XCTUnwrap((0..<50).last(where: hasInk))
-            let firstLetter = try XCTUnwrap((50..<idle.pixelsWide).first(where: hasInk))
+            // At 2x the leading 3pt inset and 18pt logo end at x=42.
+            let logoEdge = try XCTUnwrap((0..<42).last(where: hasInk))
+            let firstLetter = try XCTUnwrap((42..<idle.pixelsWide).first(where: hasInk))
             let gap = CGFloat(firstLetter - logoEdge - 1) / 2
             XCTAssertGreaterThanOrEqual(gap, 2)
             XCTAssertLessThanOrEqual(gap, 6)
-            for x in [8, 52, idle.pixelsWide - 8] {
+            for x in [3, 45, idle.pixelsWide - 4] {
                 let mid = idle.pixelsHigh / 2
                 XCTAssertEqual(try XCTUnwrap(idle.colorAt(x: x, y: mid)).alphaComponent, 0)
                 XCTAssertGreaterThan(try XCTUnwrap(active.colorAt(x: x, y: mid)).alphaComponent, 0)
@@ -101,7 +101,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                         Text(title).font(.system(size: 12)).foregroundStyle(.secondary)
                         Spacer()
                         model.trigger(highlighted: highlighted)
-                        ComposerStopControl(disabled: false, stopping: false) {}
+                        Image(systemName: "mic.fill").frame(width: 28, height: 28)
                         ComposerSendControl(disabled: true, busy: false) {}
                     }
                 }
@@ -122,7 +122,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         }
     }
 
-    func testModelTriggerFitsItsWholeBudgetAndHasNoTrailingAccessory() throws {
+    func testModelTriggerFitsItsWholeBudgetWithATightDisclosureIndicator() throws {
         func size(_ name: String, provider: String = "codex", fast: Bool = false, busy: Bool = false,
                   compact: Bool = false, limit: CGFloat = 176) -> CGSize {
             NSHostingView(rootView: ComposerModelPickerButton(currentProvider: provider, providers: [],
@@ -132,7 +132,9 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         let text = NSHostingView(rootView: Text("6.3 Astra")
             .font(.system(size: 13.5, weight: .semibold, design: .rounded))).fittingSize
         let short = size("6.3 Astra")
-        XCTAssertEqual(short.width, 7 + 18 + 3 + text.width + 7, accuracy: 1)
+        let arrow = NSHostingView(rootView: Image(systemName: "chevron.down")
+            .font(.system(size: 8, weight: .semibold))).fittingSize.width
+        XCTAssertEqual(short.width, 3 + 18 + 3 + text.width + 3 + arrow + 3, accuracy: 1)
         XCTAssertEqual(short.height, 30)
         XCTAssertEqual(size("6.3 Astra", limit: 240), short)
         let long = String(repeating: "Long model ", count: 8)
@@ -142,7 +144,9 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                 XCTAssertLessThanOrEqual(full.width, limit + 1)
                 XCTAssertEqual(full.height, short.height)
             }
-            XCTAssertEqual(size(long, provider: provider, compact: true), CGSize(width: 14, height: 30))
+            let compact = size(long, provider: provider, compact: true)
+            XCTAssertEqual(compact.width, 14 + 3 + arrow, accuracy: 1)
+            XCTAssertEqual(compact.height, 30)
         }
     }
 
@@ -234,17 +238,17 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                 ComposerPermissionMenu(selection: .init(sandbox: "danger-full-access", approval: "never"),
                                        disabled: false) { _ in }
                     .background(BoundsProbe(view: permission))
-                ComposerActionSurface(showsModel: true, showsStop: true) {
-                    ComposerModelPickerButton(currentProvider: "codex", providers: [],
-                        currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) {
-                        EmptyView()
-                    }.background(BoundsProbe(view: model))
-                } stop: {
+                ComposerModelPickerButton(currentProvider: "codex", providers: [],
+                    currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) {
+                    EmptyView()
+                }.background(BoundsProbe(view: model))
+                Image(systemName: "mic.fill").frame(width: 28, height: 28)
+                ComposerActionSurface(canStop: true) {
                     ComposerStopControl(disabled: false, stopping: false) {}
                 } send: {
                     ComposerSendControl(disabled: false, busy: false) {}
-                        .background(BoundsProbe(view: send))
                 }
+                .background(BoundsProbe(view: send))
             }
             let sample = VStack(alignment: .leading, spacing: 18) {
                 HStack {

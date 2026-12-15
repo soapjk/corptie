@@ -405,7 +405,8 @@ function withdrawCommand(store, sessionId, messageId) {
     if (!eligibility.available) throw withdrawalFailure(eligibility.reason);
     const { item, delivery, tasks } = eligibility;
     const metadata = parseJson(item.rawMetadataJSON, {}) ?? {};
-    const withdrawnMessage = { text: item.text, images: item.images ?? metadata.images ?? [] };
+    // A voice caption is not a text draft. Withdrawing must not turn it into a sendable instruction.
+    const withdrawnMessage = { text: metadata.audio ? "" : item.text, images: item.images ?? metadata.images ?? [] };
     const now = new Date().toISOString();
     for (const task of tasks) {
       const source = { ...parseJson(task.source_json, {}), withdrawnMessage };

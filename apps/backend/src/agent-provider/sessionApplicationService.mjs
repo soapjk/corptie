@@ -1,3 +1,4 @@
+import { unsupportedAudio } from "../application/voiceClip.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
 import { providerToolSchemaCapabilities } from "./toolSchemaCapabilities.mjs";
@@ -784,6 +785,9 @@ export class SessionApplicationService {
     const agentTask = context.options?.agentTask;
     const source = agentTask?.source ?? context.source;
     try {
+      if (message?.audio && !this.registry.supports(reference.providerId, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_AUDIO)) {
+        throw unsupportedAudio();
+      }
       executionPolicy = preparedPolicy ? preparedPolicy.executionPolicy : await this.resolveExecutionPolicy({ reference, context });
       if (agentTask?.source?.coordinationContinuation) {
         await this.coordinationTurns?.continuationFor?.(reference, { options: { agentTask: {

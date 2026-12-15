@@ -124,7 +124,7 @@ struct ChatUsageBar: View {
                 }
             }
         }
-        .font(.system(size: 9, weight: .semibold))
+        .font(.system(size: inline && !isDraft ? 10 : 9, weight: .semibold))
         .lineLimit(inline ? 1 : 2)
         .task(id: "\(sessionID):\(isResetNoticePresented)") {
             guard !isDraft, isResetNoticePresented else {
@@ -177,7 +177,7 @@ struct ChatUsageBar: View {
                         value: "\(SessionUsagePolicy.percent(remainingPercent))%",
                         progress: remainingPercent / 100,
                         color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remainingPercent)),
-                        compact: compact
+                        compact: compact, caption: isDraft ? nil : .quota
                     )
                 }
             }
@@ -185,7 +185,7 @@ struct ChatUsageBar: View {
             .help(isDraft ? L10n("最近记录的额度") : "\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityLabel("\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityIdentifier("conversation-usage-quota")
-            .conversationCard(isPresented: $isResetNoticePresented, above: true) {
+            .conversationCard(isPresented: $isResetNoticePresented, above: isDraft) {
                 resetNoticePopover(usage: usage, window: window)
             }
         } else if !UsagePlaceholderPolicy.isNoData(supported: accountSupported,

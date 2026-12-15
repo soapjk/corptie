@@ -18,6 +18,31 @@ struct PadMessageDeliveryTests {
         connection.serverID = "server"
         return connection
     }
+    @Test func recordingIsAnIndependentMessageAndNeverClearsTheEditor() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let name = "voice-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let workspace = PadWorkspace(defaults: defaults, messageOutbox: outbox)
+        let connection = try deletionConnection()
+        workspace.selection = "session"
+        workspace.drafts["session"] = "unfinished"
+        let clip = try #require(ClientVoiceClip(pcm16: Data(count: 48_000), model: "voice"))
+        let stale = await workspace.sendVoice(clip, connection: connection, sessionID: "old",
+                                              logicalID: "logical:old", bindingID: nil)
+        #expect(!stale)
+        let saved = await workspace.enqueueReliableMessage(connection, sessionID: "logical:session",
+            displaySessionID: "session", text: clip.label, images: [], mentions: [], clearsDraft: false, voice: clip)
+        #expect(saved)
+        #expect(workspace.drafts["session"] == "unfinished")
+        let records = try await outbox.all()
+        #expect(records.count == 1)
+        #expect(records.first?.sessionID == "logical:session")
+        #expect(records.first?.voice == clip)
+    }
+
     @Test func rejectedLocalMessageDeletionRemovesDurablePayloadAndCard() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

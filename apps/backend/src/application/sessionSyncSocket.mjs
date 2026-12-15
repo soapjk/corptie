@@ -29,6 +29,8 @@ function publicError(error) {
     NO_ACTIVE_RUN: "目标轮次已结束。",
     SESSION_NOT_AVAILABLE: "会话已删除或不可访问。", PROTOCOL_UNSUPPORTED: "请升级客户端。",
     IDEMPOTENCY_CONFLICT: "此命令 ID 已用于另一项操作。", SESSION_INTERRUPT_TARGET_CHANGED: "目标轮次已结束。",
+    AUDIO_INPUT_UNSUPPORTED: "当前模型不支持语音输入，或发送前模型已切换。请检查模型后重试。",
+    INVALID_AUDIO: "录音损坏或超出时长限制，请重新录音。",
     CAPABILITY_UNSUPPORTED: "当前会话不支持此操作。", INVALID_COMMAND: "命令参数无效。",
     STORE_WRITE_NOT_COMMITTED: "本地数据库写入未提交。", STORE_QUEUE_TIMEOUT: "等待本地数据库处理超时。",
     STORE_UNAVAILABLE: "本地数据库暂时不可用，无法确认操作结果。",
@@ -47,10 +49,10 @@ async function runCommand(gateway, identity, frame, authenticate, stopping) {
   // The domain receipt identifiers have a narrower grammar than protocol IDs.
   const requestId = sessionSyncRequestId(commandId);
   if (operation === "send") {
-    const {clientMessageId, createdAt, text, mentions, imageUploadIds, imagePins} = params;
-    if ((params.retryRejectedAt !== undefined && (typeof params.retryRejectedAt !== "string" || !Number.isFinite(Date.parse(params.retryRejectedAt)))) || !isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds","imagePins","retryRejectedAt"].includes(key))) fail("INVALID_COMMAND");
+    const {clientMessageId, createdAt, text, mentions, imageUploadIds, imagePins, audioUpload} = params;
+    if ((params.retryRejectedAt !== undefined && (typeof params.retryRejectedAt !== "string" || !Number.isFinite(Date.parse(params.retryRejectedAt)))) || !isId(clientMessageId) || Object.keys(params).some(key => !["clientMessageId","createdAt","text","mentions","imageUploadIds","imagePins","audioUpload","retryRejectedAt"].includes(key))) fail("INVALID_COMMAND");
     const result = await api.reliableMessage(identity, sessionId, {
-      schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds, ...(imagePins !== undefined && { imagePins })
+      schemaVersion: 1, requestId, createdAt: createdAt ?? new Date().toISOString(), text, mentions, imageUploadIds, ...(audioUpload !== undefined && { audioUpload }), ...(imagePins !== undefined && { imagePins })
     }, authenticate, { clientMessageId, createdAt, commandId, retryRejectedAt:params.retryRejectedAt });
     return { messageId: result.messageId, clientMessageId, ...(result.confirmation && { confirmation: result.confirmation }) };
   }

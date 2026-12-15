@@ -29,12 +29,13 @@ extension PadWorkspace {
         if active { scheduleMessageDelivery(connection) }
     }
 
+    @discardableResult
     func enqueueReliableMessage(_ connection: PadConnection, sessionID: String, displaySessionID: String,
                                 text: String, images: [ClientDraftImage], mentions: [ClientDraftMention],
-                                clearsDraft: Bool, resumeQueueGeneration: Int? = nil) async {
+                                clearsDraft: Bool, voice: ClientVoiceClip? = nil, resumeQueueGeneration: Int? = nil) async -> Bool {
         guard !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
             status = "尚未建立可信连接，消息仍保留在草稿中。"
-            return
+            return false
         }
         // Protect persistence as well as the network attempt before the first
         // suspension point. The sender takes its own lease before this ends.
@@ -43,7 +44,7 @@ extension PadWorkspace {
         outboxSaving = true
         defer { outboxSaving = false }
         var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
-            sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions,
+            sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, voice: voice, mentions: mentions,
             resumeQueueGeneration: resumeQueueGeneration)
         message.sessionSyncVersion = 1
         do {
@@ -73,6 +74,7 @@ extension PadWorkspace {
             projectReliableMessage(message, title: "发送失败")
             // Retain the draft as well: this card could not be saved on disk.
         }
+        return true // The outbox or its retry card now owns the full payload.
     }
 
     private func projectReliableMessage(_ message: ReliableOutgoingMessage, title: String) {
@@ -272,7 +274,7 @@ extension PadWorkspace {
                     let client = await connection.sessionSyncClient()
                     receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                         commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
-                        text: message.text, images: message.images, mentions: message.mentions,
+                        text: message.text, images: message.images, mentions: message.mentions, voice: message.voice,
                         retryRejectedAt: message.retryRejectedAt) { @MainActor in
                         try Task.checkCancellation()
                         guard self.deliveryKey(connection) == generation else { throw CancellationError() }

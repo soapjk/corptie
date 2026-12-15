@@ -16,6 +16,7 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let enqueuedAt: Date
     public let text: String
     public let images: [ClientDraftImage]
+    public let voice: ClientVoiceClip?
     public let mentions: [ClientDraftMention]
     public var state: State = .waiting
     public var submissionStartedAt: Date?
@@ -42,11 +43,12 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     }
 
     public init(serverID: String, deviceID: String, sessionID: String, displaySessionID: String,
-                text: String, images: [ClientDraftImage] = [], mentions: [ClientDraftMention] = [],
+                text: String, images: [ClientDraftImage] = [], voice: ClientVoiceClip? = nil, mentions: [ClientDraftMention] = [],
                 id: String = UUID().uuidString, createdAt: String = Date().ISO8601Format(),
                 messageIdentityVersion: Int? = 2, resumeQueueGeneration: Int? = nil) {
         self.id = id; self.serverID = serverID; self.deviceID = deviceID
         self.sessionID = sessionID; self.displaySessionID = displaySessionID
+        self.voice = voice
         self.createdAt = createdAt; self.text = text; self.images = images; self.mentions = mentions
         enqueuedAt = Date()
         self.messageIdentityVersion = messageIdentityVersion
@@ -174,7 +176,7 @@ public actor ReliableMessageOutbox {
                   previous.sessionID == message.sessionID, previous.createdAt == message.createdAt,
                   previous.displaySessionID == message.displaySessionID, previous.enqueuedAt == message.enqueuedAt,
                   previous.resumeQueueGeneration == message.resumeQueueGeneration,
-                  previous.text == message.text,
+                  previous.text == message.text, previous.voice == message.voice,
                   previous.messageIdentityVersion == message.messageIdentityVersion,
                   previous.images.count == message.images.count,
                   zip(previous.images, message.images).allSatisfy({ pair in

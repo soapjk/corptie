@@ -36,9 +36,11 @@ export async function connectAcpAgent({
   const externalAuth = providerId === "codex-app-server" && Boolean(executionAuthentication);
   const childEnv = { ...env };
   delete childEnv.CORPTIE_ACP_ACCOUNT_AUTH;
+  // Codex ACP's optional wire logger dumps raw requests and response chunks,
+  // including inline WAV data. Keep the redacted stderr sink for every account.
+  if (providerId === "codex-app-server") delete childEnv.APP_SERVER_LOGS;
   if (externalAuth) {
     childEnv.CORPTIE_ACP_ACCOUNT_AUTH = "1";
-    delete childEnv.APP_SERVER_LOGS;
     delete childEnv.DEFAULT_AUTH_REQUEST;
   }
   const processHandle = spawnAcpProcess(launch.command, launch.args, {

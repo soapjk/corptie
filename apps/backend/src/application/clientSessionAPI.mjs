@@ -1,3 +1,4 @@
+import { messageVoiceReference } from "./voiceClip.mjs";
 import { expectedImagePin } from "./attachmentPin.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "./sessionHistoryWindow.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
@@ -41,7 +42,7 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
+  constructor({ holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, audio = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.fork = fork;
     this.providerSettings = providerSettings;
     this.preparations = preparations;
@@ -69,7 +70,7 @@ export class ClientSessionAPI {
 //     this.userMessageNavigationReader = userMessageNavigation;
     this.searchPage = searchPage;
     this.inspector = inspector;
-    Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, readSession, composer, images, schedule, conversationCommands });
+    Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, readSession, composer, images, audio, schedule, conversationCommands });
     // Optional host projections: Session readiness (desktop ThreadMetaView light) and usage (context / quota).
     this.readiness = readiness;
     this.usageReader = usage;
@@ -479,6 +480,26 @@ export class ClientSessionAPI {
     }
   }
 
+  async voice(identity, id, query) {
+    const { sessionId } = await this.session(id);
+    const itemId = query.get("itemId");
+    const absent = () => deviceError("AUDIO_NOT_AVAILABLE", 404);
+    if (!itemId?.trim() || itemId.length > 1024 || [...query.keys()].length !== 1 || !this.audio?.read) throw absent();
+    const resolve = async () => {
+      const item = await this.store.getSessionItem(sessionId, itemId, false);
+      const clip = item?.id === itemId && messageVoiceReference(item);
+      if (!clip) throw absent();
+      return clip;
+    };
+    const clip = await resolve();
+    let data;
+    try { data = await this.audio.read(sessionId, clip); }
+    catch { throw absent(); }
+    // Withdrawal or deletion may have raced the asynchronous file read.
+    if ((await resolve()).sha256 !== clip.sha256) throw absent();
+    return data;
+  }
+
   /** Bytes of one managed attachment of this Session. Same ownership check as the desktop image route. */
   async resource(identity, id, query) {
     const { sessionId } = await this.session(id);
@@ -531,6 +552,7 @@ export class ClientSessionAPI {
     const readiness = this.readiness ? await this.readiness(resolved.session) : null;
     const actions = readiness?.actions ?? await this.actions(resolved.session);
     const sendImages = Boolean(await this.images?.available(resolved.session));
+    const sendAudio = Boolean(this.admitReliableMessage && await this.audio?.available(resolved.session));
     const notReadyReason = readiness?.notReadyReason && typeof readiness.notReadyReason === "object"
       ? { code: String(readiness.notReadyReason.code ?? "SESSION_NOT_READY"),
         message: String(readiness.notReadyReason.message ?? ""),
@@ -553,7 +575,8 @@ export class ClientSessionAPI {
       messageQueue: Boolean(this.setMessageQueuePausedHandler && this.cancelQueuedMessageHandler),
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
       sendImages: sendImages,
-      imageUploads: this.admitReliableMessage && sendImages ? imageUploadPolicy : null,
+      sendAudio,
+      imageUploads: this.admitReliableMessage && (sendImages || sendAudio) ? imageUploadPolicy : null,
       sendMentions: true,
       reliableMessages: this.admitReliableMessage ? { version: 1, maximumAgeSeconds: 604800, messageIdentityVersion: 2 } : null,
       scheduleMessage: Boolean(this.schedule),
@@ -681,6 +704,7 @@ export class ClientSessionAPI {
       currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
       models: (catalog.models ?? []).map(model => ({ id: model.id, name: model.name,
+        ...(model.audioInput === true && { audioInput: true }),
         reasoningLevels: model.reasoningLevels ?? [], defaultReasoningLevel: model.defaultReasoningLevel ?? null })),
       switchModel: actions.switchModel ?? { available: false },
       switchReasoning: actions.switchReasoning ?? { available: false } };
