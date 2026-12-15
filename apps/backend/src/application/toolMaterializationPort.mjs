@@ -1,3 +1,5 @@
+import { matchesGeneratedMcpProof } from "./toolExposurePlan.mjs";
+
 export class ToolMaterializationPort {
   constructor(options = {}) {
     this.coordinator = options.coordinator;
@@ -142,6 +144,8 @@ function hasCurrentAppliedDomains(record, requestedDomains, catalogVersion) {
     || record.appliedCatalogVersion !== catalogVersion
     || record.desiredCatalogVersion !== catalogVersion
     || !record.providerReceipt?.receiptId) return false;
+  if (record.exposurePlan?.refreshMode === "generated_mcp_refresh"
+    && !matchesGeneratedMcpProof(record, record.providerBindingId, record.exposurePlan.capabilityRevision)) return false;
   const applied = new Set((record.appliedDomains ?? []).map((domain) => domain.domainId));
   return requestedDomains.every((domain) => applied.has(domain));
 }

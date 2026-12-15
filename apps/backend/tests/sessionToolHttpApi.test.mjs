@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 import { handleSessionToolHttpRequest } from "../src/application/sessionToolHttpApi.mjs";
+import { associateStartupGateway, bindStartupGateway, issueStartupGateway, revokeStartupGateway } from "../src/application/startupGatewayAttachment.mjs";
 
 function fixture() {
   const calls = [];
@@ -43,7 +44,7 @@ function fixture() {
         "x-corptie-agent-id": " agent ", "x-corptie-session-id": " session ",
         "x-corptie-provider-binding-id": " binding ", ...headers
       }, body, bodyError },
-      response: { resolve }, url: new URL(path, "http://localhost")
+      response: { resolve, setHeader() {} }, url: new URL(path, "http://localhost")
     });
     return { handled, result };
   }
@@ -81,6 +82,42 @@ test("catalog revision and generated list preserve distinct response contracts",
   assert.deepEqual(await f.dispatch("/internal/session/tool/catalog?desiredVersion=v2&observationId=probe", { method: "GET" }).result,
     { status: 200, body: { tools: [] } });
   assert.deepEqual(f.calls[1], { evidence: f.evidence, desiredVersion: "v2", observationId: "probe" });
+});
+
+test("startup pins stay server-side and a consumed ticket cannot dispatch a second call", async t => {
+  const f = fixture();
+  const ticket = issueStartupGateway("test-operation");
+  t.after(() => revokeStartupGateway("test-operation", ticket));
+  associateStartupGateway(ticket, "session");
+  assert.equal(bindStartupGateway("test-operation", "session", "binding"), true);
+  const generation = { desiredVersion: "internal", attempt: 2 };
+  f.dependencies.toolHostService.prepareGatewayHandoff = async () => generation;
+  const setup = await f.dispatch("/internal/session/tool/startup", {
+    method: "GET", headers: { "x-corptie-startup-ticket": ticket }
+  }).result;
+  assert.deepEqual(setup.body, { route: { sessionId: "session", providerBindingId: "binding" }, observeBootstrap: true });
+  const invoke = binding => f.dispatch("/internal/session/tool", {
+    headers: { "x-corptie-bootstrap-call": ticket, "x-corptie-provider-binding-id": binding },
+    body: { tool: "corptie_tool_call", bootstrapGeneration: { attempt: 777 } }
+  }).result;
+  assert.equal((await invoke("wrong")).status, 403);
+  assert.equal((await invoke("binding")).status, 200);
+  assert.equal((await invoke("binding")).body.code, "STARTUP_GATEWAY_EXPIRED");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].bootstrapGeneration, generation);
+});
+
+test("a retry hint is limited to an unpinned tools/list that raced a catalog change", async () => {
+  const f = fixture();
+  const reject = async () => { throw Object.assign(new Error("stale"), {
+    code: "PROVIDER_TOOL_OBSERVATION_STALE", observationReason: "preparation_changed", statusCode: 409
+  }); };
+  f.dependencies.toolHostService.observeGeneratedMcpToolsList = reject;
+  f.dependencies.toolHostService.execute = reject;
+  const list = "/internal/session/tool/catalog?observationId=id";
+  assert.deepEqual((await f.dispatch(list, { method: "GET" }).result).body.details, { retryList: true });
+  assert.equal((await f.dispatch(list + "&desiredVersion=old", { method: "GET" }).result).body.details, undefined);
+  assert.equal((await f.dispatch("/internal/session/tool").result).body.details, undefined);
 });
 
 test("tool body and execution failures preserve status and fallback error codes", async () => {

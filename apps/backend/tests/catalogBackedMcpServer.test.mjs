@@ -69,6 +69,44 @@ test("tools/list diagnostics correlate rejection without exposing backend detail
   }
 });
 
+test("only an explicitly retryable list gets one new observation and calls are never replayed", async () => {
+  const observations = [];
+  const signals = [];
+  let posts = 0;
+  const stale = () => Object.assign(new Error("plan changed"), {
+    code: "PROVIDER_TOOL_OBSERVATION_STALE", details: { retryList: true }
+  });
+  const server = createCatalogBackedMcpServer({
+    pollIntervalMs: 0,
+    client: {
+      get: async (_, { observationId }, { signal }) => {
+        observations.push(observationId);
+        signals.push(signal);
+        if (observations.length === 2) return { tools: [] };
+        throw stale();
+      },
+      post: async () => { posts++; throw stale(); }
+    }
+  });
+  const client = new Client({ name: "catalog-retry-test", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    assert.deepEqual((await client.listTools()).tools, []);
+    assert.equal(observations.length, 2);
+    assert.ok(signals[0] instanceof AbortSignal);
+    assert.equal(signals[0], signals[1]);
+    await assert.rejects(client.listTools());
+    assert.equal(observations.length, 4);
+    assert.equal(new Set(observations).size, 4);
+    assert.equal((await client.callTool({ name: "corptie_tool_call", arguments: {} })).isError, true);
+    assert.equal(posts, 1);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("authenticated MCP announces an assignment-driven catalog revision change", async () => {
   let revision = "catalog:skills:none";
   let changed = 0;

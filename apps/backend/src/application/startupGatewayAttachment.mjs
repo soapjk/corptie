@@ -43,12 +43,12 @@ export function readStartupGateway(ticket) {
   return entry.exchanged ? undefined : entry.route;
 }
 
-export function finishStartupGateway(ticket, desiredVersion) {
+export function finishStartupGateway(ticket, generation) {
   const entry = tickets.get(ticket);
   if (!entry?.route) return;
-  if (!desiredVersion) return revokeStartupGateway(entry.operationId, ticket);
+  if (!generation) return revokeStartupGateway(entry.operationId, ticket);
   entry.exchanged = true;
-  entry.desiredVersion = desiredVersion;
+  entry.generation = generation;
 }
 
 export function consumeStartupObservation(ticket, evidence) {
@@ -56,5 +56,5 @@ export function consumeStartupObservation(ticket, evidence) {
   if (!entry?.exchanged || entry.route.sessionId !== evidence.sessionId
     || entry.route.providerBindingId !== evidence.providerBindingId) return null;
   revokeStartupGateway(entry.operationId, ticket);
-  return entry.desiredVersion;
+  return entry.generation;
 }

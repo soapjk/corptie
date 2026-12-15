@@ -42,3 +42,23 @@ test("early list returns without waiting, early call is refused, concurrent boun
   await Promise.all([client.get("/internal/session/tool/catalog"), client.post("/internal/session/tool", {})]);
   assert.equal(exchanges, 3);
 });
+
+test("concurrent first calls share one observation and a fresh bound list retires the cached proof", async () => {
+  for (const mode of ["cached", "listed", "delegated"]) {
+    let bound = false;
+    const claims = [];
+    const client = new CollaborationHttpClient({ baseUrl: "http://localhost", startupTicket: "secret", fetch(url, init) {
+      if (url.pathname.endsWith("/startup")) {
+        return Response.json(bound ? { route: { sessionId: "s", providerBindingId: "b" }, observeBootstrap: mode !== "delegated" }
+          : { tools: [], revision: "startup" });
+      }
+      if (init.method === "POST") claims.push(init.headers["x-corptie-bootstrap-call"]);
+      return Response.json({ tools: [] });
+    } });
+    await client.get("/internal/session/tool/catalog");
+    bound = true;
+    if (mode === "listed") await client.get("/internal/session/tool/catalog");
+    await Promise.all([client.post("/internal/session/tool"), client.post("/internal/session/tool")]);
+    assert.deepEqual(claims, [mode === "cached" ? "secret" : undefined, undefined]);
+  }
+});

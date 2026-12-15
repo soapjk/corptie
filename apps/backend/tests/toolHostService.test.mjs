@@ -31,7 +31,9 @@ test("coordination catalog distinguishes child dispatch, resource reads and inde
 test("Claude tools/list never eagerly connects or exposes assigned MCP schemas", async () => {
   const catalog = new HostToolCatalog([{ id: "business", tools: [{ name: "business_read", inputSchema: { type: "object" } }], execute: () => "ok" }]);
   const plan = buildToolExposurePlan({ catalog, desiredDomains: ["business"], capabilities: CLAUDE_TOOL_SCHEMA_CAPABILITIES });
-  const record = { status: "applied", appliedVersion: "v1", desiredVersion: "v1", exposurePlan: plan, catalogVersion: catalog.snapshot().catalogVersion };
+  const record = { logicalSessionId: "logical:one", providerBindingId: "binding:one", status: "applied",
+    appliedVersion: "v1", desiredVersion: "v1", exposurePlan: plan,
+    appliedCatalogVersion: catalog.snapshot().catalogVersion, desiredCatalogVersion: catalog.snapshot().catalogVersion };
   let connections = 0;
   const service = new ToolHostService({ resolveInvocation: input => input, registry: {}, catalog, coordinator: {
     store: { getSessionToolCatalogMaterialization: () => record },
@@ -228,21 +230,24 @@ test("bootstrap attachment reuses the strict gate plan instead of recalculating 
 
 test("generated MCP observation diagnostics report safe received/accepted/rejected identities only", async () => {
   const events = [];
+  const catalog = new HostToolCatalog([]);
   const record = {
     ...preparedGenerationRecord(), status: "applied", appliedVersion: "desired:prepared",
-    exposurePlan: { ownership: {} }
+    desiredCatalogVersion: catalog.snapshot().catalogVersion, appliedCatalogVersion: catalog.snapshot().catalogVersion,
+    exposurePlan: { exposurePlanHash: "plan:prepared", ownership: {} }
   };
   let rejectObservation = false;
   let observations = 0;
   const service = new ToolHostService({ resolveInvocation: input => input,
-    registry: new AgentProviderRegistry([]), catalog: new HostToolCatalog([]),
+    registry: new AgentProviderRegistry([]), catalog,
     coordinator: {
       store: { getSessionToolCatalogMaterialization: () => record },
       observeGeneratedMcpToolsList: async () => {
         observations += 1;
         if (rejectObservation) throw Object.assign(new Error("SECRET provider error and env"), {
-          code: "PROVIDER_TOOL_OBSERVATION_STALE"
+          code: "PROVIDER_TOOL_OBSERVATION_STALE", observationReason: "version_mismatch"
         });
+        return record;
       }
     },
     recordRuntimeEvent: (event) => events.push(event)
@@ -261,6 +266,7 @@ test("generated MCP observation diagnostics report safe received/accepted/reject
   assert.equal(observations, 2);
   assert.deepEqual(events.map((event) => event.details.observationOutcome), ["received", "accepted", "received", "rejected"]);
   assert.equal(events[3].errorCode, "PROVIDER_TOOL_OBSERVATION_STALE");
+  assert.equal(events[3].details.observationReason, "version_mismatch");
   assert.equal(events[1].appliedVersion, record.desiredVersion);
   for (const event of events) {
     assert.equal(event.logicalSessionId, record.logicalSessionId);

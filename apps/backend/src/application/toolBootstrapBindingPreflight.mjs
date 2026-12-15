@@ -49,8 +49,7 @@ export class ToolBootstrapBindingPreflight {
     // Startup preparation may verify or reconnect the existing binding, but
     // only an explicit Restart/Recovery operation may replace its Thread.
     if (candidate.untrustedAppliedProof) {
-      await this.#markRecoveryRequired(input);
-      return recoveryRequired(input);
+      return this.#markRecoveryRequired(input, candidate.record?.resourceVersion);
     }
     try {
       const result = await this.coordinator.ensureApplied(input);
@@ -73,27 +72,22 @@ export class ToolBootstrapBindingPreflight {
       // that implementation detail with the product-level recovery state so
       // an intentional bootstrap ABI upgrade does not surface as a fleet of
       // apparently broken Codex threads after an App update.
-      await this.#markRecoveryRequired(input);
-      return recoveryRequired(input);
+      return this.#markRecoveryRequired(input, error.failedResourceVersion ?? candidate.record?.resourceVersion);
     }
   }
 
-  async #markRecoveryRequired(input) {
-    if (typeof this.coordinator.markBindingRecoveryRequired === "function") {
-      await this.coordinator.markBindingRecoveryRequired(
-        input.logicalSessionId,
-        input.providerBindingId,
-        RECOVERY_REQUIRED_CODE,
-        RECOVERY_REQUIRED_SUMMARY
-      );
-      return;
-    }
-    await this.coordinator.invalidateAppliedProof(
-      input.logicalSessionId,
-      input.providerBindingId,
-      RECOVERY_REQUIRED_CODE,
-      RECOVERY_REQUIRED_SUMMARY
-    );
+  async #markRecoveryRequired(input, expectedVersion) {
+    // A tools/list on a resumed Session can win while this candidate is queued.
+    const marker = this.coordinator.markBindingRecoveryRequired ?? this.coordinator.invalidateAppliedProof;
+    const result = Number.isSafeInteger(expectedVersion) && await marker.call(this.coordinator,
+      input.logicalSessionId, input.providerBindingId, RECOVERY_REQUIRED_CODE, RECOVERY_REQUIRED_SUMMARY, expectedVersion);
+    if (result?.status === "error" && result.lastErrorCode === RECOVERY_REQUIRED_CODE) return recoveryRequired(input);
+    return Object.freeze({
+      logicalSessionId: input.logicalSessionId,
+      sourceBindingId: input.providerBindingId,
+      status: "superseded",
+      code: null
+    });
   }
 }
 

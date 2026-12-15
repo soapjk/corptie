@@ -8,13 +8,13 @@ export class CollaborationHttpClient {
     this.sessionScope = options.sessionScope ?? {};
   }
 
-  get(path, search = {}) {
+  get(path, search = {}, { signal } = {}) {
     const url = new URL(path, this.baseUrl);
     for (const [key, value] of Object.entries(search)) {
       if (value == null || value === "") continue;
       for (const entry of Array.isArray(value) ? value : [value]) url.searchParams.append(key, String(entry));
     }
-    return this.#request(url, { method: "GET" });
+    return this.#request(url, { method: "GET", ...(signal ? { signal } : {}) });
   }
 
   post(path, body = {}) {
@@ -58,7 +58,7 @@ export class CollaborationHttpClient {
               if (!data || !["AgentChanged", "SkillChanged"].includes(type)) continue;
               const event = JSON.parse(data);
               const changedAgentId = event?.payload?.entity?.agentId ?? event?.entity?.agentId ?? null;
-              if (type === "SkillChanged" || changedAgentId === this.agentId) onChange();
+              if (type === "SkillChanged" || (this.roleId && changedAgentId === this.roleId)) onChange();
             }
           }
         } catch (error) {
@@ -86,7 +86,9 @@ export class CollaborationHttpClient {
       const setup = await this.pendingExchange;
       if (setup.route) {
         this.sessionScope = setup.route;
-        this.bootstrapObservation = this.listedStartupTools ? ticket : null;
+        if (this.startupTicket === ticket && this.listedStartupTools && setup.observeBootstrap !== false) {
+          this.bootstrapObservation = ticket;
+        }
         this.startupTicket = null;
       } else if (init.method === "GET" && url.pathname.startsWith("/internal/session/tool/catalog")) {
         if (url.pathname === "/internal/session/tool/catalog") this.listedStartupTools = true;
@@ -132,6 +134,8 @@ export class CollaborationHttpClient {
       if (payload.details && typeof payload.details === "object") error.details = payload.details;
       throw error;
     }
+    // A successful bound list supersedes any cached startup definitions.
+    if (init.method === "GET" && url.pathname === "/internal/session/tool/catalog") this.bootstrapObservation = null;
     return payload;
   }
 }
