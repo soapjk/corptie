@@ -149,6 +149,15 @@ public final class BackendTransport: Sendable {
     /// The endpoint of a relayed workspace is still loopback. Use the grant,
     /// never the URL or an SSH alias, to isolate cached presentation state.
     public let workspaceScope: ClientWorkspaceScope?
+    private let workspaceGateway: BackendTransport?
+
+    /// The grant can outlive the gateway credentials. Keep the existing sync
+    /// socket only when both wrappers use the same authenticated origin.
+    public func sharesWorkspaceConnection(with other: BackendTransport) -> Bool {
+        if self === other { return true }
+        guard let workspaceScope, let workspaceGateway else { return false }
+        return workspaceScope == other.workspaceScope && workspaceGateway === other.workspaceGateway
+    }
     private let session: URLSession?
     private let bearerToken: String?
     private let pairingOnly: Bool
@@ -221,6 +230,7 @@ public final class BackendTransport: Sendable {
         }
         self.endpoint = endpoint
         self.workspaceScope = nil
+        self.workspaceGateway = nil
         self.bearerToken = bearerToken
         self.pairingOnly = pairingOnly
         let config = configuration.copy() as! URLSessionConfiguration
@@ -247,9 +257,10 @@ public final class BackendTransport: Sendable {
     public init(endpoint: BackendEndpoint, data: @escaping DataHandler, bytes: @escaping ByteHandler,
                 sessionSyncSocket: SessionSyncClient.SocketFactory? = nil,
                 hostSyncSocket: (@Sendable (UUID) async throws -> any SessionSyncSocket)? = nil, sessionSyncCache: SessionSyncCache? = nil,
-                workspaceScope: ClientWorkspaceScope? = nil) {
+                workspaceScope: ClientWorkspaceScope? = nil, workspaceGateway: BackendTransport? = nil) {
         self.endpoint = endpoint
         self.workspaceScope = workspaceScope
+        self.workspaceGateway = workspaceGateway
         self.session = nil
         self.bearerToken = nil
         self.pairingOnly = false
@@ -515,7 +526,7 @@ extension BackendTransport {
         return BackendTransport(endpoint: endpoint, data: { [self] in try await httpResponse(for: routed($0)) },
             bytes: { [self] in try await bytes(for: routed($0)) }, sessionSyncSocket: { [self] in
                 try await openSessionSyncSocket(relayPeerID: nil, targetHostID: host.id, targetPrincipalID: principal)
-            }, workspaceScope: ClientWorkspaceScope(hostID: host.id, principalID: principal))
+            }, workspaceScope: ClientWorkspaceScope(hostID: host.id, principalID: principal), workspaceGateway: self)
     }
 
     public func readOnlyTransport(to host: ClientSharedHost) -> BackendTransport {

@@ -95,6 +95,9 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
         public let available: Bool
         public let reason: String?
         public let supportsModels: Bool
+        public let supportsReasoning: Bool?
+        public let supportsServiceTier: Bool?
+        public let supportsAccountUsage: Bool?
     }
     public let schemaVersion: Int
     public let sourceSessionId: String

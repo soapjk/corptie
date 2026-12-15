@@ -16,6 +16,13 @@ final class ProviderCatalogStore: ObservableObject {
     private(set) var workspace: RemoteProjectTarget?
     private(set) var workspaceSessionID: String?
     private(set) var roles: [Role] = []
+    private var configuredCreationModel: String?
+    var creationProviders: [AgentProviderDescriptor] {
+        agentProviders.filter { $0.supports("session.create") && $0.isExecutionEnabled }
+    }
+    func creationDefaultModel(for provider: String) -> String? {
+        provider == defaultSessionProviderId ? configuredCreationModel : nil
+    }
     let api: ClientProviderCatalogAPI
     private let publishError: (String?) -> Void
 
@@ -49,8 +56,11 @@ final class ProviderCatalogStore: ObservableObject {
         roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
             systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
         defaultSessionProviderId = options.defaultProviderId
+        configuredCreationModel = options.currentModel
         agentProviders = options.providers.map {
-            .init(workspaceProvider: $0.id, name: $0.name, available: $0.available, models: $0.supportsModels)
+            .init(workspaceProvider: $0.id, name: $0.name, available: $0.available, models: $0.supportsModels,
+                  reasoning: $0.supportsReasoning, serviceTier: $0.supportsServiceTier == true,
+                  accountUsage: $0.supportsAccountUsage == true)
         }
     }
 

@@ -159,12 +159,54 @@ struct ComposerGlassActionBackground: View {
     }
 }
 
+enum DraftComposerUsageSource {
+    case pending
+    case local(URL)
+    case workspace(BackendTransport)
+
+    @MainActor init(catalog: ProviderCatalogStore?, baseURL: URL) {
+        guard let catalog else { self = .pending; return }
+        if let target = catalog.workspace { self = .workspace(target.transport) }
+        else { self = .local(baseURL) }
+    }
+
+    struct Identity: Hashable {
+        let route: ObjectIdentifier?
+        let provider: String
+        let model: String?
+    }
+
+    func identity(provider: String, model: String?) -> Identity {
+        if case .workspace(let route) = self {
+            return Identity(route: ObjectIdentifier(route), provider: provider, model: model)
+        }
+        return Identity(route: nil, provider: provider, model: model)
+    }
+
+    func read(provider: String, model: String?) async throws -> SessionUsageResponse? {
+        switch self {
+        case .pending: return nil
+        case .local(let baseURL):
+            let snapshot = try await ClientHostUsageAPI(baseURL: baseURL).providerUsage(provider: provider, model: model)
+            return snapshot.matching(provider: provider, model: model)
+        case .workspace(let route):
+            guard let scope = route.workspaceScope else { throw ClientConnectionError.invalidCredential }
+            let overview = try await ClientProviderSettingsAPI(transport: route, expectedHost: scope.hostID.uuidString)
+                .readQuotaOverview()
+            guard let group = overview.groups.first(where: { $0.id == provider }),
+                  let usage = group.accounts.first(where: { $0.current })?.usage,
+                  usage.provider == provider, usage.model == nil || usage.model == model else { return nil }
+            return .init(account: usage, context: nil, accountFresh: false)
+        }
+    }
+}
+
 /// One stored read per draft scope, cancelled with the leaf. No timer or global observation.
 struct DraftComposerUsageSurface: View {
     let provider: String
     let model: String?
     let supported: Bool?
-    let baseURL: URL
+    let source: DraftComposerUsageSource
     @State private var usage: SessionUsageResponse?
     @State private var loadState: UsageLoadState = .loading
 
@@ -173,11 +215,11 @@ struct DraftComposerUsageSurface: View {
                      isDraft: true, inline: true, accountSupported: supported)
             .frame(maxWidth: .infinity, alignment: .leading)
             .task {
-                guard !provider.isEmpty else { loadState = .ready; return }
+                guard !provider.isEmpty, supported != false else { loadState = .ready; return }
                 do {
-                    let snapshot = try await ClientHostUsageAPI(baseURL: baseURL).providerUsage(provider: provider, model: model)
+                    let snapshot = try await source.read(provider: provider, model: model)
                     guard !Task.isCancelled else { return }
-                    usage = snapshot.matching(provider: provider, model: model)
+                    usage = snapshot
                     loadState = .ready
                 } catch {
                     if !Task.isCancelled { loadState = .failed }

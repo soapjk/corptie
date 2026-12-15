@@ -127,7 +127,11 @@ extension UnifiedCreationDraft {
             } catch {
                 // Keep the real stage, frozen intent, completed preparation and
                 // all identities. An uncertain receipt must never start a new operation.
-                self.error = error.localizedDescription
+                if ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
+                    self.error = issue.message
+                } else {
+                    self.error = error.localizedDescription
+                }
             }
         }
     }

@@ -33,6 +33,22 @@ final class DeviceProjectPagesTests: XCTestCase {
         XCTAssertEqual(picker.rows(matching: "absent", in: .init()).map(\.id), [.empty])
     }
 
+    func testPickerKeepsSelectedProjectAvatarAndBranchAfterClosingDevicePage() throws {
+        let project = try JSONDecoder().decode(ClientProject.self, from: Data("""
+            {"id":"p","name":"Demo","maintenanceBranch":"main","status":"active","hasAvatar":true,"updatedAt":"v2"}
+            """.utf8))
+        var selection: ProjectPickerItem?
+        let device = DeviceProjectGroup(id: "host", name: "Mac", route: "paired", items: [project]) {
+            _, _ in throw ClientConnectionError.invalidResponse
+        } choose: { _, item in selection = item }
+        let picker = ConversationProjectPicker(devices: [device], selectedDevice: "host",
+            selectedProject: nil, create: {}, chat: {})
+        picker.rows(matching: "Demo", in: .init()).first { $0.action == .project("host", "p") }?.perform?()
+        XCTAssertEqual(selection?.inventoryProject, project)
+        XCTAssertEqual(selection?.displayName, project.displayName)
+        XCTAssertNil(ProjectPickerItem(id: "p", name: "Local").inventoryProject)
+    }
+
     func testLocalSearchIncludesLaterPagesAndChatIsIndependent() {
         var events: [String] = []
         let local = DeviceProjectGroup<String>(id: "local", name: "本机", local: (0..<2500).map {

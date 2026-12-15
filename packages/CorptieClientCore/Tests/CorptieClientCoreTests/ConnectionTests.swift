@@ -41,6 +41,12 @@ struct ConnectionTests {
             throw CancellationError()
         })
         let routed = try base.workspaceTransport(to: host)
+        let sibling = try base.workspaceTransport(to: host)
+        let otherGrant = try base.workspaceTransport(to: ClientSharedHost(hostId: id, name: "Linux",
+            scope: "workspace", principalId: UUID()))
+        #expect(routed.sharesWorkspaceConnection(with: sibling))
+        #expect(!routed.sharesWorkspaceConnection(with: otherGrant))
+        #expect(!routed.sharesWorkspaceConnection(with: base))
         var request = try endpoint.request(path: ["client", "v1", "projects", "create"])
         request.httpMethod = "POST"
         request.httpBody = Data("{}".utf8)

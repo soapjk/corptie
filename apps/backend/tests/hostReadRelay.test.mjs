@@ -149,6 +149,9 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.notEqual(desktopHosts[0].principalId, workspace.principalId);
   const principal = desktopHosts[0].principalId;
   const taskURL = path + "/work:first/tasks";
+  assert.deepEqual(await mac.call(taskURL, undefined, "desktop", principal),
+    { status: 200, body: { projectId: "work:first", providerId: null, principal } });
+  assert.equal((await mac.call(taskURL, undefined, "desktop", workspace.principalId)).status, 403);
   assert.equal((await mac.call(taskURL, { title: "stale" }, "desktop", workspace.principalId)).status, 403);
   assert.deepEqual(await mac.call(taskURL + "?providerId=engine", undefined, "desktop", principal),
     { status: 200, body: { projectId: "work:first", providerId: "engine", principal } });

@@ -275,6 +275,37 @@ public struct ComposerShellSurface: ViewModifier {
     }
 }
 
+/// The creation surface supplies the same typography for both destinations.
+public struct ConversationCreationTitle<Logo: View>: View {
+    private let projectTitle: String?
+    private let chatTitle: String
+    private let logo: (CGFloat) -> Logo
+
+    public init(projectTitle: String?, chatTitle: String, @ViewBuilder logo: @escaping (CGFloat) -> Logo) {
+        self.projectTitle = projectTitle
+        self.chatTitle = chatTitle
+        self.logo = logo
+    }
+
+    public var body: some View {
+        let title = projectTitle ?? chatTitle
+        HStack(spacing: 8) {
+            if projectTitle != nil {
+                logo(ceil(creationTitleSize / ObjectiveAvatarGeometry.visualScale))
+                    .accessibilityHidden(true)
+            }
+            Text(verbatim: title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("conversation-creation-title")
+        }
+        .help(title)
+    }
+}
+
+private let creationTitleSize: CGFloat = 26
+
 /// Shared welcome layout for a new chat or project task.
 public struct ConversationCreationSurface<Title: View, Composer: View, Destination: View, Notice: View>: View {
     @ViewBuilder public let title: () -> Title
@@ -292,7 +323,7 @@ public struct ConversationCreationSurface<Title: View, Composer: View, Destinati
 
     public var body: some View {
         VStack(spacing: 28) {
-            title().font(.system(size: 26, weight: .semibold))
+            title().font(.system(size: creationTitleSize, weight: .semibold))
             VStack(spacing: 0) {
                 composer()
                 destination().padding(.horizontal, 16).padding(.vertical, 10)

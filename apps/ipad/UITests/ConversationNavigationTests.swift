@@ -8,7 +8,9 @@ final class ConversationNavigationTests: XCTestCase {
         let plus = app.buttons["project-outline-create"]
         guard plus.waitForExistence(timeout: 10) else { throw XCTSkip("Requires a paired workspace") }
         plus.tap()
-        XCTAssertTrue(app.staticTexts["今天想做什么？"].waitForExistence(timeout: 2))
+        let heading = app.staticTexts["conversation-creation-title"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 2))
+        XCTAssertFalse(heading.label.isEmpty)
         XCTAssertTrue(app.descendants(matching: .any)["conversation-composer-input"].exists)
         XCTAssertTrue(app.buttons["发送"].exists)
         app.buttons["返回"].tap()

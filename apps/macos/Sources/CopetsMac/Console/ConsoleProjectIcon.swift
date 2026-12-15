@@ -1,4 +1,6 @@
 import AppKit
+import CorptieClientCore
+import CorptieConversation
 import Foundation
 import ImageIO
 import os
@@ -102,6 +104,18 @@ actor ConsoleProjectIconLoader {
             return context.makeImage()
         }
         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        return thumbnail(source)
+    }
+
+    func remoteImage(projectID: String, transport: BackendTransport) async -> CGImage? {
+        guard let scope = transport.workspaceScope, let raw = try? scope.resourceID(projectID),
+              let avatar = try? await ClientInventory(transport: transport).projectAvatar(id: raw),
+              !Task.isCancelled, avatar.data.count <= 8 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(avatar.data as CFData, nil) else { return nil }
+        return thumbnail(source)
+    }
+
+    private func thumbnail(_ source: CGImageSource) -> CGImage? {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 48,
@@ -116,6 +130,41 @@ actor ConsoleProjectIconLoader {
         "src/app/icon.png", "assets/icon.svg", "assets/icon.png", "assets/logo.svg", "assets/logo.png",
         ".idea/icon.svg", "Resources/AppIcon.icns", "AppIcon.icns", "apps/macos/Sources/CopetsMac/Resources/AppIcon.icns"
     ]
+}
+
+struct CreationProjectLogo: View {
+    let project: Project
+    let size: CGFloat
+    let local: ConsoleProjectIconSource?
+    let remote: RemoteProjectTarget?
+
+    private struct Key: Hashable {
+        let projectID: String
+        let local: ConsoleProjectIconSource?
+        let route: ObjectIdentifier?
+        let avatarVersion: String?
+    }
+
+    @State private var resolved: (key: Key, image: CGImage?)?
+
+    var body: some View {
+        let key = Key(projectID: project.id, local: local, route: remote.map { ObjectIdentifier($0.transport) },
+                      avatarVersion: remote?.avatarVersion)
+        let loader = ConsoleProjectIconLoader.shared
+        let image = resolved?.key == key ? resolved?.image : local.flatMap { loader.displayedImage(for: $0) }
+        let edge = ObjectiveAvatarGeometry.displaySize(for: size)
+        CorptieConversation.ObjectiveAvatarView(objectiveID: project.id, name: project.name, size: size,
+            picture: image.map { Image(decorative: $0, scale: 2).resizable().scaledToFit().frame(width: edge, height: edge) })
+            .task(id: key) {
+                let loaded: CGImage?
+                if let local {
+                    loaded = await loader.image(for: local)
+                } else if let remote, remote.avatarVersion != nil {
+                    loaded = await loader.remoteImage(projectID: project.id, transport: remote.transport)
+                } else { return }
+                if !Task.isCancelled { resolved = (key, loaded) }
+            }
+    }
 }
 
 struct ConsoleProjectIcon: View {

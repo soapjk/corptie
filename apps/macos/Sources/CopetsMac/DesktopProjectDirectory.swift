@@ -2,6 +2,10 @@ import Combine
 import Foundation
 import CorptieClientCore
 
+extension ClientProject {
+    var avatarVersion: String? { hasAvatar ? updatedAt : nil }
+}
+
 /// Only the sidebar summaries the user has opened live here. Local State Sync
 /// owns its own revision and must never replace or persist another host's rows.
 @MainActor
@@ -11,6 +15,7 @@ final class DesktopProjectDirectory: ObservableObject {
         var loaded = false
         var cursor: String?
         var error: String?
+        var accessIssue: ProjectAccessIssue?
     }
 
     @Published private(set) var revision: UInt64 = 0
@@ -24,6 +29,7 @@ final class DesktopProjectDirectory: ObservableObject {
     private var routes: [String: BackendTransport] = [:]
     private var projectIDs: [String: [String]] = [:]
     private var hostIDs: [String: String] = [:]
+    private var avatarVersions: [String: String] = [:]
     private var discovering = false
     private let sessionsChanged: () -> Void
 
@@ -59,7 +65,7 @@ final class DesktopProjectDirectory: ObservableObject {
               let device = hosts.first(where: { $0.id == hostID }),
               let route = routes[hostID], let scope = route.workspaceScope,
               let raw = try? scope.resourceID(id) else { return nil }
-        return .init(host: device, transport: route, id: raw, name: project.displayName)
+        return .init(host: device, transport: route, id: raw, name: project.displayName, avatarVersion: avatarVersions[id])
     }
 
     func route(for id: String) throws -> BackendTransport {
@@ -81,8 +87,11 @@ final class DesktopProjectDirectory: ObservableObject {
         if let prior = routes[host.id], prior.workspaceScope != scope { remove(host.id) }
         if let index = hosts.firstIndex(where: { $0.id == host.id }) { hosts[index] = host }
         else { hosts.append(host) }
-        if routes[host.id] == nil { routes[host.id] = target.transport }
-        let project = upsert(host.id, scope: scope, id: target.id, name: target.name, first: true)
+        if routes[host.id]?.sharesWorkspaceConnection(with: target.transport) != true {
+            routes[host.id] = target.transport
+        }
+        let project = upsert(host.id, scope: scope, id: target.id, name: target.name,
+                             avatarVersion: target.avatarVersion, first: true)
         expanded.insert(host.id)
         if created {
             // Let the receipt make an empty project immediately visible.
@@ -93,7 +102,8 @@ final class DesktopProjectDirectory: ObservableObject {
         return project
     }
 
-    private func upsert(_ host: String, scope: ClientWorkspaceScope, id: String, name: String, first: Bool) -> Project {
+    private func upsert(_ host: String, scope: ClientWorkspaceScope, id: String, name: String,
+                        avatarVersion: String?, first: Bool) -> Project {
         let key = scope.scopedID(id)
         let project = Project(id: key, workspaceId: scope.key, name: name, description: "",
             status: "active", profile: "general", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
@@ -103,6 +113,7 @@ final class DesktopProjectDirectory: ObservableObject {
             else { projectIDs[host, default: []].append(key) }
         }
         hostIDs[key] = host
+        avatarVersions[key] = avatarVersion
         projects[key] = project
         return project
     }
@@ -119,6 +130,7 @@ final class DesktopProjectDirectory: ObservableObject {
         for id in ids {
             projects[id] = nil
             hostIDs[id] = nil
+            avatarVersions[id] = nil
             pages[id] = nil
             expanded.remove(id)
         }
@@ -144,6 +156,7 @@ final class DesktopProjectDirectory: ObservableObject {
         if next && cursor == nil { return }
         pages[key, default: Page()].loading = true
         pages[key]?.error = nil
+        pages[key]?.accessIssue = nil
         revision &+= 1
         defer { pages[key]?.loading = false; revision &+= 1 }
         do {
@@ -159,20 +172,21 @@ final class DesktopProjectDirectory: ObservableObject {
                       !page.hasMore || (page.nextCursor != nil && cursor != page.nextCursor) else {
                     throw ClientConnectionError.invalidResponse
                 }
-                guard previous === routes[key] || routes[key]?.workspaceScope == scope else { return }
+                guard previous === routes[key] || routes[key]?.sharesWorkspaceConnection(with: route) == true else { return }
                 if let prior = routes[key], prior.workspaceScope != scope {
                     let open = expanded.contains(key)
                     remove(key)
                     if open { expanded.insert(key) }
                 }
-                if routes[key] == nil { routes[key] = route }
-                if !next, !page.hasMore, previous === routes[key] {
+                if !next, !page.hasMore, previous === routes[key], previous?.workspaceScope == scope {
                     let stale = known.subtracting(page.items.map { scope.scopedID($0.id) })
                     projectIDs[key]?.removeAll { stale.contains($0) }
                     removeProjects(stale)
                 }
+                if routes[key]?.sharesWorkspaceConnection(with: route) != true { routes[key] = route }
                 for item in page.items {
-                    _ = upsert(key, scope: scope, id: item.id, name: item.displayName, first: false)
+                    _ = upsert(key, scope: scope, id: item.id, name: item.displayName,
+                               avatarVersion: item.avatarVersion, first: false)
                 }
                 pages[key] = Page(loaded: true, cursor: page.hasMore ? page.nextCursor : nil)
             } else {
@@ -208,7 +222,12 @@ final class DesktopProjectDirectory: ObservableObject {
                 sessionsChanged()
             }
         } catch is CancellationError { return }
-        catch { pages[key, default: Page()].error = error.localizedDescription }
+        catch {
+            guard !Task.isCancelled, pages[key] != nil else { return }
+            let issue = ProjectAccessIssue(error)
+            pages[key]?.accessIssue = issue
+            pages[key]?.error = issue?.message ?? error.localizedDescription
+        }
     }
 
     // Only prune rows that were present before a complete, authoritative refresh.

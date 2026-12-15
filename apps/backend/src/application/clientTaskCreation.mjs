@@ -47,13 +47,19 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query, 
   const providers = (options.providers ?? []).filter(row => typeof row.id === "string").map(row => ({
     id: row.id, name: typeof row.name === "string" ? row.name : row.id,
     available: row.available === true, reason: row.available === true ? null : "PROVIDER_CAPABILITY_UNAVAILABLE",
-    supportsModels: row.supportsModels === true
+    supportsModels: row.supportsModels === true,
+    supportsReasoning: row.supportsReasoning === true,
+    supportsServiceTier: row.supportsServiceTier === true,
+    supportsAccountUsage: row.supportsAccountUsage === true
   }));
   if (providerId !== null && !providers.some(row => row.id === providerId && row.available)) {
     throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
   }
   const models = (options.models ?? []).filter(row => typeof row.id === "string").map(row => ({
     id: row.id, name: typeof row.name === "string" ? row.name : row.id,
+    serviceTiers: Array.isArray(row.serviceTiers) ? row.serviceTiers
+      .filter(tier => typeof tier?.id === "string" && typeof tier.name === "string")
+      .map(({ id, name }) => ({ id, name })) : [],
     reasoningLevels: Array.isArray(row.reasoningLevels) ? row.reasoningLevels.filter(value => typeof value === "string") : [],
     defaultReasoningLevel: typeof row.defaultReasoningLevel === "string" ? row.defaultReasoningLevel : null
   }));

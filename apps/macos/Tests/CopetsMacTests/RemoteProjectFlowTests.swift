@@ -8,12 +8,46 @@ import CorptieConversation
 private actor RemoteRequests {
     var paths: [String] = []
     var principals: [String?] = []
+    private var denied = false
+
+    func setDenied(_ value: Bool) { denied = value }
 
     func reply(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
         let path = url.path.components(separatedBy: "/api/").last.map { $0.hasPrefix("/") ? $0 : "/" + $0 } ?? url.path
         paths.append(url.path)
         principals.append(request.value(forHTTPHeaderField: "X-Corptie-Host-Principal"))
+        func json(_ value: String, status: Int = 200) throws -> (Data, HTTPURLResponse) {
+            (Data(value.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        }
+        if denied { return try json(#"{"code":"HOST_ACCESS_DENIED"}"#, status: 403) }
+        if path == "/client/v1/projects/p/avatar" {
+            let png = try XCTUnwrap(Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            return (png, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                       headerFields: ["Content-Type": "image/png"])))
+        }
+        if path == "/client/v1/projects/p/tasks", request.httpMethod == "GET" {
+            let selected = url.query == "providerId=engine"
+            return try json("""
+            {"schemaVersion":1,"sourceSessionId":"","project":{"id":"p","name":"Remote"},
+             "agents":[{"id":"remote-agent","name":"Remote role"}],"priorities":["medium"],
+             "providers":[{"id":"disabled","name":"Disabled","available":false,"supportsModels":false},
+                          {"id":"engine","name":"Engine","available":true,"supportsModels":true,
+                           "supportsReasoning":false,"supportsServiceTier":true,"supportsAccountUsage":true}],
+             "defaultProviderId":"engine","providerId":\(selected ? "\"engine\"" : "null"),"currentModel":"remote-model",
+             "models":\(selected ? #"[{"id":"remote-model","name":"Model","reasoningLevels":[],"serviceTiers":[{"id":"fast","name":"Fast"}]}]"# : "[]")}
+            """)
+        }
+        if path == "/client/v1/provider-settings/quotas" {
+            let hostID = try XCTUnwrap(url.path.split(separator: "/").dropFirst(3).first)
+            return try json("""
+            {"serverId":"\(hostID)","groups":[{"id":"engine","name":"Engine","state":"available","accounts":[
+             {"id":"a","name":"Other","current":false,"state":"available","usage":{"provider":"engine","model":"other"}},
+             {"id":"b","name":"Current","current":true,"state":"available","usage":{"provider":"engine","model":"remote-model",
+              "available":true,"rateLimits":{"primary":{"usedPercent":35}}}}]}]}
+            """)
+        }
         if path.hasSuffix("/session-hierarchy") {
             let data = """
             {"schemaVersion":1,"scope":{"projectId":"p","mode":"roots","queryHash":"abc"},
@@ -56,6 +90,240 @@ private actor RemoteRequests {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
+    @MainActor func testRemoteDraftUsesScopedCatalogAndRestoresLocalChoicesWithoutReloadingOnTyping() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: host)
+        let directory = DesktopProjectDirectory()
+        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Remote"))
+        let local = ProviderCatalogStore(baseURL: base.endpoint.baseURL, publishError: { _ in })
+        let draft = UnifiedCreationDraft()
+        draft.selectProject("p")
+        draft.roleID = "local-agent"
+        draft.selectModel(provider: "local", model: "local-model")
+        draft.reasoningLevel = "high"
+        draft.serviceTier = "fast"
+        draft.prompt = "hello"
+        draft.selectProject(project.id)
+        XCTAssertNil(draft.catalog(local: local, directory: directory))
+        XCTAssertNil(draft.roleID)
+        XCTAssertTrue(draft.providerID.isEmpty)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        let catalog = try XCTUnwrap(draft.catalog(local: local, directory: directory))
+        XCTAssertTrue(catalog.workspace?.transport === route)
+        draft.reconcile(roles: catalog.roles, catalog: catalog)
+        XCTAssertEqual(draft.roleID, "remote-agent")
+        XCTAssertEqual(draft.providerID, "engine")
+        XCTAssertEqual(draft.modelID, "remote-model")
+        XCTAssertNil(draft.reasoningLevel)
+        XCTAssertEqual(draft.serviceTier, "default")
+        XCTAssertEqual(catalog.creationProviders.map(\.id), ["engine"])
+        let provider = try XCTUnwrap(catalog.creationProviders.first)
+        XCTAssertTrue(provider.supports("configuration.serviceTier.switch"))
+        XCTAssertFalse(provider.supports("configuration.reasoning.switch"))
+        XCTAssertFalse(provider.supports("configuration.permissions.update"))
+        XCTAssertTrue(provider.supports("usage.account.read"))
+        let revision = draft.optionsRevision
+        for i in 0..<100 { draft.prompt = "hello \(i)" }
+        draft.selectProject(project.id)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        XCTAssertEqual(draft.optionsRevision, revision)
+        let models = try await catalog.fetchModels(for: provider.id, forceRefresh: false)
+        XCTAssertEqual(models.models.first?.serviceTiers?.first?.id, "fast")
+        let source = DraftComposerUsageSource(catalog: catalog, baseURL: base.endpoint.baseURL)
+        let usage = try await source.read(provider: provider.id, model: draft.modelID)
+        XCTAssertEqual(usage?.account.rateLimits?.primary?.usedPercent, 35)
+        let other = try await source.read(provider: provider.id, model: "other")
+        XCTAssertNil(other)
+        let prefix = "/client/v1/hosts/\(host.id.uuidString.lowercased())/api/client/v1"
+        let paths = await log.paths, principals = await log.principals
+        XCTAssertEqual(paths, ["projects/p/tasks", "projects/p/tasks", "provider-settings/quotas", "provider-settings/quotas"].map { prefix + "/" + $0 })
+        XCTAssertEqual(principals, Array(repeating: host.principalId?.uuidString.lowercased(), count: paths.count))
+        draft.selectProject("p")
+        XCTAssertTrue(draft.catalog(local: local, directory: directory) === local)
+        XCTAssertEqual(draft.prompt, "hello 99")
+        XCTAssertEqual(draft.roleID, "local-agent")
+        XCTAssertEqual(draft.providerID, "local")
+        XCTAssertEqual(draft.modelID, "local-model")
+        XCTAssertEqual(draft.reasoningLevel, "high")
+        XCTAssertEqual(draft.serviceTier, "fast")
+    }
+
+    @MainActor func testAccessDeniedDoesNotFallBackToLocalOrRetryUntilReload() async throws {
+        let log = RemoteRequests()
+        await log.setDenied(true)
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: host)
+        let directory = DesktopProjectDirectory()
+        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Remote"))
+        let local = ProviderCatalogStore(baseURL: base.endpoint.baseURL, publishError: { _ in })
+        let draft = UnifiedCreationDraft()
+        draft.prompt = "unsent"
+        draft.selectProject(project.id)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        XCTAssertNil(draft.catalog(local: local, directory: directory))
+        XCTAssertNil(draft.error)
+        let issue = try XCTUnwrap(draft.optionsError.flatMap(ProjectAccessIssue.init))
+        XCTAssertEqual(issue, .denied)
+        XCTAssertFalse(issue.message.contains("HOST_ACCESS_DENIED"))
+        XCTAssertNil(ProjectAccessIssue(URLError(.timedOut)))
+        XCTAssertEqual(ProjectAccessIssue(ClientServiceFailure(statusCode: 403, code: "HOST_OPERATION_UNAVAILABLE")), .unsupported)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        await directory.load(project.id)
+        XCTAssertEqual(directory.pages[project.id]?.accessIssue, issue)
+        let paths = await log.paths
+        XCTAssertEqual(paths.count, 2)
+        XCTAssertFalse(draft.submissionStarted)
+        await log.setDenied(false)
+        draft.reloadOptions()
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        XCTAssertNil(draft.optionsError)
+        XCTAssertTrue(draft.projectCatalog?.workspace?.transport === route)
+        XCTAssertEqual(draft.prompt, "unsent")
+        await directory.load(project.id)
+        XCTAssertNil(directory.pages[project.id]?.accessIssue)
+        XCTAssertNil(directory.pages[project.id]?.error)
+    }
+
+    @MainActor func testLateOptionsCannotReplaceNewSelectionOfSameProject() async throws {
+        let log = RemoteRequests()
+        let draft = UnifiedCreationDraft()
+        let host = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+            await MainActor.run {
+                let id = draft.projectID
+                draft.selectProject("local-project")
+                draft.selectProject(id)
+            }
+            return try await log.reply(request)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let route = try base.workspaceTransport(to: host)
+        let directory = DesktopProjectDirectory()
+        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Remote"))
+        draft.selectProject(project.id)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        XCTAssertEqual(draft.projectID, project.id)
+        XCTAssertNil(draft.projectCatalog)
+        XCTAssertNil(draft.optionsError)
+    }
+
+    @MainActor func testProjectReselectionUsesRenewedGatewayWithoutReplacingLiveConnections() async throws {
+        let old = RemoteRequests(), fresh = RemoteRequests()
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        func gateway(_ log: RemoteRequests) -> BackendTransport {
+            BackendTransport(endpoint: endpoint, data: { try await log.reply($0) },
+                             bytes: { _ in throw ClientConnectionError.invalidResponse })
+        }
+        let host = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let first = gateway(old), second = gateway(fresh)
+        let directory = DesktopProjectDirectory()
+        let draft = UnifiedCreationDraft()
+        let local = ProviderCatalogStore(baseURL: endpoint.baseURL, publishError: { _ in })
+        func choose(_ gateway: BackendTransport) throws {
+            let route = try gateway.workspaceTransport(to: host)
+            let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"))
+            draft.selectProject(project.id, route: directory.target(project.id)?.transport)
+        }
+        try choose(first)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: endpoint.baseURL)
+        let catalog = try XCTUnwrap(draft.projectCatalog)
+        try choose(first)
+        XCTAssertTrue(draft.catalog(local: local, directory: directory) === catalog)
+        await old.setDenied(true)
+        try choose(second)
+        XCTAssertNil(draft.catalog(local: local, directory: directory))
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: endpoint.baseURL)
+        XCTAssertNil(draft.optionsError)
+        XCTAssertNotNil(draft.projectCatalog)
+        XCTAssertFalse(draft.projectCatalog === catalog)
+        let id = try XCTUnwrap(draft.projectID)
+        await directory.load(id)
+        XCTAssertNil(directory.pages[id]?.error)
+        let oldPaths = await old.paths, newPaths = await fresh.paths
+        XCTAssertEqual(oldPaths.count, 1)
+        XCTAssertEqual(newPaths.map { String($0.split(separator: "/").last!) }, ["tasks", "session-hierarchy"])
+    }
+
+    @MainActor func testCreationLogoUsesOnlySelectedHostAndFallsBackOnDenial() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Remote", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: host)
+        let directory = DesktopProjectDirectory()
+        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p",
+                                                 name: "Demo · main", avatarVersion: "v1"))
+        XCTAssertEqual(directory.target(project.id)?.avatarVersion, "v1")
+        let loader = ConsoleProjectIconLoader()
+        let wrongScope = await loader.remoteImage(projectID: "p", transport: route)
+        XCTAssertNil(wrongScope)
+        let image = await loader.remoteImage(projectID: project.id, transport: route)
+        XCTAssertNotNil(image)
+        let paths = await log.paths
+        XCTAssertEqual(paths.count, 1)
+        XCTAssertTrue(paths.first?.hasSuffix("/client/v1/projects/p/avatar") == true)
+        await log.setDenied(true)
+        let denied = await loader.remoteImage(projectID: project.id, transport: route)
+        XCTAssertNil(denied)
+        _ = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo · main"))
+        XCTAssertNil(directory.target(project.id)?.avatarVersion)
+    }
+
+    @MainActor func testCreationHeadingShowsLogoOnlyForProjectsAtOriginalSize() {
+        _ = NSApplication.shared
+        let chat = "这次想聊什么？"
+        let project = "Demo · main"
+        func size(_ title: String?) -> CGSize {
+            let view = ConversationCreationTitle(projectTitle: title, chatTitle: chat) { size in
+                Color.clear.frame(width: size, height: size)
+            }
+            return NSHostingView(rootView: view.font(.system(size: 26, weight: .semibold))).fittingSize
+        }
+        func textSize(_ title: String) -> CGSize {
+            NSHostingView(rootView: Text(verbatim: title).font(.system(size: 26, weight: .semibold))).fittingSize
+        }
+        XCTAssertEqual(size(nil), textSize(chat))
+        let withLogo = size(project)
+        let logoWidth = withLogo.width - textSize(project).width - 8
+        XCTAssertEqual(ObjectiveAvatarGeometry.displaySize(for: logoWidth), 26, accuracy: 1)
+        XCTAssertEqual(withLogo.height, textSize(chat).height, accuracy: 2)
+    }
+
+    @MainActor func testCreationLayoutKeepsHeightWhileLoadingDeniedOrRetrying() {
+        _ = NSApplication.shared
+        let failures: [Error?] = [nil, ClientServiceFailure(statusCode: 403, code: "HOST_ACCESS_DENIED"), URLError(.timedOut)]
+        for width in [CGFloat(340), CGFloat(740)] {
+            for scheme in [ColorScheme.light, .dark] {
+                var heights: [CGFloat] = []
+                for failure in failures {
+                    for validation in [nil, "Loading…"] as [String?] {
+                        let title = validation == nil ? nil : String(repeating: "Long Project ", count: 20) + "· main"
+                        let view = ConversationCreationSurface {
+                            ConversationCreationTitle(projectTitle: title, chatTitle: "这次想聊什么？") { size in
+                                CorptieConversation.ObjectiveAvatarView(objectiveID: "p", name: "Demo", size: size)
+                            }
+                        } composer: {
+                            ConversationComposerChrome {
+                                ComposerPermissionMenu(selection: nil, disabled: true) { _ in }
+                            } content: { Color.clear.frame(height: 112) }
+                        } destination: { Text("Project") } notice: {
+                            CreationOptionsNotice(error: nil, optionsError: failure, validation: validation, reload: {})
+                        }
+                        let size = NSHostingView(rootView: view.frame(width: width).environment(\.colorScheme, scheme)).fittingSize
+                        XCTAssertEqual(size.width, width, accuracy: 1)
+                        XCTAssertGreaterThan(size.height, 112)
+                        heights.append(size.height)
+                    }
+                }
+                XCTAssertEqual(heights.max()!, heights.min()!, accuracy: 1)
+            }
+        }
+    }
+
     func testBranchIdentitySeparatesLocalAndPairedProjectRetries() throws {
         let body = """
         {"schemaVersion":1,"git":true,"defaultName":"Demo","currentBranch":"stable",

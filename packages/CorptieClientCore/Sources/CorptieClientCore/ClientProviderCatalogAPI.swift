@@ -74,13 +74,19 @@ public struct ComposerServiceTier: Equatable, Sendable {
 }
 
 public struct ClientCatalogProvider: Identifiable, Decodable, Equatable, Sendable {
-    public init(workspaceProvider id: String, name: String, available: Bool, models: Bool) {
+    public init(workspaceProvider id: String, name: String, available: Bool, models: Bool,
+                reasoning: Bool? = nil, serviceTier: Bool = false, accountUsage: Bool = false) {
         self.id = id
         displayName = name
         executionEnabled = available
         transport = "workspace"
         aliases = []
-        capabilities = ["session.create"] + (models ? ["configuration.model.list", "configuration.model.switch", "configuration.reasoning.switch"] : [])
+        var features = ["session.create"]
+        if models { features += ["configuration.model.list", "configuration.model.switch"] }
+        if reasoning ?? models { features.append("configuration.reasoning.switch") }
+        if serviceTier { features.append("configuration.serviceTier.switch") }
+        if accountUsage { features.append("usage.account.read") }
+        capabilities = features
         runtime = .init(lifecycle: "managed")
         configuration = .init(fields: [])
     }
