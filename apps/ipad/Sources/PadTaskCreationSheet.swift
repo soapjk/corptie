@@ -167,16 +167,33 @@ struct PadTaskCreationSheet: View {
     }
 }
 
+private struct PadCreationProjectLogo: View {
+    let project: ClientProject
+    let size: CGFloat
+    let connection: PadConnection
+    let avatars: PadProjectAvatarStore
+
+    var body: some View {
+        PadProjectAvatar(project: project, size: size, image: avatars.image(for: project))
+            .onChange(of: project, initial: true) { _, project in
+                avatars.ensure(project, connection: connection)
+            }
+    }
+}
+
 /// Portrait counterpart of the desktop welcome composer. The paired client owns
 /// creation receipts and the same outbox used by an existing conversation.
 struct PadConversationCreationPage: View {
     let primary: PadConnection
     let primaryWorkspace: PadWorkspace
     let primaryCommands: PadEntityCommandState
+    let primaryAvatars: PadProjectAvatarStore
     @State private var remote: PadConnection?
     @State private var remoteWorkspace: PadWorkspace?
+    @State private var remoteAvatars: PadProjectAvatarStore?
     @State private var choosingProject = false
     @State private var selectedName: String?
+    @State private var selectedProject: ClientProject?
     @State private var showingRemote = false
     private var connection: PadConnection { remote ?? primary }
     private var workspace: PadWorkspace { remoteWorkspace ?? primaryWorkspace }
@@ -205,7 +222,23 @@ struct PadConversationCreationPage: View {
     @State private var sendingTo: String?
     @State private var loadRevision = 0
 
-    private var project: ClientProject? { workspace.projects.first { $0.id == projectID } }
+    private var project: ClientProject? {
+        workspace.projects.first { $0.id == projectID } ?? (selectedProject?.id == projectID ? selectedProject : nil)
+    }
+
+    private var creationTitle: some View {
+        let selected = project
+        let title = projectID.map { _ in selected?.displayName ?? selectedName ?? taskState?.options?.project.name ?? "项目" }
+        return ConversationCreationTitle(projectTitle: title, chatTitle: "这次想聊什么？") { size in
+            if let selected {
+                PadCreationProjectLogo(project: selected, size: size, connection: connection,
+                                       avatars: remoteAvatars ?? primaryAvatars)
+                    .id(ObjectIdentifier(connection))
+            } else if let projectID, let title {
+                ObjectiveAvatarView(objectiveID: projectID, name: title, size: size)
+            }
+        }
+    }
     private var roles: [ClientTaskCreationOptions.Resource] {
         taskState == nil ? chat?.roles ?? [] : taskState?.options?.roles ?? []
     }
@@ -235,12 +268,12 @@ struct PadConversationCreationPage: View {
                         notices
                     } else {
                         ConversationCreationSurface {
-                            Text("今天想做什么？")
+                            creationTitle
                         } composer: {
                             ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
                                 toolbar
                             } content: {
-                                PadComposerTextView(text: $prompt, placeholder: "你想做什么？", editor: editor,
+                                PadComposerTextView(text: $prompt, placeholder: "输入一些文字", editor: editor,
                                     onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
                                     onKey: { _, _, _ in false }, onSubmit: submit,
                                     allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: pasteImage)
@@ -430,7 +463,7 @@ struct PadConversationCreationPage: View {
             route: primary, items: primaryWorkspace.projects, cursor: primaryWorkspace.projectCursor) { _, cursor in
             let api = ClientInventory(transport: try await primary.transport())
             return (primary, try await api.projects(cursor: cursor))
-        } choose: { device, item in select(device, item.id, item.displayName) }
+        } choose: { device, item in select(device, item.id, item.displayName, item.inventoryProject) }
         let others = PadProjectHost.alternatives(to: primary).map { host in
             DeviceProjectGroup<PadConnection>(id: host.id, name: host.name) { previous, cursor in
                 let target = previous ?? host.resolve()
@@ -439,7 +472,7 @@ struct PadConversationCreationPage: View {
                 guard target.connected else { throw ClientConnectionError.invalidResponse }
                 let api = ClientInventory(transport: try await target.transport())
                 return (target, try await api.projects(cursor: cursor))
-            } choose: { device, item in select(device, item.id, item.displayName) }
+            } choose: { device, item in select(device, item.id, item.displayName, item.inventoryProject) }
         }
         return ConversationProjectPicker(devices: [current] + others, selectedDevice: connection.serverID,
             selectedProject: projectID, create: { choosingProject = false; addingProject = true },
@@ -447,7 +480,7 @@ struct PadConversationCreationPage: View {
             .id(primary.automationNotificationScope)
     }
 
-    private func select(_ device: PadConnection, _ id: String?, _ name: String?) {
+    private func select(_ device: PadConnection, _ id: String?, _ name: String?, _ snapshot: ClientProject? = nil) {
         guard !busy, !submitted else { return }
         choosingProject = false
         taskState = nil
@@ -456,7 +489,9 @@ struct PadConversationCreationPage: View {
         chatModel = ""
         remote = device === primary ? nil : device
         remoteWorkspace = remote == nil ? nil : PadWorkspace()
+        remoteAvatars = remote == nil ? nil : PadProjectAvatarStore()
         selectedName = name
+        selectedProject = snapshot
         projectID = id
         loadRevision += 1
     }

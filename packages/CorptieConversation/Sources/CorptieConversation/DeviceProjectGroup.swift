@@ -59,6 +59,8 @@ public struct ProjectPickerItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let displayName: String
+    /// A selection can outlive the picker's device page and its avatar metadata.
+    public private(set) var inventoryProject: ClientProject?
     let maintenanceBranch: String?
 
     public init(id: String, name: String, maintenanceBranch: String? = nil) {
@@ -70,6 +72,7 @@ public struct ProjectPickerItem: Identifiable, Equatable, Sendable {
 
     init(_ project: ClientProject) {
         self.init(id: project.id, name: project.name, maintenanceBranch: project.maintenanceBranch)
+        inventoryProject = project
     }
 }
 

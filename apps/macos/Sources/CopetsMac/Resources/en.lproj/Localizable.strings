@@ -2259,7 +2259,6 @@
 
 "新建项目" = "New Project";
 
-"你想做什么？" = "What would you like to do?";
 
 "加载模型列表" = "Load models";
 
@@ -2273,7 +2272,7 @@
 
 "发送失败，重试会保留原会话。" = "Sending failed. Retry using the same conversation.";
 
-"今天想做什么？" = "What would you like to do today?";
+"这次想聊什么？" = "What would you like to chat about this time?";
 "Rename Task" = "Rename Task";
 "Restart Task Current Session" = "Restart Task Current Session";
 "This Session" = "This Session";
@@ -2649,3 +2648,10 @@
 "加载更多" = "Load More";
 "我" = "Me";
 "重试" = "Retry";
+"设备接入" = "Device Access";
+"远端拒绝访问，请检查设备授权和后端版本。" = "Access denied. Check device permissions and the remote backend version.";
+"远端不支持此操作，请检查后端更新。" = "The remote device doesn’t support this operation. Check for a backend update.";
+"远端权限由目标设备管理。" = "The remote device manages permissions.";
+"未能读取远端项目配置。" = "Couldn’t load the remote project settings.";
+"此项目没有可用角色。" = "No roles are available for this project.";
+"此设备没有可用的执行引擎。" = "No providers are available on this device.";

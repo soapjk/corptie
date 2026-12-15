@@ -119,11 +119,15 @@ export function startClientDeviceGateway({
           const providers = agentProviderRegistry.descriptors().map(descriptor => ({
             id: descriptor.id, name: descriptor.displayName,
             available: required.every(capability => agentProviderRegistry.supports(descriptor.id, capability)),
-            supportsModels: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.MODEL_LIST)
+            supportsModels: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.MODEL_LIST),
+            supportsReasoning: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.REASONING_SWITCH),
+            supportsServiceTier: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH),
+            supportsAccountUsage: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.ACCOUNT_QUOTA_OVERVIEW_READ)
           }));
           const defaults = storeSettings.settings().newSessionDefaults ?? {};
           const defaultProviderId = defaults.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId;
           if (!selectedProviderId) return { providers, models: [], defaultProviderId,
+            currentModel: defaults.taskCreation?.model ?? null,
             configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null };
           const selected = providers.find(provider => provider.id === selectedProviderId);
           if (!selected?.available) {

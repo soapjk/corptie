@@ -330,6 +330,11 @@ extension UnifiedConsoleView {
     @ViewBuilder private func devicePageControl(_ key: String) -> some View {
         if let page = deviceProjects.pages[key] {
             if page.loading { ProgressView().controlSize(.small) }
+            else if let issue = page.accessIssue {
+                ProjectAccessNotice(issue: issue) {
+                    Task { await deviceProjects.load(key, next: page.cursor != nil) }
+                }
+            }
             else if page.error != nil || page.cursor != nil {
                 Button(L10n(page.error == nil ? "加载更多" : "重试")) {
                     Task { await deviceProjects.load(key, next: page.cursor != nil) }

@@ -16,9 +16,11 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     const requests = [];
     f.taskCreation.options = async (source, providerId) => {
       requests.push([source, providerId]);
-      return { defaultProviderId: "provider:test", providers: [{ id: "provider:test", name: "Test", available: true, supportsModels: true, token: "PRIVATE" },
+      return { defaultProviderId: "provider:test", providers: [{ id: "provider:test", name: "Test", available: true, supportsModels: true,
+        supportsReasoning: false, supportsServiceTier: true, supportsAccountUsage: true, token: "PRIVATE" },
         { id: "provider:unsupported", name: "Unsupported", available: false, reason: "PRIVATE" }],
         models: providerId ? [{ id: "model", name: "Model", reasoningLevels: ["high", { secret: "PRIVATE" }],
+          serviceTiers: [{ id: "fast", name: "Fast", details: "PRIVATE" }, null, { name: "PRIVATE" }],
           defaultReasoningLevel: "high", path: "PRIVATE" }] : [], currentModel: "model", secret: "PRIVATE" };
     };
     const api = f.make();
@@ -30,6 +32,11 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     assert.deepEqual(requests, [["session:test", null]]);
     const selected = await api.taskCreationOptions(identity, "session:test", new URLSearchParams("providerId=provider:test"));
     assert.deepEqual(selected.models[0].reasoningLevels, ["high"]);
+    assert.deepEqual(selected.models[0].serviceTiers, [{ id: "fast", name: "Fast" }]);
+    assert.equal(choices.providers[0].supportsReasoning, false);
+    assert.equal(choices.providers[0].supportsServiceTier, true);
+    assert.equal(choices.providers[0].supportsAccountUsage, true);
+    assert.equal(choices.providers[1].supportsAccountUsage, false);
     assert.equal(selected.providers[1].reason, "PROVIDER_CAPABILITY_UNAVAILABLE");
     assert.equal(JSON.stringify(selected).includes("PRIVATE"), false);
     assert.equal(f.calls(), 0);

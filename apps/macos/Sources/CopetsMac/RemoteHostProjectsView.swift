@@ -2,6 +2,61 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+/// A rejected workspace route can mean an expired grant or an older target.
+/// Neither case authorizes a request through a different project or account.
+enum ProjectAccessIssue: Equatable {
+    case denied, unsupported
+
+    init?(_ error: Error) {
+        if let failure = error as? ClientServiceFailure {
+            switch failure.code {
+            case "HOST_ACCESS_DENIED", "INVALID_CREDENTIAL", "DEVICE_REVOKED": self = .denied
+            case "HOST_OPERATION_UNAVAILABLE", "ROUTE_NOT_AVAILABLE", "CAPABILITY_UNSUPPORTED": self = .unsupported
+            default: return nil
+            }
+        } else if let connection = error as? ClientConnectionError {
+            switch connection {
+            case .invalidCredential, .httpStatus(401), .httpStatus(403): self = .denied
+            default: return nil
+            }
+        } else { return nil }
+    }
+
+    @MainActor var message: String {
+        switch self {
+        case .denied: L10n("远端拒绝访问，请检查设备授权和后端版本。")
+        case .unsupported: L10n("远端不支持此操作，请检查后端更新。")
+        }
+    }
+}
+
+struct ProjectAccessNotice: View {
+    let issue: ProjectAccessIssue
+    let reload: () -> Void
+    @ObservedObject private var selection = AppTabRouter.shared.selectionState
+    @State private var openedSettings = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(issue.message).lineLimit(1).help(issue.message)
+            Button(L10n("设备接入")) {
+                openedSettings = true
+                AppTabRouter.shared.pendingSettingsTab = .devices
+                AppTabRouter.shared.selectTab(.settings)
+            }
+            .buttonStyle(.corptieLink)
+            .fixedSize()
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .onChange(of: selection.selectedTab) { _, tab in
+            guard openedSettings, tab == .console else { return }
+            openedSettings = false
+            reload()
+        }
+    }
+}
+
 enum ProjectDevice: Identifiable {
     case shared(ClientSharedHost)
     case configured(SSHConnectionResource)
@@ -57,6 +112,7 @@ struct RemoteProjectTarget {
     let transport: BackendTransport
     let id: String
     fileprivate(set) var name: String
+    var avatarVersion: String?
 
     @MainActor static func create(host: ProjectDevice, route: BackendTransport, input: ClientProjectCreation) async throws -> Self {
         let receipt: ClientCommandReceipt
@@ -219,7 +275,8 @@ struct DesktopProjectPicker: View {
                 gitAPI: { ClientProjectGitAPI(transport: $0) },
                 onGitResult: { event, updated in
                     if let updated, let target = selected, target.host.id == host.id, target.id == updated.id {
-                        _ = try? directory.insert(.init(host: host, transport: target.transport, id: updated.id, name: updated.displayName))
+                        _ = try? directory.insert(.init(host: host, transport: target.transport, id: updated.id,
+                                                       name: updated.displayName, avatarVersion: target.avatarVersion))
                         draft.objectWillChange.send()
                     }
                     OperationNotificationManager.shared.complete(event)
@@ -231,8 +288,9 @@ struct DesktopProjectPicker: View {
             } choose: { route, item in
                 presented = false
                 do {
-                    let project = try directory.insert(.init(host: host, transport: route, id: item.id, name: item.displayName))
-                    draft.selectProject(project.id)
+                    let project = try directory.insert(.init(host: host, transport: route, id: item.id,
+                        name: item.displayName, avatarVersion: item.inventoryProject?.avatarVersion))
+                    draft.selectProject(project.id, route: directory.target(project.id)?.transport)
                 } catch { draft.error = error.localizedDescription }
             }
         }

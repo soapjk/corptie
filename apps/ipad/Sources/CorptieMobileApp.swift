@@ -401,7 +401,7 @@ struct WorkspaceView: View {
             // present the same pages one at a time instead of squeezing cards.
             if creatingConversation {
                 PadConversationCreationPage(primary: connection, primaryWorkspace: workspace, primaryCommands: commands,
-                    projectID: $creationProjectID, close: { creatingConversation = false },
+                    primaryAvatars: projectAvatars, projectID: $creationProjectID, close: { creatingConversation = false },
                     open: { id in
                         creatingConversation = false
                         openCompactSession(id)

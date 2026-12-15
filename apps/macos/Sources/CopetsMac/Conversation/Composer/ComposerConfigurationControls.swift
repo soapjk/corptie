@@ -21,10 +21,12 @@ struct ComposerPermissionChoice: Equatable {
 
 struct ComposerPermissionMenu: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let selection: ComposerPermissionChoice
+    let selection: ComposerPermissionChoice?
     let disabled: Bool
     var compact: Bool = false
+    var unavailableReason: String? = nil
     let select: (ComposerPermissionChoice) -> Void
+    private var title: String { selection?.title ?? L10n("Permission") }
     var body: some View {
         Menu {
             ForEach(ComposerPermissionChoice.choices, id: \.sandbox) { choice in
@@ -39,7 +41,7 @@ struct ComposerPermissionMenu: View {
             HStack(spacing: 4) {
                 Image(systemName: "shield")
                 if !compact {
-                    Text(selection.title)
+                    Text(title)
                         .lineLimit(1)
                         .transition(.opacity)
                 }
@@ -48,10 +50,10 @@ struct ComposerPermissionMenu: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
         }
         .corptieIconMenuStyle().menuIndicator(.hidden)
-        .fixedSize().disabled(disabled)
-        .help(selection.title)
+        .fixedSize().disabled(disabled || selection == nil)
+        .help(unavailableReason ?? title)
         .accessibilityLabel(L10n("Permission"))
-        .accessibilityValue(selection.title)
+        .accessibilityValue(unavailableReason ?? title)
     }
 }
 

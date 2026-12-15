@@ -247,7 +247,11 @@ struct ComposerProviderModelPicker: View {
                 downloaded = response
                 if current && canAct() { catalog.acceptModels(response, for: id) }
                 loadedID = id
-            } catch { if !Task.isCancelled { loadError = error.localizedDescription } }
+            } catch {
+                guard !Task.isCancelled else { return }
+                loadError = catalog.workspace == nil ? error.localizedDescription
+                    : ProjectAccessIssue(error)?.message ?? error.localizedDescription
+            }
         }
     }
 
