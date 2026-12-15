@@ -81,7 +81,7 @@ private struct PadUsageBar: View {
         HStack(alignment: .center, spacing: compact ? 3 : 10) {
             if let context = usage.context?.displayValues {
                 ConversationComposerUsageSlot(compact: compact) {
-                    SessionUsageItem.context(used: context.used, percent: context.percent, compact: compact)
+                    SessionUsageItem.context(used: context.used, percent: context.percent)
                 }
                 .accessibilityLabel("Context: \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window)) · \(SessionUsagePolicy.percent(context.percent, maximumFractionDigits: 2))% used")
                 .accessibilityIdentifier("conversation-usage-context")
@@ -116,18 +116,12 @@ private struct PadUsageBar: View {
                 .accessibilityIdentifier("conversation-usage-quota")
             }
         }
-        .font(.system(size: compact ? 10 : 11, weight: .semibold))
         .lineLimit(1)
     }
 
     private func quotaSlot(remaining: Double) -> some View {
         ConversationComposerUsageSlot(compact: compact) {
-            SessionUsageItem(
-                icon: "bolt.fill",
-                value: "\(SessionUsagePolicy.percent(remaining))%",
-                progress: remaining / 100,
-                color: ProviderQuotaColor.color(remaining, scheme: scheme),
-                compact: compact, caption: .quota)
+            SessionUsageItem.quota(remainingPercent: remaining, scheme: scheme)
         }
     }
 

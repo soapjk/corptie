@@ -42,7 +42,6 @@ struct ComposerPermissionMenu: View {
                     Text(selection.title)
                         .lineLimit(1)
                         .transition(.opacity)
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
             }
             .font(.system(size: 12))

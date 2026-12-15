@@ -184,14 +184,12 @@ struct ComposerShellMetricsTests {
                 } usage: {
                     HStack(spacing: compact ? 3 : 6) {
                         ConversationComposerUsageSlot(compact: compact) {
-                            SessionUsageItem.context(used: 70_700, percent: 70.7, compact: compact)
+                            SessionUsageItem.context(used: 70_700, percent: 70.7)
                         }
                         ConversationComposerUsageSlot(compact: compact) {
-                            SessionUsageItem(icon: "bolt.fill", value: "96.5%", progress: 0.965,
-                                             color: .secondary, compact: compact, caption: .quota)
+                            SessionUsageItem.quota(remainingPercent: 96.5, scheme: .light)
                         }
                     }
-                    .font(.system(size: 10, weight: .semibold))
                     .background(EditorProbe(mounts: mounts, identifier: "usage"))
                 } voice: {
                     Image(systemName: "mic.fill").frame(width: 28, height: 28)
@@ -232,9 +230,12 @@ struct ComposerShellMetricsTests {
                 #expect(status.intersection(add).isEmpty)
                 #expect(add.intersection(controls).isEmpty)
                 #expect(abs(usage.midY - controls.midY) < 1)
-                #expect(model.maxX <= usage.minX)
-                #expect(usage.maxX <= mic.minX)
+                #expect(abs(usage.minX - controls.minX) < 1)
+                #expect(usage.maxX <= model.minX)
+                #expect(abs(model.midY - controls.midY) < 1)
+                #expect(abs(mic.minX - model.maxX - 4) < 1)
                 #expect(mic.maxX <= primary.minX)
+                #expect(abs(primary.maxX - controls.maxX) < 1)
                 #expect(abs(mic.midY - primary.midY) < 1)
                 #expect(abs(primary.midX - add.midX) < 1)
                 #expect(primary.width == ComposerShellMetrics.actionHitEdge)

@@ -51,9 +51,9 @@ public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: Vi
 
     public var body: some View {
         HStack(spacing: 4) {
-            configuration
-            Spacer(minLength: 0)
             usage.foregroundStyle(ComposerPalette.secondaryText)
+            Spacer(minLength: 0)
+            configuration
             voice.fixedSize()
             action.fixedSize()
         }

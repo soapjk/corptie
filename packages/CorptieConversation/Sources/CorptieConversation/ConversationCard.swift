@@ -29,12 +29,13 @@ struct ConversationCardButton<Label: View, Detail: View>: View {
 public extension View {
     func conversationCard<Content: View>(isPresented: Binding<Bool>, anchor: UnitPoint? = nil,
                                          above: Bool = false, alignLeading: Bool = false,
+                                         dismissOnDeactivate: (@MainActor () -> Bool)? = nil,
                                          @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(macOS)
         background {
             if isPresented.wrappedValue {
                 CardAnchor(presented: isPresented, point: anchor, above: above,
-                           alignLeading: alignLeading, content: content())
+                           alignLeading: alignLeading, dismissOnDeactivate: dismissOnDeactivate, content: content())
             }
         }
         #else
@@ -81,6 +82,14 @@ enum CardPlacement {
 public final class ConversationCardPanel: NSPanel {
     private var monitor: Any?
     private var onClose: (() -> Void)?
+    fileprivate var dismissOnDeactivate: (@MainActor () -> Bool)? {
+        // A card that handles deactivation itself must stay mounted through
+        // the system prompt. Other cards keep NSPanel's normal behavior.
+        didSet {
+            if dismissOnDeactivate != nil { hidesOnDeactivate = false }
+            else if oldValue != nil { hidesOnDeactivate = true }
+        }
+    }
     public override var canBecomeKey: Bool { true }
 
     public init() {
@@ -137,7 +146,8 @@ public final class ConversationCardPanel: NSPanel {
     }
 
     @objc private func deactivated(_ notification: Notification) {
-        if notification.name == NSApplication.didResignActiveNotification, attachedSheet != nil { return }
+        if notification.name == NSApplication.didResignActiveNotification,
+           attachedSheet != nil || dismissOnDeactivate?() == false { return }
         close()
     }
 
@@ -154,6 +164,7 @@ public final class ConversationCardPanel: NSPanel {
         if restoreFocus && owner?.isVisible == true { owner?.makeKey() }
         let callback = onClose
         onClose = nil
+        dismissOnDeactivate = nil
         callback?()
     }
 
@@ -172,6 +183,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
     let point: UnitPoint?
     let above: Bool
     let alignLeading: Bool
+    let dismissOnDeactivate: (@MainActor () -> Bool)?
     let content: Content
 
     func makeCoordinator() -> ConversationCardPanel { ConversationCardPanel() }
@@ -182,6 +194,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
         let environment = context.environment
         DispatchQueue.main.async { [weak view, weak panel] in
             guard let view, presented else { return }
+            panel?.dismissOnDeactivate = dismissOnDeactivate
             panel?.show(content.environment(\.self, environment), at: view, point: point, above: above,
                         alignLeading: alignLeading) {
                 presented = false

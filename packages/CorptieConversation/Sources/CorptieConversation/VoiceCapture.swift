@@ -1,14 +1,29 @@
 import AVFoundation
+import Combine
 import CorptieClientCore
 import Foundation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 enum VoiceCaptureError: Error {
     case permission, busy, interrupted, tooShort, unavailable
 }
 
+protocol VoiceClipDevice: Sendable {
+    @MainActor func requestAccess() async throws
+    func start(_ id: UUID) async throws
+    func isRecording(_ id: UUID) async -> Bool
+    func finish(_ id: UUID, model: String, automatic: Bool) async throws -> ClientVoiceClip
+    func play(_ clip: ClientVoiceClip, id: UUID) async throws -> TimeInterval
+    func cancel(_ id: UUID) async
+}
+
 /// The device and audio session are process-wide. A late dismissal in one
 /// window must never stop another window's microphone or playback.
-actor VoiceCapture {
+actor VoiceCapture: VoiceClipDevice {
     static let shared = VoiceCapture()
     private var owner: UUID?
     private var recorder: AVAudioRecorder?
@@ -17,6 +32,39 @@ actor VoiceCapture {
     #if os(iOS)
     private var previousSession: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     #endif
+
+    // An AppKit-hosted card has no SwiftUI scene of its own.
+    @MainActor private var applicationActive: Bool {
+        #if os(macOS)
+        NSApplication.shared.isActive
+        #else
+        UIApplication.shared.applicationState == .active
+        #endif
+    }
+
+    @MainActor func requestAccess() async throws {
+        guard Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil else {
+            throw VoiceCaptureError.unavailable
+        }
+        guard applicationActive else { throw VoiceCaptureError.interrupted }
+        let needsPrompt = AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
+        guard await AVCaptureDevice.requestAccess(for: .audio) else { throw VoiceCaptureError.permission }
+        try Task.checkCancellation()
+        if needsPrompt && !applicationActive {
+            // The authorization callback can precede reactivation. Never
+            // leave a recording queued for an arbitrary later app switch.
+            #if os(macOS)
+            let name = NSApplication.didBecomeActiveNotification
+            #else
+            let name = UIApplication.didBecomeActiveNotification
+            #endif
+            let activation = NotificationCenter.default.publisher(for: name)
+                .map { _ in () }.timeout(.seconds(2), scheduler: RunLoop.main)
+            for await _ in activation.values { break }
+            try Task.checkCancellation()
+        }
+        guard applicationActive else { throw VoiceCaptureError.interrupted }
+    }
 
     func start(_ id: UUID) throws {
         guard owner == nil else { throw VoiceCaptureError.busy }
