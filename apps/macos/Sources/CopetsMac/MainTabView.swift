@@ -390,19 +390,22 @@ struct MainWindowContentView: View {
     @EnvironmentObject private var resizeState: MainWindowResizeState
 
     var body: some View {
+        let navigationWidth = showsNavigationLabels
+            ? MainWindowMinimumSizePolicy.labelledNavigationRailWidth
+            : MainNavigationRailLayout.width
         MainTabPageHost(
             selection: selectionState.selectedTab,
             router: router,
             resizeState: resizeState
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.leading, MainNavigationRailLayout.width)
+        .padding(.leading, navigationWidth)
         .overlay(alignment: .leading) {
             MainWindowNavigationRail(selection: Binding(
                 get: { selectionState.selectedTab },
                 set: { router.selectFromNavigationRail($0) }
             ))
-            .frame(width: showsNavigationLabels ? 168 : MainNavigationRailLayout.width)
+            .frame(width: navigationWidth)
         }
         .ignoresSafeArea(.container, edges: .top)
         .background {

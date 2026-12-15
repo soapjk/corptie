@@ -404,24 +404,7 @@ struct UnifiedConsoleView: View {
     /// Keep the first row aligned across panes; the sidebar alone grows for Create.
     private var consoleSidebarHeader: some View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
-            HStack(spacing: 4) {
-                Spacer(minLength: 8)
-                searchToggleButton
-                Menu {
-                    outlineSortMenu
-                    navigationModeToggle
-                    taskArchiveToggle
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .corptieIconMenuStyle().menuIndicator(.hidden)
-                .fixedSize().help(L10n("更多选项"))
-                ProjectColumnCollapseButton()
-                    .frame(width: 28, height: 28)
-            }
-            .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-            .padding(.horizontal, 16)
+            consoleSidebarToolbar
             VStack(spacing: 0) {
                 sessionSearchBar
                     .padding(.horizontal, 16)
@@ -438,10 +421,25 @@ struct UnifiedConsoleView: View {
             }
             .animation(reduceSearchMotion ? nil : .easeInOut(duration: 0.2), value: isSearching)
         }
-        .platformProjectOutlineToolbarDensity(.titlebar)
         // Keep native control hit targets inside the resizable window edge.
         .padding(.top, 6)
         .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)
+    }
+
+    var consoleSidebarToolbar: some View {
+        HStack(spacing: 4) {
+            ProjectColumnCollapseButton()
+                .frame(width: 28, height: 28)
+            Spacer(minLength: 0)
+            searchToggleButton
+            outlineSortMenu
+            navigationModeToggle
+            taskArchiveToggle
+        }
+        .platformProjectOutlineToolbarDensity(.titlebar)
+        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+        .padding(.leading, 8)
+        .padding(.trailing, 16)
     }
 
     var navigationMode: ConsoleNavigationMode {
@@ -453,33 +451,46 @@ struct UnifiedConsoleView: View {
     }
 
     var outlineSortMenu: some View {
-        Picker("排序方式", selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
-            ForEach(ProjectOutlineSort.allCases, id: \.rawValue) { mode in
-                Text(mode.title).tag(mode.rawValue)
+        Menu {
+            Picker("排序方式", selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
+                ForEach(ProjectOutlineSort.allCases, id: \.rawValue) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
             }
+            .pickerStyle(.inline)
+        } label: {
+            PlatformProjectOutlineToolbarGlyph(symbol: "arrow.up.arrow.down")
+                .contentShape(Rectangle())
         }
+        .platformProjectOutlineToolbarControl()
+        .menuIndicator(.hidden)
         .accessibilityLabel("排序方式").accessibilityValue(outlineSort.title)
         .accessibilityIdentifier("project-outline-sort")
         .help("排序方式")
     }
 
     var navigationModeToggle: some View {
-        Menu("视图") {
+        Menu {
             navigationModeOption(.projectOutline, title: "分组")
             navigationModeOption(.sessionList, title: "列表")
             navigationModeOption(.taskCards, title: "卡片 · 实验")
+        } label: {
+            PlatformProjectOutlineToolbarGlyph(symbol: navigationModeSymbol)
+                .contentShape(Rectangle())
         }
+        .platformProjectOutlineToolbarControl()
+        .menuIndicator(.hidden)
         .accessibilityLabel("视图")
         .accessibilityValue(navigationMode.accessibilityValue)
         .accessibilityIdentifier("project-outline-view")
-        .help(navigationModeTitle)
+        .help(L10n("视图"))
     }
 
-    private var navigationModeTitle: String {
+    private var navigationModeSymbol: String {
         switch navigationMode {
-        case .projectOutline: "分组"
-        case .sessionList: "列表"
-        case .taskCards: "卡片 · 实验"
+        case .projectOutline: "rectangle.3.group"
+        case .sessionList: "list.bullet"
+        case .taskCards: "square.grid.2x2"
         }
     }
 
@@ -1000,9 +1011,13 @@ struct UnifiedConsoleView: View {
         Button {
             setWorkerArchiveVisible(!isShowingWorkerArchive)
         } label: {
-            Label(isShowingWorkerArchive ? L10n("返回活动 Task") : L10n("查看归档 Task"),
-                  systemImage: isShowingWorkerArchive ? "archivebox.fill" : "archivebox")
+            PlatformProjectOutlineToolbarGlyph(
+                symbol: isShowingWorkerArchive ? "archivebox.fill" : "archivebox",
+                color: isShowingWorkerArchive ? .accentColor : .primary
+            )
+            .contentShape(Rectangle())
         }
+        .platformProjectOutlineToolbarControl()
         .help(isShowingWorkerArchive ? L10n("返回活动 Task") : L10n("查看归档 Task"))
         .accessibilityLabel(isShowingWorkerArchive ? L10n("返回活动 Task") : L10n("查看归档 Task"))
         .accessibilityIdentifier("project-outline-archive")
