@@ -125,14 +125,11 @@ struct PadProjectOutline: View {
                         .frame(maxWidth: .infinity).padding()
                 }
                 if viewMode == "tasks" {
-                    ForEach(workerSessions.enumerated(), id: \.element.id) { index, session in
-                        VStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(workerSessions.enumerated(), id: \.element.id) { index, session in
                             workerRow(session)
-                            Text(session.projectId.flatMap { projectNames[$0] } ?? "项目")
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .modifier(sessionListRow(session, grouped: false, showsSeparator: index + 1 < workerSessions.count))
                         }
-                        .padding(.horizontal, 9)
-                        .modifier(sessionCard(session, next: index + 1 < workerSessions.count ? workerSessions[index + 1] : nil))
                     }
                 } else {
                     if groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
@@ -360,7 +357,7 @@ struct PadProjectOutline: View {
             Menu {
                 Picker("视图", selection: $viewMode) {
                     Text("项目分组").tag("groups")
-                    Text("卡片").tag("tasks")
+                    Text("任务列表").tag("tasks")
                 }
                 if viewMode != "tasks", !otherHosts.isEmpty || !relayHosts.isEmpty {
                     Toggle("按主机分组", isOn: $groupByHost)
@@ -374,12 +371,12 @@ struct PadProjectOutline: View {
                 }
             } label: {
                 PlatformProjectOutlineToolbarGlyph(
-                    symbol: viewMode == "tasks" ? "rectangle.grid.2x2" : "rectangle.3.group"
+                    symbol: viewMode == "tasks" ? "list.bullet" : "rectangle.3.group"
                 )
             }
             .platformProjectOutlineToolbarControl()
             .accessibilityLabel(unpinnedTabs.isEmpty ? "切换视图" : "切换视图与更多功能")
-            .accessibilityValue(viewMode == "tasks" ? "卡片" : "项目分组")
+            .accessibilityValue(viewMode == "tasks" ? "任务列表" : "项目分组")
             .accessibilityIdentifier("project-outline-view")
             Button {
                 isSearching = true
@@ -441,7 +438,7 @@ struct PadProjectOutline: View {
     // MARK: Chat group (independent Sessions)
 
     private var chatGroup: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 0) {
             Button(action: toggleChat) {
                 HStack(spacing: 0) {
                     ProjectOutlineDisclosureChevron(isExpanded: isChatExpanded || hasSearch)
@@ -477,7 +474,7 @@ struct PadProjectOutline: View {
                 if visibleChats.isEmpty {
                     emptyRow(showingArchived ? "归档 Task 显示在项目分组中" : "暂无匹配聊天")
                 } else {
-                    ForEach(visibleChats) { session in
+                    ForEach(visibleChats.enumerated(), id: \.element.id) { index, session in
                         sessionRow(session)
                             .contextMenu {
                                 Button {
@@ -492,9 +489,7 @@ struct PadProjectOutline: View {
                                 } label: { Label("删除", systemImage: "trash") }
                                 .disabled(!connection.connected || modifyingChat)
                             }
-                            .padding(.horizontal, 9)
-                            .modifier(sessionCard(session))
-                            .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                            .modifier(sessionListRow(session, grouped: true, showsSeparator: index + 1 < visibleChats.count))
                     }
                 }
             }
@@ -526,23 +521,34 @@ struct PadProjectOutline: View {
         withAnimation(ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
     }
 
-    private func sessionCard(_ session: ClientSession, next: ClientSession? = nil) -> ProjectOutlineSessionCard {
-        let depth = session.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0
-        let nextDepth = next?.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0
-        return ProjectOutlineSessionCard(startsGroup: depth == 0, endsGroup: nextDepth == 0,
-            selected: showsPersistentSelection && workspace.selection == session.id)
+    private func sessionListRow(_ session: ClientSession, grouped: Bool, showsSeparator: Bool) -> PadSessionListRow {
+        PadSessionListRow(grouped: grouped, selected: showsPersistentSelection && workspace.selection == session.id,
+                          showsSeparator: showsSeparator)
+    }
+
+    private func sessionLabel<Trailing: View>(_ session: ClientSession, activity: TaskSessionActivity?,
+        lifecycleState: String, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ProjectOutlineSessionRow(session.title, activity: activity, lifecycleState: lifecycleState,
+                isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id), trailing: trailing)
+            if viewMode == "tasks", let projectID = session.projectId {
+                Text(projectNames[projectID] ?? "项目")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .padding(.leading, activity == nil ? 0 : PadSessionListRow.titleInset)
+            }
+        }
+        .padding(.vertical, rowPadding)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private func sessionRow(_ session: ClientSession) -> some View {
         Button {
             onOpenSession(session.id)
         } label: {
-            ProjectOutlineSessionRow(session.title,
+            sessionLabel(session,
                 activity: .resolve(hasBinding: true, sessionExecutionStatus: session.executionStatus, taskExecutionStatus: nil),
-                lifecycleState: session.lifecycleState ?? "", isActive: isActive,
-                isUnread: workspace.unreadSessionIDs.contains(session.id))
-            .padding(.vertical, rowPadding)
-            .contentShape(Rectangle())
+                lifecycleState: session.lifecycleState ?? "")
         }
         .buttonStyle(.corptieContainer)
         .accessibilityValue(showsPersistentSelection && workspace.selection == session.id ? "已选中" : "")
@@ -571,9 +577,7 @@ struct PadProjectOutline: View {
                 let visible = showsAll || roots.count <= limit ? workers.count : roots[limit]
                 ForEach(workers.prefix(visible).enumerated(), id: \.element.id) { index, session in
                     workerRow(session)
-                        .padding(.horizontal, 9)
-                        .modifier(sessionCard(session, next: index + 1 < visible ? workers[index + 1] : nil))
-                        .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                        .modifier(sessionListRow(session, grouped: true, showsSeparator: index + 1 < visible))
                 }
                 if workers.count > visible { showAllTasksButton(projectID: project.id, hiddenCount: roots.count - limit) }
             }
@@ -725,7 +729,6 @@ struct PadProjectOutline: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 taskRow(task, session: session)
-                    .frame(minHeight: 44)
                 if !showingArchived, let activity = task.hierarchy?.activity,
                    activity.phase == "conflict_resolution", let target = activity.sessionId {
                     Button {
@@ -827,10 +830,8 @@ struct PadProjectOutline: View {
                 onOpenSession(sessionID)
             }
         } label: {
-            ProjectOutlineSessionRow(session.title,
-                activity: isDeleting || reclamation != nil ? nil : activity,
-                lifecycleState: task.lifecycleState, isActive: isActive,
-                isUnread: workspace.unreadSessionIDs.contains(session.id)) {
+            sessionLabel(session, activity: isDeleting || reclamation != nil ? nil : activity,
+                         lifecycleState: task.lifecycleState) {
                 if task.hasPendingScheduledWake {
                     ScheduledWakeIcon(isActive: isActive)
                 }
@@ -844,8 +845,6 @@ struct PadProjectOutline: View {
                         .font(.caption2).fixedSize()
                 }
             }
-            .padding(.vertical, rowPadding)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
         .disabled(isDeleting)

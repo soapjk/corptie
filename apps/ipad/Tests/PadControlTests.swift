@@ -1,6 +1,10 @@
 import Foundation
 import Testing
 import CorptieClientCore
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 @testable import CorptieMobileState
 
 @Suite(.serialized) @MainActor
@@ -97,6 +101,47 @@ struct PadControlTests {
         #expect(source.contains(".platformProjectOutlineToolbarControl()"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
+
+    #if os(macOS)
+    @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
+        for (scheme, scale, grouped) in [(ColorScheme.light, CGFloat(2), true), (.dark, 3, false)] {
+            let rows = VStack(spacing: 0) {
+                ForEach(0..<2) { index in
+                    Color.clear.frame(height: 44)
+                        .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0))
+                }
+            }
+            .frame(width: 180)
+            .environment(\.colorScheme, scheme)
+            .environment(\.displayScale, scale)
+            let renderer = ImageRenderer(content: rows)
+            renderer.scale = scale
+            let image = try #require(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let edge = Int(44 * scale)
+            let inset = Int((grouped ? 54 : 30) * scale)
+            #expect(image.height == 2 * edge)
+            let paintedLines = (0..<image.height).filter {
+                (bitmap.colorAt(x: image.width - 1, y: $0)?.alphaComponent ?? 0) > 0
+            }
+            #expect(paintedLines == [edge - 1])
+            #expect(bitmap.colorAt(x: inset - 1, y: edge - 1)?.alphaComponent == 0)
+            #expect((bitmap.colorAt(x: inset, y: edge - 1)?.alphaComponent ?? 0) > 0)
+        }
+    }
+
+    @Test func selectedSessionUsesAFlatHighlightAcrossTheRow() throws {
+        let row = Color.clear.frame(height: 44)
+            .modifier(PadSessionListRow(grouped: true, selected: true, showsSeparator: false))
+            .frame(width: 320)
+        let image = try #require(ImageRenderer(content: row).cgImage)
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let center = try #require(bitmap.colorAt(x: image.width / 2, y: image.height / 2))
+        #expect(center.alphaComponent > 0 && center.alphaComponent < 1)
+        #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == center.alphaComponent)
+        #expect(bitmap.colorAt(x: image.width - 1, y: image.height - 1)?.alphaComponent == center.alphaComponent)
+    }
+    #endif
 
     @Test func optionalTabsIgnoreUnknownRequiredAndDuplicateStoredEntries() {
         #expect(PadTabPreferences.normalized(["settings", "workspace", "unknown", "agents", "agents"])

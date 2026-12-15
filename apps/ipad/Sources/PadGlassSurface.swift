@@ -1,6 +1,35 @@
 import SwiftUI
 import CorptieConversation
 
+/// Keep the separator in the title column, clear of the activity indicator.
+struct PadSessionListRow: ViewModifier {
+    static let titleInset = TaskActivityIndicator.size + ProjectOutlineMetrics.rowSpacing
+    let grouped: Bool
+    let selected: Bool
+    let showsSeparator: Bool
+    @Environment(\.pixelLength) private var pixelLength
+
+    func body(content: Content) -> some View {
+        let leading = ProjectOutlineMetrics.rowSpacing + (grouped ? ConsoleProjectOutlineMetrics.childIndent : 0)
+        content
+            .padding(.leading, leading)
+            .padding(.trailing, ProjectOutlineMetrics.rowSpacing)
+            .background {
+                if selected { Color.primary.opacity(ProjectOutlineMetrics.selectionOpacity) }
+            }
+            .overlay(alignment: .bottom) {
+                if showsSeparator {
+                    Rectangle()
+                        .fill(.primary.opacity(0.15))
+                        .frame(height: pixelLength)
+                        .padding(.leading, leading + Self.titleInset)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 /// Mobile surfaces target the latest iOS/iPadOS and use native system APIs.
 extension View {
     /// Apply to each page *inside* the compact workspace's NavigationStack.
