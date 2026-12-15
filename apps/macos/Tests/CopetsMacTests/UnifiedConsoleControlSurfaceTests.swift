@@ -29,7 +29,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let rows = Array(0..<1000)
         let host = NSHostingView(rootView: Text("Models")
             .frame(width: 90, height: 30)
-            .conversationCard(isPresented: Binding(get: { shown }, set: { shown = $0 }), above: true) {
+            .conversationCard(isPresented: Binding(get: { shown }, set: { shown = $0 }), above: true, surface: .solidWhite) {
                 ConversationModelPicker(search: Binding(get: { search }, set: { search = $0 }),
                     searchTitle: "Search", refreshTitle: "Reload", refresh: { refreshes += 1 }) {
                     Text("Provider")
@@ -70,6 +70,54 @@ struct UnifiedConsoleControlSurfaceTests {
         NSApp.sendEvent(escape)
         #expect(!shown && panel.parent == nil)
         #expect(refreshes == 0 && selection == nil)
+    }
+
+    @MainActor @Test func modelButtonOpensWhiteBorderlessCard() async throws {
+        _ = NSApplication.shared
+        let owner = NSWindow(contentRect: NSRect(x: 200, y: 350, width: 180, height: 36),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        defer { owner.close() }
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(rootView: ComposerModelPickerButton(currentProvider: "codex", providers: [],
+                currentModelLabel: "6.3 Astra", reasoning: "max", serviceTier: nil, maxWidth: 176) {
+                ConversationModelPicker(search: .constant(""), searchTitle: "Search", refreshTitle: "Reload", refresh: {}) {
+                    Text("Codex")
+                } models: {
+                    ForEach(0..<500, id: \.self) { index in
+                        ConversationModelRow("Model \(index)", selected: index == 0) {}
+                    }
+                } options: { EmptyView() }
+                .frame(width: 363, height: 285)
+            }.environment(\.colorScheme, scheme))
+            owner.contentView = host
+            owner.makeKeyAndOrderFront(nil)
+            host.layoutSubtreeIfNeeded()
+            let point = host.convert(CGPoint(x: host.bounds.midX, y: host.bounds.midY), to: nil)
+            let start = ContinuousClock.now
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: owner.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                owner.sendEvent(event)
+            }
+            for _ in 0..<100 where owner.childWindows?.first?.isVisible != true {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let panel = try #require(owner.childWindows?.first as? ConversationCardPanel)
+            defer { panel.close() }
+            #expect(panel.hasShadow && !panel.styleMask.contains(.titled))
+            let view = try #require(panel.contentView)
+            view.layoutSubtreeIfNeeded()
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            print("Model card \(scheme) mouse to rendered bitmap (includes readback): \(start.duration(to: .now))")
+            // Sample empty space in the provider column and the outermost pixel at each straight edge.
+            for x in [0, image.pixelsWide / 6, image.pixelsWide - 1] {
+                let color = try #require(image.colorAt(x: x, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                #expect(min(color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent) > 0.99)
+            }
+        }
     }
 
     @MainActor @Test func cardFitsScreenAndPreservesEditorFocusForMentions() throws {

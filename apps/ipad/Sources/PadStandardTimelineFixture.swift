@@ -177,7 +177,7 @@ private struct PickerTouchFixture: View {
     var body: some View {
         Button("Model \(selected)") { search = ""; shown = true }
             .accessibilityIdentifier("fixture-model")
-            .conversationCard(isPresented: $shown) {
+            .conversationCard(isPresented: $shown, surface: .solidWhite) {
                 ConversationModelPicker(search: $search, searchTitle: "Search", refreshTitle: "Refresh",
                                         refresh: { search = "" }) {
                     Text("Provider")

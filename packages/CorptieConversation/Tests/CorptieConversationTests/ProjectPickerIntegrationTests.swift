@@ -183,7 +183,7 @@ private struct PickerInteractionHost: View {
 
     var body: some View {
         Button("Open picker") { state.shown = true }
-            .conversationCard(isPresented: $state.shown) {
+            .conversationCard(isPresented: $state.shown, surface: .solidWhite) {
                 ConversationModelPicker(search: $state.search, searchTitle: "Search", refreshTitle: "Reload models",
                                         refresh: { state.refreshed += 1 }) {
                     Text("Provider")

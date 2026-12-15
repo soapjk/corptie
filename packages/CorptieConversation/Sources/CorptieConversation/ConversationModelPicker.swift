@@ -182,6 +182,7 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
                 options
             }.padding(10).frame(maxWidth: .infinity)
         }
+        .environment(\.colorScheme, .light)
     }
 }
 

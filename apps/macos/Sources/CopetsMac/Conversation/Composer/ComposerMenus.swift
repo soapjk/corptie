@@ -41,7 +41,7 @@ struct ComposerModelPickerButton<Picker: View>: View {
     var body: some View {
         trigger(highlighted: showsPicker)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
-            .conversationCard(isPresented: $showsPicker, above: true, content: picker)
+            .conversationCard(isPresented: $showsPicker, above: true, surface: .solidWhite, content: picker)
     }
 
     func trigger(highlighted: Bool) -> some View {

@@ -1,12 +1,23 @@
 import SwiftUI
 
+public enum ConversationCardSurface: Sendable {
+    case message
+    case solidWhite
+}
+
 private struct CardBody<Content: View>: View {
     let content: Content
+    let surface: ConversationCardSurface
 
     var body: some View {
-        content
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true))
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        switch surface {
+        case .message:
+            content.clipShape(shape)
+                .modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true))
+        case .solidWhite:
+            content.background(Color.white).clipShape(shape)
+        }
     }
 }
 
@@ -29,12 +40,13 @@ struct ConversationCardButton<Label: View, Detail: View>: View {
 public extension View {
     func conversationCard<Content: View>(isPresented: Binding<Bool>, anchor: UnitPoint? = nil,
                                          above: Bool = false, alignLeading: Bool = false,
+                                         surface: ConversationCardSurface = .message,
                                          @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(macOS)
         background {
             if isPresented.wrappedValue {
                 CardAnchor(presented: isPresented, point: anchor, above: above,
-                           alignLeading: alignLeading, content: content())
+                           alignLeading: alignLeading, surface: surface, content: content())
             }
         }
         #else
@@ -43,7 +55,7 @@ public extension View {
                 Color.black.opacity(0.15).ignoresSafeArea()
                     .onTapGesture { isPresented.wrappedValue = false }
                     .accessibilityHidden(true)
-                CardBody(content: content())
+                CardBody(content: content(), surface: surface)
                     .contentShape(Rectangle())
                     .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
                     .padding(10)
@@ -93,10 +105,11 @@ public final class ConversationCardPanel: NSPanel {
     }
 
     public func show<Content: View>(_ content: Content, at view: NSView, point: UnitPoint? = nil,
-                                    above: Bool = false, alignLeading: Bool = false, dismiss: (() -> Void)? = nil) {
+                                    above: Bool = false, alignLeading: Bool = false,
+                                    surface: ConversationCardSurface = .message, dismiss: (() -> Void)? = nil) {
         guard let owner = view.window, let screen = owner.screen else { return }
         onClose = dismiss
-        let root = CardBody(content: content)
+        let root = CardBody(content: content, surface: surface)
         if let host = contentView as? NSHostingView<CardBody<Content>> {
             host.rootView = root
         } else {
@@ -172,6 +185,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
     let point: UnitPoint?
     let above: Bool
     let alignLeading: Bool
+    let surface: ConversationCardSurface
     let content: Content
 
     func makeCoordinator() -> ConversationCardPanel { ConversationCardPanel() }
@@ -183,7 +197,7 @@ private struct CardAnchor<Content: View>: NSViewRepresentable {
         DispatchQueue.main.async { [weak view, weak panel] in
             guard let view, presented else { return }
             panel?.show(content.environment(\.self, environment), at: view, point: point, above: above,
-                        alignLeading: alignLeading) {
+                        alignLeading: alignLeading, surface: surface) {
                 presented = false
             }
         }
