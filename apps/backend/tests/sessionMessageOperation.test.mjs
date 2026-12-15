@@ -89,7 +89,9 @@ test("voice admission keeps only a durable reference and rechecks provider suppo
   const { operation, calls } = fixture();
   await operation.sendUnifiedSessionMessage("session", { audio: { ...audio, absolutePath: "/untrusted" } });
   const message = calls.find(([name]) => name === "persist")[1].source.messageContent;
-  assert.deepEqual(message, { text: "🎙 0:01", images: [], audio });
+  assert.deepEqual(message, { text: "🎙 0:01", images: [], audio: [audio] });
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", { text: "/clear", audio: [audio] }),
+    { code: "INVALID_COMMAND_ARGUMENTS" });
   const unsupported = fixture({ agentProviderRegistry: { supports: () => false } });
   await assert.rejects(unsupported.operation.sendUnifiedSessionMessage("session", message, { type: "desktop" },
     { fromAgentWorkQueue: true }), { code: "AUDIO_INPUT_UNSUPPORTED", dispatchState: "not_sent" });

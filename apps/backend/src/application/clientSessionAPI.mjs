@@ -1,4 +1,4 @@
-import { messageVoiceReference } from "./voiceClip.mjs";
+import { messageVoiceReferences } from "./voiceClip.mjs";
 import { expectedImagePin } from "./attachmentPin.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW } from "./sessionHistoryWindow.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
@@ -505,10 +505,12 @@ export class ClientSessionAPI {
     const { sessionId } = await this.session(id);
     const itemId = query.get("itemId");
     const absent = () => deviceError("AUDIO_NOT_AVAILABLE", 404);
-    if (!itemId?.trim() || itemId.length > 1024 || [...query.keys()].length !== 1 || !this.audio?.read) throw absent();
+    const index = query.get("index") ?? "0";
+    if (!itemId?.trim() || itemId.length > 1024 || !/^[0-7]$/.test(index)
+        || [...query.keys()].length !== (query.has("index") ? 2 : 1) || !this.audio?.read) throw absent();
     const resolve = async () => {
       const item = await this.store.getSessionItem(sessionId, itemId, false);
-      const clip = item?.id === itemId && messageVoiceReference(item);
+      const clip = item?.id === itemId && messageVoiceReferences(item)?.[Number(index)];
       if (!clip) throw absent();
       return clip;
     };

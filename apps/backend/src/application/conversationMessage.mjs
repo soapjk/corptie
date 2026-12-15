@@ -1,5 +1,5 @@
 import { attachmentPin, managedImagePin, invalidPin } from "./attachmentPin.mjs";
-import { invalidAudio, voiceLabel, voiceReference } from "./voiceClip.mjs";
+import { invalidAudio, voiceClips, voiceLabel, voiceReference } from "./voiceClip.mjs";
 import { isAbsolute } from "node:path";
 import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
 import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
@@ -64,11 +64,11 @@ export function normalizeConversationMessage(input) {
     : [];
   const parts = Array.isArray(input.content) ? input.content.filter(part => part?.type === "audio") : [];
   if (input.audio !== undefined || parts.length) {
-    if (parts.length && (input.audio !== undefined || input.content.length !== 1)) throw invalidAudio();
-    const audio = voiceReference(parts[0] ?? input.audio);
-    const label = voiceLabel(audio);
-    if (images.length || mentions.length || (text && text !== label)) throw invalidAudio();
-    return Object.freeze({ ...message(label, []), audio });
+    if (parts.length && input.audio !== undefined) throw invalidAudio();
+    const clips = voiceClips(parts.length ? parts : input.audio).map(voiceReference);
+    if (clips.length + images.length > MAX_CONVERSATION_IMAGES) throw invalidAudio();
+    const audio = Object.freeze(clips);
+    return Object.freeze({ ...message(text.trim() || voiceLabel(audio), images, mentions), audio });
   }
   return message(text, images, mentions);
 }
@@ -83,10 +83,11 @@ export function conversationMessageHasImages(input) {
 
 export function conversationMessageContent(input) {
   const normalized = normalizeConversationMessage(input);
-  if (normalized.audio) return [{ type: "audio", ...normalized.audio }];
   return [
-    ...(normalized.text ? [{ type: "text", text: normalized.text }] : []),
-    ...normalized.images.map((image) => ({ type: "image", ...image }))
+    ...(normalized.text && (!normalized.audio || normalized.text !== voiceLabel(normalized.audio))
+      ? [{ type: "text", text: normalized.text }] : []),
+    ...normalized.images.map(image => ({ type: "image", ...image })),
+    ...voiceClips(normalized.audio).map(clip => ({ type: "audio", ...clip }))
   ];
 }
 

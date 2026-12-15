@@ -160,10 +160,10 @@ extension BackendClient {
     /// Local draft files become durable outbox bytes before the editor clears.
     @discardableResult
     func sendMessage(_ text: String, to session: TaskSession, draftImages: [ComposerDraftImage],
-                     mentions: [ConversationMention] = [], onPersisted: @escaping @MainActor () -> Void = {},
+                     voices: [ClientVoiceClip] = [], mentions: [ConversationMention] = [], onPersisted: @escaping @MainActor () -> Void = {},
                      onSuccess: @escaping () -> Void = {}, onFailure: @escaping () -> Void = {}) -> Bool {
         messageController.sendText(text, images: draftImages.compactMap(\.server),
-            localImages: draftImages.filter { $0.local != nil }, onPersisted: onPersisted,
+            localImages: draftImages.filter { $0.local != nil }, voices: voices, onPersisted: onPersisted,
             mentions: mentions, to: session, reloadDetail: selectedSession?.id == session.id,
             isChoiceSelection: false, onSuccess: onSuccess, onFailure: onFailure)
     }

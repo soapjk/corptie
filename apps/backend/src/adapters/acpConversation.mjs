@@ -1,4 +1,4 @@
-import { readVoiceClip, voiceLabel } from "../application/voiceClip.mjs";
+import { readVoiceClip, voiceClips, voiceLabel } from "../application/voiceClip.mjs";
 import { readFile } from "node:fs/promises";
 import { connectAcpAgent } from "./acpConnection.mjs";
 import { openAcpSession } from "./acpSession.mjs";
@@ -6,10 +6,10 @@ import { measureCurrentStartup } from "../utils/startupTiming.mjs";
 
 export async function acpPromptContent(text, images = [], audio) {
   const content = [];
-  if (audio) {
-    const bytes = await readVoiceClip(audio);
+  if (audio && text === voiceLabel(audio)) text = "";
+  for (const clip of voiceClips(audio)) {
+    const bytes = await readVoiceClip(clip);
     content.push({ type: "audio", mimeType: "audio/wav", data: bytes.toString("base64") });
-    if (text === voiceLabel(audio)) text = "";
   }
   for (const image of images) {
     if (!image.absolutePath) throw Object.assign(new Error("Image path is missing"), { code: "CHAT_IMAGE_MISSING" });

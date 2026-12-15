@@ -36,11 +36,14 @@ test("clip length, format, digest and metadata are verified before admission", (
     const clip = inspectVoiceClip(data, target(data));
     assert.equal(voiceLabel(clip), label);
     const message = normalizeConversationMessage({ audio: { ...clip, absolutePath: "/ignored" } });
-    assert.deepEqual(message, { text: label, images: [], audio: clip });
+    assert.deepEqual(message, { text: label, images: [], audio: [clip] });
     assert.deepEqual(normalizeConversationMessage(message), message);
     const content = conversationMessageContent(message);
     assert.deepEqual(normalizeConversationMessage({ content }), message);
-    assert.throws(() => normalizeConversationMessage({ content: [...content, ...content] }), { code: "INVALID_AUDIO" });
+    assert.deepEqual(normalizeConversationMessage({ content: [...content, ...content] }).audio, [clip, clip]);
+    assert.throws(() => normalizeConversationMessage({ content: Array(9).fill(content[0]) }), { code: "INVALID_AUDIO" });
+    assert.throws(() => normalizeConversationMessage({ audio: [clip, { ...clip, model: "other" }] }), { code: "INVALID_AUDIO" });
+    assert.throws(() => normalizeConversationMessage({ audio: [] }), { code: "INVALID_AUDIO" });
   }
   const bad = voiceWave();
   bad.writeUInt32LE(48_000, 24);
@@ -65,7 +68,10 @@ test("voice history never exposes file identifiers or infers audio from the text
   const { clip } = await capture(t);
   const item = { type: "userMessage", id: "m", text: voiceLabel(clip) };
   const stored = { ...item, rawMetadataJSON: JSON.stringify({ audio: clip }) };
-  assert.deepEqual(publicClientMessage(stored).audio, { sampleCount: clip.sampleCount });
+  assert.deepEqual(publicClientMessage(stored).audio, [{ sampleCount: clip.sampleCount }]);
+  const mixed = { ...stored, text: "Compare them", rawMetadataJSON: JSON.stringify({ audio: [clip, clip] }) };
+  assert.equal(publicClientMessage(mixed).text, mixed.text);
+  assert.equal(publicClientMessage(mixed).audio.length, 2);
   for (const invalid of [
     item, { ...stored, type: "agentMessage" }, { ...stored, withdrawnMessage: {} },
     { ...stored, deleted: true }, { ...stored, rawMetadataJSON: '{"audio":' },
@@ -94,7 +100,8 @@ test("playback requires the owning Session, a live message and an intact recordi
   const play = (id = ref.sessionId, query = "itemId=m") => api.voice({}, id, new URLSearchParams(query));
   const missing = { code: "AUDIO_NOT_AVAILABLE" };
   await assert.rejects(play("another"), missing);
-  for (const query of ["", "itemId=other", "itemId=m&path=bad", "itemId=m&itemId=n"]) {
+  for (const query of ["", "itemId=other", "itemId=m&path=bad", "itemId=m&itemId=n", "itemId=m&index=1",
+      "itemId=m&index=-1", "itemId=m&index=00", "itemId=m&index=0&index=0"]) {
     await assert.rejects(play(ref.sessionId, query), missing);
   }
   assert.equal(reads, 0);

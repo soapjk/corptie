@@ -16,7 +16,23 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public let enqueuedAt: Date
     public let text: String
     public let images: [ClientDraftImage]
-    public let voice: ClientVoiceClip?
+    private let voice: VoicePayload?
+    public var voices: [ClientVoiceClip] { voice?.clips ?? [] }
+
+    private struct VoicePayload: Codable, Sendable {
+        let clips: [ClientVoiceClip]
+        init(_ clips: [ClientVoiceClip]) { self.clips = clips }
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            // Preserve a pending recording sealed before multi-clip drafts.
+            if let single = try? value.decode(ClientVoiceClip.self) { clips = [single] }
+            else { clips = try value.decode([ClientVoiceClip].self) }
+        }
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            try value.encode(clips)
+        }
+    }
     public let mentions: [ClientDraftMention]
     public var state: State = .waiting
     public var submissionStartedAt: Date?
@@ -43,12 +59,12 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     }
 
     public init(serverID: String, deviceID: String, sessionID: String, displaySessionID: String,
-                text: String, images: [ClientDraftImage] = [], voice: ClientVoiceClip? = nil, mentions: [ClientDraftMention] = [],
+                text: String, images: [ClientDraftImage] = [], voices: [ClientVoiceClip] = [], mentions: [ClientDraftMention] = [],
                 id: String = UUID().uuidString, createdAt: String = Date().ISO8601Format(),
                 messageIdentityVersion: Int? = 2, resumeQueueGeneration: Int? = nil) {
         self.id = id; self.serverID = serverID; self.deviceID = deviceID
         self.sessionID = sessionID; self.displaySessionID = displaySessionID
-        self.voice = voice
+        self.voice = voices.isEmpty ? nil : VoicePayload(voices)
         self.createdAt = createdAt; self.text = text; self.images = images; self.mentions = mentions
         enqueuedAt = Date()
         self.messageIdentityVersion = messageIdentityVersion
@@ -176,7 +192,7 @@ public actor ReliableMessageOutbox {
                   previous.sessionID == message.sessionID, previous.createdAt == message.createdAt,
                   previous.displaySessionID == message.displaySessionID, previous.enqueuedAt == message.enqueuedAt,
                   previous.resumeQueueGeneration == message.resumeQueueGeneration,
-                  previous.text == message.text, previous.voice == message.voice,
+                  previous.text == message.text, previous.voices == message.voices,
                   previous.messageIdentityVersion == message.messageIdentityVersion,
                   previous.images.count == message.images.count,
                   zip(previous.images, message.images).allSatisfy({ pair in

@@ -2393,7 +2393,7 @@ private struct MobileMessageBubble: View {
     var body: some View {
         let timestamp = ConversationTimestampText.messageLabel(createdAt: message.createdAt)
         let audio = fromUser && message.withdrawn != true ? message.audio : nil
-        let blocks = audio == nil ? contentBlocks : []
+        let blocks = contentBlocks
         let copyText = ConversationMessageDisplayText.copyText(
             type: message.type, authoritativeText: message.text,
             presentationText: message.presentationText, displayedText: displayText)
@@ -2431,10 +2431,10 @@ private struct MobileMessageBubble: View {
                 } prose: { isTextSelectionEnabled in
                     if let audio {
                         let scope = connection.automationNotificationScope
-                        ConversationVoicePlayback(sessionID: sessionID, attachment: audio) {
+                        ConversationVoiceAttachments(sessionID: sessionID, clips: audio) { index, clip in
                             guard connection.automationNotificationScope == scope else { throw CancellationError() }
                             let api = ClientSessionAPI(transport: try await connection.transport())
-                            let data = try await api.voice(sessionId: resourceSessionID, itemId: message.id, attachment: audio)
+                            let data = try await api.voice(sessionId: resourceSessionID, itemId: message.id, index: index, attachment: clip)
                             guard connection.automationNotificationScope == scope else { throw CancellationError() }
                             return data
                         }

@@ -188,7 +188,8 @@ test("image chunks resume after restart, reject cross-device access and commit o
   } finally { await f.close(); }
 });
 
-for (const voice of [false, true]) test(`desktop HTTP ${voice ? "voice" : "image"} upload and WebSocket send share ownership and a durable receipt`, async t => {
+for (const kind of ["image", "voice", "mixed"]) test(`desktop HTTP ${kind} upload and WebSocket send share ownership and a durable receipt`, async t => {
+  const voice = kind !== "image", mixed = kind === "mixed";
   const f = await fixture();
   t.after(() => f.close());
   const imported = [];
@@ -207,9 +208,10 @@ for (const voice of [false, true]) test(`desktop HTTP ${voice ? "voice" : "image
       return resources.importAudio(ref, bytes, upload);
     }
   }, composer: { read: async () => ({ currentModel: "native", models: [{ id: "native", audioInput: true }] }) },
-  images: { available: () => !voice, import: async (_session, image) => {
-    imported.push(Buffer.from(image.dataBase64, "base64"));
-    return { managedPath: "managed:test.png", fileName: image.fileName };
+  images: { available: () => !voice || mixed, import: async (_session, image) => {
+    const data = Buffer.from(image.dataBase64, "base64");
+    imported.push(data);
+    return resources.importImageData(ref, data, image.fileName);
   } } });
   const admin = "a".repeat(43);
   const gateway = new ClientDeviceGateway({
@@ -225,11 +227,17 @@ for (const voice of [false, true]) test(`desktop HTTP ${voice ? "voice" : "image
   const headers = { authorization: `Bearer ${admin}`, "x-corptie-local-client": "desktop", "content-type": "application/json" };
   const path = `http://${host}/client/v1/sessions/session%3Areliable/image-uploads`;
   const uploadId = voice ? "desktop_voice_1" : "desktop_image_1";
-  const bytes = voice ? voiceWave() : Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
-  const metadata = { schemaVersion: 1, uploadId, fileName: voice ? "voice.wav" : "test.png", byteLength: bytes.length, sha256: digest(bytes) };
-  assert.equal((await fetch(path, { method: "POST", headers, body: JSON.stringify(metadata) })).status, 200);
-  const chunk = { schemaVersion: 1, offset: 0, dataBase64: bytes.toString("base64"), sha256: digest(bytes) };
-  assert.equal((await fetch(path + "/" + uploadId, { method: "PUT", headers, body: JSON.stringify(chunk) })).status, 200);
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const bytes = voice ? voiceWave() : png;
+  const second = voiceWave(36_000);
+  const stage = async (uploadId, bytes, fileName) => {
+    const sha256 = digest(bytes);
+    const metadata = { schemaVersion: 1, uploadId, fileName, byteLength: bytes.length, sha256 };
+    assert.equal((await fetch(path, { method: "POST", headers, body: JSON.stringify(metadata) })).status, 200);
+    const chunk = { schemaVersion: 1, offset: 0, dataBase64: bytes.toString("base64"), sha256 };
+    assert.equal((await fetch(path + "/" + uploadId, { method: "PUT", headers, body: JSON.stringify(chunk) })).status, 200);
+  };
+  await stage(uploadId, bytes, voice ? "voice.wav" : "test.png");
   const other = await fetch(path + "/" + uploadId, { headers: { ...headers, authorization: "Bearer " + "b".repeat(43) } });
   assert.equal(other.status, 404);
   const ws = new WebSocket(`ws://${host}/api/session-sync`, "corptie.session.v1", { headers });
@@ -245,32 +253,48 @@ for (const voice of [false, true]) test(`desktop HTTP ${voice ? "voice" : "image
       params: { clientMessageId: "local-image", createdAt: new Date().toISOString(), text: "", imageUploadIds: [uploadId] } };
     if (voice) {
       delete frame.params.imageUploadIds;
-      frame.params.audioUpload = { uploadId, sha256: digest(bytes), model: "native" };
+      frame.params.audioUpload = [{ uploadId, sha256: digest(bytes), model: "native" }];
       const changed = structuredClone(frame);
-      changed.params.audioUpload.model = "unsupported";
+      changed.params.audioUpload[0].model = "unsupported";
       assert.equal((await exchange(changed)).error.code, "AUDIO_INPUT_UNSUPPORTED");
-      const mixed = structuredClone(frame);
-      mixed.params.text = "unrelated";
-      assert.equal((await exchange(mixed)).error.code, "INVALID_AUDIO");
+      const duplicate = structuredClone(frame);
+      duplicate.params.audioUpload.push(duplicate.params.audioUpload[0]);
+      assert.equal((await exchange(duplicate)).error.code, "INVALID_AUDIO");
+      if (mixed) {
+        await stage("desktop_voice_2", second, "second.wav");
+        await stage("desktop_image_1", png, "test.png");
+        frame.params.audioUpload.push({ uploadId: "desktop_voice_2", sha256: digest(second), model: "native" });
+        frame.params.imageUploadIds = ["desktop_image_1"];
+        frame.params.text = "请对照图片比较这两段录音";
+      }
     }
     const receipt = await exchange(frame);
     assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
     assert.equal((await exchange(frame)).messageId, receipt.messageId);
-    assert.deepEqual(imported, [bytes]);
+    assert.deepEqual(imported, mixed ? [bytes, second, png] : [bytes]);
     const tasks = f.store.listQueuedAgentTasksForSession(frame.sessionId);
     assert.equal(tasks.length, 1);
     if (voice) {
       const message = tasks[0].source.messageContent;
-      assert.equal(message.text, "🎙 0:01");
-      assert.equal(message.audio.sha256, digest(bytes));
-      assert.ok(JSON.stringify(message).length < 300);
-      const clip = await resources.resolveAudio(ref, message.audio);
-      const blocks = await acpPromptContent(message.text, message.images, clip);
-      assert.ok(blocks.length === 1 && blocks[0].data === bytes.toString("base64"));
+      assert.equal(message.text, mixed ? frame.params.text : "🎙 0:01");
+      const expected = mixed ? [bytes, second] : [bytes];
+      assert.deepEqual(message.audio.map(c => c.sha256), expected.map(digest));
+      assert.ok(JSON.stringify(message).length < 1024);
+      const audio = await resources.resolveAudio(ref, message.audio);
+      const clip = audio[0];
+      const images = await Promise.all(message.images.map(async img => {
+        const stored = await resources.readImage(ref, img.managedPath);
+        return { ...img, absolutePath: stored.path, mimeType: stored.mimeType };
+      }));
+      const blocks = await acpPromptContent(message.text, images, audio);
+      assert.deepEqual(blocks.map(b => b.type), mixed ? ["audio", "audio", "image", "text"] : ["audio"]);
+      assert.deepEqual(blocks.slice(0, expected.length).map(b => b.data), expected.map(b => b.toString("base64")));
+      if (mixed) assert.equal(blocks.at(-1).text, frame.params.text);
       startQueueMessage(f.store, tasks[0]);
       const item = f.store.getSessionItem(frame.sessionId, receipt.messageId, false);
       const projected = publicClientMessage(item);
-      assert.deepEqual(projected.audio, { sampleCount: clip.sampleCount });
+      assert.deepEqual(projected.audio, audio.map(({ sampleCount }) => ({ sampleCount })));
+      assert.equal(projected.text, frame.params.text);
       assert.ok(!JSON.stringify(projected).includes(clip.sha256));
       const playback = path.replace("image-uploads", "audio") + "?itemId=" + encodeURIComponent(receipt.messageId);
       const response = await fetch(playback, { headers });
@@ -281,7 +305,16 @@ for (const voice of [false, true]) test(`desktop HTTP ${voice ? "voice" : "image
       for (const extra of ["&itemId=fake", "&path=other", "&sha256=" + clip.sha256]) {
         assert.equal((await fetch(playback + extra, { headers })).status, 404);
       }
-      frame.params.audioUpload.sha256 = "0".repeat(64);
+      if (mixed) {
+        const other = await fetch(playback + "&index=1", { headers });
+        assert.equal(other.status, 200);
+        assert.deepEqual(Buffer.from(await other.arrayBuffer()), second);
+        assert.equal((await fetch(playback + "&index=2", { headers })).status, 404);
+        const reordered = structuredClone(frame);
+        reordered.params.audioUpload.reverse();
+        assert.equal((await exchange(reordered)).error.code, "IDEMPOTENCY_CONFLICT");
+      }
+      frame.params.audioUpload[0].sha256 = "0".repeat(64);
       assert.equal((await exchange(frame)).error.code, "IDEMPOTENCY_CONFLICT");
     }
   } finally {

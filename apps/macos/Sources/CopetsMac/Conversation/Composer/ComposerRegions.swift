@@ -72,9 +72,18 @@ struct ComposerAttachmentsSurface: View {
     let images: [ComposerDraftImage]
     let onRemove: (ComposerDraftImage) -> Void
 
+    let voiceDraft: ComposerVoiceDraft?
+    init(images: [ComposerDraftImage], voiceDraft: ComposerVoiceDraft? = nil,
+         onRemove: @escaping (ComposerDraftImage) -> Void) {
+        self.images = images
+        self.voiceDraft = voiceDraft
+        self.onRemove = onRemove
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
+                if let voiceDraft { ComposerVoiceChips(draft: voiceDraft) }
                 ForEach(images) { image in
                     ComposerImageChip(
                         imageURL: image.previewURL,

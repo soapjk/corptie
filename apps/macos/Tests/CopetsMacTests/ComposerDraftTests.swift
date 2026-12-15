@@ -1,5 +1,7 @@
 import XCTest
 @testable import CorptieMac
+import CorptieClientCore
+@testable import CorptieConversation
 
 final class ComposerDraftTests: XCTestCase {
     func testMentionAnchorNormalizesTheAtGlyphPositionWithinTheEditorViewport() {
@@ -98,6 +100,24 @@ final class ComposerDraftTests: XCTestCase {
         let other = try await store.load(sessionID: "other")
         XCTAssertEqual(cleared?.text, "")
         XCTAssertEqual(other?.text, "last character")
+    }
+
+    @MainActor
+    func testVoiceOnlySubmissionUsesTheSameEditorAndKeepsNewTyping() async throws {
+        let buffer = ComposerDraftBuffer()
+        let controller = ComposerEditorController(draft: buffer)
+        let clip = try XCTUnwrap(ClientVoiceClip(pcm16: Data(count: 24_000), model: "fixture"))
+        let entry = await ComposerVoiceDraft.Entry.prepare(clip)
+        buffer.voiceDraft.restore([entry])
+        let submission = try XCTUnwrap(controller.submission(allowingImageOnly: true))
+        XCTAssertTrue(submission.text.isEmpty)
+        XCTAssertNil(controller.submission())
+        buffer.updateFromEditor("caption")
+        XCTAssertEqual(controller.submission()?.text, "caption")
+        buffer.voiceDraft.removeSubmitted([entry])
+        XCTAssertFalse(controller.clear(ifUnchangedSince: submission))
+        XCTAssertEqual(buffer.text, "caption")
+        XCTAssertTrue(buffer.voiceDraft.isEmpty)
     }
 
     func testSendableStateIgnoresWhitespaceOnlyDrafts() async {

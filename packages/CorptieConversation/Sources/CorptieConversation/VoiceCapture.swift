@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Combine
 import CorptieClientCore
 import Foundation
@@ -8,16 +9,15 @@ import AppKit
 import UIKit
 #endif
 
-enum VoiceCaptureError: Error {
-    case permission, busy, interrupted, tooShort, unavailable
+enum VoiceCaptureError: Error, Equatable {
+    case permission, busy, interrupted, tooShort, unavailable, tooLong, unreadableFile
 }
 
 protocol VoiceClipDevice: Sendable {
     @MainActor func requestAccess() async throws
     func start(_ id: UUID) async throws
-    func isRecording(_ id: UUID) async -> Bool
+    func meter(_ id: UUID) async -> Float?
     func finish(_ id: UUID, model: String, automatic: Bool) async throws -> ClientVoiceClip
-    func play(_ clip: ClientVoiceClip, id: UUID) async throws -> TimeInterval
     func cancel(_ id: UUID) async
 }
 
@@ -33,7 +33,6 @@ actor VoiceCapture: VoiceClipDevice {
     private var previousSession: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     #endif
 
-    // An AppKit-hosted card has no SwiftUI scene of its own.
     @MainActor private var applicationActive: Bool {
         #if os(macOS)
         NSApplication.shared.isActive
@@ -84,6 +83,7 @@ actor VoiceCapture: VoiceClipDevice {
                 AVLinearPCMIsFloatKey: false,
                 AVLinearPCMIsBigEndianKey: false
             ])
+            device.isMeteringEnabled = true
             recorder = device
             guard device.prepareToRecord() else { throw VoiceCaptureError.unavailable }
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -97,7 +97,11 @@ actor VoiceCapture: VoiceClipDevice {
         }
     }
 
-    func isRecording(_ id: UUID) -> Bool { owner == id && recorder?.isRecording == true }
+    func meter(_ id: UUID) -> Float? {
+        guard owner == id, let recorder, recorder.isRecording else { return nil }
+        recorder.updateMeters()
+        return min(1, max(0, (recorder.averagePower(forChannel: 0) + 54) / 54))
+    }
 
     func finish(_ id: UUID, model: String, automatic: Bool) throws -> ClientVoiceClip {
         guard owner == id, let recorder, let url = temporaryFile else { throw VoiceCaptureError.interrupted }
@@ -134,8 +138,42 @@ actor VoiceCapture: VoiceClipDevice {
         return clip
     }
 
-    func play(_ clip: ClientVoiceClip, id: UUID) throws -> TimeInterval {
-        try play(data: clip.data, id: id)
+    /// Decode in bounded chunks. Read one frame past the limit so that longer
+    /// files are rejected instead of silently sending only the first 30 seconds.
+    func importClip(at url: URL, model: String) throws -> ClientVoiceClip {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var handle: ExtAudioFileRef?
+        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true,
+              ExtAudioFileOpenURL(url as CFURL, &handle) == noErr, let file = handle else {
+            throw VoiceCaptureError.unreadableFile
+        }
+        defer { ExtAudioFileDispose(file) }
+        let rate = ClientVoiceClip.sampleRate
+        let limit = rate * ClientVoiceClip.maximumSeconds
+        var format = AudioStreamBasicDescription(mSampleRate: Double(rate), mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked, mBytesPerPacket: 2,
+            mFramesPerPacket: 1, mBytesPerFrame: 2, mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        guard ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat,
+                                     UInt32(MemoryLayout.size(ofValue: format)), &format) == noErr else {
+            throw VoiceCaptureError.unreadableFile
+        }
+        var pcm = Data()
+        var chunk = [Int16](repeating: 0, count: 16_384)
+        while true {
+            try Task.checkCancellation()
+            var frames = UInt32(min(chunk.count, limit + 1 - pcm.count / 2))
+            try chunk.withUnsafeMutableBytes { bytes in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: 1, mDataByteSize: frames * 2, mData: bytes.baseAddress))
+                guard ExtAudioFileRead(file, &frames, &list) == noErr else { throw VoiceCaptureError.unreadableFile }
+                pcm.append(contentsOf: bytes.prefix(Int(frames) * 2))
+            }
+            guard pcm.count <= limit * 2 else { throw VoiceCaptureError.tooLong }
+            if frames == 0 { break }
+        }
+        guard let clip = ClientVoiceClip(pcm16: pcm, model: model) else { throw VoiceCaptureError.tooShort }
+        return clip
     }
 
     func play(data: Data, id: UUID) throws -> TimeInterval {

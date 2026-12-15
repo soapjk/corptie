@@ -422,7 +422,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let memoryMarkers: [AppKitChatTimelineRow.MessageMemoryBadge]
     let source: String?
     let handlers: [MessageHandler]?
-    let voice: (itemID: String, attachment: ClientVoiceAttachment)?
+    let voice: (itemID: String, attachments: [ClientVoiceAttachment])?
     let attachedFailures: [AppKitChatTimelineRow.FailureDetail]
     @State private var showingFailure = false
     let canCopy: Bool
@@ -462,20 +462,19 @@ private struct MacOrdinaryMessageCardRegion: View {
             }
         } prose: { _ in
             if let voice, let sessionID {
-                ConversationVoicePlayback(sessionID: sessionID, attachment: voice.attachment) {
+                ConversationVoiceAttachments(sessionID: sessionID, clips: voice.attachments) { index, clip in
                     let api = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
-                    return try await api.voice(sessionId: sessionID, itemId: voice.itemID, attachment: voice.attachment)
+                    return try await api.voice(sessionId: sessionID, itemId: voice.itemID, index: index, attachment: clip)
                 }
                 .id([sessionID, voice.itemID])
-            } else {
-                MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, animatesAppend: isStreamingReply,
-                    width: cardWidth - 20, heldTableWidth: heldTableWidth,
-                    baseDirectory: baseDirectory, contextMenu: contextMenu)
-                    .fixedSize(horizontal: false, vertical: true)
-                    // Configure the overflow scroller inside a tall card. A
-                    // probe outside the card can only see the whole timeline.
-                    .background { if style == .user { ConsoleOverlayScroller() } }
             }
+            MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, animatesAppend: isStreamingReply,
+                width: cardWidth - 20, heldTableWidth: heldTableWidth,
+                baseDirectory: baseDirectory, contextMenu: contextMenu)
+                .fixedSize(horizontal: false, vertical: true)
+                // Configure the overflow scroller inside a tall card. A
+                // probe outside the card can only see the whole timeline.
+                .background { if style == .user { ConsoleOverlayScroller() } }
         } handlers: {
                 if let handlers, !handlers.isEmpty {
                     MessageHandlerControl(handlers: handlers) { handler in

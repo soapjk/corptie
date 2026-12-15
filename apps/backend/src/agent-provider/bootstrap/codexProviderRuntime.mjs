@@ -1,4 +1,4 @@
-import { unsupportedAudio } from "../../application/voiceClip.mjs";
+import { unsupportedAudio, voiceClips } from "../../application/voiceClip.mjs";
 import { acpNoticeItem, acpContentText, acpToolContentText, acpPlanSnapshot } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -326,8 +326,9 @@ export class CodexProviderRuntime {
     const turn = { id: randomUUID(), userText: typeof message === "string" ? message : message?.text, items: new Map(), accepted: Promise.withResolvers(), dirty: new Set() };
     record.turn = turn;
     try {
-      if (message?.audio && input.model && message.audio.model !== input.model) throw unsupportedAudio();
-      await this.configure(record, message?.audio ? { ...input, model: message.audio.model } : input);
+      const audioModel = voiceClips(message?.audio)[0]?.model;
+      if (audioModel && input.model && audioModel !== input.model) throw unsupportedAudio();
+      await this.configure(record, audioModel ? { ...input, model: audioModel } : input);
       const content = await acpPromptContent(typeof message === "string" ? message : message.text, message?.images, message?.audio);
       for (const context of Object.values(input.additionalContext ?? {})) {
         if (typeof context?.value === "string") content.unshift({ type: "text", text: context.value });
@@ -816,8 +817,9 @@ export class CodexProviderRuntime {
         } }, { cwd, mcpServers: noTools ? [] : acpMcpServers(config?.mcp_servers),
         additionalDirectories: noTools ? [] : input.runtimeWorkspaceRoots?.filter(path => path !== cwd),
         systemPrompt: input.developerInstructions ? { mode: "append", content: [{ type: "text", text: input.developerInstructions }] } : undefined }, async options => (connection = await this.connect(options)));
-      if (input.audio && input.model && input.audio.model !== input.model) throw unsupportedAudio();
-      await this.configure({ conversation }, { ...input, sandbox, model: input.model ?? input.audio?.model });
+      const audioModel = voiceClips(input.audio)[0]?.model;
+      if (audioModel && input.model && audioModel !== input.model) throw unsupportedAudio();
+      await this.configure({ conversation }, { ...input, sandbox, model: input.model ?? audioModel });
       const content = await acpPromptContent(input.prompt, input.images, input.audio);
       protectLiteralPrompt(content, input[localCommand]);
       if (input.outputSchema) content.unshift({ type: "text", text: "Respond in JSON matching " + JSON.stringify(input.outputSchema) });

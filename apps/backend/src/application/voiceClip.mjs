@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 
-// One canonical PCM16 WAV per voice message. No arbitrary container metadata,
+// One canonical PCM16 WAV per clip. No arbitrary container metadata,
 // client paths or caller-provided duration enter the durable queue.
 const rate = 24_000;
 const minSamples = rate / 4;
@@ -35,19 +35,27 @@ export function voiceReference(value) {
   return Object.freeze({ sha256: value.sha256, model: value.model, sampleCount: value.sampleCount });
 }
 
+// Single recordings already stored in history are one-element messages.
+export function voiceClips(value) {
+  if (value === undefined) return [];
+  const clips = Array.isArray(value) ? value : [value];
+  if (!clips.length || clips.length > 8 || clips.some(c => !c || c.model !== clips[0].model)) throw invalidAudio();
+  return clips;
+}
+
 /** Only the stored user message grants access. Its label is never a resource key. */
-export function messageVoiceReference(item) {
+export function messageVoiceReferences(item) {
   if (item?.type !== "userMessage" || item.deleted || item.withdrawnMessage || item.withdrawn) return null;
   try {
     const metadata = item.audio ? item : typeof item.rawMetadataJSON === "string" && item.rawMetadataJSON.includes('"audio"')
       ? JSON.parse(item.rawMetadataJSON) : null;
     if (!metadata?.audio || metadata.deleted || metadata.withdrawnMessage || metadata.withdrawn) return null;
-    return voiceReference(metadata.audio);
+    return voiceClips(metadata.audio).map(voiceReference);
   } catch { return null; }
 }
 
-export function voiceLabel(clip) {
-  return "🎙 0:" + String(Math.ceil(clip.sampleCount / rate)).padStart(2, "0");
+export function voiceLabel(audio) {
+  return voiceClips(audio).map(clip => "🎙 0:" + String(Math.ceil(clip.sampleCount / rate)).padStart(2, "0")).join(" ");
 }
 
 export function inspectVoiceClip(data, target) {

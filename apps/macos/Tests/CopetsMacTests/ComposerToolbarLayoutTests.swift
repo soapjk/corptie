@@ -191,11 +191,14 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         _ = NSApplication.shared
         let data = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
             #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":18}}},"context":{"usedTokens":368,"contextWindow":1000}}"#.utf8))
-        for width: CGFloat in [240, 340, 420, 700] {
+        let fractional = try JSONDecoder().decode(SessionUsageResponse.self, from: Data(
+            #"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":17.5}}},"context":{"usedTokens":368,"contextWindow":1000}}"#.utf8))
+        let cases: [(CGFloat, SessionUsageResponse)] = [(240, data), (240, fractional), (340, data), (420, data), (700, data)]
+        for (width, sample) in cases {
             let compact = width < ComposerToolbarDensity.collapseBelow
             let usage = NSView(), mode = NSView(), permission = NSView(), model = NSView()
-            let mic = NSView(), send = NSView()
-            let toolbar = SessionComposerToolbar {
+            let add = NSView(), mic = NSView(), send = NSView()
+            let toolbar = SessionComposerToolbar(compact: compact) {
                 ComposerSuperModeControl(ownerID: nil, enabled: false, compact: compact,
                     available: true, isActive: true) { _, _ in nil }
                     .background(BoundsProbe(view: mode))
@@ -206,10 +209,12 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                     reasoning: "高", serviceTier: nil, maxWidth: 176, compact: compact) { EmptyView() }
                     .background(BoundsProbe(view: model))
             } usage: {
-                ChatUsageBar(sessionID: "fixture", usage: data, inline: true, compact: compact)
+                ComposerActionGlyph(systemName: "plus", tint: .secondary, weight: .semibold, showsSurface: false)
+                    .background(BoundsProbe(view: add))
+                ChatUsageBar(sessionID: "fixture", usage: sample, inline: true, compact: compact)
                     .background(BoundsProbe(view: usage))
             } voice: {
-                ComposerVoiceControl(available: true, model: { nil }, submit: { _ in false })
+                ComposerVoiceControl(draft: ComposerVoiceDraft(), available: true, model: { nil })
                     .background(BoundsProbe(view: mic))
             } action: {
                 ComposerSendControl(disabled: false, busy: false) {}
@@ -229,14 +234,18 @@ final class ComposerToolbarLayoutTests: XCTestCase {
             XCTAssertLessThanOrEqual(host.fittingSize.height, 48)
             let usageFrame = usage.convert(usage.bounds, to: host)
             XCTAssertFalse(usageFrame.isEmpty)
-            XCTAssertEqual(usageFrame.minX, 14, accuracy: 1)
+            let addFrame = add.convert(add.bounds, to: host)
+            XCTAssertFalse(addFrame.isEmpty)
+            XCTAssertEqual(addFrame.minX, 14, accuracy: 1)
+            XCTAssertEqual(addFrame.midY, usageFrame.midY, accuracy: 1)
+            XCTAssertLessThanOrEqual(addFrame.maxX, usageFrame.minX)
             var rightEdge = usageFrame.maxX
             for control in [mode, permission, model, mic, send] {
                 let frame = control.convert(control.bounds, to: host)
                 XCTAssertFalse(frame.isEmpty)
                 XCTAssertEqual(frame.midY, usageFrame.midY, accuracy: 1)
                 if control === mode { XCTAssertGreaterThanOrEqual(frame.minX, rightEdge) }
-                else { XCTAssertEqual(frame.minX - rightEdge, 4, accuracy: 1) }
+                else { XCTAssertEqual(frame.minX - rightEdge, compact ? 0 : 4, accuracy: 1) }
                 rightEdge = frame.maxX
             }
             XCTAssertEqual(rightEdge, width + 14, accuracy: 1)

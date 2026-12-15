@@ -378,6 +378,13 @@
 "请在系统设置中允许 Corptie 使用麦克风。" = "Allow Corptie to use the microphone in Settings.";
 "另一窗口正在使用语音功能。" = "Another window is using audio.";
 "录音过短，请重新录制。" = "Recording too short. Please try again.";
+"请选择不超过 30 秒的音频。" = "Choose an audio file up to 30 seconds long.";
+"无法读取音频文件。" = "Unable to read the audio file.";
+"移除语音" = "Remove recording";
+"最多添加 8 个附件。" = "Attach up to 8 files.";
+"录音后模型已切换，请切回原模型再发送。" = "Switch back to the model used when recording to send these clips.";
+"请单独发送斜杠命令。" = "Send slash commands separately.";
+"最多添加 8 个附件，总大小不能超过 20 MB。" = "Attach up to 8 files, 20 MB total.";
 "录音已中断，请重新录制。" = "Recording interrupted. Please try again.";
 "无法使用语音，请检查连接和麦克风后重试。" = "Check your connection and microphone, then try again.";
 "语音未能发送，请重试。" = "Could not send the voice message. Please try again.";

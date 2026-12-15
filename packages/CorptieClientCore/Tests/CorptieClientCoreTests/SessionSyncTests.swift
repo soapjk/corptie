@@ -159,12 +159,14 @@ struct SessionSyncTests {
     }
 
     @Test func voiceHistoryFetchesOnlyTheRequestedMessageAndRejectsInvalidBytes() async throws {
-        let json = #"{"id":"m:1","type":"userMessage","text":"🎙 0:02","audio":{"sampleCount":24001}}"#
+        let json = #"{"id":"m:1","type":"userMessage","text":"caption","audio":[{"sampleCount":6000},{"sampleCount":24001}]}"#
         let message = try JSONDecoder().decode(ClientMessage.self, from: Data(json.utf8))
-        let attachment = try #require(message.audio)
+        #expect(message.text == "caption")
+        #expect(message.audio?.count == 2)
+        let attachment = try #require(message.audio?.last)
         #expect(attachment.seconds == 2)
         let restored = try JSONDecoder().decode(ClientMessage.self, from: JSONEncoder().encode(message))
-        #expect(restored.audio == attachment)
+        #expect(restored.audio == message.audio)
         for invalid in [
             json.replacingOccurrences(of: "24001", with: "720001"),
             json.replacingOccurrences(of: "24001", with: "5999"),
@@ -183,18 +185,18 @@ struct SessionSyncTests {
                     #expect(url.path == "/client/v1/sessions/s1/audio")
                     #expect(request.httpMethod == "GET")
                     let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-                    #expect(query == [URLQueryItem(name: "itemId", value: message.id)])
+                    #expect(query == [URLQueryItem(name: "itemId", value: message.id), URLQueryItem(name: "index", value: "1")])
                     return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                         headerFields: ["Content-Type": mime])!)
                 }, bytes: { _ in throw CancellationError() })
             return ClientSessionAPI(transport: transport)
         }
-        let result = try await api(clip.data).voice(sessionId: "s1", itemId: message.id, attachment: attachment)
+        let result = try await api(clip.data).voice(sessionId: "s1", itemId: message.id, index: 1, attachment: attachment)
         #expect(result == clip.data)
         for invalid in try [api(Data(clip.data.dropLast())), api(Data(count: clip.data.count)),
                             api(clip.data, mime: "text/plain")] {
             await #expect(throws: ClientConnectionError.invalidResponse) {
-                _ = try await invalid.voice(sessionId: "s1", itemId: message.id, attachment: attachment)
+                _ = try await invalid.voice(sessionId: "s1", itemId: message.id, index: 1, attachment: attachment)
             }
         }
     }
@@ -208,7 +210,7 @@ struct SessionSyncTests {
                 let reply: [String: Any]
                 if url.lastPathComponent == "capabilities" {
                     reply = ["schemaVersion": 1, "sessionId": "s1", "readMessages": true, "currentModel": "voice",
-                        "send": ["available": true], "stop": ["available": false], "sendAudio": true,
+                        "send": ["available": true], "stop": ["available": false], "sendAudio": true, "sendImages": true,
                         "reliableMessages": ["version": 1, "messageIdentityVersion": 2, "maximumAgeSeconds": 604800],
                         "imageUploads": ["version": 1, "maximumImages": 8, "maximumBytes": 20971520,
                                          "chunkBytes": 524288, "maximumAgeSeconds": 604800]]
@@ -220,16 +222,17 @@ struct SessionSyncTests {
                     let data = try #require(request.httpBody)
                     let body = try JSONSerialization.jsonObject(with: data) as! [String: Any]
                     let begin = request.httpMethod == "POST"
+                    let uploadID = try #require(begin ? body["uploadId"] as? String : url.lastPathComponent)
+                    #expect(["request_voice-0", "request_voice-audio", "request_voice-audio-1"].contains(uploadID))
                     if begin {
-                        #expect(body["fileName"] as? String == "voice.wav")
-                        #expect(body["uploadId"] as? String == "request_voice-audio")
+                        #expect(body["fileName"] as? String == (uploadID == "request_voice-0" ? "test.png" : "voice.wav"))
                     } else {
                         #expect(request.httpMethod == "PUT")
                         #expect(body["dataBase64"] as? String == clip.data.base64EncodedString())
                     }
                     #expect(body["sha256"] as? String == sha)
                     reply = ["schemaVersion": 1, "offset": begin ? 0 : clip.data.count,
-                             "byteLength": clip.data.count, "sha256": sha, "uploadId": "request_voice-audio"]
+                             "byteLength": clip.data.count, "sha256": sha, "uploadId": uploadID]
                 }
                 return (try JSONSerialization.data(withJSONObject: reply),
                     HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -243,15 +246,19 @@ struct SessionSyncTests {
         let sending = Task {
             do {
                 return try await api.sendSynchronized(using: client, sessionID: "s1", commandID: "request_voice",
-                    messageID: "msg", createdAt: "now", text: clip.label, images: [], mentions: [], voice: clip) {}
+                    messageID: "msg", createdAt: "now", text: "compare",
+                    images: [ClientDraftImage(fileName: "test.png", data: clip.data)],
+                    mentions: [], voices: [clip, clip]) {}
             } catch { socket.close(); throw error }
         }
         var outgoing = socket.outgoing.stream.makeAsyncIterator()
         let frame = try #require(await outgoing.next())
-        #expect(frame["params"]["text"].text == "")
-        #expect(frame["params"]["audioUpload"]["sha256"].text == sha)
-        #expect(frame["params"]["audioUpload"]["model"].text == "voice")
-        #expect(frame["params"]["imageUploadIds"] == .null)
+        #expect(frame["params"]["text"].text == "compare")
+        let audio = frame["params"]["audioUpload"].items
+        #expect(audio.map { $0["sha256"].text } == [sha, sha])
+        #expect(audio.map { $0["model"].text } == ["voice", "voice"])
+        #expect(audio.map { $0["uploadId"].text } == ["request_voice-audio", "request_voice-audio-1"])
+        #expect(frame["params"]["imageUploadIds"].items.map(\.text) == ["request_voice-0"])
         #expect(try JSONEncoder().encode(frame).count < 1024)
         socket.push(["type": .string("receipt"), "commandId": .string("request_voice"),
                      "status": .string("accepted"), "messageId": .string("client:accepted")])

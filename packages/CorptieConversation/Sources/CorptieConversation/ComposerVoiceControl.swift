@@ -1,247 +1,402 @@
 import CorptieClientCore
 import SwiftUI
+import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#endif
 
-/// Recording is a separate message. Opening, sending or cancelling it never
-/// reads the text editor or takes ownership of its current attachments.
-public struct ComposerVoiceControl: View {
-    private let available: Bool
-    private let model: @MainActor () async throws -> String?
-    private let submit: @MainActor (ClientVoiceClip) async -> Bool
-    private let device: any VoiceClipDevice
-    @State private var presented = false
-    @State private var permissionRequest: UUID?
+/// The editor owns these clips until the existing message outbox accepts them.
+/// Only the inline meter observes per-sample changes.
+@MainActor @Observable
+public final class ComposerVoiceDraft {
+    public struct Entry: Identifiable, Sendable {
+        public let id = UUID()
+        public let clip: ClientVoiceClip
+        let peaks: [Float]
 
-    public init(available: Bool, model: @escaping @MainActor () async throws -> String?,
-                submit: @escaping @MainActor (ClientVoiceClip) async -> Bool) {
-        self.init(available: available, model: model, submit: submit, device: VoiceCapture.shared)
+        nonisolated static func prepare(_ clip: ClientVoiceClip) async -> Entry {
+            await Task.detached(priority: .userInitiated) {
+                let peaks = clip.data.withUnsafeBytes { bytes -> [Float] in
+                    let samples = UnsafeRawBufferPointer(rebasing: bytes.dropFirst(44)).bindMemory(to: Int16.self)
+                    var bars = [Float](repeating: 0, count: 28)
+                    for index in bars.indices {
+                        let range = (samples.count * index / bars.count)..<(samples.count * (index + 1) / bars.count)
+                        var peak: Int = 0
+                        for sample in samples[range] { peak = max(peak, abs(Int(sample))) }
+                        bars[index] = sqrt(Float(peak) / 32768)
+                    }
+                    return bars
+                }
+                return Entry(clip: clip, peaks: peaks)
+            }.value
+        }
     }
 
-    init(available: Bool, model: @escaping @MainActor () async throws -> String?,
-         submit: @escaping @MainActor (ClientVoiceClip) async -> Bool, device: any VoiceClipDevice) {
+    enum Phase: Equatable { case idle, preparing, permission, starting, recording, finishing, importing }
+    private(set) var phase: Phase = .idle
+    public private(set) var entries: [Entry] = []
+    public var busy: Bool { phase != .idle }
+    public var isEmpty: Bool { entries.isEmpty }
+    public var byteCount: Int { entries.reduce(0) { $0 + $1.clip.data.count } }
+    private(set) var failure: LocalizedStringKey?
+    private(set) var elapsed = 0
+    private(set) var levels: [Float] = []
+    private var modelID: String?
+    private var token: UUID?
+    @ObservationIgnored private var work: Task<Void, Never>?
+    private let device: any VoiceClipDevice
+    let preview = VoiceMessagePlayback()
+    private(set) var previewID: UUID?
+    public init() { device = VoiceCapture.shared }
+    init(device: any VoiceClipDevice) { self.device = device }
+
+    public func canSubmit(text: String, imageCount: Int, imageBytes: Int, currentModel: String?) -> Bool {
+        guard !busy else { return false }
+        failure = nil
+        guard let first = entries.first else { return true }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") {
+            failure = "请单独发送斜杠命令。"
+        } else if let currentModel, currentModel != first.clip.model {
+            failure = "录音后模型已切换，请切回原模型再发送。"
+        } else if imageCount + entries.count > ComposerShellMetrics.maximumAttachments || byteCount + imageBytes > 20 * 1024 * 1024 {
+            failure = "最多添加 8 个附件，总大小不能超过 20 MB。"
+        } else { return true }
+        return false
+    }
+
+    public nonisolated static func isAudio(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension)?.conforms(to: .audio) == true
+    }
+
+    public func remove(_ id: UUID) {
+        if previewID == id { preview.stop(); previewID = nil }
+        failure = nil
+        entries.removeAll { $0.id == id }
+    }
+
+    public func removeSubmitted(_ submitted: [Entry]) {
+        guard !submitted.isEmpty else { return }
+        let ids = Set(submitted.map(\.id))
+        if let previewID, ids.contains(previewID) { preview.stop(); self.previewID = nil }
+        entries.removeAll { ids.contains($0.id) }
+    }
+
+    public func restore(_ submitted: [Entry]) {
+        if entries.isEmpty && !busy { entries = submitted }
+    }
+
+    func togglePreview(_ entry: Entry) {
+        if previewID == entry.id && preview.task != nil { preview.stop(); previewID = nil; return }
+        let previous = preview.task
+        preview.stop()
+        previewID = entry.id
+        preview.toggle(sessionID: entry.id.uuidString) {
+            await previous?.value
+            return entry.clip.data
+        }
+    }
+
+    public func cancel() {
+        preview.stop()
+        previewID = nil
+        work?.cancel()
+        work = nil
+        let previous = token
+        reset()
+        failure = nil
+        if let previous { Task { [device] in await device.cancel(previous) } }
+    }
+
+    private func reset() {
+        token = nil
+        modelID = nil
+        phase = .idle
+        levels.removeAll(keepingCapacity: true)
+        elapsed = 0
+        work = nil
+    }
+
+    private func target(_ model: @MainActor () async throws -> String?) async throws -> String {
+        let selected = try await model()
+        try Task.checkCancellation()
+        guard let selected, entries.first.map({ $0.clip.model == selected }) ?? true else {
+            throw VoiceDraftError.unsupported
+        }
+        return selected
+    }
+
+    private enum VoiceDraftError: Error { case unsupported }
+
+    public func importFiles(_ urls: [URL], imageCount: Int,
+                            model: @escaping @MainActor () async throws -> String?) {
+        guard !busy, !urls.isEmpty else { return }
+        guard urls.count + imageCount + entries.count <= ComposerShellMetrics.maximumAttachments else {
+            failure = "最多添加 8 个附件。"
+            return
+        }
+        let id = UUID()
+        token = id
+        failure = nil
+        phase = .importing
+        work = Task {
+            do {
+                let selected = try await target(model)
+                var imported: [Entry] = []
+                for url in urls {
+                    try Task.checkCancellation()
+                    let clip = try await VoiceCapture.shared.importClip(at: url, model: selected)
+                    imported.append(await Entry.prepare(clip))
+                }
+                guard token == id else { return }
+                entries.append(contentsOf: imported)
+                reset()
+            } catch {
+                guard token == id else { return }
+                report(error)
+            }
+        }
+    }
+
+    func start(model: @escaping @MainActor () async throws -> String?) {
+        guard !busy, entries.count < ComposerShellMetrics.maximumAttachments else { return }
+        let id = UUID()
+        token = id
+        failure = nil
+        phase = .preparing
+        let priorPlayback = preview.task
+        preview.stop()
+        previewID = nil
+        work = Task {
+            do {
+                let selected = try await target(model)
+                await priorPlayback?.value
+                try Task.checkCancellation()
+                phase = .permission
+                try await device.requestAccess()
+                try Task.checkCancellation()
+                phase = .starting
+                try await device.start(id)
+                guard token == id else { await device.cancel(id); return }
+                modelID = selected
+                phase = .recording
+                let started = ContinuousClock.now
+                while token == id && phase == .recording {
+                    try await Task.sleep(for: .milliseconds(80))
+                    let level = await device.meter(id)
+                    guard token == id, phase == .recording else { return }
+                    let seconds = Int(started.duration(to: .now).components.seconds)
+                    guard let level, seconds < ClientVoiceClip.maximumSeconds else {
+                        finish(automatic: true)
+                        return
+                    }
+                    if seconds != elapsed { elapsed = seconds }
+                    if levels.count >= 120 { levels.removeFirst() }
+                    levels.append(level)
+                }
+            } catch {
+                guard token == id, !Task.isCancelled else { return }
+                await device.cancel(id)
+                if token == id { report(error) }
+            }
+        }
+    }
+
+    func finish(automatic: Bool = false) {
+        guard let id = token, let modelID, phase == .recording else { return }
+        phase = .finishing
+        work?.cancel()
+        work = Task {
+            do {
+                let clip = try await device.finish(id, model: modelID, automatic: automatic)
+                let entry = await Entry.prepare(clip)
+                guard token == id else { return }
+                entries.append(entry)
+                reset()
+            } catch {
+                await device.cancel(id)
+                if token == id { report(error) }
+            }
+        }
+    }
+
+    func interrupt() {
+        guard busy else { return }
+        cancel()
+        report(VoiceCaptureError.interrupted)
+    }
+
+    private func report(_ error: Error) {
+        let importing = phase == .importing
+        reset()
+        switch error {
+        case VoiceDraftError.unsupported: failure = "当前模型或主机不支持语音，请切换到支持音频输入的模型。"
+        case VoiceCaptureError.permission: failure = "请在系统设置中允许 Corptie 使用麦克风。"
+        case VoiceCaptureError.busy: failure = "另一窗口正在使用语音功能。"
+        case VoiceCaptureError.tooShort: failure = "录音过短，请重新录制。"
+        case VoiceCaptureError.tooLong: failure = "请选择不超过 30 秒的音频。"
+        case VoiceCaptureError.interrupted: failure = "录音已中断，请重新录制。"
+        default: failure = importing ? "无法读取音频文件。" : "无法使用语音，请检查连接和麦克风后重试。"
+        }
+    }
+}
+
+public struct ComposerVoiceControl: View {
+    let draft: ComposerVoiceDraft
+    let available: Bool
+    let model: @MainActor () async throws -> String?
+    @Environment(\.scenePhase) private var scenePhase
+
+    public init(draft: ComposerVoiceDraft, available: Bool,
+                model: @escaping @MainActor () async throws -> String?) {
+        self.draft = draft
         self.available = available
         self.model = model
-        self.submit = submit
-        self.device = device
     }
 
     public var body: some View {
-        Button { presented = true } label: {
-            ComposerActionGlyph(systemName: "mic.fill", tint: ComposerPalette.secondaryText,
-                                weight: .semibold, showsSurface: false)
+        let active = draft.phase == .recording
+        let label = active ? Text("停止录音", bundle: .module) : Text("录制语音", bundle: .module)
+        Button {
+            if active { draft.finish() }
+            else { draft.start(model: model) }
+        } label: {
+            ComposerActionGlyph(systemName: active ? "stop.fill" : "mic.fill",
+                                tint: active ? .red : ComposerPalette.secondaryText, weight: .semibold, showsSurface: false)
+                .background(active ? Color.red.opacity(0.12) : .clear, in: Circle())
                 #if os(iOS)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
                 #endif
         }
         .buttonStyle(.corptieCircle)
-        .disabled(!available)
-        .help(Text("录制语音", bundle: .module))
-        .accessibilityLabel(Text("录制语音", bundle: .module))
-        .accessibilityIdentifier("conversation-composer-voice")
-        // The system microphone prompt can temporarily take focus from the card.
-        .conversationCard(isPresented: $presented, above: true, dismissOnDeactivate: { permissionRequest == nil }) {
-            VoiceClipPanel(available: available, model: model, submit: submit, device: device,
-                           permissionRequest: $permissionRequest, close: { presented = false })
-        }
+        .disabled(!active && (!available || draft.busy))
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(active ? "voice-stop" : "conversation-composer-voice")
+        .onChange(of: available) { _, value in if !value && draft.phase != .importing { draft.interrupt() } }
         #if os(macOS)
-        .onDisappear { presented = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if draft.phase == .recording || draft.phase == .starting { draft.cancel() }
+            draft.preview.stop()
+        }
+        #else
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background || (phase == .inactive && (draft.phase == .recording || draft.phase == .starting)) {
+                draft.cancel()
+            }
+            if phase != .active { draft.preview.stop() }
+        }
         #endif
+        .onDisappear { draft.cancel() }
     }
 }
 
-private struct VoiceClipPanel: View {
-    let available: Bool
-    let model: @MainActor () async throws -> String?
-    let submit: @MainActor (ClientVoiceClip) async -> Bool
-    let device: any VoiceClipDevice
-    @Binding var permissionRequest: UUID?
-    let close: () -> Void
-
-    @State private var id = UUID()
-    @State private var recordingModel: String?
-    @State private var elapsed = 0
-    @State private var clip: ClientVoiceClip?
-    @State private var notice: LocalizedStringKey?
-    @State private var playing = false
-    @State private var submitting = false
-    @State private var failure: LocalizedStringKey?
-    @State private var previewTask: Task<Void, Never>?
-    #if os(iOS)
-    @Environment(\.scenePhase) private var scenePhase
-    #endif
-
+private struct VoiceWaveform: View {
+    let levels: [Float]
     var body: some View {
-        VStack(spacing: 12) {
-            if let failure {
-                Text(failure, bundle: .module).font(.callout)
+        Canvas { context, size in
+            let count = min(120, max(1, Int(size.width / 4)))
+            let step = size.width / CGFloat(count)
+            var path = Path()
+            for column in 0..<count {
+                let index = levels.count - count + column
+                let amplitude = index < 0 ? 0 : CGFloat(levels[index])
+                let height = max(2, size.height * amplitude)
+                path.addRoundedRect(in: CGRect(x: CGFloat(column) * step, y: (size.height - height) / 2,
+                                               width: 2, height: height), cornerSize: CGSize(width: 1, height: 1))
+            }
+            context.fill(path, with: .foreground)
+        }
+        .frame(height: 22)
+        .accessibilityHidden(true)
+    }
+}
+
+public struct ComposerVoiceEditor<Editor: View>: View {
+    private let draft: ComposerVoiceDraft
+    private let editor: Editor
+
+    public init(draft: ComposerVoiceDraft, @ViewBuilder editor: () -> Editor) {
+        self.draft = draft
+        self.editor = editor()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if draft.busy || draft.failure != nil { VoiceRecordingLine(draft: draft) }
+            if !draft.busy { editor }
+        }
+    }
+}
+
+private struct VoiceRecordingLine: View {
+    let draft: ComposerVoiceDraft
+    var body: some View {
+        HStack(spacing: 10) {
+            if let failure = draft.failure {
+                Text(failure, bundle: .module).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("voice-failure")
-            } else if let clip {
-                HStack {
-                    Button(action: { togglePlayback(clip) }) {
-                        Image(systemName: playing ? "stop.fill" : "play.fill")
-                            .frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(.corptieCircle)
-                    .accessibilityLabel(playing ? Text("停止试听", bundle: .module) : Text("试听", bundle: .module))
-                    .disabled(submitting)
-                    Text(verbatim: clip.label).monospacedDigit()
-                    Spacer()
-                    ComposerSendControl(disabled: !available || submitting, busy: submitting, sendLabel: Text("发送语音", bundle: .module)) {
-                        send(clip)
-                    }
-                }
-                Text(verbatim: clip.model).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let notice { Text(notice, bundle: .module).font(.caption) }
-            } else if let recordingModel {
-                HStack {
-                    Image(systemName: "mic.fill").foregroundStyle(.red).accessibilityHidden(true)
-                    Text("录音中", bundle: .module)
-                    Text(verbatim: String(format: "0:%02d / 0:%02d", elapsed, ClientVoiceClip.maximumSeconds))
-                        .monospacedDigit().font(.callout)
-                }
-                Button { finish(recordingModel, automatic: false) } label: {
-                    Text("停止录音", bundle: .module).frame(minHeight: 28)
-                }
-                .buttonStyle(.corptiePrimary)
-                .accessibilityIdentifier("voice-stop")
+                Spacer(minLength: 0)
+            } else if draft.phase == .recording {
+                Circle().fill(.red).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(verbatim: String(format: "0:%02d / 0:%02d", draft.elapsed, ClientVoiceClip.maximumSeconds))
+                    .monospacedDigit().font(.callout).fixedSize()
+                    .accessibilityLabel(Text("录音中", bundle: .module))
+                    .accessibilityValue(Text(verbatim: "\(draft.elapsed) / \(ClientVoiceClip.maximumSeconds)"))
+                VoiceWaveform(levels: draft.levels).foregroundStyle(.secondary)
             } else {
                 ProgressView().controlSize(.small)
+                Spacer(minLength: 0)
             }
-            Button { cancel(); close() } label: {
-                Text("取消", bundle: .module).frame(minHeight: 28)
+            Button { draft.cancel() } label: {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+                    .frame(width: 28, height: 28).contentShape(Rectangle())
             }
-            .buttonStyle(.corptieInline)
-            .disabled(submitting)
+            .buttonStyle(.corptieCircle)
+            .accessibilityLabel(Text("取消", bundle: .module))
             .accessibilityIdentifier("voice-cancel")
         }
-        .lineLimit(nil)
-        .padding(16)
-        .frame(width: 250)
-        #if os(macOS)
-        // The child window is sized on presentation, while the spinner is visible.
-        .frame(height: 180)
-        #endif
-        .interactiveDismissDisabled(submitting)
-        .task { await record() }
-        .onChange(of: available) { _, enabled in
-            if !enabled && clip == nil && !submitting && failure == nil {
-                cancel()
-                report(VoiceCaptureError.interrupted)
-            }
-        }
-        #if os(iOS)
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background || (phase == .inactive && (recordingModel != nil || playing)) {
-                cancel()
-                close()
-            }
-        }
-        #endif
-        .onDisappear { cancel() }
+        .frame(minHeight: ComposerShellMetrics.minimumInputHeight)
     }
+}
 
-    private func requestAccess(_ token: UUID) async throws {
-        permissionRequest = token
-        defer { if permissionRequest == token { permissionRequest = nil } }
-        try await device.requestAccess()
-    }
+/// Inline siblings of the existing image chips in the same horizontal strip.
+public struct ComposerVoiceChips: View {
+    let draft: ComposerVoiceDraft
+    public init(draft: ComposerVoiceDraft) { self.draft = draft }
 
-    private func record() async {
-        let token = id
-        do {
-            guard available else { throw VoiceCaptureError.interrupted }
-            let target = try await model()
-            guard token == id, !Task.isCancelled else { return }
-            guard let target else {
-                failure = "当前模型或主机不支持语音，请切换到支持音频输入的模型。"
-                return
-            }
-            try await requestAccess(token)
-            guard token == id, !Task.isCancelled else { return }
-            try await device.start(token)
-            guard token == id, !Task.isCancelled else {
-                await device.cancel(token)
-                return
-            }
-            recordingModel = target
-            let started = ContinuousClock.now
-            while token == id && recordingModel != nil {
-                try await Task.sleep(for: .seconds(1))
-                let active = await device.isRecording(token)
-                guard token == id, recordingModel != nil else { return }
-                elapsed = min(ClientVoiceClip.maximumSeconds, Int(started.duration(to: .now).components.seconds))
-                if !active || elapsed >= ClientVoiceClip.maximumSeconds {
-                    finish(target, automatic: true)
-                    return
+    public var body: some View {
+        ForEach(draft.entries) { entry in
+            let selected = draft.previewID == entry.id
+            let playing = selected && draft.preview.task != nil
+            let failed = selected && (draft.preview.phase == .failed || draft.preview.phase == .busy)
+            HStack(spacing: 0) {
+                Button { draft.togglePreview(entry) } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: failed ? "arrow.clockwise" : playing ? "stop.fill" : "play.fill")
+                            .frame(width: 16)
+                        VoiceWaveform(levels: entry.peaks).frame(width: 76).foregroundStyle(.secondary)
+                        Text(verbatim: String(format: "0:%02d", entry.clip.seconds)).monospacedDigit()
+                    }
+                    .font(.caption).padding(.leading, 10).frame(height: 44).contentShape(Rectangle())
                 }
+                .buttonStyle(.corptieInline)
+                .disabled(draft.busy)
+                .accessibilityLabel(failed ? Text("播放失败，点击重试", bundle: .module) :
+                    playing ? Text("停止试听", bundle: .module) : Text("试听", bundle: .module))
+                .accessibilityValue(Text(verbatim: entry.clip.label))
+                .accessibilityIdentifier("composer-voice-preview")
+                Button { draft.remove(entry.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary).frame(width: 34, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityLabel(Text("移除语音", bundle: .module))
+                .accessibilityIdentifier("composer-voice-remove")
             }
-        } catch {
-            await device.cancel(token)
-            if token == id, !Task.isCancelled { report(error) }
-        }
-    }
-
-    private func finish(_ target: String, automatic: Bool) {
-        let token = id
-        recordingModel = nil
-        Task {
-            do {
-                let result = try await device.finish(token, model: target, automatic: automatic)
-                if token == id { clip = result }
-            } catch { if token == id { report(error) } }
-        }
-    }
-
-    private func togglePlayback(_ clip: ClientVoiceClip) {
-        let token = id
-        if playing {
-            previewTask?.cancel()
-            return
-        }
-        playing = true
-        previewTask = Task {
-            do {
-                let duration = try await device.play(clip, id: token)
-                try await Task.sleep(for: .seconds(duration))
-            } catch {
-                if !Task.isCancelled, token == id { notice = "无法试听，仍可发送这段录音。" }
-            }
-            await device.cancel(token)
-            if token == id { playing = false }
-        }
-    }
-
-    private func send(_ clip: ClientVoiceClip) {
-        guard !submitting else { return }
-        submitting = true
-        let token = id
-        previewTask?.cancel()
-        Task {
-            await device.cancel(token)
-            guard token == id else { return }
-            if await submit(clip) { close() }
-            else { submitting = false; notice = "语音未能发送，请重试。" }
-        }
-    }
-
-    private func cancel() {
-        let token = id
-        if permissionRequest == token { permissionRequest = nil }
-        id = UUID()
-        previewTask?.cancel()
-        recordingModel = nil
-        clip = nil
-        Task { await device.cancel(token) }
-    }
-
-    private func report(_ error: Error) {
-        switch error {
-        case VoiceCaptureError.permission: failure = "请在系统设置中允许 Corptie 使用麦克风。"
-        case VoiceCaptureError.busy: failure = "另一窗口正在使用语音功能。"
-        case VoiceCaptureError.tooShort: failure = "录音过短，请重新录制。"
-        case VoiceCaptureError.interrupted: failure = "录音已中断，请重新录制。"
-        default: failure = "无法使用语音，请检查连接和麦克风后重试。"
+            .frame(height: ComposerShellMetrics.attachmentChipEdge)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: ComposerShellMetrics.attachmentChipCornerRadius))
         }
     }
 }

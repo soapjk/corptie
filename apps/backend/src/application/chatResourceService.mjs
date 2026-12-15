@@ -1,5 +1,5 @@
 import { attachmentPin, managedImagePin, pinnedImagePath, invalidPin } from "./attachmentPin.mjs";
-import { inspectVoiceClip, invalidAudio, readVoiceClip, voiceReference } from "./voiceClip.mjs";
+import { inspectVoiceClip, invalidAudio, readVoiceClip, voiceClips, voiceReference } from "./voiceClip.mjs";
 import {AsyncLocalStorage} from "node:async_hooks";
 import {messageResourceReference} from "./messageResourceLinks.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -299,13 +299,15 @@ export class ChatResourceService {
   }
 
   async resolveAudio(reference, value) {
-    const clip = voiceReference(value);
+    const clips = voiceClips(value).map(voiceReference);
+    if (!clips.length) throw invalidAudio();
     const relative = this.#relativeDirectory(reference, "audio");
     const directory = this.#safePath(relative);
     if (await realpath(directory).catch(() => null) !== join(this.canonicalEnvironmentRoot, relative)) {
       throw invalidAudio();
     }
-    return { ...clip, absolutePath: join(directory, clip.sha256 + ".wav") };
+    const resolved = clips.map(clip => ({ ...clip, absolutePath: join(directory, clip.sha256 + ".wav") }));
+    return Array.isArray(value) ? resolved : resolved[0];
   }
 
   async removeUnsentImage(reference, managedPath) {

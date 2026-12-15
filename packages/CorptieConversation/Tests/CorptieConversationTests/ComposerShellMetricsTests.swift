@@ -172,16 +172,14 @@ struct ComposerShellMetricsTests {
                 ConversationHeaderStatusRow(isReady: true, readinessTitle: "", readinessMessage: "",
                     readinessCode: nil, executionState: .running, activity: nil, queuePaused: action == .resume)
                     .background(EditorProbe(mounts: mounts, identifier: "status"))
-                HStack {
-                    Color.clear.frame(height: 30)
-                    Image(systemName: "plus").frame(width: 28, height: 28)
-                        .background(EditorProbe(mounts: mounts, identifier: "add"))
-                }
-                SessionComposerToolbar {
+                Color.clear.frame(height: 30)
+                SessionComposerToolbar(compact: compact) {
                     ComposerModelMenuLabel(modelLabel: "GPT-6.1", reasoningShortLabel: "中",
                         isBusy: false, maxWidth: 176, showsSurface: false, presentation: .regular)
                         .background(EditorProbe(mounts: mounts, identifier: "model"))
                 } usage: {
+                    Image(systemName: "plus").frame(width: 28, height: 28)
+                        .background(EditorProbe(mounts: mounts, identifier: "add"))
                     HStack(spacing: compact ? 3 : 6) {
                         ConversationComposerUsageSlot(compact: compact) {
                             SessionUsageItem.context(used: 70_700, percent: 70.7)
@@ -228,16 +226,17 @@ struct ComposerShellMetricsTests {
                 }
                 #expect(status.intersection(controls).isEmpty)
                 #expect(status.intersection(add).isEmpty)
-                #expect(add.intersection(controls).isEmpty)
+                #expect(abs(add.minX - controls.minX) < 1)
+                #expect(abs(add.midY - controls.midY) < 1)
                 #expect(abs(usage.midY - controls.midY) < 1)
-                #expect(abs(usage.minX - controls.minX) < 1)
+                #expect(add.maxX <= usage.minX)
                 #expect(usage.maxX <= model.minX)
                 #expect(abs(model.midY - controls.midY) < 1)
-                #expect(abs(mic.minX - model.maxX - 4) < 1)
+                #expect(abs(mic.minX - model.maxX - (width < ComposerToolbarDensity.collapseBelow ? 0 : 4)) < 1)
                 #expect(mic.maxX <= primary.minX)
                 #expect(abs(primary.maxX - controls.maxX) < 1)
                 #expect(abs(mic.midY - primary.midY) < 1)
-                #expect(abs(primary.midX - add.midX) < 1)
+                #expect(abs(primary.midY - add.midY) < 1)
                 #expect(primary.width == ComposerShellMetrics.actionHitEdge)
             }
         }

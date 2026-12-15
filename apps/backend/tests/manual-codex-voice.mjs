@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acpModelCatalog } from "../src/adapters/providerModelCatalogLoaders.mjs";
-import { inspectVoiceClip, voiceLabel } from "../src/application/voiceClip.mjs";
+import { inspectVoiceClip } from "../src/application/voiceClip.mjs";
 import { codexAcpLoopback } from "./helpers/codexAcpLoopback.mjs";
 import { sha256, voiceWave } from "./helpers/voiceClip.mjs";
 
@@ -14,8 +14,10 @@ const root = await mkdtemp(join(tmpdir(), "corptie-voice-probe-"));
 const cwd = join(root, "workspace");
 const home = join(root, "runtime");
 const model = "fixture-voice";
-const data = voiceWave(24_000 * 30);
-const audio = { ...inspectVoiceClip(data, { model, sha256: sha256(data) }), absolutePath: join(root, "fixture.wav") };
+const data = [voiceWave(24_000 * 30), voiceWave(12_000)];
+const audio = data.map((bytes, i) => ({ ...inspectVoiceClip(bytes, { model, sha256: sha256(bytes) }),
+  absolutePath: join(root, "fixture-" + i + ".wav") }));
+const caption = "Compare these two recordings.";
 const delivered = Promise.withResolvers();
 const server = createServer(async (req, res) => {
   if (req.url !== "/v1/responses") { res.writeHead(404).end(); return; }
@@ -23,9 +25,9 @@ const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    const clips = body.input.filter(item => item.role === "user")
-      .flatMap(item => item.content).filter(part => part.type === "input_audio");
-    delivered.resolve({ model: body.model, clips });
+    const messages = body.input.filter(item => item.role === "user" && Array.isArray(item.content)
+      && item.content.some(part => part.type === "input_audio"));
+    delivered.resolve({ model: body.model, messages });
     const item = { id: "msg_voice", type: "message", role: "assistant", status: "completed",
       content: [{ type: "output_text", text: "received", annotations: [] }] };
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -44,7 +46,7 @@ let client, timeout;
 try {
   await mkdir(home);
   await mkdir(cwd);
-  await writeFile(audio.absolutePath, data);
+  for (const [index, clip] of audio.entries()) await writeFile(clip.absolutePath, data[index]);
   const catalog = join(home, "fixture-models.json");
   await writeFile(catalog, JSON.stringify({ models: [{
     slug: model, display_name: "Voice fixture", visibility: "list", supported_in_api: true,
@@ -59,15 +61,19 @@ try {
   const { thread } = await client.startThread({ cwd, model, sandbox: "read-only" });
   const session = client.sessions.get(thread.id);
   assert.equal(acpModelCatalog(session.conversation.setup).models.find(entry => entry.id === model)?.audioInput, true);
-  const submitted = client.startTurn(thread.id, { text: voiceLabel(audio), images: [], audio }, { model });
+  const submitted = client.startTurn(thread.id, { text: caption, images: [], audio }, { model });
   const [received] = await Promise.race([
     Promise.all([delivered.promise, submitted]),
     new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("No audio delivered")), 30000); })
   ]);
   assert.equal(received.model, model);
-  assert.equal(received.clips.length, 1);
-  assert.ok(received.clips[0].audio_url === "data:audio/wav;base64," + data.toString("base64"));
-  console.log("Verified 30 s WAV in real Codex app-server Responses input_audio, bytes =", data.length);
+  assert.equal(received.messages.length, 1);
+  const parts = received.messages[0].content;
+  const clips = parts.filter(part => part.type === "input_audio");
+  assert.equal(clips.length, data.length);
+  for (const [i, bytes] of data.entries()) assert.ok(clips[i].audio_url === "data:audio/wav;base64," + bytes.toString("base64"));
+  assert.ok(parts.some(part => part.type === "input_text" && part.text === caption));
+  console.log("Verified two ordered WAVs and one caption in a single Codex app-server user message");
 } finally {
   clearTimeout(timeout);
   await client?.close();

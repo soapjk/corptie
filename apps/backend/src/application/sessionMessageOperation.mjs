@@ -85,6 +85,9 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     ?? await beforeMessageDispatch(() => requireSessionReference(sessionId, { includeLogicalRoute: true }));
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
   const slashCommand = parseSlashCommand(value);
+  if (message.audio && (slashCommand || isClearCommand(value))) {
+    throw Object.assign(new Error("请单独发送斜杠命令。"), { code: "INVALID_COMMAND_ARGUMENTS", statusCode: 400 });
+  }
   if (!directAdmission || slashCommand || isClearCommand(value)) store.assertOrdinarySendAllowed?.(reference);
   if (!directAdmission && !activeAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
   if (message.audio && !agentProviderRegistry.supports(reference.providerId, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_AUDIO)) {
@@ -514,12 +517,9 @@ function collaborationConfirmationReply(value) {
 
 
 async function resolvedConversationMessage(reference, input, latencyTrace) {
-  const message = normalizeConversationMessage(input);
+  let message = normalizeConversationMessage(input);
   const startedAt = Date.now();
-  if (message.audio) {
-    const audio = await chatResourceService.resolveAudio(reference, message.audio);
-    return { ...message, audio };
-  }
+  if (message.audio) message = { ...message, audio: await chatResourceService.resolveAudio(reference, message.audio) };
   if (!message.images.length) return message;
   logSessionMessageLatency(latencyTrace, "attachments_started", { count: message.images.length });
   const images = new Array(message.images.length);
@@ -543,7 +543,7 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
     throw Object.assign(error, { stage: "attachment_resolution", dispatchState: "not_sent" });
   }
   logSessionMessageLatency(latencyTrace, "attachments_completed", { count: images.length, durationMs: Date.now() - startedAt });
-  return { text: message.text, images, ...(message.mentions ? { mentions: message.mentions } : {}) };
+  return { ...message, images };
 }
 
 async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null, onScheduled, freshIntent = false, waiting = false) {

@@ -1633,6 +1633,16 @@ final class PadWorkspace {
     }
     private var submissions: [String: SubmissionSnapshot] = [:]
     var draftImages: [String: [ClientDraftImage]] = [:]
+    // Audio stays in memory until the normal outbox owns the whole message.
+    @ObservationIgnored private var voiceDrafts: [String: ComposerVoiceDraft] = [:]
+
+    func voiceDraft(_ connection: PadConnection, sessionID: String) -> ComposerVoiceDraft {
+        let key = connection.automationNotificationScope + "|" + sessionID
+        if let existing = voiceDrafts[key] { return existing }
+        let draft = ComposerVoiceDraft()
+        voiceDrafts[key] = draft
+        return draft
+    }
     var draftMentions: [String: [ClientDraftMention]] = [:]
     var status = ""
     var conversationNotice = "" {
@@ -2418,19 +2428,6 @@ final class PadWorkspace {
                                  routingVersion: session.routingVersion, bindingID: session.bindingId)
     }
 
-    func sendVoice(_ clip: ClientVoiceClip, connection: PadConnection, sessionID: String,
-                   logicalID: String, bindingID: String?) async -> Bool {
-        guard sendControlEnabled(connection, sessionID: sessionID),
-              let binding = commandBinding(for: sessionID), binding.logicalID == logicalID,
-              binding.bindingID == bindingID, capabilities?.sendAudio == true,
-              capabilities?.reliableMessages?.messageIdentityVersion == 2 else { return false }
-        let generation = messageQueue.sessionID == sessionID && capabilities?.messageQueue != false
-            && !stopSubmissionInFlight ? messageQueue.pausedGeneration : nil
-        return await enqueueReliableMessage(connection, sessionID: logicalID, displaySessionID: sessionID,
-            text: clip.label, images: [], mentions: [], clearsDraft: false, voice: clip,
-            resumeQueueGeneration: generation)
-    }
-
     func command(_ connection: PadConnection, schedule: ClientMessageSchedule? = nil,
                  confirmation: CommandConfirmation? = nil, suggestedReply: String? = nil, expectedSessionID: String? = nil) async {
         guard expectedSessionID == nil || selection == expectedSessionID else { return }
@@ -2447,6 +2444,18 @@ final class PadWorkspace {
         let routedID = binding.logicalID
         let text = suggestedReply ?? (drafts[id] ?? "")
         let images = suggestedReply == nil ? (draftImages[id] ?? []) : []
+        let voice = suggestedReply == nil ? voiceDraft(connection, sessionID: id) : nil
+        let hasVoice = voice?.isEmpty == false
+        if voice?.busy == true { return }
+        if hasVoice {
+            guard schedule == nil, capabilities?.sendAudio == true else {
+                conversationNotice = "当前操作不支持语音，附件仍保留在草稿中。"
+                return
+            }
+            guard voice?.canSubmit(text: text, imageCount: images.count,
+                imageBytes: images.reduce(0) { $0 + $1.data.count },
+                currentModel: composerConfiguration?.currentModel ?? capabilities?.currentModel) == true else { return }
+        }
         let mentions = suggestedReply == nil
             ? (draftMentions[id] ?? []).filter { text.contains("@\($0.displayName)") } : []
         let slashCommand = suggestedReply != nil ? nil : ClientConversationCommand.parse(text)
@@ -2454,7 +2463,7 @@ final class PadWorkspace {
             status = "请单独发送斜杠命令，不要附带图片、引用或定时设置。"
             return
         }
-        guard (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty) && text.utf16.count <= 16000 else { return }
+        guard (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || hasVoice) && text.utf16.count <= 16000 else { return }
         if slashCommand == nil, schedule == nil {
             guard sendControlEnabled(connection, sessionID: id) else { return }
             guard capabilities?.reliableMessages?.version == 1,
@@ -2466,7 +2475,7 @@ final class PadWorkspace {
                 && !stopSubmissionInFlight ? messageQueue.pausedGeneration : nil
             await enqueueReliableMessage(connection, sessionID: routedID, displaySessionID: id,
                 text: text, images: images, mentions: mentions, clearsDraft: suggestedReply == nil,
-                resumeQueueGeneration: resumeGeneration)
+                voiceDraft: voice, resumeQueueGeneration: resumeGeneration)
             return
         }
         let snapshot = submissionSnapshot(sessionID: id)

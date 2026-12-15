@@ -36,21 +36,32 @@ public enum ComposerToolbarDensity {
 }
 
 public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: View, Action: View>: View {
+    private let compact: Bool
     let configuration: Configuration
     let usage: Usage
     let voice: Voice
     let action: Action
 
-    public init(@ViewBuilder configuration: () -> Configuration, @ViewBuilder usage: () -> Usage,
+    public init(compact: Bool = false, @ViewBuilder configuration: () -> Configuration, @ViewBuilder usage: () -> Usage,
                 @ViewBuilder voice: () -> Voice, @ViewBuilder action: () -> Action) {
+        self.compact = compact
         self.configuration = configuration()
         self.usage = usage()
         self.voice = voice()
         self.action = action()
     }
 
+    private var spacing: CGFloat {
+        // Compact Mac controls already have inset glyphs inside their hit areas.
+        #if os(macOS)
+        compact ? 0 : 4
+        #else
+        compact ? 2 : 4
+        #endif
+    }
+
     public var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: spacing) {
             usage.foregroundStyle(ComposerPalette.secondaryText)
             Spacer(minLength: 0)
             configuration

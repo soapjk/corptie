@@ -31,6 +31,49 @@ struct VoiceCaptureTests {
         }
     }
 
+    @Test func importsStereoFilesAsMonoAndRejectsOverlongAudio() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
+        buffer.frameLength = buffer.frameCapacity
+        let channels = try #require(buffer.floatChannelData)
+        for i in 0..<48_000 {
+            channels[0][i] = Float(i % 100) / 200
+            channels[1][i] = 0
+        }
+        func write(seconds: Int) throws {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            for _ in 0..<seconds { try file.write(from: buffer) }
+        }
+        try write(seconds: 1)
+        let clip = try await VoiceCapture.shared.importClip(at: url, model: "fixture")
+        #expect(clip.data.count == 44 + 48_000)
+        let entry = await ComposerVoiceDraft.Entry.prepare(clip)
+        #expect(entry.peaks.count == 28)
+        #expect(entry.peaks.contains { $0 > 0.1 })
+        try write(seconds: 31)
+        await #expect(throws: VoiceCaptureError.tooLong) {
+            try await VoiceCapture.shared.importClip(at: url, model: "fixture")
+        }
+    }
+
+    @Test @MainActor func removesOnlySubmittedAudioAndKeepsNewDraftOnLateFailure() async throws {
+        let draft = ComposerVoiceDraft()
+        let clip = try #require(ClientVoiceClip(pcm16: Data(count: 24_000), model: "fixture"))
+        let first = await ComposerVoiceDraft.Entry.prepare(clip)
+        let next = await ComposerVoiceDraft.Entry.prepare(clip)
+        draft.restore([first, next])
+        #expect(!draft.canSubmit(text: "hello", imageCount: 7, imageBytes: 0, currentModel: "fixture"))
+        #expect(!draft.canSubmit(text: "hello", imageCount: 1, imageBytes: 20 * 1024 * 1024, currentModel: "fixture"))
+        #expect(!draft.canSubmit(text: "/clear", imageCount: 0, imageBytes: 0, currentModel: "fixture"))
+        #expect(!draft.canSubmit(text: "hello", imageCount: 1, imageBytes: 20, currentModel: "other"))
+        #expect(draft.canSubmit(text: "hello", imageCount: 1, imageBytes: 20, currentModel: "fixture"))
+        draft.removeSubmitted([first])
+        draft.restore([first])
+        #expect(draft.entries.map(\.id) == [next.id])
+    }
+
     @Test func rejectsOversizedShortAndPartialSamples() {
         for count in [0, 11_998, 12_001, 1_440_002] {
             #expect(ClientVoiceClip(pcm16: Data(count: count), model: "voice") == nil)
@@ -85,10 +128,10 @@ struct VoiceCaptureTests {
     @Test(arguments: [ColorScheme.light, .dark])
     @MainActor func idleButtonRendersInOneActionSlotWithoutOpeningTheDevice(_ scheme: ColorScheme) throws {
         for enabled in [true, false] {
-            let view = ComposerVoiceControl(available: enabled, model: {
+            let view = ComposerVoiceControl(draft: ComposerVoiceDraft(), available: enabled, model: {
                 Issue.record("No model lookup until tapped")
                 return nil
-            }, submit: { _ in Issue.record("Unexpected submission"); return false })
+            })
                 .environment(\.colorScheme, scheme)
             let renderer = ImageRenderer(content: view)
             let image = try #require(renderer.cgImage)
