@@ -2629,7 +2629,9 @@
 
 "Session configuration mismatch." = "返回的会话配置与请求不一致。";
 
+"Reasoning" = "推理强度";
 "Fast mode may use more quota or incur higher charges." = "Fast 模式可能消耗更多额度或产生更高费用。";
+"Wait for this turn to finish before switching Fast mode." = "本轮结束后可切换 Fast 模式。";
 
 "用量加载失败" = "用量加载失败";
 

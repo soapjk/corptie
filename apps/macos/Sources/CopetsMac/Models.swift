@@ -1496,8 +1496,6 @@ struct CodexSessionLookupResponse: Decodable, Equatable {
 
 typealias CodexModel = ClientCatalogModel
 
-typealias CodexServiceTier = ClientModelServiceTier
-
 struct SessionConfigurationCommandResponse: Decodable {
     let session: TaskSession
 }

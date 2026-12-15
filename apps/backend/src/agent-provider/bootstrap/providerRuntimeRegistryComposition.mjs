@@ -84,8 +84,12 @@ export function createProviderRuntimeRegistryComposition({
         selectCodexTurnConfiguration(reference, { reasoningEffort: reasoningLevel }, { currentReasoningLevel: reasoningLevel }),
       switchServiceTier: async (reference, serviceTier, context) => {
         if (context?.modelSelectionReset) return selectCodexTurnConfiguration(reference, { serviceTier }, { currentServiceTier: serviceTier });
-        await prepareCodexProviderExecution(reference);
-        await codexRuntime.updateThreadSettings(reference.providerSessionId, { serviceTier });
+        const prepared = await prepareCodexProviderExecution(reference);
+        if (prepared?.alreadyActive) throw Object.assign(new Error("Codex session is busy"), { code: "SESSION_BUSY", statusCode: 409 });
+        // A reattached ACP thread may still be on the previous turn's model.
+        await codexRuntime.updateThreadSettings(reference.providerSessionId, {
+          model: reference.metadata?.session?.external?.currentModel, serviceTier
+        });
         return updateCodexProviderConfiguration(reference, { currentServiceTier: serviceTier });
       },
       updatePermissions: updateCodexProviderPermissions,

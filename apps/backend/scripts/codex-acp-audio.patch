@@ -13,8 +13,7 @@
 +    ...(model.inputModalities?.includes("audio") && { _meta: { corptie: { audioInput: true } } }),
      description: model.description
    }));
-@@ -37682,5 +37683,5 @@
-     const model = availableModels.find((candidate) => candidate.id === option.value);
+@@ -37683,4 +37684,4 @@
      const efforts = model ? modelReasoningEfforts(model) : null;
 -    return efforts ? { ...option, _meta: withAirMeta(void 0, AIR_MODEL_REASONING_EFFORTS_KEY, efforts) } : option;
 +    return efforts ? { ...option, _meta: withAirMeta(option._meta, AIR_MODEL_REASONING_EFFORTS_KEY, efforts) } : option;

@@ -294,7 +294,7 @@ export class WorkspaceTransitionRepository {
         )?.sequence ?? 0);
         const sourceSeen = sourceBinding.providerMetadata?.historyHandoff?.after ?? boundary;
         const raw = parseJson(this.selectOne("SELECT raw_json FROM sessions WHERE id=?", [logical.legacy_session_id])?.raw_json, {});
-        const settings = Object.fromEntries(["agentSessionId","currentModel","currentReasoningLevel","sandbox","approvalPolicy","permissionMode"]
+        const settings = Object.fromEntries(["agentSessionId","currentModel","currentReasoningLevel","currentServiceTier","sandbox","approvalPolicy","permissionMode"]
           .filter(key => raw[key] != null).map(key => [key, raw[key]]));
         this.db.run(`UPDATE provider_thread_bindings SET provider_metadata_json =
           json_set(provider_metadata_json, '$.historySeenThrough', ?, '$.nativeSettings', json(?)) WHERE provider_thread_id=?`,

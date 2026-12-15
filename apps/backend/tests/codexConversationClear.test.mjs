@@ -20,8 +20,21 @@ function fixture() {
     upsertManagedCodexSession: () => calls.push("upsert"),
     emitEvent: () => calls.push("event")
   });
-  return { calls, operation };
+  return { calls, operation, runtime };
 }
+
+test("clear keeps the session's Fast setting on the replacement thread", async () => {
+  const f = fixture();
+  f.runtime.startThread = async options => {
+    assert.equal(options.serviceTier, "priority");
+    return { thread: { id: "replacement" } };
+  };
+  f.runtime.setThreadName = async () => {};
+  const result = await f.operation.clearCodexAppServerSession("session", {
+    title: "Title", status: "idle", external: { cwd: "/workspace", currentServiceTier: "priority" }
+  });
+  assert.equal(result.session.external.currentServiceTier, "priority");
+});
 
 test("clear rejects an active run before allocating or reserving anything", async () => {
   const f = fixture();

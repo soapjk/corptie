@@ -20,6 +20,7 @@ import { CodexLiveThreadCache } from "../../adapters/codexLiveThreadCache.mjs";
 import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
 import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
 import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
+import { codexFastModeOption } from "../../utils/codexRuntimeConfig.mjs";
 
 import { logError } from "../../utils/errorDiagnostics.mjs";
 
@@ -189,7 +190,9 @@ export class CodexProviderRuntime {
       this.sessions.set(record.id, record);
       this.threadResumeFingerprints.set(record.id, record.fingerprint);
       if (!sessionId) this.freshThreadIds.add(record.id);
-      record.summary = { thread: { id: record.id, cwd: record.cwd }, cwd: record.cwd, model: input.model,
+      const speed = codexFastModeOption(record.conversation.configOptions)?.currentValue;
+      record.summary = { thread: { id: record.id, cwd: record.cwd,
+        currentServiceTier: speed === true || speed === "on" ? "priority" : "default" }, cwd: record.cwd, model: input.model,
         recoveryAttemptId: input.recoveryAttemptId, instructionSources, runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,
         sandbox: input.sandboxPolicy ?? input.sandbox, approvalPolicy: input.approvalPolicy };
       return record.summary;
@@ -280,9 +283,20 @@ export class CodexProviderRuntime {
     if (effort) await session.configure("thought_level", effort);
     if (input.serviceTier !== undefined) {
       const fast = ["fast", "priority"].includes(input.serviceTier);
-      if (!fast && [null, "default", "standard"].includes(input.serviceTier) && !session.setup.configOptions?.some(option => option.category === "speed")) return;
-      if (![null, "default", "fast", "priority", "standard"].includes(input.serviceTier)) throw unsupported("service tier " + input.serviceTier);
-      await session.configure("speed", ["fast", "priority"].includes(input.serviceTier) ? "on" : "off");
+      if (!fast && ![null, "default", "standard"].includes(input.serviceTier)) throw unsupported("service tier " + input.serviceTier);
+      // A model switch can add or remove the selector after session setup.
+      const option = codexFastModeOption(session.configOptions);
+      if (!option) {
+        if (fast) throw unsupported("Fast mode for the selected model");
+        return;
+      }
+      const value = option.type === "boolean" ? fast : (fast ? "on" : "off");
+      await session.configure("speed", value, option.id);
+      if (codexFastModeOption(session.configOptions)?.currentValue !== value) {
+        throw Object.assign(new Error("Codex did not confirm the selected Fast mode."), {
+          code: "SERVICE_TIER_CONFIGURATION_UNCONFIRMED", statusCode: 409
+        });
+      }
     }
   }
 

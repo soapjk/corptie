@@ -192,9 +192,23 @@ export function startClientDeviceGateway({
         read: id => sessionApplicationService.listModelsForSession(id),
         update: async (id, key, value) => {
           const reference = await requireAsyncSessionReference(id);
-          if (key === "model") await sessionApplicationService.switchModel(id, value);
-          else await sessionApplicationService.switchReasoning(id, value);
-          emitEvent(key === "model" ? "SessionModelChanged" : "SessionReasoningChanged", {
+          let event;
+          switch (key) {
+            case "model":
+              await sessionApplicationService.switchModel(id, value);
+              event = "SessionModelChanged";
+              break;
+            case "reasoningLevel":
+              await sessionApplicationService.switchReasoning(id, value);
+              event = "SessionReasoningChanged";
+              break;
+            case "serviceTier":
+              await sessionApplicationService.switchServiceTier(id, value);
+              event = "SessionServiceTierChanged";
+              break;
+            default: throw new TypeError("Unsupported composer setting");
+          }
+          emitEvent(event, {
             sessionId: reference.sessionId, logicalSessionId: reference.logicalSessionId, [key]: value
           }, { sessionId: reference.sessionId });
         }

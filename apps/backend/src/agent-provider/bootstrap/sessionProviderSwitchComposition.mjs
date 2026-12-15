@@ -97,6 +97,7 @@ export function createSessionProviderSwitchComposition({
         summary: "Provider Session recovered for route commit.",
         external: {
           ...(nativeSettings ?? sourceSession?.external ?? {}),
+          currentServiceTier: nativeSettings?.currentServiceTier ?? null,
           provider: input.providerId,
           threadId: input.providerThreadId,
           sessionId: input.providerSessionId,

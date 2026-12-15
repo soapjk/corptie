@@ -11,6 +11,16 @@ import {
   workspaceContinuationKeepsSessionActive
 } from "../src/utils/sessionPresentation.mjs";
 
+test("a saved Fast selection follows only its matching provider binding and respects explicit reset", () => {
+  const external = { provider: "codex-app-server", threadId: "first" };
+  const stored = { external: { ...external, currentServiceTier: "priority" } };
+  const tier = overrides => mergeStoredSessionPresentation({ external: { ...external, ...overrides } }, stored).external.currentServiceTier;
+  assert.equal(tier({}), "priority");
+  assert.equal(tier({ currentServiceTier: "default" }), "default");
+  assert.equal(tier({ threadId: "other" }), null);
+  assert.equal(tier({ provider: "claude-sdk" }), null);
+});
+
 test("a queued workspace continuation is waiting rather than Provider-running", () => {
   const presented = applyWorkspaceContinuationPresentation(
     { id: "worker", status: "complete", progress: 1, activityStatus: null },

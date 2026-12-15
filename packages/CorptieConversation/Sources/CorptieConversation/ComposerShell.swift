@@ -493,13 +493,16 @@ public struct ComposerModelMenuLabel: View {
     private let modelLabel: String
     private let reasoningShortLabel: String
     private let isBusy: Bool
+    private let isFast: Bool
     private let maxWidth: CGFloat
     private let showsSurface: Bool
     private let presentation: ComposerModelMenuPresentation
 
     public init(modelLabel: String, reasoningShortLabel: String, isBusy: Bool, maxWidth: CGFloat,
-                showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact) {
+                showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact,
+                isFast: Bool = false) {
         self.presentation = presentation
+        self.isFast = isFast
         self.modelLabel = modelLabel
         self.reasoningShortLabel = reasoningShortLabel
         self.isBusy = isBusy
@@ -543,6 +546,7 @@ public struct ComposerModelMenuLabel: View {
     private var menuText: some View {
         HStack(spacing: 4) {
             if isBusy && presentation == .compact { activity }
+            if isFast { Image(systemName: "bolt.fill").font(.caption).accessibilityHidden(true) }
             Text(presentation == .regular ? modelLabel : ComposerModelLabel.compact(modelLabel))
                 .font(.system(size: presentation == .regular ? 13.5 : 10, weight: .semibold, design: .rounded))
                 .lineLimit(1)

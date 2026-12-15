@@ -84,8 +84,6 @@ struct ComposerModelPickerButton<Picker: View>: View {
 }
 
 struct SessionModelMenuSurface: View {
-    @State private var switchingTier = false
-    @State private var tierError: String?
     let models: [CodexModel]
     let defaultModelID: String?
     let defaultReasoningLevel: String?
@@ -113,47 +111,21 @@ struct SessionModelMenuSurface: View {
             maxWidth: maxWidth, compact: compact) {
             if let session {
                 ComposerProviderModelPicker(context: .session(session), activeModels: models, activeModelID: currentModelId,
-                    catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning }) {
-                    activeOptions
-                }
+                    catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning })
                 .id(session.id)
                 .disabled(switchingModel || switchingReasoning)
             }
         }
         .accessibilityLabel(currentModelHelp)
+        .accessibilityValue(ComposerServiceTier.isFast(session?.external?.currentServiceTier) ? "Fast" : "")
         .accessibilityIdentifier("composer-provider-model-picker")
-        .disabled(session?.canSwitchProviderNow != true && !SessionConfigurationMenuAvailability.isEnabled(
+        .disabled(session?.canSwitchProviderNow != true && session?.actions?.switchServiceTier?.available != true && !SessionConfigurationMenuAvailability.isEnabled(
             canSwitchModel: supportsModelSwitch,
             canSwitchReasoning: supportsReasoningSwitch,
             isSwitchingModel: switchingModel,
             isSwitchingReasoning: switchingReasoning
         ))
         .help(currentModelHelp)
-        .alert("Fast", isPresented: Binding(get: { tierError != nil }, set: { if !$0 { tierError = nil } })) {
-            Button(L10n("OK")) { tierError = nil }
-        } message: { Text(tierError ?? "") }
-    }
-
-    @ViewBuilder private var activeOptions: some View {
-        if let fastID = ComposerServiceTier.fastID(models.first { $0.id == currentModelId }?.serviceTiers),
-           let tierAction = session?.actions?.switchServiceTier, tierAction.reason != "CAPABILITY_UNSUPPORTED" {
-            Divider()
-            Toggle("Fast", isOn: Binding(get: {
-                ComposerServiceTier.isFast(session?.external?.currentServiceTier)
-            }, set: { enabled in
-                guard canAct, !switchingTier, let session else { return }
-                switchingTier = true
-                Task { @MainActor in
-                    defer { switchingTier = false }
-                    do {
-                        _ = try await backendClient.configureComposer(session: session,
-                            setting: .serviceTier(enabled ? fastID : "default"))
-                    } catch { tierError = error.localizedDescription }
-                }
-            }))
-            .disabled(switchingTier || !tierAction.available)
-            .help(L10n("Fast mode may use more quota or incur higher charges."))
-        }
     }
 
     private var currentModelId: String {

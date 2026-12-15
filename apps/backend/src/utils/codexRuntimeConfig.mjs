@@ -1,3 +1,7 @@
+export function codexFastModeOption(options) {
+  return options?.find(option => option.id === "fast-mode" && option.category === "speed");
+}
+
 export function hasCodexSessionRuntimeConfig(session) {
   return Boolean(
     nonEmptyText(session?.external?.currentModel ?? session?.currentModel)

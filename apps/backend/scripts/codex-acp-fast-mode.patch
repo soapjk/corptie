@@ -1,0 +1,10 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -37685,4 +37685,7 @@
+   const options = modelOptions(availableModels, currentBaseModelId).map((option) => {
+     if (!withReasoningEfforts) return option;
+     const model = availableModels.find((candidate) => candidate.id === option.value);
++    if (modelSupportsFast(model)) {
++      option._meta = { ...option._meta, corptie: { ...option._meta?.corptie, supportsFast: true } };
++    }
+     const efforts = model ? modelReasoningEfforts(model) : null;

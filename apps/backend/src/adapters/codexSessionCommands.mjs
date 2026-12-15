@@ -24,6 +24,16 @@ export function createCodexSessionCommands({
     const sessionId = reference.sessionId;
     const threadId = reference.providerSessionId;
     const previous = await store.getSession(sessionId);
+    if (updates.currentServiceTier !== undefined) {
+      const current = previous?.external;
+      const expectedModel = reference.metadata?.session?.external?.currentModel;
+      if (current?.provider !== "codex-app-server" || (current.sessionId ?? current.threadId) !== threadId
+          || (expectedModel && current.currentModel !== expectedModel)) {
+        throw Object.assign(new Error("Session or model changed while applying the service tier."), {
+          code: "SESSION_BINDING_CHANGED", statusCode: 409
+        });
+      }
+    }
     const timestamp = now();
     const session = previous ?? {
       id: sessionId,

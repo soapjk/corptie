@@ -185,11 +185,6 @@ struct UnifiedConversationCreateView: View {
         catalog.agentProviders.filter { $0.supports("session.create") && $0.isExecutionEnabled }
     }
     private var selectedProvider: AgentProviderDescriptor? { providers.first { $0.id == providerID } }
-    private var fastTier: String? {
-        guard selectedProvider?.supports("configuration.serviceTier.switch") == true else { return nil }
-        let id = modelID.isEmpty ? catalog.defaultModel(for: providerID) : modelID
-        return ComposerServiceTier.fastID(catalog.models(for: providerID).first { $0.id == id }?.serviceTiers)
-    }
     private var validation: String? {
         if draftState.remote != nil {
             guard draftState.remoteOptions != nil else { return L10n("正在读取远端配置…") }
@@ -375,22 +370,18 @@ struct UnifiedConversationCreateView: View {
                 ComposerModelPickerButton(currentProvider: providerID, providers: providers, currentModelLabel: modelLabel,
                     reasoning: draftState.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
                     serviceTier: draftState.serviceTier, maxWidth: 194) {
-                    ComposerProviderModelPicker(context: .draft(provider: providerID, reasoning: $draftState.reasoningLevel, select: { provider, model in
-                        providerID = provider
-                        modelID = model
-                    }), activeModels: catalog.models(for: providerID), activeModelID: modelID,
-                        catalog: catalog, backend: backend, canAct: { !submissionStarted }) {
-                        if let fastTier {
-                            Divider()
-                            Toggle("Fast", isOn: Binding(get: { ComposerServiceTier.isFast(draftState.serviceTier) },
-                                set: { draftState.serviceTier = $0 ? fastTier : "default" }))
-                        }
-                    }
+                    ComposerProviderModelPicker(context: .draft(provider: providerID, reasoning: $draftState.reasoningLevel,
+                        serviceTier: $draftState.serviceTier, select: { provider, model in
+                            providerID = provider
+                            modelID = model
+                        }), activeModels: catalog.models(for: providerID), activeModelID: modelID,
+                        catalog: catalog, backend: backend, canAct: { !submissionStarted })
                 }
                 .disabled(submissionStarted)
                 .help(L10n("Choose provider and model"))
                 .accessibilityLabel(L10nFormat("%@: %@", L10n("Choose provider and model"), modelLabel))
                 .accessibilityIdentifier("creation-provider-model-menu")
+                .accessibilityValue(ComposerServiceTier.isFast(draftState.serviceTier) ? "Fast" : "")
             }
             ComposerSendControl(disabled: busy || draftState.importingLocalImages || validation != nil || (!hasSendableText && imageURLs.isEmpty),
                                 busy: busy, action: submit)

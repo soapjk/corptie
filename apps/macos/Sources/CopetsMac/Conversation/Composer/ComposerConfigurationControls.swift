@@ -86,11 +86,3 @@ struct SessionComposerPermissionControl: View {
         }
     }
 }
-
-enum ComposerServiceTier {
-    static func fastID(_ tiers: [CodexServiceTier]?) -> String? {
-        tiers?.first(where: { $0.id == "fast" })?.id
-            ?? tiers?.first(where: { $0.id == "priority" })?.id
-    }
-    static func isFast(_ tier: String?) -> Bool { tier == "fast" || tier == "priority" }
-}

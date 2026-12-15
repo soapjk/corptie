@@ -43,6 +43,17 @@ test('busy session does not change tier; unsupported model resets before switchi
   assert.deepEqual(f.calls, [[C.SERVICE_TIER_SWITCH, 'default'], [C.MODEL_SWITCH, 'other']]);
 });
 
+test('explicit reset survives a missing catalog and Fast stays locked during startup or approval', async () => {
+  const f = fixture({ tier: 'priority' });
+  f.service.listModels = () => assert.fail('reset must not depend on model discovery');
+  await f.service.switchServiceTier('s', 'default');
+  assert.equal(f.session.external.currentServiceTier, 'default');
+  f.session.awaitingStartupBinding = true;
+  await assert.rejects(f.service.switchServiceTier('s', 'priority'), { code: 'SESSION_NOT_READY' });
+  const blocked = fixture({ status: 'blocked' });
+  await assert.rejects(blocked.service.switchServiceTier('s', 'priority'), { code: 'SESSION_BUSY' });
+  assert.deepEqual(blocked.calls, []);
+});
 
 test('dispatcher reads durable session tier rather than global defaults', async () => {
   let sent;

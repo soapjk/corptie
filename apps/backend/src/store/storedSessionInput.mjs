@@ -67,6 +67,7 @@ export function toRawStatus(session) {
     connectionReady: session.connectionReady === true,
     currentModel: session.currentModel ?? session.external?.currentModel ?? session.resume?.currentModel ?? modelFromArgs(session.args ?? []),
     currentReasoningLevel: session.currentReasoningLevel ?? session.external?.currentReasoningLevel ?? session.resume?.currentReasoningLevel ?? reasoningFromArgs(session.args ?? []),
+    currentServiceTier: session.external?.currentServiceTier ?? session.currentServiceTier ?? session.resume?.currentServiceTier ?? null,
     lastInputAt: session.lastInputAt ?? null,
     lastOutputAt: session.lastOutputAt ?? null,
     nextItemSeq: session.nextItemSeq ?? null,

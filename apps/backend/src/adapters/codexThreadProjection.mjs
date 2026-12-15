@@ -67,6 +67,7 @@ export function mapCodexThreadToSession(thread) {
       source: thread.source,
       currentModel: thread.currentModel ?? thread.model ?? null,
       currentReasoningLevel: thread.currentReasoningLevel ?? thread.reasoningEffort ?? null,
+      currentServiceTier: thread.currentServiceTier ?? null,
       ...(permissions ?? {})
     }
   };

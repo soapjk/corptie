@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientSessionAPI, approvalRequestIsCurrent } from "./helpers/clientSessionTestAPI.mjs";
 import { ChatResourceService } from "../src/application/chatResourceService.mjs";
+import { createProviderRuntimeRegistryComposition } from "../src/agent-provider/bootstrap/providerRuntimeRegistryComposition.mjs";
+import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
+import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands.mjs";
 
 const identity = { deviceId: "device:one" };
 
@@ -676,6 +679,53 @@ test("composer configuration resolves Session identity and uses neutral callback
     }
     assert.equal(calls.length, 1);
   } finally { await f.close(); }
+});
+
+test("production Codex registry and stored Session round-trip mobile Fast selections", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const providerId = "codex-app-server", sessionId = "session:test";
+  f.store.upsertSession({ ...f.store.getSession(sessionId), provider: providerId,
+    external: { provider: providerId, threadId: "thread", currentModel: "alternate", currentReasoningLevel: "high" } });
+  const applied = [];
+  const { updateCodexProviderConfiguration } = createCodexSessionCommands({
+    store: f.store, now: () => new Date().toISOString(), upsertManagedCodexSession: session => f.store.upsertSession(session)
+  });
+  const registry = createProviderRuntimeRegistryComposition(new Proxy({
+    claudeProviderRuntime: { descriptor: { id: "claude-sdk", displayName: "Claude", transport: "acp" } },
+    openClackyManager: {}, updateCodexProviderConfiguration,
+    prepareCodexProviderExecution: async () => ({ prepared: true }),
+    codexRuntime: { updateThreadSettings: async (id, options) => applied.push([id, options]) },
+    loadCodexModels: async () => ({ currentModel: "base", models: [{ id: "alternate", name: "Other", audioInput: true,
+      serviceTiers: [{ id: "priority", name: "Fast", private: "hidden" }] }] })
+  }, { get: (target, key) => target[key] ?? (() => assert.fail(String(key))) }));
+  const service = new SessionApplicationService({ registry,
+    resolveSessionReference: id => ({ sessionId: id, providerSessionId: "thread", providerId,
+      metadata: { session: f.store.getSession(id) } })
+  });
+  const api = new ClientSessionAPI({ store: f.store, ...callbacks,
+    actions: session => registry.decorateSession(providerId, session).actions,
+    composer: { read: id => service.listModelsForSession(id), update: (id, key, value) => {
+      assert.equal(key, "serviceTier");
+      return service.switchServiceTier(id, value);
+    } }
+  });
+  assert.equal((await api.capabilities(identity, sessionId)).switchServiceTier.available, true);
+  for (const serviceTier of ["priority", "default"]) {
+    const config = await api.configuration(identity, sessionId, { serviceTier });
+    assert.equal(config.models[0].audioInput, true);
+    assert.deepEqual(config.models[0].serviceTiers, [{ id: "priority", name: "Fast" }]);
+    assert.equal(config.currentReasoningLevel, "high");
+    assert.equal(config.currentServiceTier, serviceTier);
+    assert.equal((await api.capabilities(identity, sessionId)).currentServiceTier, serviceTier);
+    assert.deepEqual(applied.at(-1), ["thread", { model: "alternate", serviceTier }]);
+  }
+  const denied = new ClientSessionAPI({ store: f.store, ...callbacks,
+    actions: () => ({ switchModel: { available: true }, switchServiceTier: { available: false, reason: "SESSION_BUSY" } }),
+    composer: api.composer });
+  await assert.rejects(denied.configuration(identity, sessionId, { serviceTier: "priority" }), { code: "SESSION_BUSY" });
+  await assert.rejects(api.configuration(identity, sessionId, { serviceTier: "priority", model: "base" }), { code: "INVALID_CONFIGURATION" });
+  assert.equal(applied.length, 2);
 });
 
 test("commands dispatch once, replay durable receipt and reject changed payload", async () => {

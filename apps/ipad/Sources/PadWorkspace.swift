@@ -2218,7 +2218,8 @@ final class PadWorkspace {
 
     func presentationReadKey(_ connection: PadConnection) -> String {
         let switches = "\(capabilities?.switchModel?.available == true)|\(capabilities?.switchReasoning?.available == true)"
-        return "\(capabilities?.modelCatalogScope ?? "")|\(switches)|\(selection ?? "")|\(presentationScope(connection))|\(timelineGeneration)|\(messageRevision)|\(capabilities?.composer == true)|\(capabilities?.currentModel ?? "")|\(capabilities?.currentReasoningLevel ?? "")"
+        let tier = "\(capabilities?.currentServiceTier ?? "")|\(capabilities?.switchServiceTier?.available == true)|\(capabilities?.switchServiceTier?.reason ?? "")"
+        return "\(capabilities?.modelCatalogScope ?? "")|\(switches)|\(selection ?? "")|\(presentationScope(connection))|\(timelineGeneration)|\(messageRevision)|\(capabilities?.composer == true)|\(capabilities?.currentModel ?? "")|\(capabilities?.currentReasoningLevel ?? "")|\(tier)"
     }
 
     /// View-owned, cancellable presentation reads. No inventory traversal or
@@ -2250,6 +2251,9 @@ final class PadWorkspace {
                 || capabilities?.modelCatalogScope != composerConfiguration?.modelCatalogScope
                 || capabilities?.switchModel.map({ $0.available != composerConfiguration?.switchModel.available }) == true
                 || capabilities?.switchReasoning.map({ $0.available != composerConfiguration?.switchReasoning.available }) == true
+                || capabilities?.switchServiceTier?.available != composerConfiguration?.switchServiceTier?.available
+                || capabilities?.switchServiceTier?.reason != composerConfiguration?.switchServiceTier?.reason
+                || capabilities?.currentServiceTier != composerConfiguration?.currentServiceTier
                 || capabilities?.currentModel != composerConfiguration?.currentModel
                 || capabilities?.currentReasoningLevel != composerConfiguration?.currentReasoningLevel else { return }
         await configureComposer(connection, useSharedCatalog: true)
@@ -2390,6 +2394,7 @@ final class PadWorkspace {
             guard presentationScope(connection) == scope, selection == id, generation == composerGeneration, !Task.isCancelled else { return }
             if let update {
                 guard capabilities?.sessionId == result.sessionId,
+                      update["serviceTier"].map({ $0 == result.currentServiceTier && capabilities?.modelCatalogScope == result.modelCatalogScope }) ?? true,
                       update["reasoningLevel"].map({ $0 == result.currentReasoningLevel }) ?? true,
                       update["model"].map({ $0 == result.currentModel }) ?? true else {
                     throw ClientConnectionError.invalidResponse
