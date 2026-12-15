@@ -47,8 +47,13 @@ test("pending and failed creation is hidden from lists, hierarchy and delta; ret
   assert.equal(store.listTasksByProject(project.id).length, 1);
   assert.equal((await projection.readControlPlaneEntity("task", taskId)).currentSessionId, "session:companion");
   const revision = store.stateRevision();
+  assert.equal(store.getTask(taskId).title, "Companion");
   await createTaskAndSession({ ...options, startProjectSession: async () => assert.fail("Replay must not start another Session") });
   assert.equal(store.stateRevision(), revision, "successful idempotent replay does not invalidate the UI again");
+  await assert.rejects(createTaskAndSession({ ...options, taskInput: { ...options.taskInput, title: "Companion" },
+    startProjectSession: async () => assert.fail("A changed request must not start a Session")
+  }), { code: "ENTITY_CREATION_CONFLICT" });
+  assert.equal(store.stateRevision(), revision, "the displayed title cannot replace the original request");
   const child = store.createTask({ id: "task:staged-child", projectId: project.id, parentTaskId: taskId,
     title: "Child", mainAgentId: agent.agentId }, {}, { creationPending: true,
     expectedParentResourceVersion: store.getTask(taskId).resource_version });

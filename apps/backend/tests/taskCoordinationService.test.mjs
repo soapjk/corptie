@@ -769,9 +769,27 @@ test("preparation failure retries with the same identity; unknown accepted deliv
   const id = result.dispatches[0].dispatchId;
   await f.coordinator.runDispatch(id);
   assert.equal((await f.coordinator.get(id)).status, "failed");
-  f.fail(null); (await f.coordinator.retryDispatch(f.source, id)); await f.coordinator.runDispatch(id);
+  const taskId = f.starts[0].taskId;
+  const summary = () => f.store.hierarchySummaries([f.parent.id]).get(f.parent.id);
+  assert.equal(f.store.getTask(taskId).creation_state, "failed");
+  assert.equal(f.store.getTask(taskId).creation_error_code, "PREPARATION_FAILED");
+  assert.equal(summary().pendingChildren, undefined);
+  assert.equal(summary().childCount, 0);
+  const progress = await f.coordinator.progress.refresh(result.batchId);
+  assert.equal(progress.items[0].state, "blocked");
+  assert.match(progress.items[0].reason, /prepare failed/);
+  f.fail(null);
+  await f.coordinator.retryDispatch(f.source, id);
+  assert.equal(f.store.getTask(taskId).creation_state, "pending");
+  assert.equal(f.store.getTask(taskId).creation_error_code, null);
+  assert.deepEqual(summary().pendingChildren.map(child => child.id), [taskId]);
+  await f.coordinator.runDispatch(id);
   const row = (await f.coordinator.get(id));
   assert.equal(row.status, "queued");
+  assert.equal(row.target_task_id, taskId);
+  assert.equal(f.starts[1].idempotencyKey, f.starts[0].idempotencyKey);
+  assert.equal(summary().pendingChildren, undefined);
+  assert.equal(summary().childCount, 1);
   f.store.updateAgentTask(row.operation_id, { status: "running", targetTurnId: null,
     source: { ...f.store.getAgentTask(row.operation_id).source, mailboxDispatchAttempted: true } });
   (await f.coordinator.recover());
@@ -779,6 +797,98 @@ test("preparation failure retries with the same identity; unknown accepted deliv
   const retry=(await f.coordinator.retryDispatch(f.source,id));
   assert.equal(retry.status,"blocked");assert.equal(retry.errorCode,"DISPATCH_RECEIPT_NOT_FOUND");
   assert.equal(f.starts.length, 2);
+});
+
+test("recovery retires two failed child creations without starting or deleting either Task", async t => {
+  const f = await fixture(t);
+  const port = projectWorkspaceTestStore(f.store);
+  const { dispatches } = await f.coordinator.acceptDispatch(f.source, { items: [f.item("first"), f.item("second")] });
+  f.fail("ERR_SQLITE_ERROR");
+  const summary = () => f.store.hierarchySummaries([f.parent.id]).get(f.parent.id);
+  for (const { dispatchId } of dispatches) {
+    await f.coordinator.runDispatch(dispatchId);
+    // Old versions committed the failure receipt and left this staging row pending.
+    f.store.setTaskCreationState(f.starts.at(-1).taskId, "pending");
+  }
+  const before = summary();
+  assert.equal(before.childCount, 2);
+  assert.deepEqual(before.pendingChildren.map(row => row.activity.state), ["preparing", "preparing"]);
+  assert.equal((await port.readDeletionChildTasks(f.parent.id)).length, 2);
+  const revision = f.store.stateRevision();
+  await f.coordinator.recover();
+  const settled = summary();
+  assert.equal(settled.childCount, 0);
+  assert.equal(settled.activeChildCount, 0);
+  assert.equal(settled.pendingChildren, undefined);
+  assert.ok(settled.revision > before.revision);
+  assert.ok(f.store.selectOne("SELECT 1 FROM state_change_log WHERE revision>? AND entity_type='task' AND entity_id=?",
+    [revision, f.parent.id]));
+  assert.equal(f.store.hasTaskChildren(f.parent.id), false);
+  assert.deepEqual(await port.readDeletionChildTasks(f.parent.id), []);
+  assert.deepEqual((await f.coordinator.reclaimAll(f.source, { requestKey: "empty-reclaim" })).targets, []);
+  await f.coordinator.recover();
+  assert.equal(summary().revision, settled.revision);
+  assert.equal(f.starts.length, 2);
+  for (const { taskId } of f.starts) {
+    const task = f.store.getTask(taskId);
+    assert.equal(task.creation_state, "failed");
+    assert.equal(task.creation_error_code, "ERR_SQLITE_ERROR");
+    assert.equal(task.deletion_status, null);
+    assert.equal(task.current_session_id, null);
+    assert.ok(task.creation_intent_json);
+  }
+  for (const { dispatchId } of dispatches) {
+    const receipt = await f.coordinator.get(dispatchId);
+    assert.equal(receipt.status, "failed");
+    assert.equal(receipt.target_task_id, null);
+    assert.equal(receipt.mailbox_message_id, null);
+  }
+  f.store.db.run("UPDATE sessions SET status='idle' WHERE task_id=?", [f.parent.id]);
+  f.store.updateTask(f.parent.id, { executionStatus: "idle" });
+  assert.equal(f.store.setTaskArchived(f.parent.id, true).archived, 1);
+});
+
+test("unstarted creation recovery requires an exact failure and no startup or historical resource", async t => {
+  const f = await fixture(t);
+  const names = ["timeout", "unconfirmed", "source", "key", "mailbox", "workspace", "startup", "history", "other"];
+  const { dispatches } = await f.coordinator.acceptDispatch(f.source, { items: names.map(name => f.item(name)) });
+  const ids = {};
+  for (const [index, name] of names.entries()) {
+    const { dispatchId } = dispatches[index];
+    f.fail(name === "timeout" ? "ETIMEDOUT" : "PREPARATION_FAILED");
+    await f.coordinator.runDispatch(dispatchId);
+    const id = ids[name] = f.starts.at(-1).taskId;
+    if (name === "timeout") assert.equal(f.store.getTask(id).creation_state, "pending");
+    else f.store.setTaskCreationState(id, "pending");
+    if (name === "unconfirmed") f.store.db.run("UPDATE task_coordination_dispatches SET status='unknown' WHERE dispatch_id=?", [dispatchId]);
+    if (name === "source") f.store.db.run("UPDATE tasks SET created_by_session_id='logical:other' WHERE id=?", [id]);
+    if (name === "key") f.store.db.run("UPDATE tasks SET idempotency_key='unrelated' WHERE id=?", [id]);
+    if (name === "mailbox") f.store.db.run("UPDATE task_coordination_dispatches SET mailbox_message_id='sent' WHERE dispatch_id=?", [dispatchId]);
+    if (name === "history") f.open("history", id, { deferTaskProjection: true });
+    if (name === "workspace") f.store.db.run(`INSERT INTO workspace_creation_requests
+      (operation_id,idempotency_key,input_fingerprint,source_session_id,logical_session_id,project_id,task_id,
+       repository_id,target_path,status,created_at,updated_at)
+      VALUES ('op','key','hash','logical:parent','logical:parent',?,?,'repository:test','/tmp','pending','01','01')`, [f.project.id,id]);
+    if (name === "startup") {
+      f.store.db.run(`INSERT INTO workspaces(workspace_id,kind,ownership,created_at,updated_at)
+        VALUES ('ws','linkedLocal','userManaged','01','01')`);
+      f.store.db.run(`INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at)
+        VALUES ('repository:test','ws','/tmp/test.git','01','01')`);
+      f.store.db.run(`INSERT INTO project_session_startup_operations
+        (startup_operation_id,project_id,task_id,assignee_agent_id,provider_id,repository_id,source_session_id,
+         idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at)
+        VALUES ('startup:test',?,?,?,'codex-app-server','repository:test','logical:parent',?,'hash','allocated','cid','01','01')`,
+      [f.project.id, id, f.role.agentId, f.starts.at(-1).idempotencyKey]);
+    }
+  }
+  await projectWorkspaceTestStore(f.store).command("taskCoordinationRecover", [{ stage: "creations" }]);
+  for (const name of names) {
+    assert.equal(f.store.getTask(ids[name]).creation_state, name === "other" ? "failed" : "pending", name);
+  }
+  const summary = f.store.hierarchySummaries([f.parent.id]).get(f.parent.id);
+  assert.equal(summary.childCount, names.length - 1);
+  assert.equal(summary.pendingChildren.length, names.length - 1);
+  assert.throws(() => f.store.setTaskArchived(f.parent.id, true), { code: "TASK_HAS_CHILDREN" });
 });
 
 test("restart resumes accepted preparation even after mode is switched off", async t => {

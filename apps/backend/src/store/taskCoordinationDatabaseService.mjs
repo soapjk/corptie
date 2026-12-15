@@ -4,6 +4,7 @@ import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs"
 import { requireAccess } from "../domain/sessionAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest, closeoutPolicy } from "./storedDispatchRequest.mjs";
+import { resumeUnstartedChild, settleUnstartedChildren, unstartedChildFailure } from "./unstartedChildCreation.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
 import { randomUUID } from "node:crypto";
@@ -76,6 +77,9 @@ export class TaskCoordinationDatabaseService {
     const keys = Object.keys(fields).filter(key => allowed.includes(key));
     this.store.db.run(`UPDATE task_coordination_dispatches SET ${keys.map(key => `${key}=?`).join(",")},updated_at=? WHERE dispatch_id=?`,
       [...keys.map(key => fields[key]), new Date().toISOString(), id]);
+    if (fields.status === "failed" && previous && !previous.target_task_id) {
+      settleUnstartedChildren(this.store, { dispatchId: id });
+    }
     this.store.scheduleSave();
     this.progress.scheduleDispatch(id);
     const request = previous?.executor_session_id && this.requests?.forShadow(previous.executor_session_id);
@@ -251,7 +255,8 @@ export class TaskCoordinationDatabaseService {
     return this.store.runInTransaction(() => {
       const saved=this.store.selectOne("SELECT receipt_json FROM child_reclaim_batches WHERE parent_id=? AND request_key=?",[scope.parent.id,requestKey]);
       if (saved) return JSON.parse(saved.receipt_json);
-      const targets=this.store.selectAll("SELECT id FROM tasks WHERE parent_task_id=? AND archived=0 AND deletion_status IS NOT 'deleted' ORDER BY id",[scope.parent.id]);
+      const targets=this.store.selectAll(`SELECT id FROM tasks t WHERE parent_task_id=? AND archived=0
+        AND deletion_status IS NOT 'deleted' AND NOT (${unstartedChildFailure}) ORDER BY id`,[scope.parent.id]);
       const completed=this.store.selectAll("SELECT task_id FROM child_reclamation_receipts WHERE parent_task_id=? AND completed_at IS NOT NULL ORDER BY task_id",[scope.parent.id]).map(row=>row.task_id);
       const items=targets.map(({id})=>({action:"request_reclamation",taskId:id,text:"回收直属子任务",idempotencyKey:`reclaim-all:${requestKey.length}:${requestKey}:${id}`}));
       const batch=this.progress.ensure(scope,"reclaim-all:"+requestKey);
@@ -674,6 +679,7 @@ export class TaskCoordinationDatabaseService {
       return {...this.receipt(row), retryAction:"resume_startup_cleanup", startupOperationId:startup.startup_operation_id};
     }
     if (startup) request.retryStartupOperationId = startup.startup_operation_id;
+    else if (request.action === "create" && !row.target_task_id) resumeUnstartedChild(this.store, id);
     request.executionGeneration=(request.executionGeneration??0)+1;
     this.update(id, { status: "accepted", error_code: null, error_message: null, report_message_id: null,
       request_json: JSON.stringify(request) });
@@ -1138,8 +1144,13 @@ export class TaskCoordinationDatabaseService {
       this.runDispatch(row.dispatch_id);
     }
   }
-  recover({stage='tasks',after=''}={}) {
+  recover({stage='creations',after=''}={}) {
     const finish=(rows,key,next)=>({processed:rows.length,nextCursor:rows.length===100?{stage,after:rows.at(-1)[key]}:next?{stage:next,after:''}:null});
+    if (stage === 'creations') {
+      const { rows, parents } = settleUnstartedChildren(this.store, { after });
+      for (const parentId of parents) this.changed(parentId);
+      return finish(rows, 'dispatch_id', 'tasks');
+    }
     if(stage==='tasks'){
       const rows=this.shadow?this.store.selectAll(`SELECT DISTINCT t.id FROM tasks t
         LEFT JOIN coordination_shadow_sessions sh ON sh.parent_task_id=t.id

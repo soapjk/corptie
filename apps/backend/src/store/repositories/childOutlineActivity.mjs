@@ -1,6 +1,8 @@
+import { failedChildDispatch } from "../unstartedChildCreation.mjs";
+
 // Only lifecycle fields leave the database. Mailbox contents, saved reports and
 // Git snapshots do not belong in the resident task inventory.
-export function readChildOutlineActivity(selectAll, ids) {
+export function readChildOutlineActivity(selectAll, ids, participation) {
   const byTask = new Map(), placeholders = new Map();
   const params = ids.map(() => "?").join(",");
   function placeholder(parent, id, title, activity) {
@@ -8,6 +10,7 @@ export function readChildOutlineActivity(selectAll, ids) {
     placeholders.get(parent).push({id, title, activity});
   }
   const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
+      CASE WHEN t.creation_state='failed' THEN ${failedChildDispatch} END AS failed_dispatch,
       t.deletion_status,t.deletion_error,s.status session_status,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
       CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
       j.id job_id,j.status job_status,j.phase job_phase,j.error job_error,
@@ -116,6 +119,10 @@ export function readChildOutlineActivity(selectAll, ids) {
       }
     }
     byTask.set(row.id,activity);
+    if (phase === "preparation" && row.failed_dispatch) {
+      const child = participation?.get(row.id);
+      if (child?.participation === "ignored_failed" && !child.has_startup) continue;
+    }
     if (row.creation_state !== "ready" || row.deletion_status === "deleted" ||
         (row.lifecycle_state === "done" && (row.recovery_phase || row.reclaim_requested || row.delivery_state && row.delivery_state !== "completed"))) {
       placeholder(row.parent_task_id,row.id,row.title,activity);
