@@ -143,11 +143,12 @@ import class TGUIKit.TableView
         if richToolbar {
             var fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
             fields["capabilities"] = ["canSend": true, "canSwitchModel": true, "canInterrupt": true]
-            fields["external"] = ["provider": "fixture", "currentModel": "A provider neutral long model name", "currentReasoningLevel": "high"]
+            let model = "A provider neutral long model name"
+            fields["external"] = ["provider": "fixture", "currentModel": model, "currentReasoningLevel": "high"]
             fields["executionStatus"] = "running"
             value = try! JSONDecoder().decode(TaskSession.self, from: JSONSerialization.data(withJSONObject: fields))
             client.supplementaryDataController.selectedSessionUsage = try! JSONDecoder().decode(SessionUsageResponse.self,
-                from: Data(#"{"account":{"available":true,"provider":"fixture","rateLimits":{"primary":{"usedPercent":63.5}}},"context":{"usedTokens":141400,"contextWindow":200000,"remainingTokens":58600,"usedPercent":70.7}}"#.utf8))
+                from: Data(#"{"account":{"available":true,"provider":"fixture","model":"\#(model)","rateLimits":{"primary":{"usedPercent":63.5}}},"context":{"usedTokens":141400,"contextWindow":200000,"remainingTokens":58600,"usedPercent":70.7}}"#.utf8))
         }
         source.acceptCreatedSession(value)
         client.sessionSelectionController.select(value.id)
@@ -521,7 +522,8 @@ import class TGUIKit.TableView
         let probe = try transcript(in: host)
         let editor = probe.editor
         var revision = 0
-        XCTAssertNotNil(inputs.usage?.context)
+        let external = inputs.session.external
+        XCTAssertNotNil(inputs.usage?.matching(provider: external?.provider, model: external?.currentModel)?.context)
         XCTAssertEqual(inputs.session.capabilities?.canSwitchModel, true)
         for width: CGFloat in [narrow.width, 1233] {
             window.setContentSize(.init(width: width, height: narrow.height))
@@ -534,8 +536,8 @@ import class TGUIKit.TableView
                     "updatedAt": "2026-11-12", "steps": [["stepId": "one", "ordinal": 0, "text": "Completed", "status": "completed"]]]
                 let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: JSONSerialization.data(withJSONObject: fields))
                 NotificationCenter.default.post(name: .executionChecklistChanged, object: inputs.session.taskId, userInfo: ["checklist": plan])
-                // Accessibility reports presentation frames during the membership transition.
-                if checklist { try await Task.sleep(for: .milliseconds(240)) }
+                // Both insertion and removal animate the strip's accessibility frame.
+                if revision > 1 { try await Task.sleep(for: .milliseconds(240)) }
                 for notice in [nil, "   ", "Send failed", "Unavailable"] as [String?] {
                     let unavailable = notice == "Unavailable"
                     var session = inputs.session
@@ -1076,6 +1078,24 @@ import class TGUIKit.TableView
                 tail = "已追加第\(step)段。"
                 text += "  \n" + String(repeating: "继续追加正文并自然换行。", count: 6) + tail
                 timeline.apply(snapshot(text, process: process))
+                if mode == .readingEarlier {
+                    // A stationary reader keeps the mounted text. Return to the same
+                    // reading position from above to reveal the append without
+                    // including any net user scroll in the geometry comparisons.
+                    await settle()
+                    host.layoutSubtreeIfNeeded()
+                    let held = try readingSample(probe, sentence: sentence, tail: tail)
+                    XCTAssertFalse(held.renderedTail)
+                    XCTAssertEqual(held.sentenceY, reference.sentenceY, accuracy: 1)
+                    XCTAssertEqual(held.rowHeight, previous.rowHeight, accuracy: 1)
+                    XCTAssertEqual(probe.chrome.dockFrame, chrome)
+                    probe.move(to: held.clipY + 8)
+                    await settle()
+                    let earlier = try readingSample(probe, sentence: sentence, tail: tail)
+                    XCTAssertFalse(earlier.renderedTail)
+                    XCTAssertEqual(earlier.sentenceY, held.sentenceY + 8, accuracy: 1)
+                    probe.move(to: held.clipY)
+                }
             }
             var renderedSamples = 0
             let required = step == 0 || step == 4 ? 24 : 6

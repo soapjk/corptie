@@ -41,7 +41,7 @@ struct PadStateTests {
         }
     }
 
-    @Test func headerUsageShowsUsedOrRemainingCountersWithoutInventingMissingValues() {
+    @Test func composerUsageShowsUsedOrRemainingCountersWithoutInventingMissingValues() {
         let first = ClientSessionUsage.Context(usedTokens: 25, contextWindow: 100, remainingTokens: nil, usedPercent: nil)
         let second = ClientSessionUsage.Context(usedTokens: nil, contextWindow: 100, remainingTokens: 75, usedPercent: nil)
         let empty = ClientSessionUsage.Context(usedTokens: nil, contextWindow: 100, remainingTokens: nil, usedPercent: nil)
@@ -50,12 +50,18 @@ struct PadStateTests {
         #expect(empty.displayValues == nil)
     }
 
-    @Test func headerQuotaDetailsUseTapAndFixedFourRows() throws {
-        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/PadThreadMetaView.swift"), encoding: .utf8)
+    @Test func composerQuotaDetailsUseTapAndFixedFourRows() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+        let source = try String(contentsOf: sources.appendingPathComponent("PadThreadMetaView.swift"), encoding: .utf8)
+        let header = try #require(source.components(separatedBy: "struct PadComposerUsage: View").first)
+        #expect(header.contains("ConversationHeaderStatusRow("))
+        #expect(!header.contains("selectedSessionUsage"))
+        let composer = try String(contentsOf: sources.appendingPathComponent("PadComposer.swift"), encoding: .utf8)
+        #expect(composer.contains("PadComposerUsage(connection: connection, workspace: workspace, sessionID: sessionID"))
+        #expect(!composer.contains("PadThreadMetaView("))
         #expect(source.contains("Button(action: presentQuotaDetails)"))
-        #expect(source.contains("isPresented: $isResetNoticePresented, above: false"))
+        #expect(source.contains("isPresented: $isResetNoticePresented, above: true"))
         #expect(!source.contains("focusComposer()"))
         #expect(!source.contains("isResetNoticePresented.toggle()"))
         #expect(source.contains("loadingText: \"正在刷新\""))

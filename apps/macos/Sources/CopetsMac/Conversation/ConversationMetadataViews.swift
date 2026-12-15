@@ -23,7 +23,6 @@ struct DetailMessagesPlaceholder: View {
 }
 
 struct ThreadMetaView: View {
-    @ObservedObject private var supplementaryData = BackendClient.shared.supplementaryDataController
     @ObservedObject private var restartState = BackendClient.shared.sessionRestartActivityController
     let sessionID: String
     let status: TaskStatus?
@@ -32,7 +31,7 @@ struct ThreadMetaView: View {
     let activityStatus: String?
 
     var body: some View {
-        ConversationComposerStatusRow(
+        ConversationHeaderStatusRow(
             isReady: isReady,
             readinessTitle: notReadyReason?.presentationTitle ?? L10n("Session Not Ready"),
             readinessMessage: notReadyReason?.presentationMessage
@@ -41,10 +40,24 @@ struct ThreadMetaView: View {
             executionState: status?.sharedExecutionState,
             activity: restartState.activityBySessionID[sessionID]?.text ?? activityStatus,
             queuePaused: SessionTimelineRepository.shared.state(for: sessionID).messageQueue.pausedGeneration != nil
-        ) {
-            ChatUsageBar(sessionID: sessionID, usage: supplementaryData.selectedSessionID == sessionID ? supplementaryData.selectedSessionUsage?.matching(provider: BackendClient.shared.selectedSession?.external?.provider, model: BackendClient.shared.selectedSession?.external?.currentModel) : nil, loadState: supplementaryData.usageLoadState, inline: true, accountSupported: BackendClient.shared.modelCatalog.agentProviders.first { $0.id == BackendClient.shared.selectedSession?.external?.provider }?.supports("usage.account.read"),
-                contextSupported: BackendClient.shared.modelCatalog.agentProviders.first { $0.id == BackendClient.shared.selectedSession?.external?.provider }?.supports("usage.session.read"))
-        }
+        )
+    }
+}
+
+struct ThreadUsageView: View {
+    @ObservedObject private var supplementaryData = BackendClient.shared.supplementaryDataController
+    let sessionID: String
+    let compact: Bool
+
+    var body: some View {
+        let external = BackendClient.shared.selectedSession?.external
+        let provider = BackendClient.shared.modelCatalog.agentProviders.first { $0.id == external?.provider }
+        let usage = supplementaryData.selectedSessionID == sessionID
+            ? supplementaryData.selectedSessionUsage?.matching(provider: external?.provider, model: external?.currentModel)
+            : nil
+        ChatUsageBar(sessionID: sessionID, usage: usage, loadState: supplementaryData.usageLoadState,
+            inline: true, compact: compact, accountSupported: provider?.supports("usage.account.read"),
+            contextSupported: provider?.supports("usage.session.read"))
     }
 }
 

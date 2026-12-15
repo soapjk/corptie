@@ -361,6 +361,9 @@ struct SessionMessageComposerSurface: View {
                     renderInputs: renderInputs, maximumWidth: modelMenuMaxWidth, session: session,
                     compact: toolbarCompact)
             }
+        } usage: {
+            ComposerUsageSurface(sessionID: sessionId, renderInputs: renderInputs, compact: toolbarCompact)
+                .id(sessionId)
         } voice: {
             voiceButton
         } action: {

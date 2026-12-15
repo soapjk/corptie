@@ -107,7 +107,7 @@ struct ChatUsageBar: View {
     var body: some View {
         Group {
             if inline {
-                HStack(spacing: 6) {
+                HStack(spacing: compact ? 3 : 6) {
                     if hasLoadFailure {
                         Image(systemName: "exclamationmark.circle")
                             .help(L10n("用量加载失败")).accessibilityLabel(L10n("用量加载失败"))
@@ -151,8 +151,8 @@ struct ChatUsageBar: View {
     @ViewBuilder
     private var usageItems: some View {
         if !isDraft, contextSupported != false, let context = usage?.context?.displayValues {
-            ConversationComposerUsageSlot {
-                SessionUsageItem.context(used: context.used, percent: context.percent)
+            ConversationComposerUsageSlot(compact: compact) {
+                SessionUsageItem.context(used: context.used, percent: context.percent, compact: compact)
             }
             .help("\(L10n("Context")): \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window))")
             .accessibilityLabel("\(L10n("Context")): \(SessionUsagePolicy.exactTokens(context.used)) / \(SessionUsagePolicy.exactTokens(context.window))")
@@ -171,7 +171,7 @@ struct ChatUsageBar: View {
             Button {
                 isResetNoticePresented.toggle()
             } label: {
-                ConversationComposerUsageSlot {
+                ConversationComposerUsageSlot(compact: compact) {
                     SessionUsageItem(
                         icon: "bolt.fill",
                         value: "\(SessionUsagePolicy.percent(remainingPercent))%",
@@ -185,7 +185,7 @@ struct ChatUsageBar: View {
             .help(isDraft ? L10n("最近记录的额度") : "\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityLabel("\(L10n(SessionUsagePolicy.quotaLabel(provider: usage.account.provider))): \(SessionUsagePolicy.percent(remainingPercent, maximumFractionDigits: 2))% remaining")
             .accessibilityIdentifier("conversation-usage-quota")
-            .conversationCard(isPresented: $isResetNoticePresented, above: isDraft) {
+            .conversationCard(isPresented: $isResetNoticePresented, above: true) {
                 resetNoticePopover(usage: usage, window: window)
             }
         } else if !UsagePlaceholderPolicy.isNoData(supported: accountSupported,

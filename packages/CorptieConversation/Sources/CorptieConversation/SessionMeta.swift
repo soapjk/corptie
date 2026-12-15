@@ -262,7 +262,7 @@ public struct SessionUsageRing: View {
     }
 }
 
-/// Header labels collapse to distinct rings when only the percentages fit.
+/// Use rings and percentages in compact toolbars, with captions when space permits.
 public struct SessionUsageItem: View {
     public enum Caption { case context, quota }
     private let caption: Caption?
@@ -275,7 +275,7 @@ public struct SessionUsageItem: View {
 
     public init(icon: String, value: String, progress: Double, color: Color,
                 numericValue: Double? = nil, compact: Bool = false, caption: Caption? = nil) {
-        self.caption = caption
+        self.caption = compact ? nil : caption
         self.icon = icon
         self.value = value
         self.progress = progress
@@ -283,14 +283,14 @@ public struct SessionUsageItem: View {
         self.numericValue = numericValue ?? progress
     }
 
-    public static func context(used: Double, percent: Double) -> Self {
+    public static func context(used: Double, percent: Double, compact: Bool = false) -> Self {
         Self(icon: "text.alignleft", value: "\(SessionUsagePolicy.percent(percent))%",
              progress: percent / 100, color: SessionMetaPalette.color(for: SessionUsagePolicy.contextTone(usedPercent: percent)),
-             numericValue: used, caption: .context)
+             numericValue: used, compact: compact, caption: .context)
     }
 
     public var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: caption == nil ? 2 : 4) {
             if let caption {
                 ViewThatFits(in: .horizontal) {
                     Group {
@@ -332,7 +332,12 @@ public struct ConversationComposerUsageSlot<Content: View>: View {
     }
 
     public var body: some View {
-        content.padding(.horizontal, compact ? 1 : 2).frame(height: HeaderMetaMetrics.height)
+        content.padding(.horizontal, compact ? 1 : 2)
+            #if os(macOS)
+            .frame(height: 32)
+            #else
+            .frame(height: 44)
+            #endif
     }
 }
 
@@ -424,23 +429,20 @@ enum ConversationStatusDetail {
     }
 }
 
-/// Shared execution and usage line beneath the conversation title.
-public struct ConversationComposerStatusRow<Usage: View>: View {
+/// Session readiness and execution state beneath the conversation title.
+public struct ConversationHeaderStatusRow: View {
     public let isReady: Bool
     public let readinessTitle: String
     public let readinessMessage: String
     public let readinessCode: String?
     public let executionState: SessionExecutionState?
     public let activity: String?
-    private let usage: Usage
     private let queuePaused: Bool
-    private let compact: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingNotReadyReason = false
 
     public init(isReady: Bool, readinessTitle: String, readinessMessage: String,
                 readinessCode: String?, executionState: SessionExecutionState?, activity: String?,
-                compact: Bool = false, queuePaused: Bool = false, @ViewBuilder usage: () -> Usage) {
+                queuePaused: Bool = false) {
         self.queuePaused = queuePaused
         self.isReady = isReady
         self.readinessTitle = readinessTitle
@@ -448,8 +450,6 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
         self.readinessCode = readinessCode
         self.executionState = executionState
         self.activity = activity
-        self.compact = compact
-        self.usage = usage()
     }
 
     public static func compactStatus(for state: SessionExecutionState?) -> String {
@@ -515,31 +515,27 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
     }
 
     public var body: some View {
-        HStack(spacing: compact ? 6 : 8) {
-            HStack(spacing: 2) {
-                if !isReady {
-                    Button {
-                        showingNotReadyReason = true
-                    } label: {
-                        SessionReadinessLight(isReady: isReady)
-                            .frame(width: 16, height: HeaderMetaMetrics.height)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.corptieInline)
-                    .disabled(isReady)
-                    .accessibilityLabel(isReady ? "Session Ready" : "Session Not Ready")
-                    .accessibilityIdentifier("conversation-readiness")
-                    .conversationCard(isPresented: $showingNotReadyReason) {
-                        SessionNotReadyDetail(title: readinessTitle, message: readinessMessage, code: readinessCode)
-                    }
+        HStack(spacing: 2) {
+            if !isReady {
+                Button {
+                    showingNotReadyReason = true
+                } label: {
+                    SessionReadinessLight(isReady: isReady)
+                        .frame(width: 16, height: HeaderMetaMetrics.height)
+                        .contentShape(Circle())
                 }
-                executionStatus
-                    .accessibilityIdentifier("conversation-execution-state")
+                .buttonStyle(.corptieInline)
+                .disabled(isReady)
+                .accessibilityLabel(isReady ? "Session Ready" : "Session Not Ready")
+                .accessibilityIdentifier("conversation-readiness")
+                .conversationCard(isPresented: $showingNotReadyReason) {
+                    SessionNotReadyDetail(title: readinessTitle, message: readinessMessage, code: readinessCode)
+                }
             }
-            usage
+            executionStatus
+                .accessibilityIdentifier("conversation-execution-state")
         }
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(ComposerPalette.secondaryText)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
     }
 }
