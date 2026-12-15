@@ -102,6 +102,13 @@ final class PadTaskCreationState {
         draft.parentLogicalSessionId=parent?.logicalSessionId
     }
 
+    private func creationOptions(_ api: ClientSessionAPI, provider: String? = nil) async throws -> ClientTaskCreationOptions {
+        if sourceSessionID.isEmpty {
+            return try await api.projectTaskOptions(projectID: projectID, providerID: provider)
+        }
+        return try await api.taskCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
+    }
+
     func loadOptions(_ connection: PadConnection, refresh: Bool = false) async {
         guard matches(connection), pending == nil, !recoveryBlocked else { return }
         optionsGeneration += 1
@@ -112,7 +119,7 @@ final class PadTaskCreationState {
             let api = ClientSessionAPI(transport: try await connection.transport())
             guard matches(connection), !Task.isCancelled else { return }
             if baseOptions == nil || provider.isEmpty || refresh {
-                let catalog = try await api.taskCreationOptions(sourceSessionId: sourceSessionID)
+                let catalog = try await creationOptions(api)
                 guard matches(connection), !Task.isCancelled, generation == optionsGeneration,
                       draft.providerID == provider else { return }
                 guard catalog.project.id == projectID else { throw ClientConnectionError.invalidResponse }
@@ -131,7 +138,7 @@ final class PadTaskCreationState {
                     return
                 }
             }
-            let next = try await api.taskCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
+            let next = try await creationOptions(api, provider: provider)
             guard matches(connection), !Task.isCancelled, generation == optionsGeneration,
                   draft.providerID == provider, pending == nil, !submitting else { return }
             guard next.project.id == projectID, next.providerId == provider else { throw ClientConnectionError.invalidResponse }
@@ -164,7 +171,12 @@ final class PadTaskCreationState {
             guard matches(connection), !Task.isCancelled, pending == nil else { return }
             pending = Pending(sourceSessionID: sourceSessionID, input: input)
             flush()
-            let receipt = try await api.createTask(sourceSessionId: sourceSessionID, input: input)
+            let receipt: ClientCommandReceipt
+            if sourceSessionID.isEmpty {
+                receipt = try await api.createProjectTask(input)
+            } else {
+                receipt = try await api.createTask(sourceSessionId: sourceSessionID, input: input)
+            }
             guard matches(connection) else { return }
             accept(receipt)
         } catch {
@@ -173,7 +185,7 @@ final class PadTaskCreationState {
             let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION",
                 "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "INVALID_PRIORITY", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK",
                 "AGENT_NOT_FOUND", "SOURCE_SESSION_CHANGED", "SOURCE_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE",
-                "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
+                "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
             if let error = error as? ClientServiceFailure, rejectedCodes.contains(error.code) {
                 pending = nil; flush(); notice = PadConnection.explain(error)
             } else {

@@ -208,3 +208,26 @@ public struct ClientHostUsageAPI: Sendable {
     }
 
 }
+
+extension ClientSessionUsage {
+    /// Project the paired device response into the same usage controls as the local host.
+    public var hostSessionUsage: ClientHostSessionUsage? {
+        func window(_ value: Window) -> ClientHostRateWindow {
+            .init(usedPercent: value.usedPercent, windowDurationMins: value.windowDurationMins, resetsAt: value.resetsAt)
+        }
+        func limits(_ value: RateLimit) -> ClientHostRateLimit {
+            .init(limitId: value.limitId, limitName: value.limitName,
+                  primary: value.primary.map(window), secondary: value.secondary.map(window))
+        }
+        guard account != nil || context != nil else { return nil }
+        let matching = route == nil || (account?.provider == route?.providerId && account?.model == route?.modelId)
+        let current = matching ? account : nil
+        let detail = context.map { ClientHostContextUsage(usedTokens: $0.usedTokens.map(Double.init),
+            contextWindow: $0.contextWindow.map(Double.init), remainingTokens: $0.remainingTokens.map(Double.init),
+            usedPercent: $0.usedPercent) }
+        return .init(account: .init(available: current?.available, provider: current?.provider ?? route?.providerId,
+            model: current?.model ?? route?.modelId, rateLimits: current?.rateLimits.map(limits),
+            rateLimitsByLimitId: current?.rateLimitsByLimitId?.mapValues(limits)),
+            context: detail, accountFresh: matching ? accountFresh : false)
+    }
+}

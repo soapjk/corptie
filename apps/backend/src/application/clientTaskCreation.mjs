@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { requireSessionOwner } from "./clientSessionOwnershipCommands.mjs";
-import { deviceError } from "./clientDeviceAuthority.mjs";
+import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
 import { TASK_PRIORITIES } from "../domain/taskToolSchema.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
@@ -24,19 +24,24 @@ export async function resolveCreationParent(store, input) {
 }
 
 /** Read-only, Project-scoped choices; never expose configuration, paths, or Provider envelopes. */
-export async function clientTaskCreationCatalog(api, identity, sourceID, query) {
+export async function clientTaskCreationCatalog(api, identity, sourceID, query, projectID = null) {
   if ([...query.keys()].some(key => key !== "providerId") || query.getAll("providerId").length > 1) {
     throw deviceError("INVALID_QUERY", 400);
   }
   const providerId = query.get("providerId");
   if (providerId !== null && (!providerId.trim() || providerId.length > 512)) throw deviceError("INVALID_PROVIDER_ID", 400);
   if (!api.taskCreation?.options) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  const { sessionId, session } = await api.session(sourceID);
-  const project = session.projectId ? await api.store.getProject(session.projectId) : null;
+  if (projectID === "") throw deviceError("INVALID_PROJECT_ID", 400);
+  const source = projectID === null ? await api.session(sourceID) : null;
+  const sessionId = source?.sessionId ?? "";
+  const projectId = projectID ?? source.session.projectId;
+  const project = projectId ? await api.store.getProject(projectId) : null;
   if (!project) throw deviceError("PROJECT_REQUIRED", 409);
   const options = await api.taskCreation.options(sessionId, providerId);
-  const current = await api.session(sourceID);
-  if (current.sessionId !== sessionId || current.session.projectId !== project.id) throw deviceError("SOURCE_SESSION_CHANGED", 409);
+  if (source) {
+    const current = await api.session(sourceID);
+    if (current.sessionId !== sessionId || current.session.projectId !== project.id) throw deviceError("SOURCE_SESSION_CHANGED", 409);
+  }
   const currentProject = await api.store.getProject(project.id);
   if (!currentProject) throw deviceError("PROJECT_REQUIRED", 409);
   const providers = (options.providers ?? []).filter(row => typeof row.id === "string").map(row => ({
@@ -66,7 +71,13 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query) 
 }
 
 /** Device boundary only; creation and Provider operations remain in the shared application service. */
-export async function createClientTask(api, identity, sourceID, input, revalidateIdentity = null) {
+export async function createClientTask(api, identity, sourceID, input, revalidateIdentity = null, projectID = null) {
+  // Only the authenticated Project route supplies projectID. A direct user has
+  // no source Session. Keep that absence explicit in the receipt and journal.
+  const direct = projectID !== null;
+  if (direct && (!projectID || projectID !== input?.projectId)) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
+  if (direct && (identity?.kind === "local_user" || !/^[A-Za-z0-9_:-]{1,128}$/.test(identity?.deviceId ?? "")))
+    throw deviceError("INVALID_CREDENTIAL", 401);
   if (!input || typeof input !== "object" || Array.isArray(input)
       || Object.keys(input).some(key => !fields.includes(key))
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_TASK_CREATION", 400);
@@ -82,7 +93,7 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
   }
   // Keep the positional receipt format for requests that already omitted the
   // retired fields. Retired keys are rejected above, never persisted again.
-  const fingerprint = createHash("sha256").update(JSON.stringify([sourceID, "create_task",
+  const fingerprint = createHash("sha256").update(JSON.stringify([direct ? null : sourceID, "create_task",
     ...(input.parentLogicalSessionId ? fields : legacyFields).flatMap(key => key === "title" ? [input[key] ?? null, null, null, null] : [input[key] ?? null])])).digest("hex");
   const existing = await api.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
   if (existing) {
@@ -93,8 +104,9 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
     .map(key => [key, input[key]]))));
   validateEntityName(taskInput.title, "title", "Task");
   if (!api.taskCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  const { sessionId, session } = await api.session(sourceID);
-  if (!session.projectId || session.projectId !== taskInput.projectId) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
+  const source = direct ? null : await api.session(sourceID);
+  const sessionId = source?.sessionId ?? "";
+  if (!direct && source.session.projectId !== taskInput.projectId) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
   const project = await api.store.getProject(taskInput.projectId);
   if (!project) {
     throw deviceError("TASK_OUTSIDE_PROJECT", 403);
@@ -102,16 +114,22 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
   if (!(await api.store.getAgent(taskInput.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
   const provider = Object.fromEntries(providerFields.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
   await api.store.assertParentForCreate?.({ ...taskInput });
-  await api.taskCreation.validate(sessionId, { taskInput, ...provider });
+  const actor = direct ? pairedDeviceActor(identity) : null;
+  await api.taskCreation.validate(sessionId, { taskInput, ...provider, ...(direct ? { actor } : {}) });
   if (revalidateIdentity) {
     const current = revalidateIdentity();
     if (current.deviceId !== identity.deviceId) throw deviceError("INVALID_CREDENTIAL", 401);
     identity = current;
   }
   // Recheck scope after asynchronous preflight, before claiming or dispatching.
-  const currentSession = await api.session(sourceID);
-  if (currentSession.sessionId !== sessionId || currentSession.session.projectId !== taskInput.projectId) {
-    throw deviceError("SOURCE_SESSION_CHANGED", 409);
+  if (direct) {
+    const current = await api.store.getProject(projectID);
+    if (!current?.contributorAgentIds?.includes(taskInput.mainAgentId)) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
+  } else {
+    const currentSession = await api.session(sourceID);
+    if (currentSession.sessionId !== sessionId || currentSession.session.projectId !== taskInput.projectId) {
+      throw deviceError("SOURCE_SESSION_CHANGED", 409);
+    }
   }
   if (!(await api.store.getAgent(taskInput.mainAgentId))) {
     throw deviceError("AGENT_NOT_FOUND", 404);
@@ -123,12 +141,17 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
   api.inFlight.add(key);
   try {
     const operationID = `device-task:${createHash("sha256").update(key).digest("hex")}`;
-    const result = await api.taskCreation.create(sessionId, { taskInput, ...provider, operationID });
-    if (typeof result?.task?.id !== "string" || typeof result?.session?.id !== "string") {
+    const result = await api.taskCreation.create(sessionId, { taskInput, ...provider, operationID,
+      ...(direct ? { actor, revalidate: () => {
+        if (revalidateIdentity && revalidateIdentity().deviceId !== identity.deviceId) throw deviceError("INVALID_CREDENTIAL", 401);
+      } } : {}) });
+    if (typeof result?.task?.id !== "string" || typeof result?.session?.id !== "string"
+        || (direct && !/^(logical|session):\S{1,504}$/.test(result.logicalSessionId ?? ""))) {
       throw new Error("Creation result is not a complete Task/Session binding");
     }
     await api.update(identity.deviceId, input.requestId, "completed", null,
-      { taskId: result.task.id, sessionId: result.session.id, projectId: taskInput.projectId });
+      { taskId: result.task.id, sessionId: result.session.id, projectId: taskInput.projectId,
+        ...(direct ? { logicalSessionId: result.logicalSessionId } : {}) });
   } catch (error) {
     // The Task may already exist even if companion Session startup failed.
     // Never represent a partial write as a pre-dispatch rejection or auto-replay it.

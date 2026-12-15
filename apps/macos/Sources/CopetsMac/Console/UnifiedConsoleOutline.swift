@@ -49,7 +49,7 @@ extension UnifiedConsoleView {
             }
         }
         return ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
-            entityRevision: entityGroupingRevision,
+            entityRevision: entityGroupingRevision &+ deviceProjects.revision,
             sessionRevision: sessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : sessionIndexStore.filterRevision),
             archiveRevision: archivedSessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : archivedSessionIndexStore.filterRevision),
             projectionCount: outlineProjectionStore.computationCount, projectionKey: outlineProjectionStore.preparedKey,
@@ -130,6 +130,8 @@ extension UnifiedConsoleView {
             outlineGroupEmptyRow(title)
         case .more(let projectID, let count):
             outlineShowAllTasksButton(projectID: projectID, hiddenCount: count)
+        case .devicePage(let id):
+            devicePageControl(id)
         case .moreChats:
             chatPreviewToggleButton
         }
@@ -138,7 +140,8 @@ extension UnifiedConsoleView {
     var navigationOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
         let groups = nativeOutlineGroups
         guard navigationMode == .sessionList else { return groups }
-        let projectGroups = Array(groups.dropFirst(2))
+        let projectGroups = groups.dropFirst(2).prefix { !$0.id.hasPrefix("device-group:") }
+        let deviceGroups = groups.dropFirst(2 + projectGroups.count)
         var owners: [String: ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [:]
         for group in projectGroups {
             for row in group.rows { owners[row.id] = group }
@@ -171,7 +174,7 @@ extension UnifiedConsoleView {
             rowIsExpanded: { owner($0)?.rowIsExpanded($0) ?? false },
             rowExpansionChanged: { entry, expanded in owner(entry)?.rowExpansionChanged(entry, expanded) },
             rowIsExpandable: { owner($0)?.rowIsExpandable($0) ?? false })
-        return [groups[0], flat]
+        return [groups[0], flat] + deviceGroups
     }
 
     var nativeOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
@@ -193,7 +196,7 @@ extension UnifiedConsoleView {
         }
         let workersByProject = outlineWorkerRowsByProjectID
         let shadowsByOwner = isShowingWorkerArchive ? [:] : sessionIndexStore.shadowsByOwner
-        for project in orderedOutlineProjects {
+        func appendProject(_ project: Project) {
             let workers = outlineSort.ordered(workersByProject[project.id] ?? [], id: { $0.id },
                 title: { $0.session.title }, updatedAt: { $0.session.updatedAt }, activityAt: { $0.session.lastMessageAt })
             let rowIDs = Dictionary(workers.map { row in
@@ -215,6 +218,10 @@ extension UnifiedConsoleView {
             if !isShowingWorkerArchive && !queryIsActive {
                 for row in workers {
                     guard let id = row.session.taskId, let parent = entityClient.task(id) else { continue }
+                    if ClientWorkspaceScope.isScoped(id) {
+                        if needsDevicePageControl(id) { extraRows[row.id] = [.devicePage(id)] }
+                        continue
+                    }
                     if let pending = parent.hierarchy?.pendingChildren, !pending.isEmpty {
                         extraRows[row.id] = pending.map { .pendingChild($0, parent) }
                     }
@@ -236,6 +243,7 @@ extension UnifiedConsoleView {
                 isSearching: queryIsActive, isShowingArchive: isShowingWorkerArchive)
             var rows: [ConsoleNativeOutlineEntry] = rootRows.prefix(visibleCount).map { .session($0) }
             if visibleCount < rootRows.count { rows.append(.more(project.id, rootRows.count - visibleCount)) }
+            if needsDevicePageControl(project.id) { rows.append(.devicePage(project.id)) }
             if isShowingWorkerArchive && rows.isEmpty { rows.append(.empty("archive-empty", L10n("No Archived Sessions"))) }
             if !isShowingWorkerArchive, projectChatSession(for: project.id) != nil { rows.insert(.projectChat(project), at: 0) }
             groups.append(.init(id: project.id,
@@ -250,7 +258,8 @@ extension UnifiedConsoleView {
                 rowTrailingDisclosureIndicator: hasChildren,
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
                 structureRevision: children.filter { $0.key != nil }.mapValues { $0.map(\.id) }.hashValue
-                    &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision),
+                    &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision)
+                    &+ (ClientWorkspaceScope.isScoped(project.id) ? Int(truncatingIfNeeded: deviceProjects.revision) : 0),
                 dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
                 rowHeight: { $0.cardRowHeight ?? 30 },
                 childRows: { entry in
@@ -264,13 +273,71 @@ extension UnifiedConsoleView {
                     let id = row.session.taskId ?? row.id
                     if expanded {
                         expandedParentTaskIDs.insert(id)
-                        if let task = entityClient.task(id) { Task { await entityClient.loadTaskChildren(task) } }
+                        if ClientWorkspaceScope.isScoped(id) {
+                            if deviceProjects.pages[id]?.loaded != true { Task { await deviceProjects.load(id) } }
+                        } else if let task = entityClient.task(id) { Task { await entityClient.loadTaskChildren(task) } }
                     } else { expandedParentTaskIDs.remove(id) }
                 }, rowIsExpandable: hasChildren, projectOrderDrop: { sourceID, after in
-                    outlineProjectionStore.moveProject(sourceID, relativeTo: project.id, after: after)
+                    guard !ClientWorkspaceScope.isScoped(sourceID), !ClientWorkspaceScope.isScoped(project.id) else { return false }
+                    return outlineProjectionStore.moveProject(sourceID, relativeTo: project.id, after: after)
                 }))
         }
+        for project in orderedOutlineProjects { appendProject(project) }
+        if !isShowingWorkerArchive {
+            for host in deviceProjects.hosts {
+                groups.append(.init(id: "device-group:" + host.id, header: AnyView(deviceHeading(host)),
+                    isSection: true, showsDisclosureIndicator: false, dataRevision: Int(truncatingIfNeeded: deviceProjects.revision)))
+                guard deviceProjects.expanded.contains(host.id) else { continue }
+                for project in deviceProjects.projects(on: host) where !queryIsActive
+                    || project.displayName.localizedCaseInsensitiveContains(searchText)
+                    || workersByProject[project.id] != nil { appendProject(project) }
+            }
+            if let error = deviceProjects.discoveryError {
+                groups.append(.init(id: "device-group:retry", header: AnyView(Button(L10n("重试加载设备")) {
+                    Task { await deviceProjects.discover() }
+                }.buttonStyle(.corptieLink).help(error)), isSection: true, showsDisclosureIndicator: false))
+            }
+        }
         return groups
+    }
+
+    var visibleDeviceProjects: [Project] {
+        guard navigationMode == .taskCards, !isShowingWorkerArchive else { return [] }
+        return deviceProjects.hosts.filter { deviceProjects.expanded.contains($0.id) }.flatMap { deviceProjects.projects(on: $0) }
+    }
+
+    private func needsDevicePageControl(_ id: String) -> Bool {
+        guard let page = deviceProjects.pages[id] else { return false }
+        return page.loading || page.error != nil || page.cursor != nil
+    }
+
+    func deviceHeading(_ host: ProjectDevice) -> some View {
+        let open = deviceProjects.expanded.contains(host.id)
+        return HStack(spacing: 5) {
+            Button { deviceProjects.toggle(host.id) } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2)
+                    ConsolePrimarySectionHeading(title: host.label)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.corptieInline)
+            if open { devicePageControl(host.id) }
+        }
+        .contextMenu {
+            Button(L10n("刷新项目"), systemImage: "arrow.clockwise") { Task { await deviceProjects.load(host.id) } }
+        }
+    }
+
+    @ViewBuilder private func devicePageControl(_ key: String) -> some View {
+        if let page = deviceProjects.pages[key] {
+            if page.loading { ProgressView().controlSize(.small) }
+            else if page.error != nil || page.cursor != nil {
+                Button(L10n(page.error == nil ? "加载更多" : "重试")) {
+                    Task { await deviceProjects.load(key, next: page.cursor != nil) }
+                }.buttonStyle(.corptieLink).help(page.error ?? L10n("加载更多"))
+            } else if page.loaded && deviceProjects.hosts.contains(where: { $0.id == key && deviceProjects.projects(on: $0).isEmpty }) {
+                Text(L10n("暂无项目")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     func outlineChatHeader(hasUnread: Bool, isProcessing: Bool) -> some View {
@@ -312,7 +379,8 @@ extension UnifiedConsoleView {
     }
 
     func outlineProjectIsExpanded(_ projectID: String) -> Bool {
-        outlineExpansionPreferences.isProjectExpanded(projectID)
+        if ClientWorkspaceScope.isScoped(projectID) { return deviceProjects.expanded.contains(projectID) }
+        return outlineExpansionPreferences.isProjectExpanded(projectID)
             || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -333,6 +401,10 @@ extension UnifiedConsoleView {
                 guard searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     return
                 }
+                if ClientWorkspaceScope.isScoped(projectID) {
+                    if deviceProjects.expanded.contains(projectID) != isExpanded { deviceProjects.toggle(projectID) }
+                    return
+                }
                 outlineExpansionPreferences.setProjectExpanded(isExpanded, projectID: projectID)
                 if !isExpanded {
                     outlineFullyExpandedProjectIDs.remove(projectID)
@@ -348,7 +420,7 @@ extension UnifiedConsoleView {
     ) -> some View {
         let isExpanded = outlineProjectIsExpanded(project.id)
         return ConsoleProjectOutlineHeader(
-            project: project, workspaceRoot: workspaceRoot,
+            project: project, workspaceRoot: workspaceRoot, deviceName: deviceProjects.target(project.id)?.host.label,
             isExpanded: isExpanded,
             isSelected: selectedProjectId == project.id,
             isWorking: isWorking,
@@ -392,12 +464,12 @@ extension UnifiedConsoleView {
             presentTaskCreation(for: project.id)
         }
         Divider()
-        Button(L10n("编辑"), systemImage: "square.and.pencil") {
-            projectPendingEdit = project
-        }
-        Divider()
-        Button(L10n("删除"), systemImage: "trash", role: .destructive) {
-            projectPendingDeletion = project
+        if ClientWorkspaceScope.isScoped(project.id) {
+            Button(L10n("刷新任务"), systemImage: "arrow.clockwise") { Task { await deviceProjects.load(project.id) } }
+        } else {
+            Button(L10n("编辑"), systemImage: "square.and.pencil") { projectPendingEdit = project }
+            Divider()
+            Button(L10n("删除"), systemImage: "trash", role: .destructive) { projectPendingDeletion = project }
         }
     }
 
@@ -486,12 +558,12 @@ extension UnifiedConsoleView {
 
     var selectedProject: Project? {
         guard let selectedProjectId else { return nil }
-        return entityClient.projects.first { $0.id == selectedProjectId }
+        return backendClient.appState.project(selectedProjectId)
     }
 
     var selectedTask: CorptieTask? {
         guard let selectedTaskId else { return nil }
-        return entityClient.tasks.first { $0.id == selectedTaskId }
+        return backendClient.appState.task(selectedTaskId)
     }
 
     var assistantSessionRows: [SessionRowModel] {
@@ -536,6 +608,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case empty(String, String)
     case more(String, Int)
     case moreChats
+    case devicePage(String)
 
     @MainActor static func sortedRoots(_ rows: [Self], by sort: ProjectOutlineSort, taskActivity: [String: String],
                                        discussion: (String) -> TaskSession?) -> [Self] {
@@ -581,7 +654,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         case .session(let row): ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: false).height
         case .task: ConsoleSessionItemLayout.groupedTask.height
         case .projectChat: ConsoleSessionItemLayout.compact.height
-        case .childPage, .pendingChild, .empty, .more, .moreChats: nil
+        case .childPage, .pendingChild, .empty, .more, .moreChats, .devicePage: nil
         }
     }
 
@@ -594,6 +667,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         case .projectChat(let project): "project-chat:" + project.id
         case .empty(let id, _): "empty:" + id
         case .more(let projectID, _): "more:" + projectID
+        case .devicePage(let id): "device-page:" + id
         case .moreChats: "more-chats"
         }
     }

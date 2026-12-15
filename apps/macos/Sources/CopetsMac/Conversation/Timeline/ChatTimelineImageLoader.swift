@@ -48,6 +48,15 @@ final class ChatTimelineImageLoader {
             guard pin == nil, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { throw URLError(.unsupportedURL) }
             resource = .init(sessionID: "public", sourceItemID: "", source: .publicRemote(url: url))
         }
+        if ClientWorkspaceScope.isScoped(resource.sessionID) {
+            let route = try DesktopSessionSync.workspace(resource.sessionID)
+            let source = ClientMessageImageResource(sessionID: route.owner, sourceItemID: resource.sourceItemID,
+                source: resource.source, pin: resource.pin)
+            // Cache by the scoped resource, fetch with the authenticated owner.
+            return try await repository.data(resource, fetch: { callback in
+                try await ClientSessionAPI(transport: route.transport).messageImage(source, route: .paired, progress: callback)
+            }, progress: progress)
+        }
         return try await repository.data(resource, fetch: { [transport] callback in
             try await ClientSessionAPI(transport: transport).messageImage(resource, route: .desktop, progress: callback)
         }, progress: progress)

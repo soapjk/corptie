@@ -256,7 +256,7 @@ extension UnifiedConsoleView {
     ) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
-        if (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
+        if !ClientWorkspaceScope.isScoped(task.id) && (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
         }
         if task.hierarchy?.canCreateChild == true {
@@ -272,31 +272,35 @@ extension UnifiedConsoleView {
             if let session { sessionPendingRename = session } else { taskPendingRename = task }
         }
         .disabled(task.deletionStatus == "deleting")
-        Button(L10n("编辑"), systemImage: "square.and.pencil") {
-            taskPendingEdit = task
-        }
-        .disabled(task.deletionStatus == "deleting")
-        SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: currentSession, title: L10n("Restart Task Current Session"),
-            isPending: pendingTaskRestartIds.contains(task.id) || task.deletionStatus == "deleting") {
-            restartTask(task)
-        }
-        Button(task.archived == true ? L10n("恢复 Task") : L10n("归档 Task"), systemImage: "archivebox") {
-            Task { await setTaskArchived(task.archived != true, task: task) }
-        }
-        .disabled(task.deletionStatus == "deleting")
-        Divider()
-        if let session {
-            Menu(L10n("This Session")) {
-                SessionContextMenuContent(session: session, isRenaming: .constant(false),
-                    usesExplicitTargetLabels: true,
-                    isRestartPending: pendingTaskRestartIds.contains(task.id) && session.id == currentSession?.id)
+        if ClientWorkspaceScope.isScoped(task.id) {
+            if let session { DetachedChatWindowMenuButton(session: session) }
+        } else {
+            Button(L10n("编辑"), systemImage: "square.and.pencil") {
+                taskPendingEdit = task
             }
-            .disabled(task.deletionStatus == "deleting" || pendingTaskDeletionIds.contains(task.id))
+            .disabled(task.deletionStatus == "deleting")
+            SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: currentSession, title: L10n("Restart Task Current Session"),
+                isPending: pendingTaskRestartIds.contains(task.id) || task.deletionStatus == "deleting") {
+                restartTask(task)
+            }
+            Button(task.archived == true ? L10n("恢复 Task") : L10n("归档 Task"), systemImage: "archivebox") {
+                Task { await setTaskArchived(task.archived != true, task: task) }
+            }
+            .disabled(task.deletionStatus == "deleting")
             Divider()
+            if let session {
+                Menu(L10n("This Session")) {
+                    SessionContextMenuContent(session: session, isRenaming: .constant(false),
+                        usesExplicitTargetLabels: true,
+                        isRestartPending: pendingTaskRestartIds.contains(task.id) && session.id == currentSession?.id)
+                }
+                .disabled(task.deletionStatus == "deleting" || pendingTaskDeletionIds.contains(task.id))
+                Divider()
+            }
+            Button(L10n("Delete Task and Associated Sessions…"), systemImage: "trash", role: .destructive) {
+                taskDeletionPresentation = task.deletionTarget(for: session)
+            }
+            .disabled(pendingTaskDeletionIds.contains(task.id) || task.deletionStatus == "deleting")
         }
-        Button(L10n("Delete Task and Associated Sessions…"), systemImage: "trash", role: .destructive) {
-            taskDeletionPresentation = task.deletionTarget(for: session)
-        }
-        .disabled(pendingTaskDeletionIds.contains(task.id) || task.deletionStatus == "deleting")
     }
 }

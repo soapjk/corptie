@@ -248,6 +248,7 @@ export class ClientDeviceGateway {
       const taskHierarchy = /^\/client\/v1\/projects\/([^/]+)\/task-hierarchy$/.exec(path);
       const sessionHierarchy = /^\/client\/v1\/projects\/([^/]+)\/session-hierarchy$/.exec(path);
       const sessionArtifacts = /^\/client\/v1\/(?:tasks|sessions)\/[^/]+\/artifacts(?:\/[^/]+\/publish)?$/.test(path);
+      const projectTasks = /^\/client\/v1\/projects\/([^/]+)\/tasks$/.exec(path);
       const discussion = /^\/client\/v1\/projects\/([^/]+)\/discussion$/.exec(path);
       const deletionOperation = /^\/client\/v1\/task-deletion-operations\/([^/]+)$/.exec(path);
       const taskEntity = /^\/client\/v1\/tasks\/([^/]+)\/(management|deletion|update|archive|restart|delete)$/.exec(path);
@@ -282,6 +283,7 @@ export class ClientDeviceGateway {
       if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
+          && !(projectTasks && request.method === "GET")
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
           && !(["fork", "messages", "tasks", "task-startup", "images", "audio", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
@@ -672,6 +674,18 @@ export class ClientDeviceGateway {
           return reply(response, receipt.status === "completed" ? 201 : 202, projectCreationResult(null, receipt));
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
+      }
+      if (projectTasks && this.sessionAPI && ["GET", "POST"].includes(request.method)) {
+        const projectId = decode(projectTasks[1], "INVALID_PROJECT_ID");
+        if (request.method === "GET") {
+          const result = await this.sessionAPI.projectTaskOptions(identity, projectId, url.searchParams);
+          this.authenticateRequest(request);
+          return reply(response, 200, result);
+        }
+        if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+        const input = await body(request, 160 * 1024);
+        return reply(response, 202, await this.sessionAPI.createProjectTask(this.authenticateRequest(request),
+          projectId, input, () => this.authenticateRequest(request)));
       }
       if (discussion && this.sessionAPI && ["GET", "POST"].includes(request.method)) {
         let projectId;

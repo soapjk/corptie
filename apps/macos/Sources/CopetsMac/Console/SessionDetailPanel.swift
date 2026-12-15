@@ -187,13 +187,13 @@ struct SessionDetailPanel: View {
             SessionDetailSections {
                 sessionDetailContent
             } abilities: {
-                if isPresentationActive {
+                if isPresentationActive && !ClientWorkspaceScope.isScoped(session.id) {
                     SessionAbilityPanel(sessionID: session.id, logicalSessionID: session.external?.logicalSessionId)
                 }
             } management: {
-                if richDetailReady == false { nativeDetailContent }
+                if richDetailReady == false && !ClientWorkspaceScope.isScoped(session.id) { nativeDetailContent }
             } checklist: {
-                if session.resolvedSessionKind == .worker, let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
+                if !ClientWorkspaceScope.isScoped(session.id), session.resolvedSessionKind == .worker, let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
                     TaskExecutionChecklistDetailCard(logicalSessionID: owner, taskID: session.taskId, width: railWidth - 28,
                         active: isPresentationActive, readOnly: session.isCoordinationShadow || session.archived == true)
                 }
@@ -202,6 +202,26 @@ struct SessionDetailPanel: View {
     }
 
     @ViewBuilder private var sessionDetailContent: some View {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            if let route = try? DesktopSessionSync.workspace(session.id), let scope = route.transport.workspaceScope {
+                let project = session.projectId.flatMap { try? scope.resourceID($0) }
+                let task = session.taskId.flatMap { try? scope.resourceID($0) }
+                ConversationServerDetail(scope: scope.key, sessionID: route.owner,
+                    context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: task, projectID: project),
+                    repository: backendClient.detailBusinessRepository,
+                    displayScope: ClientDetailBusinessScope(serverID: scope.key, ownerID: backendClient.detailBusinessOwnerID,
+                        principalID: scope.principalID.uuidString, sessionID: route.owner, taskID: task, projectID: project),
+                    presentationRepository: detailPresentation,
+                    adapters: ConversationDetailAdapters(
+                        readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
+                        readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
+                        worktreeAPI: { ClientSessionWorktreeAPI(transport: route.transport, route: .pairedDevice, expectedWorktreeID: $0) },
+                        onWorktreeJob: { _ in }, resident: .init(taskTitle: session.title,
+                            projectName: backendClient.appState.deviceProjects.target(session.projectId)?.name ?? "")),
+                    activity: activity, api: { ClientDetailAPI(transport: route.transport, route: .pairedDevice) })
+                    .id(session.id)
+            }
+        } else {
         ConversationServerDetail(scope: "\(CorptieAppEnvironment.backendBaseURL):\(session.id)", sessionID: session.id,
             context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: session.taskId, projectID: session.projectId),
             actions: nativeDetailNavigation,
@@ -217,6 +237,7 @@ struct SessionDetailPanel: View {
                 ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(baseURL)), route: .desktop)
             })
             .id(session.id)
+        }
     }
     private var worktreeRefreshID: String {
         let branch = displayValues.projects.first { $0.id == session.projectId }?.maintenanceBranch

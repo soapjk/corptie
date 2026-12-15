@@ -1,6 +1,10 @@
 // Stored in the startup journal's historical source_session_id column.
 export const DESKTOP_TASK_CREATOR = "user:local-macos";
 
+export function isDirectTaskCreator(source) {
+  return source === DESKTOP_TASK_CREATOR || /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(source);
+}
+
 export const PROJECT_SESSION_START_FIELDS = Object.freeze([
   "taskId", "assigneeAgentId", "providerId", "title",
   "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel"
@@ -35,7 +39,7 @@ export function decodeProjectSessionStartCommand(input = {}) {
   const taskId = namespaced(input.taskId, "task:", "TASK_NOT_FOUND", "taskId");
   const assigneeAgentId = decodeTaskAssigneeId(input.assigneeAgentId);
   const sourceSessionId = text(input.sourceSessionId);
-  if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:") && sourceSessionId !== DESKTOP_TASK_CREATOR)) {
+  if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:") && !isDirectTaskCreator(sourceSessionId))) {
     throw startContractError("SOURCE_SESSION_NOT_FOUND", "sourceSessionId must identify an authenticated logical Session.");
   }
   if (input.dispatchInitialTurn != null && typeof input.dispatchInitialTurn !== "boolean") {

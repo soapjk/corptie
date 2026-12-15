@@ -13,6 +13,9 @@ final class ProviderCatalogStore: ObservableObject {
     @Published private(set) var loadedModelProvider: String?
     @Published private(set) var isLoadingCodexModels = false
 
+    private(set) var workspace: RemoteProjectTarget?
+    private(set) var workspaceSessionID: String?
+    private(set) var roles: [Role] = []
     let api: ClientProviderCatalogAPI
     private let publishError: (String?) -> Void
 
@@ -39,7 +42,40 @@ final class ProviderCatalogStore: ObservableObject {
         self.publishError = publishError
     }
 
+    func loadWorkspace(_ target: RemoteProjectTarget) async throws {
+        workspace = target
+        let options = try await ClientSessionAPI(transport: target.transport).projectTaskOptions(projectID: target.id)
+        try Task.checkCancellation()
+        roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
+            systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
+        defaultSessionProviderId = options.defaultProviderId
+        agentProviders = options.providers.map {
+            .init(workspaceProvider: $0.id, name: $0.name, available: $0.available, models: $0.supportsModels)
+        }
+    }
+
+    func bind(_ target: RemoteProjectTarget, session: TaskSession) {
+        workspace = target
+        workspaceSessionID = session.id
+        let provider = session.external?.provider ?? ""
+        agentProviders = [.init(workspaceProvider: provider, name: provider, available: true, models: true)]
+    }
+
+    func fetchModels(for provider: String, forceRefresh: Bool) async throws -> CodexModelsResponse {
+        guard let workspace else { return try await api.models(for: provider, forceRefresh: forceRefresh) }
+        let client = ClientSessionAPI(transport: workspace.transport)
+        if let workspaceSessionID {
+            guard let scope = workspace.transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
+            let selection = try await client.composer(sessionId: scope.resourceID(workspaceSessionID))
+            return .init(currentModel: selection.currentModel, currentReasoningLevel: selection.currentReasoningLevel,
+                         models: selection.models)
+        }
+        let options = try await client.projectTaskOptions(projectID: workspace.id, providerID: provider)
+        return .init(currentModel: options.currentModel, currentReasoningLevel: options.currentReasoningLevel, models: options.models)
+    }
+
     func loadProviders() async {
+        guard workspace == nil else { return }
         do {
             let catalog = try await api.providers()
             agentProviders = catalog.providers
@@ -73,7 +109,7 @@ final class ProviderCatalogStore: ObservableObject {
         defer { isLoadingCodexModels = false }
 
         do {
-            let decoded = try await api.models(for: provider, forceRefresh: forceRefresh)
+            let decoded = try await fetchModels(for: provider, forceRefresh: forceRefresh)
             acceptModels(decoded, for: provider)
             publishError(nil)
         } catch {

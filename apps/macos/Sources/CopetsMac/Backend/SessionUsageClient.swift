@@ -37,7 +37,13 @@ final class SessionUsageClient: SessionUsageServing {
     }
 
     private func fetch(for sessionID: String, requireFreshAccount: Bool) async throws -> SessionUsageResponse? {
-        try await api.usage(sessionID: sessionID, requireFreshAccount: requireFreshAccount)
+        if ClientWorkspaceScope.isScoped(sessionID) {
+            let route = try DesktopSessionSync.workspace(sessionID)
+            let usage = try await ClientSessionAPI(transport: route.transport)
+                .usage(sessionId: route.owner, freshAccount: requireFreshAccount)
+            return usage.hostSessionUsage
+        }
+        return try await api.usage(sessionID: sessionID, requireFreshAccount: requireFreshAccount)
     }
 
     func applyingEvent(

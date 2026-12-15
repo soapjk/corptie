@@ -131,11 +131,18 @@ struct SessionNotReadyComposerSurface: View {
                         || backendClient.restartingSessionIds.contains(session.id))
                 }
             } else {
-                SessionPreparationNotice(sessionID: session.id, api: {
+                SessionPreparationNotice(sessionID: ClientWorkspaceScope.parse(session.id)?.resource ?? session.id, api: {
+                    if ClientWorkspaceScope.isScoped(session.id) {
+                        return ClientSessionPreparationAPI(transport: try await DesktopSessionSync.transport(for: session.id), route: .paired)
+                    }
                     let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
                     return ClientSessionPreparationAPI(transport: transport, route: .desktop)
                 }, refreshSnapshot: {
                     guard allowsActions else { return nil }
+                    if ClientWorkspaceScope.isScoped(session.id) {
+                        await backendClient.refreshWorkspaceCapabilities(for: session)
+                        return nil
+                    }
                     await AppStateSyncController.shared.refreshSnapshot()
                     return AppStateStore.shared.syncError
                 }, activity: renderInputs?.activity, fallbackReason: fallbackReason)

@@ -146,6 +146,9 @@ public final class BackendTransport: Sendable {
     public typealias ByteHandler = @Sendable (URLRequest) async throws -> (BackendByteStream, HTTPURLResponse)
 
     public let endpoint: BackendEndpoint
+    /// The endpoint of a relayed workspace is still loopback. Use the grant,
+    /// never the URL or an SSH alias, to isolate cached presentation state.
+    public let workspaceScope: ClientWorkspaceScope?
     private let session: URLSession?
     private let bearerToken: String?
     private let pairingOnly: Bool
@@ -179,11 +182,14 @@ public final class BackendTransport: Sendable {
         try await openSessionSyncSocket(relayPeerID: nil)
     }
 
-    @_spi(AuthenticatedRelay) public func openSessionSyncSocket(relayPeerID: UUID?, targetHostID: UUID? = nil) async throws -> any SessionSyncSocket {
+    @_spi(AuthenticatedRelay) public func openSessionSyncSocket(relayPeerID: UUID?, targetHostID: UUID? = nil, targetPrincipalID: UUID? = nil) async throws -> any SessionSyncSocket {
         if let targetHostID, let hostSyncSocketFactory { return try await hostSyncSocketFactory(targetHostID) }
         if targetHostID != nil && session == nil { throw ClientConnectionError.outsideEndpoint }
         let path = targetHostID.map { ["client", "v1", "hosts", $0.uuidString.lowercased(), "api", "session-sync"] } ?? ["api", "session-sync"]
         var request = try prepare(endpoint.request(path: path))
+        if let targetPrincipalID {
+            request.setValue(targetPrincipalID.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Host-Principal")
+        }
         if let relayPeerID {
             guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
             request.setValue(relayPeerID.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Relay-Cloud-Device-Id")
@@ -214,6 +220,7 @@ public final class BackendTransport: Sendable {
             throw ClientConnectionError.invalidCredential
         }
         self.endpoint = endpoint
+        self.workspaceScope = nil
         self.bearerToken = bearerToken
         self.pairingOnly = pairingOnly
         let config = configuration.copy() as! URLSessionConfiguration
@@ -239,8 +246,10 @@ public final class BackendTransport: Sendable {
     /// receives a normal BackendTransport and every URL remains origin-bound.
     public init(endpoint: BackendEndpoint, data: @escaping DataHandler, bytes: @escaping ByteHandler,
                 sessionSyncSocket: SessionSyncClient.SocketFactory? = nil,
-                hostSyncSocket: (@Sendable (UUID) async throws -> any SessionSyncSocket)? = nil, sessionSyncCache: SessionSyncCache? = nil) {
+                hostSyncSocket: (@Sendable (UUID) async throws -> any SessionSyncSocket)? = nil, sessionSyncCache: SessionSyncCache? = nil,
+                workspaceScope: ClientWorkspaceScope? = nil) {
         self.endpoint = endpoint
+        self.workspaceScope = workspaceScope
         self.session = nil
         self.bearerToken = nil
         self.pairingOnly = false
@@ -425,6 +434,31 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
+public struct ClientWorkspaceScope: Hashable, Sendable {
+    public let hostID: UUID
+    public let principalID: UUID
+
+    public var key: String { "workspace:\(hostID.uuidString):\(principalID.uuidString)" }
+    public func scopedID(_ rawID: String) -> String { key + ":" + rawID }
+    public static func isScoped(_ id: String?) -> Bool { id?.hasPrefix("workspace:") == true }
+
+    /// For display caches and equality checks only. Network access still
+    /// requires a matching authenticated transport and resourceID(_:).
+    public static func parse(_ id: String) -> (scope: Self, resource: String)? {
+        guard isScoped(id) else { return nil }
+        let parts = id.split(separator: ":", maxSplits: 3)
+        guard parts.count == 4, let host = UUID(uuidString: String(parts[1])),
+              let principal = UUID(uuidString: String(parts[2])) else { return nil }
+        return (Self(hostID: host, principalID: principal), String(parts[3]))
+    }
+
+    public func resourceID(_ id: String) throws -> String {
+        let prefix = key + ":"
+        guard id.hasPrefix(prefix), id.count > prefix.count else { throw ClientConnectionError.outsideEndpoint }
+        return String(id.dropFirst(prefix.count))
+    }
+}
+
 public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
     public let hostId: UUID
     public let name: String
@@ -462,7 +496,7 @@ extension BackendTransport {
     }
 
     public func workspaceTransport(to host: ClientSharedHost) throws -> BackendTransport {
-        guard host.canOperate else { throw ClientConnectionError.invalidCredential }
+        guard host.canOperate, let principal = host.principalId else { throw ClientConnectionError.invalidCredential }
         @Sendable func routed(_ request: URLRequest) throws -> URLRequest {
             guard let url = request.url, endpoint.contains(url),
                   var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -472,6 +506,7 @@ extension BackendTransport {
             var result = URLRequest(url: destination)
             result.httpMethod = request.httpMethod
             result.httpBody = request.httpBody
+            result.setValue(principal.uuidString.lowercased(), forHTTPHeaderField: "X-Corptie-Host-Principal")
             for header in ["Accept", "Content-Type", "Range", "If-Range", "If-None-Match", "Last-Event-ID", "X-Corptie-Request-Id"] {
                 result.setValue(request.value(forHTTPHeaderField: header), forHTTPHeaderField: header)
             }
@@ -479,8 +514,8 @@ extension BackendTransport {
         }
         return BackendTransport(endpoint: endpoint, data: { [self] in try await httpResponse(for: routed($0)) },
             bytes: { [self] in try await bytes(for: routed($0)) }, sessionSyncSocket: { [self] in
-                try await openSessionSyncSocket(relayPeerID: nil, targetHostID: host.id)
-            })
+                try await openSessionSyncSocket(relayPeerID: nil, targetHostID: host.id, targetPrincipalID: principal)
+            }, workspaceScope: ClientWorkspaceScope(hostID: host.id, principalID: principal))
     }
 
     public func readOnlyTransport(to host: ClientSharedHost) -> BackendTransport {

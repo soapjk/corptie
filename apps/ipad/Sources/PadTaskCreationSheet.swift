@@ -190,7 +190,6 @@ struct PadConversationCreationPage: View {
     @State private var editor = PadComposerEditor()
     @State private var taskState: PadTaskCreationState?
     @State private var chat: ClientChatCreationOptions?
-    @State private var discussionRequest: (key: [String], id: String)?
     @State private var chatRole = ""
     @State private var chatProvider = ""
     @State private var chatModel = ""
@@ -219,7 +218,7 @@ struct PadConversationCreationPage: View {
         if taskState != nil {
             return taskState?.projectID == projectID && taskState?.matches(connection) == true && taskState?.canSubmit == true
         }
-        return chat?.roles.contains { $0.id == chatRole } == true
+        return projectID == nil && chat?.roles.contains { $0.id == chatRole } == true
             && chat?.providers.contains { $0.id == chatProvider && $0.available } == true
     }
 
@@ -455,7 +454,6 @@ struct PadConversationCreationPage: View {
         chat = nil
         chatModels = []
         chatModel = ""
-        discussionRequest = nil
         remote = device === primary ? nil : device
         remoteWorkspace = remote == nil ? nil : PadWorkspace()
         selectedName = name
@@ -467,10 +465,8 @@ struct PadConversationCreationPage: View {
         guard !submitted else { return }
         issue = ""; taskState = nil; chat = nil
         do {
-            // Never scan the device-wide session inventory to resolve a project.
-            if let projectID, let source = workspace.discussionsByProject[projectID]?.first?.id
-                ?? workspace.sessions.first(where: { $0.projectId == projectID })?.id {
-                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: source, connection: connection,
+            if let projectID {
+                let state = PadTaskCreationState(projectID: projectID, sourceSessionID: "", connection: connection,
                                                  forConversation: true)
                 if state.result != nil { state.startAnother() }
                 if state.pending == nil {
@@ -484,11 +480,8 @@ struct PadConversationCreationPage: View {
                 taskState = state
                 if state.draft.providerID.isEmpty { await state.loadOptions(connection) }
             } else {
-                let destination = projectID
                 let api = ClientSessionAPI(transport: try await connection.transport())
-                let options: ClientChatCreationOptions
-                if let destination { options = try await api.projectDiscussionOptions(projectId: destination) }
-                else { options = try await api.chatCreationOptions() }
+                let options = try await api.chatCreationOptions()
                 guard !Task.isCancelled else { return }
                 chat = options; chatRole = options.roles.first?.id ?? ""
                 chatProvider = options.preferredProvider ?? ""
@@ -497,53 +490,10 @@ struct PadConversationCreationPage: View {
         } catch { if !Task.isCancelled { issue = PadConnection.explain(error) } }
     }
 
-    private func prepareProject(_ id: String) async throws {
-        let device = connection
-        let role = chatRole, provider = chatProvider, model = chatModel
-        let key = [device.serverID, device.address, device.deviceID ?? "", id, role, provider]
-        func stillSelected() -> Bool {
-            connection === device && projectID == id && commands.matches(device) &&
-                [device.serverID, device.address, device.deviceID ?? "", id, chatRole, chatProvider] == key
-        }
-        if discussionRequest?.key != key { discussionRequest = (key, UUID().uuidString) }
-        guard let request = discussionRequest else { throw ClientConnectionError.invalidResponse }
-        let api = ClientSessionAPI(transport: try await device.transport())
-        guard stillSelected() else { throw ClientConnectionError.invalidResponse }
-        let source = try await api.openProjectDiscussion(projectId: id, requestId: request.id,
-            roleId: role, providerId: provider)
-        guard stillSelected() else {
-            throw ClientConnectionError.invalidResponse
-        }
-        let state = PadTaskCreationState(projectID: id, sourceSessionID: source, connection: device, forConversation: true)
-        if state.result != nil { state.startAnother() }
-        taskState = state
-        guard state.pending == nil, !state.recoveryBlocked else { return }
-        state.selectParent(nil)
-        state.draft.title = "新任务_" + UUID().uuidString.prefix(6)
-        state.draft.roleID = role
-        state.selectProvider(provider)
-        state.draft.model = model
-        await state.loadOptions(device)
-        guard stillSelected(), state.matches(device), state.draft.roleID == role, state.draft.providerID == provider,
-              state.canSubmit, state.notice.isEmpty else {
-            issue = state.notice.isEmpty ? "项目选项已变化，请核对后再发送。" : state.notice
-            return
-        }
-    }
-
     private func submit() {
         guard canSubmit else { return }
         submitted = true; busy = true; issue = ""
         Task {
-            if let projectID, taskState == nil {
-                do { try await prepareProject(projectID) }
-                catch { issue = PadConnection.explain(error) }
-                guard issue.isEmpty, let state = taskState, state.canSubmit else {
-                    busy = false
-                    submitted = false
-                    return
-                }
-            }
             if let state = taskState {
                 await state.submit(connection)
                 busy = false

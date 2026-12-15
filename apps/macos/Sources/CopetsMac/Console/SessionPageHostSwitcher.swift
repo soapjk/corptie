@@ -24,7 +24,7 @@ struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentabl
                     ?? backend.selectedSession.flatMap({ $0.id == id ? $0 : nil }) else { return nil }
                 return SessionPageRenderInputs(session: session,
                     scope: ClientDetailBusinessScope(serverID: backend.baseURL.absoluteString,
-                        ownerID: backend.detailBusinessOwnerID, principalID: "local-user", sessionID: id,
+                        ownerID: backend.detailBusinessOwnerID, principalID: ClientWorkspaceScope.parse(id)?.scope.key ?? "local-user", sessionID: id,
                         taskID: session.taskId, projectID: session.projectId), backend: backend,
                     timeline: SessionTimelineRepository.shared.state(for: id), projection: cache.state(for: id))
             }, root: { inputs in
@@ -100,7 +100,7 @@ struct ResidentSessionPageRoot: View {
         // transcript leaves Detail's clip edge below the floating controls.
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.detailColumnVisibility, $showsDetailColumn)
-        .environment(\.sessionMailboxVisibility, $showsMailbox)
+        .environment(\.sessionMailboxVisibility, ClientWorkspaceScope.isScoped(inputs.scope.sessionID) ? nil : $showsMailbox)
         .onChange(of: inputs.activity.isActive) { _, active in if !active { showsMailbox = false } }
         .onChange(of: showsDetailColumn) { _, visible in if !visible { showsMailbox = false } }
         .modifier(ConversationSkinHost())

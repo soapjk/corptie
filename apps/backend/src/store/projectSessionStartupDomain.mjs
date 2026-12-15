@@ -2,7 +2,7 @@ import { reserveStartupSession, failReservedSession } from "./startupSessionIden
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { decodeProjectSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
+import { decodeProjectSessionStartCommand, isDirectTaskCreator } from "../contracts/projectSessionStartCommand.mjs";
 import { isMainThread } from "node:worker_threads";
 
 const ACTIVE_STATES = new Set([
@@ -1047,7 +1047,7 @@ function resolveSourceSession(store, sourceSessionId) {
 }
 
 function authorizeTaskSource(store, task, sourceSessionId) {
-    if (sourceSessionId === DESKTOP_TASK_CREATOR) return;
+    if (isDirectTaskCreator(sourceSessionId)) return;
     const source = resolveSourceSession(store, sourceSessionId);
     if (!source || source.logical.archived || source.logical.activeBinding?.state !== "active") {
       throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");

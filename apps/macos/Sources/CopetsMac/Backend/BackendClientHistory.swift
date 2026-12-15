@@ -73,6 +73,16 @@ extension BackendClient {
     func markSessionMessagesRead(sessionID: String, throughSequence: Int) async -> Bool {
         guard throughSequence >= 0 else { return false }
         do {
+            if ClientWorkspaceScope.isScoped(sessionID) {
+                let route = try DesktopSessionSync.workspace(sessionID)
+                let result = try await ClientSessionAPI(transport: route.transport)
+                    .readReceipt(sessionId: route.owner, throughSequence: throughSequence)
+                guard var current = appState.session(sessionID) else { return false }
+                current.lastReadMessageSequence = max(current.lastReadMessageSequence ?? 0, result.lastReadMessageSequence)
+                current.lastAgentMessageSequence = max(current.lastAgentMessageSequence ?? 0, result.lastAgentMessageSequence)
+                appState.deviceProjects.accept(current)
+                return true
+            }
             let url = baseURL.appending(path: "sessions/\(sessionID)/read-receipt")
             var request = URLRequest(url: url)
             request.httpMethod = "POST"

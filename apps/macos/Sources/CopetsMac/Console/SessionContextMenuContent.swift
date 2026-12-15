@@ -19,59 +19,66 @@ struct SessionContextMenuContent: View {
             Label(L10n("Rename"), systemImage: "pencil")
         }
 
-        Button {
-            SessionSettingsWindowManager.shared.show(session: session, backendClient: backendClient)
-        } label: {
-            Label(usesExplicitTargetLabels ? L10n("Session Settings…") : L10n("Settings…"), systemImage: "gearshape")
-        }
-
-        DetachedChatWindowMenuButton(session: session)
-
-        if let roleID = session.roleId {
-            Button {
-                NotificationCenter.default.post(
-                    name: .showAgentOrb,
-                    object: nil,
-                    userInfo: ["agentId": roleID]
-                )
-            } label: {
-                Label(L10n("Show Floating Orb"), systemImage: "circle.circle")
+        if ClientWorkspaceScope.isScoped(session.id) {
+            DetachedChatWindowMenuButton(session: session)
+            Button(L10n("刷新会话"), systemImage: "arrow.clockwise") {
+                Task { await backendClient.refreshWorkspaceCapabilities(for: session) }
             }
-        }
+        } else {
+            Button {
+                SessionSettingsWindowManager.shared.show(session: session, backendClient: backendClient)
+            } label: {
+                Label(usesExplicitTargetLabels ? L10n("Session Settings…") : L10n("Settings…"), systemImage: "gearshape")
+            }
 
-        SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: session,
-            title: usesExplicitTargetLabels ? L10n("Restart This Session") : L10n("Restart Session"),
-            isPending: isRestartPending) {
-            backendClient.restart(session: session)
-        }
+            DetachedChatWindowMenuButton(session: session)
 
-        Divider()
+            if let roleID = session.roleId {
+                Button {
+                    NotificationCenter.default.post(
+                        name: .showAgentOrb,
+                        object: nil,
+                        userInfo: ["agentId": roleID]
+                    )
+                } label: {
+                    Label(L10n("Show Floating Orb"), systemImage: "circle.circle")
+                }
+            }
 
-        Button {
-            backendClient.setPinned(session.pinned != true, session: session)
-        } label: {
-            Label(
-                session.pinned == true ? L10n("Unpin") : L10n("Pin to Top"),
-                systemImage: session.pinned == true ? "pin.slash" : "pin"
-            )
-        }
+            SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: session,
+                title: usesExplicitTargetLabels ? L10n("Restart This Session") : L10n("Restart Session"),
+                isPending: isRestartPending) {
+                backendClient.restart(session: session)
+            }
 
-        if session.allowsManualArchive {
             Divider()
 
             Button {
-                backendClient.setArchived(true, session: session)
+                backendClient.setPinned(session.pinned != true, session: session)
             } label: {
-                Label(L10n("Archive"), systemImage: "archivebox")
+                Label(
+                    session.pinned == true ? L10n("Unpin") : L10n("Pin to Top"),
+                    systemImage: session.pinned == true ? "pin.slash" : "pin"
+                )
             }
-        }
 
-        Divider()
+            if session.allowsManualArchive {
+                Divider()
 
-        Button(role: .destructive) {
-            backendClient.delete(session: session)
-        } label: {
-            Label(usesExplicitTargetLabels ? L10n("Delete This Session…") : L10n("Delete"), systemImage: "trash")
+                Button {
+                    backendClient.setArchived(true, session: session)
+                } label: {
+                    Label(L10n("Archive"), systemImage: "archivebox")
+                }
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                backendClient.delete(session: session)
+            } label: {
+                Label(usesExplicitTargetLabels ? L10n("Delete This Session…") : L10n("Delete"), systemImage: "trash")
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
+import { workspacePath } from "../src/application/hostWorkspaceRelay.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { clientProjectCreationOptions } from "../src/application/clientEntityCommands.mjs";
 
@@ -28,8 +29,9 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
     await once(server, "listening");
     t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); await gateway.close(); });
     const port = server.address().port;
-    async function call(path, body, peer) {
+    async function call(path, body, peer, principal) {
       const headers = { "content-type": "application/json" };
+      if (principal) headers["x-corptie-host-principal"] = principal;
       if (peer || path.startsWith("/internal/")) headers.authorization = "Bearer " + authority.adminToken;
       if (peer === "desktop") headers["x-corptie-local-client"] = "desktop";
       else if (peer) headers["x-corptie-relay-cloud-device-id"] = peer;
@@ -43,6 +45,11 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   t.after(() => rm(root, { recursive: true, force: true }));
   const a = await host({ readAPI: { list: async (kind, params) => ({ items: ["A"], cursor: params.get("cursor") }) },
     sessionAPI: {
+      projectTaskOptions: async (identity, projectId, query) => ({ projectId, providerId: query.get("providerId"), principal: identity.deviceId }),
+      createProjectTask: async (identity, projectId, input, authenticate) => {
+        assert.equal(identity.deviceId, authenticate().deviceId);
+        return { projectId, title: input.title, principal: identity.deviceId };
+      },
       entityCommands: { projectGit: async (action, input, identity, authenticate) => {
         assert.equal(identity.deviceId,authenticate().deviceId);
         return {schemaVersion:1,action,branch:input.maintenance?.branch};
@@ -140,6 +147,13 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   const desktopHosts = (await mac.call("/client/v1/hosts", undefined, "desktop")).body.hosts;
   assert.equal(desktopHosts[0].hostId, hostId);
   assert.notEqual(desktopHosts[0].principalId, workspace.principalId);
+  const principal = desktopHosts[0].principalId;
+  const taskURL = path + "/work:first/tasks";
+  assert.equal((await mac.call(taskURL, { title: "stale" }, "desktop", workspace.principalId)).status, 403);
+  assert.deepEqual(await mac.call(taskURL + "?providerId=engine", undefined, "desktop", principal),
+    { status: 200, body: { projectId: "work:first", providerId: "engine", principal } });
+  assert.deepEqual(await mac.call(taskURL, { title: "First" }, "desktop", principal),
+    { status: 202, body: { projectId: "work:first", title: "First", principal } });
   assert.equal((await mac.call(path, undefined, "desktop")).status, 200);
   assert.deepEqual((await mac.call(path + "/create", undefined, "desktop")).body.directoryRoots, ["/"]);
   assert.deepEqual((await mac.call(`/client/v1/hosts/${hostId}/api/client/v1/settings/project-directories`, undefined, "desktop")).body.roots, ["/"]);
@@ -191,4 +205,16 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal((await mac.call("/client/v1/hosts", undefined, phone)).body.hosts.length, 1);
   assert.equal((await remove(phone)).status, 200);
   assert.deepEqual((await mac.call("/client/v1/hosts", undefined, phone)).body.hosts, []);
+});
+
+test("the workspace relay permits the scoped conversation surface only", () => {
+  assert.equal(workspacePath("GET", "/client/v1/projects/p/session-hierarchy?limit=50"), true);
+  assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/composer"), true);
+  assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/update"), true);
+  assert.equal(workspacePath("DELETE", "/client/v1/sessions/logical:one/messages/message:a"), true);
+  assert.equal(workspacePath("DELETE", "/client/v1/sessions/logical:one/messages"), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/p/session-hierarchy"), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/%2e%2e/tasks"), false);
+  assert.equal(workspacePath("POST", "/client/v1/projects/p/delete"), false);
+  assert.equal(workspacePath("POST", "/internal/client-devices/share-host"), false);
 });

@@ -112,7 +112,7 @@ final class SessionLifecycleController {
         }
         Task {
             do {
-                let receipt = try await DesktopSessionSync.client().stop(request)
+                let receipt = try await DesktopSessionSync.client(for: session.id).stop(request)
                 guard stopRequests.contains(session) else { return }
                 stopRequests.acknowledge(session)
                 sendStatusMessage = L10n(receipt.alreadyEnded ? "Run ended and queue paused" : "Stop acknowledged and queue paused")

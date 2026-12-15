@@ -60,10 +60,23 @@ struct ComposerEditorSurface: View {
         .task(id: mentionSearchRequest) {
             let request = mentionSearchRequest
             guard request.active, request.query != nil else { mentionSearch.invalidate(); return }
-            await mentionSearch.search(request, sessionID: sessionId,
-                sessions: renderInputs?.mentionSessions ?? backendClient.appState.sessions,
-                projects: renderInputs?.projects ?? backendClient.appState.projects,
-                draft: editorController.draft.text, abilities: abilities)
+            if ClientWorkspaceScope.isScoped(sessionId) {
+                let directory = backendClient.appState.deviceProjects
+                guard let scope = try? directory.route(for: sessionId).workspaceScope else {
+                    mentionSearch.invalidate()
+                    return
+                }
+                await mentionSearch.search(request, sessionID: sessionId,
+                    sessions: directory.sessions.values.filter { $0.id.hasPrefix(scope.key + ":") },
+                    projects: directory.projects.values.filter { $0.workspaceId == scope.key },
+                    draft: editorController.draft.text)
+            } else {
+                await mentionSearch.search(request, sessionID: sessionId,
+                    sessions: (renderInputs?.mentionSessions ?? backendClient.appState.sessions)
+                        .filter { !ClientWorkspaceScope.isScoped($0.id) },
+                    projects: renderInputs?.projects ?? backendClient.appState.projects,
+                    draft: editorController.draft.text, abilities: abilities)
+            }
         }
         .task(id: "\(sessionId):\(mentions.query != nil && acceptsPresentationUpdates)") {
             guard mentions.query != nil, acceptsPresentationUpdates else { return }
@@ -88,6 +101,7 @@ struct ComposerEditorSurface: View {
     }
 
     private func loadMentionAbilities() async {
+        guard !ClientWorkspaceScope.isScoped(sessionId) else { return }
         do {
             let endpoint = try BackendEndpoint(CorptieAppEnvironment.backendBaseURL)
             let request = try endpoint.request(path: ["sessions", sessionId, "abilities"])

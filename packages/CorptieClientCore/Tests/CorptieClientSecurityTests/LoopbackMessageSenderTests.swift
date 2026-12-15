@@ -34,6 +34,26 @@ private actor LostAcknowledgementServer {
     }
 }
 final class LoopbackMessageSenderTests: XCTestCase {
+    func testScopedSessionCannotUseLocalFallbackOrAnotherOwner() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let display = "workspace:\(UUID()):\(UUID()):logical:one"
+        let disabled = LoopbackMessageSender(outbox: outbox)
+        let routed = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, _, _ in
+            XCTFail("A mismatched owner cannot enter delivery")
+            throw ClientConnectionError.invalidCredential
+        })
+        for (sender, owner) in [(disabled, "logical:one"), (routed, "logical:two")] {
+            do {
+                _ = try await sender.submitMessage(baseURL: URL(string: "http://localhost")!, sessionID: display,
+                    logicalSessionID: owner, messageID: "message:\(UUID())", deliveryID: "delivery",
+                    text: "hello", managedImages: [], images: [])
+                XCTFail("A missing or mismatched route must be rejected")
+            } catch ClientConnectionError.outsideEndpoint { }
+        }
+    }
+
     // The Node worker integration test owns the ephemeral server and SQLite gate.
     func testNativeSenderAgainstBlockedWorker() async throws {
         guard let port = ProcessInfo.processInfo.environment["CORPTIE_TEST_BLOCKED_WORKER_PORT"].flatMap(Int.init),

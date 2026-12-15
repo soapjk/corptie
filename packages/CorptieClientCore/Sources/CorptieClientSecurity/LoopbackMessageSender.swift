@@ -93,6 +93,11 @@ public actor LoopbackMessageSender {
                               trace: (id: String, clicked: Int64, started: Int64)? = nil,
                               onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         let targetSessionID = logicalSessionID ?? sessionID
+        let scoped = ClientWorkspaceScope.isScoped(sessionID)
+        if scoped {
+            guard synchronizedSend != nil, ClientWorkspaceScope.parse(sessionID)?.resource == targetSessionID,
+                  !choice else { throw ClientConnectionError.outsideEndpoint }
+        }
         // Preserve attachment order even when two references share the same stored file.
         guard managedReferences.isEmpty || (managedReferences.count == managedImages.count &&
             zip(managedReferences, managedImages).allSatisfy({ $0.0.managedPath == $0.1.path })) else {
@@ -109,7 +114,7 @@ public actor LoopbackMessageSender {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let ordinaryText = ordinary && !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
-        if !choice && ordinaryText {
+        if scoped || (!choice && ordinaryText) {
             request.setValue("1", forHTTPHeaderField: "X-Corptie-Session-Sync")
         }
         if let trace {
@@ -170,7 +175,7 @@ public actor LoopbackMessageSender {
                 throw error
             }
         }
-        if initial || ordinaryText || !images.isEmpty {
+        if scoped || initial || ordinaryText || !images.isEmpty {
             return try await send(request, baseURL: baseURL, sessionID: sessionID, logicalSessionID: targetSessionID, messageID: messageID,
                                   images: images, voice: voice, onPersisted: onPersisted)
         }
@@ -331,7 +336,9 @@ public actor LoopbackMessageSender {
                 throw error
             }
         }
-        guard record.voice == nil else { throw LoopbackSubmissionError.awaitingConfirmation }
+        guard record.voice == nil, !ClientWorkspaceScope.isScoped(record.displaySessionID) else {
+            throw LoopbackSubmissionError.awaitingConfirmation
+        }
         func readOriginalReceipt() async throws -> (Data, URLResponse, Bool) {
             var receipt = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages/\(messageID)/receipt"))
             receipt.timeoutInterval = 10

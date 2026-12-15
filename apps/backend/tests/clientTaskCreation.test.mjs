@@ -195,3 +195,54 @@ test("paired startup recovery is scoped to the creator, current child binding an
   assert.equal((await post({startupOperationId:"start:1"})).status,403);
   assert.deepEqual(calls,[["session:test",task.id,null],["session:test",task.id,"start:1"]]);
 });
+
+test("a paired user can create the first task without a synthetic source session", async () => {
+  const f = await fixture();
+  try {
+    const projectId = "work:empty";
+    f.store.createProject({ id: projectId, name: "Empty", contributorAgentIds: [input.mainAgentId] });
+    const request = { ...input, projectId };
+    let calls = 0;
+    f.taskCreation.options = async (source, provider) => {
+      assert.equal(source, "");
+      assert.equal(provider, input.providerId);
+      return { providers: [{ id: provider, name: "Engine", available: true }] };
+    };
+    f.taskCreation.create = async (source, intent) => {
+      calls++;
+      assert.equal(source, "");
+      assert.deepEqual(intent.actor, { type: "user", id: "user:paired-device:device:test" });
+      assert.equal(intent.taskInput.projectId, projectId);
+      intent.revalidate();
+      return { task: { id: "task:first" }, session: { id: "session:first" }, logicalSessionId: "logical:first" };
+    };
+    const api = f.make();
+    const catalog = await api.projectTaskOptions(identity, projectId, new URLSearchParams({ providerId: input.providerId }));
+    assert.equal(catalog.sourceSessionId, "");
+    assert.equal(catalog.project.id, projectId);
+    const value = await api.createProjectTask(identity, projectId, request, () => identity);
+    assert.equal(value.status, "completed");
+    assert.equal(value.sessionId, "");
+    assert.deepEqual(value.taskResult, { taskId: "task:first", sessionId: "session:first", logicalSessionId: "logical:first", projectId });
+    assert.deepEqual(await f.make().createProjectTask(identity, projectId, request, () => identity), value);
+    await assert.rejects(api.createProjectTask(identity, projectId, { ...request, title: "New" }), { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(api.createTask(identity, "session:test", request), { code: "IDEMPOTENCY_CONFLICT" });
+    assert.equal(calls, 1);
+  } finally { await f.close(); }
+});
+
+test("project task creation rejects forged actors, changed grants and out-of-project roles", async () => {
+  const f = await fixture();
+  try {
+    const api = f.make();
+    f.store.createAgent({ id: "agent:outside", name: "Outside" });
+    await assert.rejects(api.createProjectTask(identity, "work:another", input), { code: "TASK_OUTSIDE_PROJECT" });
+    await assert.rejects(api.createProjectTask(identity, input.projectId, { ...input, sourceSessionId: "session:test" }),
+      { code: "INVALID_TASK_CREATION" });
+    await assert.rejects(api.createProjectTask(identity, input.projectId, { ...input, mainAgentId: "agent:outside" }),
+      { code: "AGENT_OUTSIDE_PROJECT" });
+    await assert.rejects(api.createProjectTask(identity, input.projectId, input, () => ({ deviceId: "other" })),
+      { code: "INVALID_CREDENTIAL" });
+    assert.equal(f.calls(), 0);
+  } finally { await f.close(); }
+});

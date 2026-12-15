@@ -710,7 +710,7 @@ struct CorptieTaskDetailView: View {
         guard let request = DesktopSessionSync.beginStop(session, surface: .taskDetailExecutionControl) else { return }
         Task {
             do {
-                try await DesktopSessionSync.client().stop(request)
+                try await DesktopSessionSync.client(for: session.id).stop(request)
                 guard currentSession?.id == id else { return }
                 await refreshExecution()
                 onRequestReload()

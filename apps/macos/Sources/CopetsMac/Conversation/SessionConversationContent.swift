@@ -358,7 +358,7 @@ struct SessionConversationSurface: View {
             // the text view, its focus, or the user's draft.
             if let renderInputs {
                 SessionMessageComposerSurface(sessionId: sessionId, draftRepository: composerDraftRepository,
-                    modelCatalog: backendClient.modelCatalog, backendClient: backendClient,
+                    modelCatalog: renderInputs.catalog, backendClient: backendClient,
                     allowsModelSwitch: allowsModelSwitch, compact: compactComposer,
                     onSubmissionStarted: { if acceptsPresentationUpdates { hasSubmittedMessage = true } },
                     onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
@@ -400,7 +400,7 @@ struct SessionConversationSurface: View {
     }
 
     private var messageWarmupKey: String? {
-        guard let session = selectedSession, session.isReady, session.archived != true,
+        guard !ClientWorkspaceScope.isScoped(sessionId), let session = selectedSession, session.isReady, session.archived != true,
               session.actions?.send.available != false, displayedOnline, renderInputs?.retired != true,
               renderInputs?.historicalThreadID == nil,
               backendClient.selectedSession?.id != session.id || backendClient.viewingHistoricalThreadId == nil,
@@ -1180,14 +1180,14 @@ struct SessionConversationSurface: View {
         case .forkMessage(let itemID):
             pendingFork = SessionForkSelection(sessionID: sessionId, itemID: itemID)
         case .codexApproval(let option):
-            backendClient.respondToCodexApproval(option: option)
+            if let selectedSession { backendClient.respondToCodexApproval(option: option, to: selectedSession) }
         case .ptyChoice(let option, let choiceID):
-            backendClient.respondToPtyChoice(option: option, choiceId: choiceID)
+            backendClient.respondToPtyChoice(option: option, choiceId: choiceID, in: selectedSession)
         case .sendMessage(let message):
             guard let selectedSession else { return }
             _ = backendClient.sendMessage(message, to: selectedSession)
         case .collaborationConfirmation(let id, let approve):
-            backendClient.respondToCollaborationConfirmation(confirmationId: id, approve: approve)
+            backendClient.respondToCollaborationConfirmation(confirmationId: id, approve: approve, in: selectedSession)
         case .reviewChanges(let turnID):
             Task { _ = await backendClient.reviewTurnChanges(sessionId: sessionId, turnId: turnID) }
         case .undoChanges(let turnID):

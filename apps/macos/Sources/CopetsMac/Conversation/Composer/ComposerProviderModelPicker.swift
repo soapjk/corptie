@@ -242,7 +242,7 @@ struct ComposerProviderModelPicker: View {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let response = try await catalog.api.models(for: id, forceRefresh: reload > 0)
+                let response = try await catalog.fetchModels(for: id, forceRefresh: reload > 0)
                 guard !Task.isCancelled else { return }
                 downloaded = response
                 if current && canAct() { catalog.acceptModels(response, for: id) }

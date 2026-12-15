@@ -3,19 +3,30 @@ import CorptieClientCore
 import Foundation
 
 extension BackendClient {
+    private func sessionAPI(_ id: String) async throws -> (api: ClientSessionAPI, owner: String) {
+        if ClientWorkspaceScope.isScoped(id) {
+            let route = try DesktopSessionSync.workspace(id)
+            return (ClientSessionAPI(transport: route.transport), route.owner)
+        }
+        return (ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport()), id)
+    }
+
     static let quickMessageCache = ClientQuickMessageCache(defaults: CorptieAppEnvironment.userDefaults)
 
     func cancelQueuedMessage(sessionID: String, taskID: String) async throws {
-        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
-            .cancelQueuedMessage(sessionId: sessionID, taskId: taskID)
+        let route = try await sessionAPI(sessionID)
+        try await route.api.cancelQueuedMessage(sessionId: route.owner, taskId: taskID)
     }
 
     func endReceiptWait(sessionID: String, taskID: String) async throws {
-        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
-            .cancelQueuedMessage(sessionId: sessionID, taskId: taskID, endReceiptWait: true)
+        let route = try await sessionAPI(sessionID)
+        try await route.api.cancelQueuedMessage(sessionId: route.owner, taskId: taskID, endReceiptWait: true)
     }
 
     func withdrawMessage(sessionID: String, messageID: String) async throws {
+        guard !ClientWorkspaceScope.isScoped(sessionID) else {
+            throw ClientServiceFailure(statusCode: 409, code: "CAPABILITY_UNSUPPORTED")
+        }
         var request = URLRequest(url: baseURL.appendingPathComponent("sessions")
             .appendingPathComponent(sessionID).appendingPathComponent("messages")
             .appendingPathComponent(messageID).appendingPathComponent("withdraw"))
@@ -26,13 +37,13 @@ extension BackendClient {
         }
     }
     func deleteUnreceivedMessage(sessionID: String, messageID: String) async throws {
-        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
-            .deleteUnreceivedMessage(sessionId: sessionID, messageId: messageID)
+        let route = try await sessionAPI(sessionID)
+        try await route.api.deleteUnreceivedMessage(sessionId: route.owner, messageId: messageID)
     }
 
     func quickMessages(for sessionID: String) async throws -> ClientQuickMessageRecommendations {
-        try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
-            .quickMessages(sessionId: sessionID)
+        let route = try await sessionAPI(sessionID)
+        return try await route.api.quickMessages(sessionId: route.owner)
     }
     func sendMessage(
         _ text: String,
@@ -50,7 +61,8 @@ extension BackendClient {
             return false
         }
 
-        guard let selectedSession, selectedSession.external?.threadId != nil else {
+        guard let selectedSession, selectedSession.external?.threadId != nil
+                || ClientWorkspaceScope.isScoped(selectedSession.id) else {
             lastError = L10n("This task does not expose a Codex thread id.")
             sendStatusMessage = lastError
             if let session = selectedSession, let lastError { messageController.recordFailure(lastError, session: session) }
@@ -93,10 +105,20 @@ extension BackendClient {
     }
 
     func chatImageURL(sessionID: String, managedPath: String) -> URL? {
-        try? ClientLocalImageAPI(baseURL: baseURL).resourceURL(sessionID: sessionID, managedPath: managedPath)
+        return try? ClientLocalImageAPI(baseURL: baseURL).resourceURL(sessionID: sessionID, managedPath: managedPath)
     }
 
     func respondToCollaborationConfirmation(confirmationId: String, approve: Bool, in session: TaskSession? = nil) {
+        if let target = session ?? selectedSession, ClientWorkspaceScope.isScoped(target.id) {
+            Task {
+                do {
+                    let route = try DesktopSessionSync.workspace(target.id)
+                    _ = try await ClientSessionAPI(transport: route.transport).respondToCollaborationConfirmation(
+                        sessionId: route.owner, itemId: confirmationId, approve: approve)
+                } catch { reportConversationFailure(error.localizedDescription, sessionID: target.id) }
+            }
+            return
+        }
         collaborationConfirmationController.respondToCollaborationConfirmation(
             confirmationId: confirmationId, approve: approve, in: session
         )
@@ -156,6 +178,9 @@ extension BackendClient {
 
     private func performTurnChangesAction(_ action: String, sessionId: String, turnId: String) async -> Result<String, Error> {
         do {
+            guard !ClientWorkspaceScope.isScoped(sessionId) else {
+                throw ClientServiceFailure(statusCode: 409, code: "CAPABILITY_UNSUPPORTED")
+            }
             var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionId)/turns/\(turnId)/changes/\(action)"))
             request.httpMethod = "POST"
             let (data, response) = try await URLSession.shared.data(for: request)
