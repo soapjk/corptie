@@ -139,19 +139,32 @@ export class AutomationRepository {
   }
 
   listSessionIdsWithPendingScheduledWake(options = {}) {
-    return this.selectAll(
-      `SELECT DISTINCT session.id
+    const indicators = this.sessionScheduleIndicators({
+      ...options, sessionIds: options.sessionId ? [options.sessionId] : undefined
+    });
+    return [...indicators].filter(([, value]) => value.hasPendingScheduledWake).map(([id]) => id);
+  }
+
+  // One grouped read per snapshot or device page. An active plan need not
+  // have a pending wake, for example while its run is being dispatched.
+  sessionScheduleIndicators({ environment = this.environmentName, now = createdAtFromOrNow(), sessionIds } = {}) {
+    if (sessionIds?.length === 0) return new Map();
+    const rows = this.selectAll(
+      `SELECT session.id, COUNT(*) AS task_count, MAX(scheduled.next_run_at IS NOT NULL) AS pending
        FROM scheduled_session_tasks scheduled
        JOIN logical_sessions logical ON logical.logical_session_id = scheduled.logical_session_id
        JOIN sessions session ON session.id = logical.legacy_session_id
        WHERE scheduled.environment = ? AND scheduled.status = 'active'
-         AND scheduled.next_run_at IS NOT NULL AND (scheduled.expires_at IS NULL OR scheduled.expires_at > ?)
+         AND (scheduled.expires_at IS NULL OR scheduled.expires_at > ?)
          AND logical.deleted_at IS NULL AND logical.archived = 0
          AND session.deleted_at IS NULL AND session.archived = 0
-         ${options.sessionId ? "AND session.id = ?" : ""}`,
-      [options.environment ?? this.environmentName, options.now ?? createdAtFromOrNow(),
-        ...(options.sessionId ? [options.sessionId] : [])]
-    ).map((row) => row.id);
+         ${sessionIds ? `AND session.id IN (${sessionIds.map(() => "?").join(",")})` : ""}
+       GROUP BY session.id`,
+      [environment, now, ...(sessionIds ?? [])]
+    );
+    return new Map(rows.map(row => [row.id, {
+      activeScheduledTaskCount: Number(row.task_count), hasPendingScheduledWake: Boolean(row.pending)
+    }]));
   }
 
   updateScheduledSessionTask(taskId, patch = {}, expectedVersion = null) {

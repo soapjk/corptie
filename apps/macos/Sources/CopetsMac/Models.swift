@@ -117,6 +117,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var executionStatus: String? = nil
     var deliveryStatus: String? = nil
     var hasPendingScheduledWake: Bool? = nil
+    var activeScheduledTaskCount: Int = 0
     var mailboxPendingCount: Int? = nil
     var mailboxUnreadCount: Int? = nil
     var providerConnectionStatus: String? = nil
@@ -256,7 +257,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case executionTurn
         case executionStatus
         case deliveryStatus
-        case hasPendingScheduledWake
+        case hasPendingScheduledWake, activeScheduledTaskCount
         case providerConnectionStatus
         case syncHealth
         case transitionState
@@ -311,6 +312,7 @@ extension TaskSession {
         executionStatus = try values.decodeIfPresent(String.self, forKey: .executionStatus)
         deliveryStatus = try values.decodeIfPresent(String.self, forKey: .deliveryStatus)
         hasPendingScheduledWake = try values.decodeIfPresent(Bool.self, forKey: .hasPendingScheduledWake)
+        activeScheduledTaskCount = try values.decodeIfPresent(Int.self, forKey: .activeScheduledTaskCount) ?? 0
         providerConnectionStatus = try values.decodeIfPresent(String.self, forKey: .providerConnectionStatus)
         syncHealth = try values.decodeIfPresent(String.self, forKey: .syncHealth)
         transitionState = try values.decodeIfPresent(String.self, forKey: .transitionState)

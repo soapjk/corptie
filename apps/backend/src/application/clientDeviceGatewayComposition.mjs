@@ -35,7 +35,8 @@ export function startClientDeviceGateway({
     detailActionService, detailWritesAllowed: detailWritesAllowed === true && !developmentPreview,
     readAPI: new ClientReadAPI(messageStore, { environmentName }),
     controlAPI: new ClientControlReadAPI({ resourceRevision: () => messageStore.readClientArtifactRevision(), lists: {
-      automations: () => messageStore.listScheduledSessionTasks({ environment: environmentName }),
+      automations: logicalSessionId => messageStore.listScheduledSessionTasks({ environment: environmentName,
+        ...(logicalSessionId && { logicalSessionId, status: "active", asOf: new Date().toISOString() }) }),
       agents: () => messageStore.listAgents(), skills: () => messageStore.listRegistrySkills(),
       repositories: () => worktreeIntegrationJobService.repositories()
     }, repository: id => worktreeIntegrationJobService.repository(id),

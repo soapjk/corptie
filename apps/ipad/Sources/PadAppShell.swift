@@ -467,8 +467,8 @@ private struct PadResidentTabPage: View {
                 compactOpenSessionRequest: navigation.compactOpenSessionRequest,
                 onCompactRootChange: { navigation.compactWorkspaceIsRoot = $0 },
                 onOpenWorktrees: { open(.worktrees) },
-                onOpenAutomation: { id in
-                    if let destination = controls.selectAutomation(id: id) { open(destination) }
+                openAutomation: { id, preview in
+                    if let destination = controls.selectAutomation(id: id, preview: preview) { open(destination) }
                 }, navigationGesturesEnabled: active,
                 unpinnedTabs: PadTab.optionalTabs.filter { !preferences.contains($0) },
                 openTab: open)

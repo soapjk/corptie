@@ -538,20 +538,12 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 Button {
                     if let id { onOpenAutomation(id) }
                 } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(task["name"].text ?? "计划任务")
-                            Text("\(PadControlPresentation.status(task["scheduleType"].text ?? "")) · \(PadControlPresentation.status(task["status"].text ?? ""))")
-                                .font(.caption).foregroundStyle(.secondary)
-                            if let time = task["nextRunAt"].text ?? task["runAt"].text {
-                                Text(PadControlPresentation.date(time)).font(.caption).foregroundStyle(.secondary)
-                            }
+                    ConversationScheduleLabel(name: task["name"].text ?? "计划任务") {
+                        Text("\(PadControlPresentation.status(task["scheduleType"].text ?? "")) · \(PadControlPresentation.status(task["status"].text ?? ""))")
+                        if let time = task["nextRunAt"].text ?? task["runAt"].text {
+                            Text(PadControlPresentation.date(time))
                         }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
                 .disabled(id == nil)

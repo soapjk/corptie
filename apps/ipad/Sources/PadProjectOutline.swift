@@ -1362,7 +1362,8 @@ struct PadHostProjectWorkspace: View {
             }.padding(.horizontal).padding(.vertical, 8)
             WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: openRequest,
                 onCompactRootChange: { _ in }, onOpenWorktrees: { controlTab = .worktrees },
-                onOpenAutomation: { id in controlTab = controls.selectAutomation(id: id) }, focusedProject: project, startInCreation: project == nil && initialSession == nil)
+                openAutomation: { id, preview in controlTab = controls.selectAutomation(id: id, preview: preview) },
+                focusedProject: project, startInCreation: project == nil && initialSession == nil)
                 .onAppear {
                     if let initialSession, openRequest == 0 {
                         workspace.selection = initialSession

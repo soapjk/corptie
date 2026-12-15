@@ -208,7 +208,8 @@ export function createClientProjectionDomain(store) {
   readClientSessionPage(options={},input={}){
    const page=store.listSessionPage({...options,includeCoordinationShadows:true}),read=context(input,page.items),ids=page.items.map(session=>session.id);
    const times=store.listLatestSessionMessageTimes(ids),cursors=store.listSessionMessageCursors(ids),revisions=store.listSessionTimelineRevisions(ids);
-   return {...page,items:page.items.map(session=>read.projection.presentControlPlaneSession(session,{latestMessageTime:times.get(session.id),messageCursor:cursors.get(session.id),timelineRevision:revisions.get(session.id)}))};
+   const schedules=store.sessionScheduleIndicators({environment:input.environment,sessionIds:ids});
+   return {...page,items:page.items.map(session=>read.projection.presentControlPlaneSession(session,{schedules,latestMessageTime:times.get(session.id),messageCursor:cursors.get(session.id),timelineRevision:revisions.get(session.id)}))};
   },
   readClientGatewaySessionDescription(id){const session=store.getSession(id);if(!session)return {agentName:null,taskTitle:null,taskStatus:null};const task=session.taskId?store.getTask(session.taskId):store.getTaskBySessionId(id),agentId=session.agentId??task?.main_agent_id??null,agent=agentId?store.getAgent(agentId):null;return {agentName:agent?.name??agentId,taskTitle:task?.title??null,taskStatus:task?.status??null};},
   readClientGatewayWorkspaceCandidates(){return visibleStoredSessionProjections(store,[...store.listSessions({archived:false}),...store.listSessions({archived:true})]).map(session=>({cwd:session.external?.cwd??null,updatedAt:session.updatedAt,createdAt:session.createdAt}));},

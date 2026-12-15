@@ -24,6 +24,7 @@ struct PadConversationShortcuts: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
+    let openScheduledTask: ((ClientControlItem) -> Void)?
     @Environment(\.scenePhase) private var scenePhase
     let quickMessageDragScope: String
     let quickMessageSingleTap: () -> Void
@@ -82,12 +83,15 @@ struct PadConversationShortcuts: View {
 
     private var shortcutBar: some View {
         let plan = workspace.pinnedChecklist
+        let session = workspace.detailSession(sessionID)
+        let scheduledTaskCount = openScheduledTask == nil ? 0 : session?.activeScheduledTaskCount ?? 0
         let parent = quickMessageTaskID.flatMap { workspace.shortcutTaskByID[$0] }
         let children = parent.flatMap { workspace.shortcutChildren[$0.id] } ?? []
         return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
             childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
             runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
             noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true,
+            scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: workspace.messageQueue,
                 enabled: connection.connected && workspace.capabilities?.messageQueue != false) {
                 guard workspace.selection == sessionID else { throw CancellationError() }
@@ -130,6 +134,20 @@ struct PadConversationShortcuts: View {
                         }
                     }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
                     .task(id: parent.id) { await workspace.loadTaskChildren(parent, connection: connection) }
+                }
+            case .schedules:
+                if connection.supportsAutomationList {
+                    ConversationScheduledTasks(logicalSessionID: session?.logicalSessionId ?? sessionID,
+                        count: scheduledTaskCount, connected: connection.connected, api: {
+                            guard workspace.selection == sessionID else { throw CancellationError() }
+                            return ClientControlAPI(transport: try await connection.transport())
+                        }) { task in
+                            guard workspace.selection == sessionID else { return }
+                            close()
+                            openScheduledTask?(task)
+                        }
+                } else {
+                    Text("请在目标 Mac 上查看计划任务。").foregroundStyle(.secondary)
                 }
             case .notices:
                 Text(workspace.conversationNotice).accessibilityIdentifier("conversation-notice")

@@ -364,7 +364,9 @@ struct WorkspaceView: View {
     let compactOpenSessionRequest: Int
     let onCompactRootChange: (Bool) -> Void
     let onOpenWorktrees: () -> Void
-    let onOpenAutomation: (String) -> Void
+    let openAutomation: (String, ClientControlItem?) -> Void
+    private func onOpenAutomation(_ id: String) { openAutomation(id, nil) }
+    private func openScheduledTask(_ item: ClientControlItem) { openAutomation(item.id, item) }
     var navigationGesturesEnabled = true
     var focusedProject: ClientProject?
     var startInCreation = false
@@ -544,6 +546,7 @@ struct WorkspaceView: View {
                             onBack: { if compactPath.last == .conversation(id) { compactPath.removeLast() } },
                             onOpenDetail: { if compactPath.last == .conversation(id) { compactPath.append(.detail(id)) } },
                             onOpenWorktrees: onOpenWorktrees,
+                            openScheduledTask: openScheduledTask,
                             navigationGesturesEnabled: navigationGesturesEnabled && compactPath.last == .conversation(id))
                             .id(id)
                             .padWorkspaceNavigationBackground()
@@ -648,7 +651,8 @@ struct WorkspaceView: View {
         if let id = workspace.selection {
             ConversationView(connection: connection, workspace: workspace, sessionID: id,
                 messageImages: messageImages,
-                onBack: nil, onOpenDetail: nil, onOpenWorktrees: onOpenWorktrees)
+                onBack: nil, onOpenDetail: nil, onOpenWorktrees: onOpenWorktrees,
+                openScheduledTask: openScheduledTask)
                 .id(id)
         } else {
             ContentUnavailableView("选择一个 Task 或会话", systemImage: "bubble.left.and.text.bubble.right",
@@ -705,6 +709,7 @@ struct ConversationView: View {
     let onBack: (() -> Void)?
     let onOpenDetail: (() -> Void)?
     let onOpenWorktrees: () -> Void
+    var openScheduledTask: ((ClientControlItem) -> Void)?
     var navigationGesturesEnabled = true
     // User-authorized iPhone trial. Keep Release and native baseline tests unchanged.
     var standardTimeline = false
@@ -760,6 +765,7 @@ struct ConversationView: View {
             jumpToLatestControl
         } actions: {
             PadConversationShortcuts(connection: connection, workspace: workspace, sessionID: sessionID,
+                openScheduledTask: openScheduledTask,
                 quickMessageDragScope: quickMessageDragScope,
                 quickMessageSingleTap: { quickMessageHintRevision &+= 1 }, sendQuickMessage: sendQuickMessage)
                 .padding(.horizontal, 12)

@@ -5,6 +5,26 @@ import Testing
 
 @MainActor
 struct SessionCollectionPatchTests {
+    @Test func scheduleCountChangesStayOnTheOwningSessionWithoutRegrouping() throws {
+        let store = SessionIndexStore()
+        let first = makeSession(id: "one", sessionKind: .assistantChat)
+        let second = makeSession(id: "two", sessionKind: .projectChat)
+        store.replaceAll(with: [first, second])
+        let grouping = store.groupingRevision
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as? [String: Any])
+        for count in [1, 3, 0] {
+            json["activeScheduledTaskCount"] = count
+            let row = try JSONDecoder().decode(TaskSession.self, from: JSONSerialization.data(withJSONObject: json))
+            store.replaceAll(with: [row, second])
+            #expect(store.row(id: first.id)?.session.activeScheduledTaskCount == count)
+            #expect(store.row(id: second.id)?.session.activeScheduledTaskCount == 0)
+            #expect(store.groupingRevision == grouping)
+        }
+        json.removeValue(forKey: "activeScheduledTaskCount")
+        let legacy = try JSONDecoder().decode(TaskSession.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(legacy.activeScheduledTaskCount == 0)
+    }
+
     @Test func workTitleFollowsControlPlaneSnapshotAndSessionOnlyChanges() async throws {
         let decoder = StateStreamDecoder()
         let state = AppStateStore()

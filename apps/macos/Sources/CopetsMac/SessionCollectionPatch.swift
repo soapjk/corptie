@@ -129,7 +129,10 @@ enum SessionCollectionDiffer {
             || previous.external?.routingVersion != next.external?.routingVersion {
             fields.insert(.workspace)
         }
-        if previous.attention != next.attention { fields.insert(.attention) }
+        if previous.attention != next.attention || previous.hasPendingScheduledWake != next.hasPendingScheduledWake
+            || previous.activeScheduledTaskCount != next.activeScheduledTaskCount {
+            fields.insert(.attention)
+        }
         if previous.suggestedOptions != next.suggestedOptions
             || previous.suggestedPrompt != next.suggestedPrompt {
             fields.insert(.suggestedOptions)

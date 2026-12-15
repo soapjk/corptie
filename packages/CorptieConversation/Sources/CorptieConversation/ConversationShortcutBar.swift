@@ -12,7 +12,7 @@ public struct ConversationQuickPanel {
 }
 
 public enum ConversationShortcut: String {
-    case queue = "消息队列", checklist = "清单", children = "子任务", quick = "快捷消息", notices = "通知"
+    case queue = "消息队列", checklist = "清单", children = "子任务", schedules = "计划任务", quick = "快捷消息", notices = "通知"
 
     static func changeAnimation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.18)
@@ -23,6 +23,7 @@ public enum ConversationShortcut: String {
         case .queue: "text.line.first.and.arrowtriangle.forward"
         case .checklist: "checklist"
         case .children: "list.bullet.indent"
+        case .schedules: "clock.badge"
         case .quick: "text.bubble"
         case .notices: "bell"
         }
@@ -34,6 +35,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     let count: Int
     let running: Bool
     let noticeCount: Int
+    let scheduledTaskCount: Int
     let showsQuickMessages: Bool
     let messageQueue: ConversationMessageQueue?
     let childProgress: ConversationChildProgress?
@@ -44,7 +46,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     public init(checklistBadge: String?, childCount: Int, runningChildren: Bool, noticeCount: Int, showsQuickMessages: Bool,
-                messageQueue: ConversationMessageQueue? = nil,
+                scheduledTaskCount: Int = 0, messageQueue: ConversationMessageQueue? = nil,
                 childProgress: ConversationChildProgress? = nil,
                 @ViewBuilder quickMessages: @escaping (ConversationQuickPanel) -> Quick,
                 @ViewBuilder panel: @escaping (ConversationShortcut, @escaping () -> Void) -> Panel) {
@@ -52,6 +54,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         self.count = childCount
         self.running = runningChildren
         self.noticeCount = noticeCount
+        self.scheduledTaskCount = scheduledTaskCount
         self.showsQuickMessages = showsQuickMessages
         self.messageQueue = messageQueue
         self.childProgress = childProgress
@@ -62,10 +65,11 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     // Keep progress, counts and localized labels out of the buttons' identities.
     var visibleShortcuts: [ConversationShortcut] {
         var tools: [ConversationShortcut] = []
-        tools.reserveCapacity(5)
+        tools.reserveCapacity(6)
         if messageQueue?.state.summary?.isVisible == true { tools.append(.queue) }
         if checklistBadge != nil { tools.append(.checklist) }
         if count > 0 || childProgress != nil { tools.append(.children) }
+        if scheduledTaskCount > 0 { tools.append(.schedules) }
         if showsQuickMessages { tools.append(.quick) }
         if noticeCount > 0 { tools.append(.notices) }
         return tools
@@ -138,6 +142,9 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 pill(tool, "\(count)", running: running)
                     .accessibilityIdentifier("subtasks-shortcut")
             }
+        case .schedules:
+            pill(tool, "\(scheduledTaskCount)")
+                .accessibilityIdentifier("scheduled-tasks-shortcut")
         case .quick: pill(tool)
         case .notices: pill(tool, "\(noticeCount)")
         }

@@ -102,6 +102,7 @@ final class PadControlStore {
     var selections: [ClientControlKind: String] = [:]
     var routes: [PadTab: PadControlSelection] = [:]
     private(set) var automationNavigationRevision = 0
+    private var automationPreview: ClientControlItem?
     var repository: ClientRepositoryDetail?
     var repositoryError = ""
     var loading: Set<ClientControlKind> = []
@@ -115,10 +116,20 @@ final class PadControlStore {
     private var lastRefresh: [ClientControlKind: ContinuousClock.Instant] = [:]
     private var pushSynchronized = false
 
-    /// The inspector and notifications use the same exact-resource route.
+    /// A task selected from a session can be outside the global page. Keep
+    /// that one row available without moving the global pagination cursor.
+    func visibleItems(_ kind: ClientControlKind) -> [ClientControlItem] {
+        let page = items[kind] ?? []
+        guard kind == .automations, let preview = automationPreview,
+              routes[.automations]?.id == preview.id,
+              !page.contains(where: { $0.id == preview.id }) else { return page }
+        return [preview] + page
+    }
+
     @discardableResult
-    func selectAutomation(id: String) -> PadTab? {
+    func selectAutomation(id: String, preview: ClientControlItem? = nil) -> PadTab? {
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        automationPreview = preview?.id == id ? preview : nil
         selections[.automations] = id
         routes[.automations] = PadControlSelection(kind: .automations, id: id)
         automationNavigationRevision &+= 1
@@ -127,6 +138,7 @@ final class PadControlStore {
 
     func apply(_ pages: [ClientControlKind: ClientControlUpdate]) {
         for (kind, page) in pages {
+            if kind == .automations, page.nextCursor == nil { automationPreview = nil }
             if items[kind]?.prefix(page.items.count).elementsEqual(page.items) != true || page.nextCursor == nil {
                 if items[kind] != page.items { items[kind] = page.items }
                 cursors[kind] = page.nextCursor
@@ -138,6 +150,7 @@ final class PadControlStore {
 
     func apply(_ snapshot: ClientControlSnapshot) {
         guard snapshot.schemaVersion == 2 else { return }
+        automationPreview = nil
         let next: [ClientControlKind: [ClientControlItem]] = [
             .automations: snapshot.automations,
             .repositories: snapshot.repositories,
@@ -215,6 +228,7 @@ final class PadControlStore {
                 try Task.checkCancellation()
             } while next != nil && result.count < target
             guard generation == token else { return }
+            if kind == .automations, next == nil { automationPreview = nil }
             if items[kind] != result { items[kind] = result }
             cursors[kind] = next; errors[kind] = nil
             if revision == version { dirty.remove(kind) }
