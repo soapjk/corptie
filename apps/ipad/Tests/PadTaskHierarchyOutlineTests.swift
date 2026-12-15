@@ -141,6 +141,21 @@ import CorptieClientCore
         #expect(workspace.tasks.map(\.id) == [parent.id, "child1"])
     }
 
+    @Test func expiredCursorRetriesFromFirstPage() async throws {
+        let probe = HierarchyOutlineProbe()
+        let (workspace, connection, parent) = try fixture(probe)
+        await workspace.loadTaskChildren(parent, connection: connection)
+        #expect(workspace.taskChildrenCursors[parent.id] == "next")
+        await probe.expireCursor()
+        await workspace.loadTaskChildren(parent, connection: connection, more: true)
+        #expect(workspace.taskChildrenErrors[parent.id]?.contains("分页") == true)
+        #expect(workspace.taskChildrenCursors[parent.id] == nil)
+        #expect(workspace.shortcutTaskByID["child1"] != nil)
+        await workspace.loadTaskChildren(parent, connection: connection, force: true)
+        #expect(workspace.taskChildrenCursors[parent.id] == "next")
+        #expect(workspace.taskChildrenErrors[parent.id] == nil)
+    }
+
     @Test func reopeningAnUnchangedParentDoesNotRepeatTheFirstPage() async throws {
         let probe = HierarchyOutlineProbe()
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:1234")!),
@@ -163,6 +178,8 @@ import CorptieClientCore
 
 private actor HierarchyOutlineProbe {
     private(set) var count = 0
+    private var expired = false
+    func expireCursor() { expired = true }
     private var shouldFail = false
     private var held = false
     private var readWaiter: CheckedContinuation<Void, Never>?
@@ -181,13 +198,18 @@ private actor HierarchyOutlineProbe {
         if shouldFail { shouldFail = false; throw ClientConnectionError.httpStatus(503) }
         let more = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?
             .contains { $0.name == "cursor" } == true
+        if expired && more {
+            expired = false
+            throw ClientServiceFailure(statusCode: 400, code: "INVALID_SESSION_CURSOR")
+        }
         let child = more ? "child2" : "child1"
         let cursor = more ? "null" : "\"next\""
         let body = """
         {"schemaVersion":1,"scope":{"projectId":"project","mode":"children","parentLogicalSessionId":"logical:parent","queryHash":"q"},
         "tasks":[{"id":"\(child)","title":"\(child)","parentLogicalSessionId":"logical:parent","logicalSessionId":"logical:\(child)","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now"}],
-        "ancestors":[],"hasMore":\(!more),"nextCursor":\(cursor)}
+        "ancestors":[{"id":"parent","logicalSessionId":"logical:parent","title":"parent","projectId":"project",
+        "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now","resourceVersion":1}],"hasMore":\(!more),"nextCursor":\(cursor)}
         """
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }

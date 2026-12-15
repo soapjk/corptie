@@ -606,78 +606,56 @@ final class PadWorkspace {
     }
     private(set) var shortcutTaskByID: [String: ClientTask] = [:]
     private(set) var shortcutChildren: [String: [ClientTask]] = [:]
-    private(set) var taskChildrenCursors: [String: String] = [:]
-    private(set) var taskChildrenLoading = Set<String>()
-    private(set) var taskChildrenErrors: [String: String] = [:]
-    private(set) var loadedTaskChildrenVersions: [String: Int] = [:]
+    private var childState = TaskChildrenState()
+    var taskChildrenCursors: [String: String] { childState.cursors }
+    var taskChildrenLoading: Set<String> { childState.loading }
+    var taskChildrenErrors: [String: String] { childState.errors }
+    var loadedTaskChildrenVersions: [String: Int] { childState.versions }
     @ObservationIgnored private var taskChildrenScope = ""
-    @ObservationIgnored private var taskChildrenRequests: [String: UUID] = [:]
-    @ObservationIgnored private var loadedTaskChildIDs: [String: Set<String>] = [:]
 
     func prepareTaskChildrenScope(_ connection: PadConnection) {
         let scope = "\(connection.automationNotificationScope)|\(connection.address)"
         guard taskChildrenScope != scope else { return }
         taskChildrenScope = scope
-        taskChildrenRequests.removeAll()
-        taskChildrenCursors.removeAll()
-        taskChildrenLoading.removeAll()
-        taskChildrenErrors.removeAll()
-        loadedTaskChildrenVersions.removeAll()
-        loadedTaskChildIDs.removeAll()
+        childState = TaskChildrenState()
     }
 
     func loadTaskChildren(_ parent: ClientTask, connection: PadConnection, more: Bool = false, force: Bool = false) async {
         prepareTaskChildrenScope(connection)
         let scope = taskChildrenScope
-        let version = parent.hierarchy?.revision ?? parent.resourceVersion ?? 0
-        guard taskChildrenRequests[parent.id] == nil else { return }
-        if more && taskChildrenCursors[parent.id] == nil { return }
-        if !more && !force && loadedTaskChildrenVersions[parent.id] == version,
-           (loadedTaskChildIDs[parent.id] ?? []).isSubset(of: Set(tasks.map(\.id))) { return }
-        let token = UUID()
-        taskChildrenRequests[parent.id] = token
-        taskChildrenLoading.insert(parent.id)
-        taskChildrenErrors[parent.id] = nil
-        if !more { taskChildrenCursors[parent.id] = nil }
-        defer {
-            if taskChildrenRequests[parent.id] == token {
-                taskChildrenRequests[parent.id] = nil
-                taskChildrenLoading.remove(parent.id)
-            }
+        let inventory = shortcutTaskByID
+        guard let request = childState.begin(id: parent.id, project: parent.projectId, logicalID: parent.logicalSessionId,
+            version: parent.hierarchy?.revision ?? parent.resourceVersion ?? 0, more: more, force: force,
+            contains: { inventory[$0] != nil }) else { return }
+        defer { childState.finish(request) }
+        func currentParent() -> ClientTask? {
+            guard !Task.isCancelled, childState.isCurrent(request),
+                  scope == "\(connection.automationNotificationScope)|\(connection.address)",
+                  let current = shortcutTaskByID[parent.id], current.projectId == parent.projectId,
+                  current.logicalSessionId == parent.logicalSessionId else { return nil }
+            return current
         }
         do {
             let api = ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
-            let page = try await api.page(projectID: parent.projectId, parentLogicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId),
-                cursor: more ? taskChildrenCursors[parent.id] : nil, includeArchived: true)
-            guard !Task.isCancelled, taskChildrenRequests[parent.id] == token,
-                  scope == "\(connection.automationNotificationScope)|\(connection.address)",
-                  let currentParent = tasks.first(where: { $0.id == parent.id }),
-                  currentParent.projectId == parent.projectId, currentParent.logicalSessionId == parent.logicalSessionId
-            else { return }
-            let pageVersion = page.ancestors.first(where: { $0.id == parent.id })?.hierarchy?.revision ?? version
-            guard (currentParent.hierarchy?.revision ?? 0) <= pageVersion else {
-                taskChildrenCursors[parent.id] = nil
-                taskChildrenErrors[parent.id] = "子任务列表已更新，请重试。"
-                return
+            let page = try await api.page(projectID: parent.projectId,
+                parentLogicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId),
+                cursor: request.cursor, includeArchived: true)
+            guard let current = currentParent(), childState.accept(request, page: page,
+                currentVersion: current.hierarchy?.revision ?? current.resourceVersion ?? 0) else { return }
+            var changes: [String: ClientTask] = [:]
+            var additions: [ClientTask] = []
+            for item in page.ancestors + page.tasks {
+                if let old = shortcutTaskByID[item.id] {
+                    guard (item.resourceVersion ?? 0) >= (old.resourceVersion ?? 0), old != item else { continue }
+                    changes[item.id] = item
+                } else { additions.append(item) }
             }
-            var byID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-            var seen = Set<String>()
-            var order = tasks.map(\.id).filter { seen.insert($0).inserted }
-            for task in page.ancestors+page.tasks {
-                if byID[task.id] == nil { order.append(task.id) }
-                byID[task.id]=task
-            }
-            tasks = order.compactMap { byID[$0] }
-            taskChildrenCursors[parent.id] = page.nextCursor
-            loadedTaskChildrenVersions[parent.id] = pageVersion
-            if !more { loadedTaskChildIDs[parent.id] = [] }
-            loadedTaskChildIDs[parent.id, default: []].formUnion(page.tasks.map(\.id))
+            guard !changes.isEmpty || !additions.isEmpty else { return }
+            tasks = tasks.map { changes[$0.id] ?? $0 } + additions
             rebuildGroups()
         } catch {
-            guard !Task.isCancelled, taskChildrenRequests[parent.id] == token,
-                  scope == "\(connection.automationNotificationScope)|\(connection.address)" else { return }
-            taskChildrenErrors[parent.id] = "加载子任务失败：" + PadConnection.explain(error)
-            if (error as? ClientServiceFailure)?.code == "INVALID_CURSOR" { taskChildrenCursors[parent.id] = nil }
+            guard currentParent() != nil, !(error is CancellationError) else { return }
+            childState.fail(request, error: error, fallback: PadConnection.explain(error))
         }
     }
     var sessions: [ClientSession] = []

@@ -85,6 +85,7 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var sidebarActive = true
     var showsAllChats = false
     var flatLayout = false
+    var childPresentationRevision: UInt64 = 0
 }
 
 struct ConsoleNativeOutline<Row: Identifiable, Content: View>: View where Row.ID == String {

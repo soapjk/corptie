@@ -29,23 +29,6 @@ struct DesktopProjectCreation: Encodable, Equatable, Sendable {
     }
 }
 
-private struct CorptieSessionHierarchyPage: Decodable {
-    let schemaVersion: Int
-    let scope: ClientTaskHierarchyPage.Scope
-    let tasks: [CorptieTask]
-    let ancestors: [CorptieTask]
-    let hasMore: Bool
-    let nextCursor: String?
-
-    func validate(projectID: String, parentID: String?, cursor: String?) throws {
-        let node: (CorptieTask) -> TaskHierarchyIndex.Node = {
-            .init(id: $0.logicalSessionId ?? "", projectId: $0.projectId, parentTaskId: $0.parentLogicalSessionId)
-        }
-        try scope.validate(schemaVersion: schemaVersion, projectID: projectID, parentID: parentID,
-            tasks: tasks.map(node), ancestors: ancestors.map(node), hasMore: hasMore, cursor: cursor, nextCursor: nextCursor)
-    }
-}
-
 private struct CorptieTaskCreateResponse: Decodable {
     let task: CorptieTask
     let session: TaskSession
@@ -98,8 +81,11 @@ final class EntityAPIClient: ObservableObject {
     @Published private(set) var tasksRevision: UInt64 = 0
     let sessionGroupingDidChange = PassthroughSubject<Void, Never>()
     @Published private(set) var tasksLoadError: String?
-    @Published private(set) var taskChildrenCursors: [String:String] = [:]
-    private var taskChildrenLoads = Set<String>()
+    @Published private(set) var childState = TaskChildrenState() {
+        didSet { childPresentationRevision &+= 1 }
+    }
+    private(set) var childPresentationRevision: UInt64 = 0
+    var taskChildrenCursors: [String: String] { childState.cursors }
     @Published private(set) var browsedTasksHasMore = false
     @Published private(set) var browsedMemoriesHasMore = false
     @Published private(set) var projectsLoadError: String?
@@ -233,44 +219,47 @@ final class EntityAPIClient: ObservableObject {
     func clearCorptieTasksLoadError() {
         tasksLoadError = nil
     }
+    private func hierarchyAPI() throws -> ClientTaskHierarchyAPI {
+        ClientTaskHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(baseURL)), surface: .local)
+    }
+
     func loadTaskParentChoices(projectID: String) async {
         var cursor: String?
         do {
+            let api = try hierarchyAPI()
             repeat {
-                var url=URLComponents(url:baseURL.appending(path:"projects/\(projectID)/session-hierarchy"),resolvingAgainstBaseURL:false)!
-                url.queryItems=[.init(name:"parentLogicalSessionId",value:"root"),.init(name:"limit",value:"100")]
-                if let cursor { url.queryItems?.append(.init(name:"cursor",value:cursor)) }
-                let (data,response)=try await URLSession.shared.data(from:url.url!)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let page=try decoder.decode(CorptieSessionHierarchyPage.self,from:data)
-                try page.validate(projectID: projectID, parentID: nil, cursor: cursor)
+                let page = try await api.page(projectID: projectID, parentLogicalSessionID: nil, cursor: cursor, pageSize: 100)
                 guard !Task.isCancelled else { return }
-                let revisions=Dictionary(tasks.map { ($0.id,$0.resourceVersion) },uniquingKeysWith:max)
-                for task in page.tasks where task.resourceVersion >= (revisions[task.id] ?? 0) { appState.acceptCorptieTask(task) }
-                cursor=page.nextCursor
+                appState.acceptHierarchyPage(page)
+                cursor = page.nextCursor
             } while cursor != nil
-        } catch { ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.loadTaskParentChoices"); if !Task.isCancelled { tasksLoadError=error.localizedDescription } }
+        } catch {
+            if !Task.isCancelled { tasksLoadError = error.localizedDescription }
+        }
     }
-    func loadTaskChildren(_ parent: CorptieTask, more: Bool = false) async {
-        guard taskChildrenLoads.insert(parent.id).inserted else { return }
-        defer { taskChildrenLoads.remove(parent.id) }
-        if more && taskChildrenCursors[parent.id] == nil { return }
+
+    func loadTaskChildren(_ parent: CorptieTask, more: Bool = false, force: Bool = false) async {
+        guard let request = childState.begin(id: parent.id, project: parent.projectId, logicalID: parent.logicalSessionId,
+            version: parent.hierarchy?.revision ?? parent.resourceVersion, more: more, force: force,
+            contains: { [appState] in appState.task($0) != nil }) else { return }
+        defer { childState.finish(request) }
+        func currentParent() -> CorptieTask? {
+            guard !Task.isCancelled, childState.isCurrent(request), let current = appState.task(parent.id),
+                  current.projectId == parent.projectId, current.logicalSessionId == parent.logicalSessionId else { return nil }
+            return current
+        }
         do {
-            let cursor=more ? taskChildrenCursors[parent.id] : nil
-                var url=URLComponents(url:baseURL.appending(path:"projects/\(parent.projectId)/session-hierarchy"),resolvingAgainstBaseURL:false)!
-                url.queryItems=[URLQueryItem(name:"parentLogicalSessionId",value:try ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId)),URLQueryItem(name:"limit",value:"100"),URLQueryItem(name:"includeArchived",value:"true")]
-                if let cursor {url.queryItems?.append(.init(name:"cursor",value:cursor))}
-                let (data,response)=try await URLSession.shared.data(from:url.url!)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else {throw URLError(.badServerResponse)}
-                let page=try decoder.decode(CorptieSessionHierarchyPage.self,from:data)
-                try page.validate(projectID: parent.projectId, parentID: parent.logicalSessionId, cursor: cursor)
-                guard !Task.isCancelled else {return}
-                let revisions=Dictionary(tasks.map { ($0.id,$0.resourceVersion) },uniquingKeysWith:max)
-                for task in page.ancestors+page.tasks where task.resourceVersion >= (revisions[task.id] ?? 0) {appState.acceptCorptieTask(task)}
-                taskChildrenCursors[parent.id]=page.nextCursor
-        } catch is CancellationError {
-            return
-        } catch { ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.loadTaskChildren"); if !Task.isCancelled { tasksLoadError=error.localizedDescription } }
+            let page = try await hierarchyAPI().page(projectID: parent.projectId,
+                parentLogicalSessionID: ClientSessionOwnershipContract.requireLogicalID(parent.logicalSessionId),
+                cursor: request.cursor, includeArchived: true, pageSize: 100)
+            guard let current = currentParent(), childState.accept(request, page: page,
+                currentVersion: current.hierarchy?.revision ?? current.resourceVersion) else { return }
+            appState.acceptHierarchyPage(page)
+        } catch {
+            guard currentParent() != nil, !(error is CancellationError) else { return }
+            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.loadTaskChildren")
+            childState.fail(request, error: error, fallback: error.localizedDescription)
+        }
     }
 
     private func loadCorptieTasks(from url: URL) async -> [CorptieTask]? {

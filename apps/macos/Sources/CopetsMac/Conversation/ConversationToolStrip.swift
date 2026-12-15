@@ -92,7 +92,15 @@ private struct ConversationChildList: View {
         ScrollView {
             LazyVStack(alignment: .leading) {
                 if !loaded { ProgressView().controlSize(.small) }
-                if let error = entities.tasksLoadError { Text(error).foregroundStyle(.secondary) }
+                if let error = entities.childState.errors[parent.id] {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("重试加载子任务") {
+                        Task { await entities.loadTaskChildren(parent, more: entities.taskChildrenCursors[parent.id] != nil, force: true); refresh() }
+                    }.buttonStyle(.corptieAction)
+                }
+                ForEach((entities.task(parent.id) ?? parent).hierarchy?.pendingChildren ?? []) { child in
+                    Text(child.title + " · " + child.activity.title).foregroundStyle(.secondary)
+                }
                 ForEach(children) { child in
                     childRow(title: child.title, status: child.hierarchy?.activity?.title ?? child.executionStatus ?? child.lifecycleState) {
                         if let id = child.logicalSessionId {
@@ -109,7 +117,7 @@ private struct ConversationChildList: View {
                     }
                     Divider()
                 }
-                if entities.taskChildrenCursors[parent.id] != nil {
+                if entities.childState.errors[parent.id] == nil, entities.taskChildrenCursors[parent.id] != nil {
                     Button("更多") { Task { await entities.loadTaskChildren(parent, more: true); refresh() } }
                         .buttonStyle(.corptieAction)
                 }

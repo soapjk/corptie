@@ -126,8 +126,16 @@ struct PadConversationShortcuts: View {
                                     if let target { close(); workspace.selection = target }
                                 }.buttonStyle(.corptieAction).disabled(target == nil)
                             }
-                            if let error = workspace.taskChildrenErrors[parent.id] { Text(error) }
-                            if workspace.taskChildrenCursors[parent.id] != nil {
+                            ForEach(parent.hierarchy?.pendingChildren ?? []) { child in
+                                Text(child.title + " · " + child.activity.title).foregroundStyle(.secondary)
+                            }
+                            if let error = workspace.taskChildrenErrors[parent.id] {
+                                Text(error)
+                                Button("重试加载子任务") {
+                                    Task { await workspace.loadTaskChildren(parent, connection: connection,
+                                        more: workspace.taskChildrenCursors[parent.id] != nil, force: true) }
+                                }.buttonStyle(.corptieAction)
+                            } else if workspace.taskChildrenCursors[parent.id] != nil {
                                 Button("加载更多") { Task { await workspace.loadTaskChildren(parent, connection: connection, more: true) } }
                                     .buttonStyle(.corptieAction)
                             }

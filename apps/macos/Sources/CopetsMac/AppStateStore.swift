@@ -569,6 +569,21 @@ final class AppStateStore: ObservableObject {
         commit(next, touching: .sessions)
     }
 
+    func acceptHierarchyPage(_ page: ClientTaskHierarchyPage) {
+        var next = state
+        var changed = false
+        for item in page.ancestors + page.tasks {
+            let old = next.tasks[item.id]
+            guard (item.resourceVersion ?? 0) >= (old?.resourceVersion ?? 0) else { continue }
+            let task = CorptieTask(hierarchyTask: item, existing: old)
+            if task != old {
+                next.tasks[item.id] = task
+                changed = true
+            }
+        }
+        if changed { commit(next, touching: .tasks) }
+    }
+
     @discardableResult
     func acceptCorptieTask(_ task: CorptieTask) -> CorptieTask {
         var next = state
