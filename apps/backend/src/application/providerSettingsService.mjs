@@ -118,9 +118,8 @@ export class ProviderSettingsService {
     const enabled = this.setup.providers.filter(provider => this.setup.isEnabled(provider.id));
     const groups = await Promise.all(enabled.map(async ({ id, name }) => {
       try {
-        const supports = capability => this.registry.supports(id, capability);
-        if (!supports(capabilities.ACCOUNT_QUOTA_OVERVIEW_READ)) {
-          return { id, name, state: supports(capabilities.ACCOUNT_USAGE_READ) ? "unavailable" : "unsupported", accounts: [] };
+        if (!this.registry.supports(id, capabilities.ACCOUNT_QUOTA_OVERVIEW_READ)) {
+          return { id, name, state: "unsupported", accounts: [] };
         }
         const rows = await this.registry.invoke(id, capabilities.ACCOUNT_QUOTA_OVERVIEW_READ, {
           refresh: refresh && (!filter.providerId || id === filter.providerId), accountId: filter.accountId

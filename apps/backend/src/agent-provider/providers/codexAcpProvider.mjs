@@ -49,7 +49,7 @@ export function createCodexAcpProvider(operations, options = {}) {
     },
     capabilities: options.capabilities ?? [
       AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE,
-      ...(operations.warmSessionRuntime ? [AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP] : []),
+      ...(typeof operations.warmSessionRuntime === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP] : []),
       ...(typeof operations.forkSession === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK] : []),
       ...(typeof operations.forkSession === "function" ? [AGENT_PROVIDER_CAPABILITIES.SESSION_FORK_WHILE_BUSY] : []),
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
@@ -89,7 +89,7 @@ export function createCodexAcpProvider(operations, options = {}) {
         : []),
       AGENT_PROVIDER_CAPABILITIES.BACKGROUND_PROMPT,
       ...(typeof operations.accountUsageScope === "function" ? [AGENT_PROVIDER_CAPABILITIES.ACCOUNT_USAGE_SCOPE] : []),
-      ...(operations.readAccountQuotaOverview ? [AGENT_PROVIDER_CAPABILITIES.ACCOUNT_QUOTA_OVERVIEW_READ] : []),
+      ...(typeof operations.readAccountQuotaOverview === "function" ? [AGENT_PROVIDER_CAPABILITIES.ACCOUNT_QUOTA_OVERVIEW_READ] : []),
       AGENT_PROVIDER_CAPABILITIES.ACCOUNT_USAGE_READ,
       AGENT_PROVIDER_CAPABILITIES.SESSION_USAGE_READ,
       AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH,
