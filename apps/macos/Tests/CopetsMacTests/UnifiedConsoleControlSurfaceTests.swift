@@ -435,15 +435,11 @@ struct UnifiedConsoleControlSurfaceTests {
         let controlsEnd = try #require(source.range(of: "var navigationMode:", range: controlsStart.upperBound..<source.endIndex))
         let controls = source[controlsStart.lowerBound..<controlsEnd.lowerBound]
 
-        let togglePosition = try #require(controls.range(of: "navigationModeToggle"))
-        let searchPosition = try #require(controls.range(of: "searchToggleButton"))
-        let sortPosition = try #require(controls.range(of: "outlineSortMenu"))
-        let archivePosition = try #require(controls.range(of: "taskArchiveToggle"))
-        #expect(sortPosition.lowerBound < togglePosition.lowerBound)
-        #expect(searchPosition.lowerBound < sortPosition.lowerBound)
-        #expect(togglePosition.lowerBound < archivePosition.lowerBound)
+        let toolbarPosition = try #require(controls.range(of: "consoleSidebarToolbar"))
         let creationPosition = try #require(controls.range(of: "outlineCreationMenu"))
-        #expect(creationPosition.lowerBound > archivePosition.lowerBound)
+        #expect(toolbarPosition.lowerBound < creationPosition.lowerBound)
+        #expect(!controls.contains("Menu {"))
+        #expect(!controls.contains("ellipsis"))
         #expect(controls.contains("VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)"))
         #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)"))
         #expect(controls.contains(".padding(.leading, 13)"))
@@ -455,14 +451,8 @@ struct UnifiedConsoleControlSurfaceTests {
             + MainWindowPageLayoutMetrics.sidebarCreationRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderBottomInset == 66)
         #expect(source.contains(".frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight == 48)
-        #expect(source.contains("Menu(\"视图\") {\n            navigationModeOption(.projectOutline, title: \"分组\")"))
         #expect(source.contains("Picker(\"排序方式\", selection:"))
-        #expect(!source.contains("Menu(\"排序方式\")"))
-        let menuStart = try #require(source.range(of: "var outlineSortMenu:"))
-        let menuEnd = try #require(source.range(of: "var cardWorkspaceSidebar:", range: menuStart.upperBound..<source.endIndex))
-        let menuContent = source[menuStart.lowerBound..<menuEnd.lowerBound]
-        #expect(!menuContent.contains("PlatformProjectOutlineToolbarGlyph"))
-        #expect(!menuContent.contains("platformProjectOutlineToolbarControl"))
+        #expect(source.contains("setWorkerArchiveVisible(!isShowingWorkerArchive)"))
         #expect(source.contains(".modifier(ConsoleTopEdgeEffectModifier())"))
         #expect(controls.contains(".platformProjectOutlineToolbarDensity(.titlebar)"))
         #expect(!controls.contains(".padding(.top, 2)"))
@@ -482,6 +472,74 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(mobile.contains("PlatformProjectOutlineToolbar("))
         #expect(mobile.contains(".platformProjectOutlineToolbarControl()"))
         #expect(source.contains(".platformProjectOutlineToolbarControl()"))
+    }
+
+    @Test @MainActor
+    func consoleToolbarKeepsFiveDirectControlsInOneRow() async throws {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarToolbar
+            .environment(\.accessibilityEnabled, true))
+        let height = MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: height),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        // AppKit owns the collapse button. SwiftUI exposes the other four controls as AX elements.
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
+            if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+               let id = node.value(forKey: "accessibilityIdentifier") as? String,
+               id.hasPrefix("project-outline-"), let frame = (node as AnyObject).accessibilityFrame?() {
+                frames[id] = frame
+                return
+            }
+            guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return }
+            for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+                collectSwiftUIFrames(child, into: &frames)
+            }
+        }
+
+        #expect(host.fittingSize.width <= MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
+        #expect(host.fittingSize.height == height)
+        let cases: [(CGFloat, NSAppearance.Name)] = [
+            (MainWindowMinimumSizePolicy.projectColumnMinimumWidth, .aqua),
+            (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
+            (540, .aqua)
+        ]
+        for (width, appearance) in cases {
+            window.appearance = NSAppearance(named: appearance)
+            window.setContentSize(.init(width: width, height: height))
+            host.layoutSubtreeIfNeeded()
+            _ = host.accessibilityChildrenInNavigationOrder()
+            try await Task.sleep(for: .milliseconds(60))
+            let collapse = try #require(descendants(host).compactMap { $0 as? NSButton }.first {
+                $0.accessibilityIdentifier() == "project-outline-collapse"
+            })
+            #expect(collapse.isEnabled && !collapse.isHiddenOrHasHiddenAncestor)
+            #expect(collapse.accessibilityLabel()?.isEmpty == false)
+            var frames: [String: NSRect] = [:]
+            collectSwiftUIFrames(host, into: &frames)
+            frames["project-outline-collapse"] = window.convertToScreen(collapse.convert(collapse.bounds, to: nil))
+            let row = window.convertToScreen(host.convert(host.bounds, to: nil))
+            #expect(row.width == width)
+            var previousEdge = row.minX
+            for name in ["collapse", "search", "sort", "view", "archive"] {
+                let identifier = "project-outline-\(name)"
+                let frame = try #require(frames[identifier], "Missing \(identifier) at \(width) pt: \(frames)")
+                #expect(frame.minX >= previousEdge && frame.maxX <= row.maxX)
+                #expect(abs(frame.midY - row.midY) < 1)
+                if name == "collapse" {
+                    #expect(frame.width > 0 && frame.height > 0)
+                    #expect(frame.midX - row.minX < height)
+                } else {
+                    #expect(frame.size == NSSize(width: height, height: height))
+                }
+                previousEdge = frame.maxX
+            }
+        }
     }
 
     @Test
