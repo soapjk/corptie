@@ -217,9 +217,19 @@ final class AppStateStore: ObservableObject {
         cachedSessions = sorted
         return sorted
     }
+    lazy var deviceProjects = DesktopProjectDirectory { [weak self] in
+        guard let self else { return }
+        cachedActiveSessions = nil
+        var next = commitToken
+        next.sequence &+= 1
+        next.sessions &+= 1
+        commitToken = next
+    }
+
     var activeSessions: [TaskSession] {
         if let cachedActiveSessions { return cachedActiveSessions }
-        let result = sessions.filter { $0.archived != true }
+        var result = sessions.filter { $0.archived != true }
+        result.append(contentsOf: deviceProjects.sessions.values)
         cachedActiveSessions = result
         return result
     }
@@ -321,6 +331,7 @@ final class AppStateStore: ObservableObject {
     }
 
     func session(_ id: String) -> TaskSession? {
+        if ClientWorkspaceScope.isScoped(id) { return deviceProjects.sessions[id] }
         if let direct = state.sessions[id] { return direct }
         if cachedSessionAliases == nil {
             cachedSessionAliases = ClientDetailNavigationPolicy.sessionAliases(state.sessions.values
@@ -329,8 +340,8 @@ final class AppStateStore: ObservableObject {
         guard let resolved = cachedSessionAliases?[id] else { return nil }
         return state.sessions[resolved]
     }
-    func task(_ id: String) -> CorptieTask? { state.tasks[id] }
-    func project(_ id: String) -> Project? { state.projects[id] }
+    func task(_ id: String) -> CorptieTask? { state.tasks[id] ?? deviceProjects.tasks[id] }
+    func project(_ id: String) -> Project? { state.projects[id] ?? deviceProjects.projects[id] }
     func agent(_ id: String) -> Role? { state.roles[id] }
 
     @discardableResult
@@ -461,6 +472,10 @@ final class AppStateStore: ObservableObject {
     // snapshot/change-set remains authoritative for ordering and live fields.
     @discardableResult
     func acceptCreatedSession(_ session: TaskSession) -> TaskSession {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            deviceProjects.accept(session)
+            return session
+        }
         if state.sessions[session.id] == nil {
             pendingCreatedSessionIDs.insert(session.id)
         }

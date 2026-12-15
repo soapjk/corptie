@@ -111,7 +111,7 @@ struct SessionModelMenuSurface: View {
             maxWidth: maxWidth, compact: compact) {
             if let session {
                 ComposerProviderModelPicker(context: .session(session), activeModels: models, activeModelID: currentModelId,
-                    catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning })
+                    catalog: renderInputs?.catalog ?? backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning })
                 .id(session.id)
                 .disabled(switchingModel || switchingReasoning)
             }

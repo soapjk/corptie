@@ -140,8 +140,9 @@ struct TaskHierarchyTests {
     @Test func rebindingRejectsLateErrorsAndIsolatesParents() throws {
         var state = TaskChildrenState()
         func start(_ id: String, _ logical: String) throws -> TaskChildrenState.Request {
-            try #require(state.begin(id: id, project: "p", logicalID: logical, version: 1,
-                                     more: false, force: false, contains: { _ in true }))
+            let request = state.begin(id: id, project: "p", logicalID: logical, version: 1,
+                                      more: false, force: false, contains: { _ in true })
+            return try #require(request)
         }
         let old = try start("a", "logical:old")
         let next = try start("a", "logical:new")

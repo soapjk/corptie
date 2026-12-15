@@ -62,6 +62,7 @@ final class SessionTimelineHistoryController: ObservableObject {
         expectedSelectionGeneration: UInt64?,
         retainedTailLimit: Int? = nil, acceptsResult: () -> Bool = { true }
     ) async -> TimelineAnchorWindowLoadResult {
+        guard !ClientWorkspaceScope.isScoped(session.id) else { return .unavailable }
         let anchorKind: String
         let anchorID: String
         if anchorRowID.hasPrefix("message:") {
@@ -203,6 +204,7 @@ final class SessionTimelineHistoryController: ObservableObject {
                 setEarlierHistoryLoadState(next, for: session.id)
                 return next
             }
+            guard !ClientWorkspaceScope.isScoped(session.id) else { throw ClientConnectionError.invalidResponse }
             var components = URLComponents(
                 url: baseURL.appending(path: "sessions/\(session.id)/history"),
                 resolvingAgainstBaseURL: false

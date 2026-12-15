@@ -5,6 +5,40 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct PadTaskCreationTests {
+    @Test func firstTaskDoesNotNeedAnExistingSession() async throws {
+        let (_, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: connection,
+            defaults: defaults, forConversation: true)
+        state.draft.title = "新任务_ABC123"
+        await state.loadOptions(connection)
+        await state.loadOptions(connection)
+        #expect(state.options?.sourceSessionId == "")
+        #expect(state.canSubmit)
+        await state.submit(connection)
+        #expect(state.result?.deliverySessionID == "logical:new")
+        #expect(CreationProtocol.posts == 1)
+    }
+
+    @Test func directTaskIgnoresUnboundCompletionAfterReconnecting() async throws {
+        let (_, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: connection,
+            defaults: defaults, forConversation: true)
+        state.draft.title = "新任务_ABC123"
+        await state.loadOptions(connection)
+        CreationProtocol.mode = "unknown"
+        await state.submit(connection)
+        let requestID = try #require(state.pending?.input.requestId)
+        let data = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "requestId": requestID,
+            "sessionId": "", "kind": "create_task", "status": "completed", "updatedAt": "now",
+            "taskResult": ["taskId": "task:first", "sessionId": "session:first", "projectId": "project:a"]])
+        state.acceptPushed(try JSONDecoder().decode(ClientCommandReceipt.self, from: data))
+        #expect(state.result == nil)
+        #expect(state.pending?.input.requestId == requestID)
+        #expect(CreationProtocol.posts == 1)
+    }
+
     @Test func conversationDoesNotReplaceAnExistingTaskDraft() async throws {
         let (task, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -210,13 +244,14 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let path = request.url!.path
+        let direct = path == "/client/v1/projects/project:a/tasks"
         if request.httpMethod == "GET", path.hasSuffix("/tasks") {
             let provider = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
             if provider != nil && Self.mode == "modelsUnavailable" {
                 respond(503, ["code": "MODEL_CATALOG_UNAVAILABLE"])
                 return
             }
-            respond(200, ["schemaVersion": 1, "sourceSessionId": "session:a", "project": ["id": "project:a", "name": "Project"],
+            respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
                 "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                 "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": [], "priorities": ["medium"]])
             return
@@ -235,9 +270,9 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
         if mode == "rejected" { respond(401, ["code": "INVALID_CREDENTIAL"]); return }
         let reply: @Sendable () -> Void = { [self] in
             let id = mode == "mismatch" ? "other-request" : Self.lock.withLock { Self.requestID }
-            respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": "session:a", "kind": "create_task",
+            respond(200, ["schemaVersion": 1, "requestId": id, "sessionId": direct ? "" : "session:a", "kind": "create_task",
                 "status": mode == "unknown" ? "unknown" : "completed", "updatedAt": "now",
-                "taskResult": ["taskId": "task:new", "sessionId": "session:new", "projectId": "project:a"]])
+                "taskResult": ["taskId": "task:new", "sessionId": "session:new", "projectId": "project:a", "logicalSessionId": "logical:new"]])
         }
         if mode == "delayed" { DispatchQueue.global().asyncAfter(deadline: .now() + 0.15, execute: reply) }
         else { reply() }

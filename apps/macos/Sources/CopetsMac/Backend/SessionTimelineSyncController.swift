@@ -31,17 +31,49 @@ enum DesktopSessionSync {
         return try await authenticatedTransport()
     }
 
+    /// Resolve scoped presentation IDs at the final boundary. A missing
+    /// workspace grant must never turn a remote write into a loopback write.
+    static func workspace(_ id: String) throws -> (transport: BackendTransport, owner: String) {
+        let transport = try AppStateStore.shared.deviceProjects.route(for: id)
+        guard let scope = transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
+        return (transport, try ClientSessionOwnershipContract.requireLogicalID(scope.resourceID(id)))
+    }
+
+    static func owner(of session: TaskSession) throws -> String {
+        if ClientWorkspaceScope.isScoped(session.id) { return try workspace(session.id).owner }
+        return try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId)
+    }
+
+    static func transport(for id: String) async throws -> BackendTransport {
+        if ClientWorkspaceScope.isScoped(id) { return try workspace(id).transport }
+        return try await messageTransport()
+    }
+
+    static func client(for id: String) async throws -> SessionSyncClient {
+        if ClientWorkspaceScope.isScoped(id) { return try workspace(id).transport.sessionSync }
+        return await client()
+    }
+
     private static let binding = SessionSyncBinding()
 
     static func beginStop(_ session: TaskSession, surface: SessionInterruptSurface) -> SessionStopGate.Request? {
         guard let turn = session.executionTurn else { return nil }
         let source = SessionInterruptSource.userAction(surface: surface)
+        if ClientWorkspaceScope.isScoped(session.id) {
+            guard let route = try? workspace(session.id) else { return nil }
+            return route.transport.sessionSync.stopGate.begin(sessionID: route.owner,
+                turnID: turn.turnId, bindingID: turn.bindingId, commandID: source.interactionId)
+        }
         return binding.stopGate.begin(sessionID: session.id,
             logicalID: session.logicalSessionId ?? session.external?.logicalSessionId,
             turnID: turn.turnId, bindingID: turn.bindingId, commandID: source.interactionId)
     }
 
-    static func stopPending(in id: String) -> Bool { binding.stopGate.holds(id) }
+    static func stopPending(in id: String) -> Bool {
+        guard ClientWorkspaceScope.isScoped(id) else { return binding.stopGate.holds(id) }
+        guard let route = try? workspace(id) else { return true }
+        return route.transport.sessionSync.stopGate.holds(route.owner)
+    }
 
     static func client() async -> SessionSyncClient {
         if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
@@ -70,7 +102,7 @@ extension BackendClient {
             pageLog.warning("pageWaiting session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public)")
         }
         defer { firstPageDeadline.cancel() }
-        if client == nil {
+        if client == nil && !ClientWorkspaceScope.isScoped(sessionID) {
             if settings == nil { await loadSettings() }
             if settings?.developmentPreview == true {
                 // The read-only preview serves stored messages without a live sync connection.
@@ -90,8 +122,27 @@ extension BackendClient {
             }
         }
         let source: SessionSyncClient
-        if let client { source = client } else { source = await DesktopSessionSync.client() }
-        let handle = await source.openSession(session.id)
+        let wireID: String
+        do {
+            if ClientWorkspaceScope.isScoped(sessionID) {
+                let route = try DesktopSessionSync.workspace(sessionID)
+                source = route.transport.sessionSync
+                wireID = route.owner
+            } else {
+                if let client { source = client } else { source = await DesktopSessionSync.client() }
+                wireID = sessionID
+            }
+        } catch {
+            if selectedSession?.id == sessionID { selectedTimelineLoadError = error.localizedDescription; isLoadingDetail = false }
+            return
+        }
+        let handle = await source.openSession(wireID)
+        let capabilities = Task {
+            if ClientWorkspaceScope.isScoped(sessionID), session.capabilities == nil || !session.isReady {
+                await refreshWorkspaceCapabilities(for: session)
+            }
+        }
+        defer { capabilities.cancel() }
         let restore = Task {
             if client == nil { await messageController.restoreFailedMessages(for: session) }
         }
@@ -101,7 +152,7 @@ extension BackendClient {
         state.historyHandles[observerID] = handle
         defer { state.historyHandles[observerID] = nil }
         for await update in handle.updates {
-            guard !Task.isCancelled, update.sessionID == session.id else { break }
+            guard !Task.isCancelled, update.sessionID == wireID else { break }
             if update.status == .removed || update.status == .authenticationRequired {
                 pageLog.error("pageAccessEnded session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public) authRequired=\(update.status == .authenticationRequired) selected=\(self.selectedSession?.id == sessionID) loading=\(self.isLoadingDetail)")
                 state.clearSyncPage()
@@ -133,6 +184,12 @@ extension BackendClient {
                     break
                 }
                 guard state.acceptSyncPage(page, revision: update.revision) else { continue }
+                if ClientWorkspaceScope.isScoped(sessionID), update.revision != nil {
+                    let presented = state.presenting(current)
+                    if presented.executionStatus != current.executionStatus || presented.executionTurn != current.executionTurn {
+                        appState.deviceProjects.accept(presented)
+                    }
+                }
                 if selectedSession?.id == session.id {
                     switch update.status {
                     case .failed, .protocolUnsupported:

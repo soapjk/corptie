@@ -990,7 +990,27 @@ final class BackendClient: ObservableObject {
     }
 
     func configureComposer(session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
-        try await sessionConfigurationController.configureComposer(session: session, setting: setting)
+        guard ClientWorkspaceScope.isScoped(session.id) else {
+            return try await sessionConfigurationController.configureComposer(session: session, setting: setting)
+        }
+        let route = try DesktopSessionSync.workspace(session.id)
+        let fields: [String: String]
+        switch setting {
+        case .model(let id): fields = ["model": id]
+        case .reasoning(let level): fields = ["reasoningLevel": level]
+        case .serviceTier(let id): fields = ["serviceTier": id]
+        case .permissions: throw ClientServiceFailure(statusCode: 409, code: "CAPABILITY_UNSUPPORTED")
+        }
+        let result = try await ClientSessionAPI(transport: route.transport).composer(sessionId: route.owner, update: fields)
+        guard var current = appState.session(session.id),
+              try appState.deviceProjects.route(for: session.id) === route.transport else {
+            throw ClientConnectionError.invalidResponse
+        }
+        current.external?.currentModel = result.currentModel
+        current.external?.currentReasoningLevel = result.currentReasoningLevel
+        current.external?.currentServiceTier = result.currentServiceTier
+        appState.deviceProjects.accept(current)
+        return current
     }
 
     func updateSessionPermissions(

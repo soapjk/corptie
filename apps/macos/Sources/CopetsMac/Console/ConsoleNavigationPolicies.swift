@@ -324,6 +324,7 @@ struct ConsoleGroupStatusIndicators: View {
 struct ConsoleProjectOutlineHeader: View {
     let project: Project
     var workspaceRoot: String? = nil
+    var deviceName: String? = nil
     let isExpanded: Bool
     let isSelected: Bool
     let isWorking: Bool
@@ -355,6 +356,7 @@ struct ConsoleProjectOutlineHeader: View {
                         .font(WorkbenchTypography.font(for: .navigation))
                         .foregroundStyle(.primary)
                         .lineLimit(1).truncationMode(.middle)
+                    if let deviceName { ProjectDeviceBadge(name: deviceName) }
                 }
                 .padding(.vertical, 3)
                 .contentShape(Rectangle())
@@ -391,11 +393,24 @@ struct ConsoleProjectOutlineHeader: View {
     }
 }
 
+struct ProjectDeviceBadge: View {
+    let name: String
+    var body: some View {
+        Label(name, systemImage: "desktopcomputer")
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: 100).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .background(.secondary.opacity(0.09), in: Capsule())
+            .help(name)
+    }
+}
+
 extension ConsoleProjectOutlineHeader: Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.actionOwner === rhs.actionOwner else { return false }
         return lhs.project == rhs.project
             && lhs.workspaceRoot == rhs.workspaceRoot
+            && lhs.deviceName == rhs.deviceName
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
             && lhs.isWorking == rhs.isWorking

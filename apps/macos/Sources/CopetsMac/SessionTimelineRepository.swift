@@ -57,7 +57,7 @@ final class SessionTimelineState: ObservableObject {
     }
 
     func receiveQueue(_ update: SessionViewUpdate) -> Bool {
-        guard update.sessionID == sessionID else { return false }
+        guard update.sessionID == messageQueue.sessionID else { return false }
         messageQueue.receive(update)
         guard update.onlyQueueChanged(after: syncRevision), update.before == syncBefore else { return false }
         syncRevision = update.revision
@@ -87,7 +87,7 @@ final class SessionTimelineState: ObservableObject {
 
     init(sessionID: String, detail: SessionTimelineSnapshot? = nil, timelineRevision: Int = 0) {
         self.sessionID = sessionID
-        self.messageQueue = ClientMessageQueueState(sessionID: sessionID)
+        self.messageQueue = ClientMessageQueueState(sessionID: ClientWorkspaceScope.parse(sessionID)?.resource ?? sessionID)
         self.detail = detail
         self.presentationDetail = detail
         self.timelineRevision = max(0, timelineRevision)
@@ -243,6 +243,7 @@ final class SessionTimelineRepository {
 
 enum SessionTimelineBindingReconciler {
     static func routeIdentity(of session: TaskSession) -> String {
+        if ClientWorkspaceScope.isScoped(session.id) { return session.id }
         let external = session.external
         return [
             external?.provider ?? "",

@@ -106,7 +106,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var routingVersion: Int? = nil
     var bindingId: String? = nil
     let id: String
-    let title: String
+    var title: String
     let agent: String
     let roleId: String?
     var sessionKind: SessionKind? = nil
@@ -141,7 +141,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var archiveReason: String? = nil
     let pinned: Bool?
     let sortOrder: Double?
-    let capabilities: SessionCapabilities?
+    var capabilities: SessionCapabilities?
     var external: ExternalSession?
     var actions: SessionActions? = nil
 

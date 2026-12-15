@@ -39,6 +39,14 @@ extension BackendClient {
         workspaceRecoveryStatus = nil
         workspaceStatusController.stopRefreshing()
         reconcileVisibleConversation(session)
+        if ClientWorkspaceScope.isScoped(session.id) {
+            Task { [weak self] in
+                await Task.yield()
+                guard let self, self.sessionSelectionController.generation == generation else { return }
+                await self.usageController.loadUsage(for: session.id)
+            }
+            return
+        }
         Task { [weak self] in
             await Task.yield()
             guard let self,
@@ -82,6 +90,10 @@ extension BackendClient {
         for session: TaskSession,
         expectedSelectionGeneration: UInt64
     ) async {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            await refreshWorkspaceCapabilities(for: session)
+            return
+        }
         guard bindingVerificationSessionIDs.insert(session.id).inserted else { return }
         defer { bindingVerificationSessionIDs.remove(session.id) }
         do {
@@ -102,6 +114,26 @@ extension BackendClient {
         guard sessionSelectionController.generation == expectedSelectionGeneration else { return }
     }
 
+    func refreshWorkspaceCapabilities(for session: TaskSession) async {
+        guard bindingVerificationSessionIDs.insert(session.id).inserted else { return }
+        defer { bindingVerificationSessionIDs.remove(session.id) }
+        do {
+            let route = try DesktopSessionSync.workspace(session.id)
+            let value = try await ClientSessionAPI(transport: route.transport).capabilities(sessionId: route.owner)
+            try Task.checkCancellation()
+            guard value.sessionId == route.owner || value.logicalSessionId == route.owner,
+                  var current = appState.session(session.id),
+                  try appState.deviceProjects.route(for: current.id) === route.transport else {
+                throw ClientConnectionError.invalidResponse
+            }
+            current.applyWorkspaceCapabilities(value)
+            appState.deviceProjects.accept(current)
+        } catch {
+            guard !Task.isCancelled, selectedSession?.id == session.id else { return }
+            reportConversationFailure(error.localizedDescription, sessionID: session.id)
+        }
+    }
+
     func reloadSelectedSessionMessages() async {
         guard let session = selectedSession else { return }
         selectedTimelineLoadError = nil
@@ -110,6 +142,11 @@ extension BackendClient {
     }
 
     func loadSessionMessages(_ session: TaskSession) async {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            await refreshWorkspaceCapabilities(for: session)
+            try? await DesktopSessionSync.client(for: session.id).resume()
+            return
+        }
         if settings?.developmentPreview == true {
             await observeSessionPage(session, firstPageOnly: true)
             return

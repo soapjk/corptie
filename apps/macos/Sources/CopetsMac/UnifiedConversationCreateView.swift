@@ -12,6 +12,9 @@ struct UnifiedCreationContext {
 
     static func resolve(session: TaskSession?, projectID: String?, chatSpace: Bool = false) -> Self {
         let targetProject = chatSpace ? nil : (projectID ?? session?.projectId)
+        let source = session.flatMap { ClientWorkspaceScope.parse($0.id)?.scope }
+        let destination = targetProject.flatMap { ClientWorkspaceScope.parse($0)?.scope }
+        guard source == destination else { return .init(projectID: targetProject) }
         return .init(projectID: targetProject, roleID: session?.roleId,
                      providerID: session?.external?.provider, modelID: session?.external?.currentModel)
     }
@@ -61,37 +64,29 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var requestID = UUID().uuidString.lowercased()
     @Published var messageID = "message:\(UUID().uuidString.lowercased())"
     @Published var deliveryID = "delivery:\(UUID().uuidString.lowercased())"
-    @Published var remote: RemoteConversation?
-    @Published var remoteOptions: ClientChatCreationOptions?
-    @Published var remoteAgent = ""
-    @Published var remoteProvider = ""
-    @Published var remoteSessionID: String?
-
-    func selectRemote(_ target: RemoteProjectTarget) {
-        guard !submissionStarted, !busy else { return }
-        selectProject(nil)
-        parentTaskID = nil
-        remote = RemoteConversation(target)
-    }
+    @Published var projectCatalog: ProviderCatalogStore?
+    @Published var catalogProjectID: String?
 
     func selectProject(_ id: String?) {
         guard !submissionStarted, !busy else { return }
-        if remote != nil {
-            remote = nil
-            remoteOptions = nil
-            remoteSessionID = nil
-            remoteAgent = ""
-            remoteProvider = ""
-            error = nil
+        if projectID != id {
+            projectCatalog = nil
+            catalogProjectID = nil
+            if ClientWorkspaceScope.isScoped(projectID) || ClientWorkspaceScope.isScoped(id) {
+                roleID = nil
+                providerID = ""
+                modelID = ""
+                reasoningLevel = nil
+                serviceTier = "default"
+                error = nil
+            }
         }
         if projectID != id { parentTaskID = nil }
         projectID = id
     }
     func prepare(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
-        if remoteSessionID != nil && !busy && prompt.isEmpty && imageURLs.isEmpty && !editingProject {
-            selectProject(nil)
-        }
-        guard remote == nil, prompt.isEmpty, imageURLs.isEmpty, !submissionStarted, !editingProject else { return }
+        guard prompt.isEmpty, imageURLs.isEmpty, !submissionStarted, !editingProject else { return }
+        selectProject(context.projectID)
         self.context = context; self.parentTaskID = parentTaskID
         projectID = context.projectID; roleID = context.roleID
         providerID = context.providerID ?? ""; modelID = context.modelID ?? ""
@@ -131,7 +126,10 @@ struct CreationComposerContent: View {
 struct UnifiedConversationCreateView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @ObservedObject private var backend = BackendClient.shared
-    @ObservedObject private var catalog = BackendClient.shared.modelCatalog
+    @ObservedObject private var localCatalog = BackendClient.shared.modelCatalog
+    private var catalog: ProviderCatalogStore { draftState.projectCatalog ?? localCatalog }
+    private var usesWorkspace: Bool { ClientWorkspaceScope.isScoped(projectID) }
+    private var directory: DesktopProjectDirectory { backend.appState.deviceProjects }
     @ObservedObject private var draftState: UnifiedCreationDraft
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
@@ -176,23 +174,19 @@ struct UnifiedConversationCreateView: View {
         _deliveryID = Binding(get: { draft.deliveryID }, set: { draft.deliveryID = $0 })
     }
 
-    private var project: Project? { client.projects.first { $0.id == projectID } }
+    private var project: Project? { projectID.flatMap { backend.appState.project($0) } }
     private var roles: [Role] {
         // Roles are global resources; Project selection must not narrow this menu.
-        client.roles.filter { $0.status == "available" }
+        if usesWorkspace { return draftState.projectCatalog?.roles ?? [] }
+        return client.roles.filter { $0.status == "available" }
     }
     private var providers: [AgentProviderDescriptor] {
-        catalog.agentProviders.filter { $0.supports("session.create") && $0.isExecutionEnabled }
+        if usesWorkspace && draftState.catalogProjectID != projectID { return [] }
+        return catalog.agentProviders.filter { $0.supports("session.create") && $0.isExecutionEnabled }
     }
     private var selectedProvider: AgentProviderDescriptor? { providers.first { $0.id == providerID } }
     private var validation: String? {
-        if draftState.remote != nil {
-            guard draftState.remoteOptions != nil else { return L10n("正在读取远端配置…") }
-            if draftState.remoteAgent.isEmpty || draftState.remoteProvider.isEmpty {
-                return L10n("远端项目需要可用的 Agent 和 Provider")
-            }
-            return nil
-        }
+        if usesWorkspace && draftState.catalogProjectID != projectID { return L10n("正在读取远端配置…") }
         if taskMode && project == nil { return L10n("请选择项目。") }
         if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用 Agent。") }
         if !providers.contains(where: { $0.id == providerID }) { return L10n("请选择可用执行引擎。") }
@@ -231,9 +225,6 @@ struct UnifiedConversationCreateView: View {
                     draftState.selectProject(created.id)
                     editingProject = false
                     reconcile()
-                }, onRemoteCreated: { target in
-                    draftState.selectRemote(target)
-                    editingProject = false
                 })
             } else {
                 draft
@@ -242,9 +233,7 @@ struct UnifiedConversationCreateView: View {
         .frame(maxWidth: submissionStarted ? .infinity : 760)
         .padding(submissionStarted ? 0 : 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .task(id: draftState.remote.map { ObjectIdentifier($0) }) {
-            if let remote = draftState.remote, draftState.remoteOptions == nil { await loadRemoteOptions(remote) }
-        }
+        .task(id: projectID) { await loadProjectOptions() }
         .onAppear { draftState.isPresented = true; completeVisibleCreation() }
         .onDisappear {
             draftState.isPresented = false
@@ -260,10 +249,11 @@ struct UnifiedConversationCreateView: View {
                                                approval: defaults?.approvalPolicy ?? "on-request")
                 draftState.permissionInitialized = true
             }
-            if !submissionStarted, providerID.isEmpty, context.providerID == nil, let defaults = backend.settingsController.settings?.newSessionDefaults?.taskCreation {
+            if !usesWorkspace, !submissionStarted, providerID.isEmpty, context.providerID == nil, let defaults = backend.settingsController.settings?.newSessionDefaults?.taskCreation {
                 providerID = defaults.providerId ?? ""; modelID = defaults.model ?? ""
             }
             reconcile()
+            guard !usesWorkspace else { return }
             if client.roles.isEmpty { await client.refreshRoles() }
             if client.projects.isEmpty { await client.refreshProjects() }
             if catalog.agentProviders.isEmpty { await backend.loadProviders() }
@@ -284,12 +274,8 @@ struct UnifiedConversationCreateView: View {
 
     private var draft: some View {
         ConversationCreationSurface {
-            if let remote = draftState.remote, let id = draftState.remoteSessionID {
-                RemoteSessionTimeline(target: remote.target, sessionID: id).font(.body)
-            } else {
-                Text(L10n("今天想做什么？"))
+            Text(L10n("今天想做什么？"))
                 .background(ComposerTransitionAnchor(sessionID: nil, decoration: "title"))
-            }
         } composer: {
                 ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
                     creationToolbar
@@ -319,8 +305,8 @@ struct UnifiedConversationCreateView: View {
         } notice: {
             if let error {
                 Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                if let remote = draftState.remote, draftState.remoteOptions == nil {
-                    Button(L10n("重试")) { Task { await loadRemoteOptions(remote) } }
+                if usesWorkspace && draftState.catalogProjectID != projectID {
+                    Button(L10n("重试")) { Task { await loadProjectOptions() } }
                         .buttonStyle(.corptieAction)
                 }
             } else if let validation {
@@ -347,42 +333,35 @@ struct UnifiedConversationCreateView: View {
                 Image(systemName: "plus").font(.system(size: 16))
                     .frame(width: 28, height: 28).contentShape(Rectangle())
             }.buttonStyle(.corptieInline).help(L10n("添加图片")).disabled(submissionStarted)
-            if draftState.remote != nil {
-                Spacer()
-                if let options = draftState.remoteOptions {
-                    CorptiePicker(L10n("执行引擎"), selection: $draftState.remoteProvider) {
-                        ForEach(options.providers.filter(\.available)) { Text($0.name).tag($0.id) }
-                    }.fixedSize().disabled(draftState.remoteSessionID != nil)
-                }
-            } else {
+            if !usesWorkspace {
                 DraftComposerUsageSurface(provider: providerID,
                     model: modelID.isEmpty ? catalog.defaultModel(for: providerID) : modelID,
                     supported: selectedProvider?.supports("usage.account.read"), baseURL: backend.baseURL)
                     .id("\(providerID):\(modelID.isEmpty ? catalog.defaultModel(for: providerID) ?? "" : modelID)")
-                Spacer(minLength: 0)
-                if selectedProvider?.supports("configuration.permissions.update") == true {
-                    ComposerPermissionMenu(selection: draftState.permission, disabled: submissionStarted) {
-                        draftState.permission = $0
-                    }
-                }
-                let modelLabel = catalog.models(for: providerID).first { $0.id == modelID }?.name
-                    ?? (modelID.isEmpty ? L10n("默认模型") : modelID)
-                ComposerModelPickerButton(currentProvider: providerID, providers: providers, currentModelLabel: modelLabel,
-                    reasoning: draftState.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
-                    serviceTier: draftState.serviceTier, maxWidth: 194) {
-                    ComposerProviderModelPicker(context: .draft(provider: providerID, reasoning: $draftState.reasoningLevel,
-                        serviceTier: $draftState.serviceTier, select: { provider, model in
-                            providerID = provider
-                            modelID = model
-                        }), activeModels: catalog.models(for: providerID), activeModelID: modelID,
-                        catalog: catalog, backend: backend, canAct: { !submissionStarted })
-                }
-                .disabled(submissionStarted)
-                .help(L10n("Choose provider and model"))
-                .accessibilityLabel(L10nFormat("%@: %@", L10n("Choose provider and model"), modelLabel))
-                .accessibilityIdentifier("creation-provider-model-menu")
-                .accessibilityValue(ComposerServiceTier.isFast(draftState.serviceTier) ? "Fast" : "")
             }
+            Spacer(minLength: 0)
+            if selectedProvider?.supports("configuration.permissions.update") == true {
+                ComposerPermissionMenu(selection: draftState.permission, disabled: submissionStarted) {
+                    draftState.permission = $0
+                }
+            }
+            let modelLabel = catalog.models(for: providerID).first { $0.id == modelID }?.name
+                ?? (modelID.isEmpty ? L10n("默认模型") : modelID)
+            ComposerModelPickerButton(currentProvider: providerID, providers: providers, currentModelLabel: modelLabel,
+                reasoning: draftState.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
+                serviceTier: draftState.serviceTier, maxWidth: 194) {
+                ComposerProviderModelPicker(context: .draft(provider: providerID, reasoning: $draftState.reasoningLevel,
+                    serviceTier: $draftState.serviceTier, select: { provider, model in
+                        providerID = provider
+                        modelID = model
+                    }), activeModels: catalog.models(for: providerID), activeModelID: modelID,
+                    catalog: catalog, backend: backend, canAct: { !submissionStarted })
+            }
+            .disabled(submissionStarted || providers.isEmpty)
+            .help(L10n("Choose provider and model"))
+            .accessibilityLabel(L10nFormat("%@: %@", L10n("Choose provider and model"), modelLabel))
+            .accessibilityIdentifier("creation-provider-model-menu")
+            .accessibilityValue(ComposerServiceTier.isFast(draftState.serviceTier) ? "Fast" : "")
             ComposerSendControl(disabled: busy || draftState.importingLocalImages || validation != nil || (!hasSendableText && imageURLs.isEmpty),
                                 busy: busy, action: submit)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -394,50 +373,42 @@ struct UnifiedConversationCreateView: View {
     private var creationDestination: some View {
         HStack(spacing: 18) {
             DesktopProjectPicker(draft: draftState, projectName: project?.displayName)
-            if draftState.remote != nil {
-                if let options = draftState.remoteOptions {
-                    CorptiePicker(L10n("角色"), selection: $draftState.remoteAgent) {
-                        ForEach(options.roles) { Text($0.name).tag($0.id) }
-                    }.fixedSize().disabled(draftState.remoteSessionID != nil)
-                }
-            } else {
-                Button { choosingRole = true } label: {
-                    HStack(spacing: 6) {
-                        if let role = roles.first(where: { $0.roleId == roleID }) {
-                            RoleCardAvatar(role: role, size: 20)
-                            Text(role.name).lineLimit(1).truncationMode(.tail)
-                        } else {
-                            Image(systemName: "person.crop.circle")
-                            Text(L10n("角色"))
-                        }
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.corptieAttribute)
-                .frame(maxWidth: 180, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: true)
-                .accessibilityLabel(L10n("角色"))
-                .conversationCard(isPresented: $choosingRole) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(roles) { role in
-                                Button {
-                                    roleID = role.roleId
-                                    choosingRole = false
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        RoleCardAvatar(role: role, size: 24)
-                                        Text(role.name).lineLimit(1)
-                                        Spacer(minLength: 12)
-                                        if role.roleId == roleID { Image(systemName: "checkmark") }
-                                    }
-                                    .padding(8).contentShape(Rectangle())
-                                }.buttonStyle(.corptieInline)
-                            }
+            Button { choosingRole = true } label: {
+                HStack(spacing: 6) {
+                    if let role = roles.first(where: { $0.roleId == roleID }) {
+                        RoleCardAvatar(role: role, size: 20)
+                        Text(role.name).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        Image(systemName: "person.crop.circle")
+                        Text(L10n("角色"))
+                    }
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieAttribute)
+            .frame(maxWidth: 180, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: true)
+            .accessibilityLabel(L10n("角色"))
+            .conversationCard(isPresented: $choosingRole) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(roles) { role in
+                            Button {
+                                roleID = role.roleId
+                                choosingRole = false
+                            } label: {
+                                HStack(spacing: 8) {
+                                    RoleCardAvatar(role: role, size: 24)
+                                    Text(role.name).lineLimit(1)
+                                    Spacer(minLength: 12)
+                                    if role.roleId == roleID { Image(systemName: "checkmark") }
+                                }
+                                .padding(8).contentShape(Rectangle())
+                            }.buttonStyle(.corptieInline)
                         }
                     }
-                    .frame(width: 240, height: min(320, CGFloat(roles.count) * 44))
-                    .padding(8)
                 }
+                .frame(width: 240, height: min(320, CGFloat(roles.count) * 44))
+                .padding(8)
             }
             Spacer(minLength: 0)
         }
@@ -474,44 +445,23 @@ struct UnifiedConversationCreateView: View {
         }
     }
 
-    @MainActor private func loadRemoteOptions(_ remote: RemoteConversation) async {
+    @MainActor private func loadProjectOptions() async {
+        guard !submissionStarted, let id = projectID, usesWorkspace, draftState.catalogProjectID != id else { return }
         error = nil
         do {
-            let options = try await remote.options()
-            guard !Task.isCancelled, draftState.remote === remote else { return }
-            draftState.remoteAgent = options.roles.first?.id ?? ""
-            draftState.remoteProvider = options.preferredProvider ?? ""
-            draftState.remoteOptions = options
+            guard let target = directory.target(id) else { throw ClientConnectionError.invalidCredential }
+            let result = ProviderCatalogStore(baseURL: backend.baseURL, publishError: { _ in })
+            try await result.loadWorkspace(target)
+            guard projectID == id, !Task.isCancelled else { return }
+            draftState.projectCatalog = result
+            draftState.catalogProjectID = id
+            reconcile()
         } catch {
-            if !Task.isCancelled && draftState.remote === remote { self.error = error.localizedDescription }
-        }
-    }
-
-    private func submitRemote(_ remote: RemoteConversation) {
-        guard !busy, !draftState.importingLocalImages, validation == nil,
-              let input = draftState.editor.submission(allowingImageOnly: !imageURLs.isEmpty) else { return }
-        busy = true
-        error = nil
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                draftState.remoteSessionID = try await remote.send(text: input.text, urls: imageURLs,
-                    agent: draftState.remoteAgent, provider: draftState.remoteProvider)
-                _ = draftState.editor.clear(ifUnchangedSince: input)
-                let images = draftState.localDraftImages
-                draftState.localDraftImages = []
-                imageURLs = []
-                draftState.editor.draft.images = []
-                for image in images { try? await ComposerDraftImageStore.shared.remove(image) }
-            } catch {
-                draftState.remoteSessionID = remote.sessionID
-                self.error = error.localizedDescription
-            }
+            if projectID == id && !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 
     private func submit() {
-        if let remote = draftState.remote { submitRemote(remote); return }
         let service = UnifiedCreationService(backend: backend)
         if let submission = draftState.submission {
             draftState.start(submission, service: service)

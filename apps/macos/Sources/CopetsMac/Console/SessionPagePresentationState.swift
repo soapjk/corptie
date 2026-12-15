@@ -94,13 +94,17 @@ final class SessionPageRenderInputs {
     private struct Binding: Equatable {
         let provider: String?; let thread: String?; let logical: String?; let routing: Int?; let cwd: String?; let workspace: String?
         init(_ session: TaskSession) {
-            provider = session.external?.provider; thread = session.external?.threadId
-            logical = session.external?.logicalSessionId; routing = session.external?.routingVersion
+            // On paired hosts the logical Session is stable while capabilities
+            // (including Provider) arrive after the first hierarchy page.
+            let scoped = ClientWorkspaceScope.isScoped(session.id)
+            provider = scoped ? nil : session.external?.provider; thread = session.external?.threadId
+            logical = scoped ? session.id : session.external?.logicalSessionId; routing = session.external?.routingVersion
             cwd = session.external?.cwd; workspace = session.external?.workspace?.path
         }
     }
     @ObservationIgnored private let businessHandle: ClientDetailBusinessHandle
     @ObservationIgnored private let binding: Binding
+    @ObservationIgnored let catalog: ProviderCatalogStore
     @ObservationIgnored private let backend: BackendClient
     @ObservationIgnored private let sourceState: AppStateStore
     @ObservationIgnored private let timeline: SessionTimelineState
@@ -157,9 +161,21 @@ final class SessionPageRenderInputs {
          entities: EntityAPIClient = .shared, search: UnifiedSearchNavigation = .shared,
          sourceState: AppStateStore? = nil) {
         self.session = session; self.scope = scope; self.backend = backend; self.binding = Binding(session)
+        if let target = backend.appState.deviceProjects.target(session.projectId) {
+            let selected = ProviderCatalogStore(baseURL: backend.baseURL, publishError: { _ in })
+            selected.bind(target, session: session)
+            self.catalog = selected
+        } else { self.catalog = backend.modelCatalog }
         self.businessHandle = backend.detailBusinessRepository.entry(for: scope)
         self.sourceState = sourceState ?? backend.appState
         self.timeline = timeline; self.projection = projection; self.entities = entities; self.search = search
+        // A frozen page suspends its regular subscriptions. The handle's
+        // one-way revocation must still retire its retained content.
+        withObservationTracking {
+            _ = businessHandle.retired
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.retire() }
+        }
     }
 
     /// Hidden pages retain their view/editor values, not upstream subscriptions.
@@ -172,7 +188,7 @@ final class SessionPageRenderInputs {
         observe(backend.objectWillChange, .backend)
         observe(backend.supplementaryDataController.objectWillChange, .supplementary)
         observe(backend.sessionCommandController.objectWillChange, .commands)
-        observe(backend.modelCatalog.objectWillChange, .catalog)
+        observe(catalog.objectWillChange, .catalog)
         observe(entities.sessionGroupingDidChange, .entities)
         observe(search.objectWillChange, .search)
         observe(backend.sessionRestartActivityController.objectWillChange, .restart)
@@ -330,9 +346,12 @@ final class SessionPageRenderInputs {
         let trace = SessionSwitchTrace.shared.start(.pageFlush, sessionID: scope.sessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
         refreshCount += 1
-        if changes.contains(.metadata) { mentionSessions = sourceState.sessions }
+        if changes.contains(.metadata) && !ClientWorkspaceScope.isScoped(session.id) { mentionSessions = sourceState.sessions }
         if !changes.intersection([.metadata, .timeline]).isEmpty, let value = latestSession(), session != value {
-            if session.external?.provider != value.external?.provider { changes.insert(.catalog) }
+            if session.external?.provider != value.external?.provider {
+                if let target = catalog.workspace { catalog.bind(target, session: value) }
+                changes.insert(.catalog)
+            }
             session = value
         }
         // A shared projection may be published while this page is resuming or
@@ -374,14 +393,23 @@ final class SessionPageRenderInputs {
             restarting = source.restartingSessionIds.contains(scope.sessionID)
         }
         if changes.contains(.catalog) {
-            let source = backend.modelCatalog, provider = session.external?.provider
+            let source = catalog, provider = session.external?.provider
             providers = source.agentProviders; models = source.models(for: provider)
             defaultModel = source.defaultModel(for: provider); defaultReasoning = source.defaultReasoning(for: provider)
             loadingModels = source.isLoadingCodexModels
         }
         if changes.contains(.entities) {
-            tasks = entities.tasks; projects = entities.projects; roles = entities.roles
-            mentionSessions = backend.sessions
+            if let target = catalog.workspace, let device = target.transport.workspaceScope {
+                projects = sourceState.deviceProjects.projects(on: target.host)
+                tasks = sourceState.deviceProjects.tasks.values.filter { $0.projectId == session.projectId }
+                roles = []
+                mentionSessions = sourceState.deviceProjects.sessions.values.filter {
+                    ClientWorkspaceScope.parse($0.id)?.scope == device
+                }
+            } else {
+                tasks = entities.tasks; projects = entities.projects; roles = entities.roles
+                mentionSessions = sourceState.sessions
+            }
         }
         if changes.contains(.entities) || changes.contains(.metadata) {
             mentionCatalogRevision &+= 1

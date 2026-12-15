@@ -138,6 +138,24 @@ final class SessionOrganizationController {
 
         Task {
             do {
+                if ClientWorkspaceScope.isScoped(session.id) {
+                    let route = try DesktopSessionSync.workspace(session.id)
+                    let requestID = UUID().uuidString
+                    var input = ClientTaskUpdate(requestId: requestID)
+                    input.title = trimmedTitle
+                    input.titleSessionId = route.owner
+                    let receipt = try await ClientSessionAPI(transport: route.transport)
+                        .taskCommand(logicalSessionID: route.owner, command: .update, body: input)
+                    guard receipt.requestId == requestID, receipt.kind == "task_update", receipt.status == "completed",
+                          var current = AppStateStore.shared.session(session.id),
+                          try AppStateStore.shared.deviceProjects.route(for: session.id) === route.transport else {
+                        throw BackendError.message(receipt.errorCode ?? L10n("Could not rename session."))
+                    }
+                    current.title = trimmedTitle
+                    AppStateStore.shared.deviceProjects.accept(current)
+                    onSuccess()
+                    return
+                }
                 var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)"))
                 request.httpMethod = "PATCH"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")

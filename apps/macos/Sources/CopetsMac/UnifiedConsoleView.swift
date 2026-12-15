@@ -32,6 +32,7 @@ struct UnifiedConsoleView: View {
     /// never enter the resident active State Sync index.
     @StateObject var archivedSessionIndexStore = SessionIndexStore()
     let entityClient = EntityAPIClient.shared
+    @ObservedObject var deviceProjects = AppStateStore.shared.deviceProjects
     @StateObject var layoutState = PanelLayoutState()
     @ObservedObject var presentationCache = SessionPresentationCache.shared
     @ObservedObject var viewportController = SessionViewportController.shared
@@ -166,6 +167,9 @@ struct UnifiedConsoleView: View {
         .environment(\.isLiquidGlass, false)
         .modifier(ConversationSkinHost())
 
+        .task(id: sidebarState.isSelected && backendClient.isOnline) {
+            if sidebarState.isSelected && backendClient.isOnline { await deviceProjects.discover() }
+        }
         .task(id: outlinePreparationKey) { await prepareOutline() }
         .onAppear {
             sessionIndexStore.updateProjectTasks(entityClient.tasks)
@@ -503,7 +507,14 @@ struct UnifiedConsoleView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.top, 10)
             }
-            ConsoleCardWorkspace(isActive: navigationMode == .taskCards, projects: entityClient.projects, tasks: entityClient.tasks,
+            if navigationMode == .taskCards && !isShowingWorkerArchive {
+                ForEach(deviceProjects.hosts) { host in
+                    deviceHeading(host).padding(.horizontal, 10)
+                }
+            }
+            ConsoleCardWorkspace(isActive: navigationMode == .taskCards,
+                projects: entityClient.projects + visibleDeviceProjects,
+                tasks: entityClient.tasks + (visibleDeviceProjects.isEmpty ? [] : Array(deviceProjects.tasks.values)),
                 // The clipped, hit-test-disabled card column must not rebuild
                 // the full session projection on every window geometry frame.
                 sessions: navigationMode == .taskCards ? sessionIndexStore.rows.map(\.session) : [],
@@ -1214,6 +1225,7 @@ struct UnifiedConsoleView: View {
                     guard creationDraft === draft, showNewSessionCreation else { return }
                     draft.preserveFollowup(for: session, in: composerDraftRepository)
                     viewportController.pendingCreationSessionID = session.id
+                    synchronizeConsoleSelection(with: session)
                     backendClient.acceptCreatedSession(session)
                     showNewSessionCreation = false
                     creationDraft = UnifiedCreationDraft()

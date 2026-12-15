@@ -16,7 +16,7 @@ enum MacCredentialServices {
             do {
                 let body = try JSONDecoder().decode(Body.self, from: Data(record.text.utf8))
                 stage = "authenticate"
-                let transport = try await DesktopSessionSync.messageTransport()
+                let transport = try await DesktopSessionSync.transport(for: record.displaySessionID)
                 let api = ClientSessionAPI(transport: transport)
                 stage = "resolveManagedImages"
                 var images: [ClientDraftImage] = []
@@ -33,7 +33,7 @@ enum MacCredentialServices {
                 pins.append(contentsOf: repeatElement(nil, count: record.images.count))
                 images.append(contentsOf: record.images)
                 stage = "submit"
-                let receipt = try await api.sendSynchronized(using: DesktopSessionSync.client(),
+                let receipt = try await api.sendSynchronized(using: DesktopSessionSync.client(for: record.displaySessionID),
                     sessionID: record.sessionID, commandID: record.id, messageID: messageID, createdAt: record.createdAt,
                     text: body.text, images: images, mentions: body.mentions ?? [], voice: record.voice, imagePins: pins,
                     retryRejectedAt: record.retryRejectedAt, beforeSubmission: beforeSubmission)
@@ -45,7 +45,7 @@ enum MacCredentialServices {
                 throw error
             }
         }, synchronizedReceipt: { record in
-            let transport = try await DesktopSessionSync.authenticatedTransport()
+            let transport = try await DesktopSessionSync.transport(for: record.displaySessionID)
             return try await ClientSessionAPI(transport: transport).synchronizedReceipt(commandID: record.id)
         }
     )

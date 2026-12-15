@@ -194,6 +194,9 @@ final class UnifiedCreationService: UnifiedCreationServing {
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession {
         let data: Data
         if let projectID = input.projectID {
+            if ClientWorkspaceScope.isScoped(projectID) {
+                return try await createWorkspaceTask(input, projectID: projectID)
+            }
             let observation = UnifiedCreationProgressEvents.updates
                 .filter { $0.taskID == "task:\(input.requestID)" }
                 .sink { progress($0.stage) }
@@ -226,6 +229,39 @@ final class UnifiedCreationService: UnifiedCreationServing {
         return session
     }
 
+    private func createWorkspaceTask(_ input: UnifiedCreationSubmission, projectID: String) async throws -> TaskSession {
+        let directory = backend.appState.deviceProjects
+        guard let target = directory.target(projectID), let scope = target.transport.workspaceScope else {
+            throw ClientConnectionError.invalidCredential
+        }
+        var body = ClientTaskCreation(requestId: input.requestID, projectId: target.id, title: input.initialTitle,
+            mainRoleId: input.roleID, providerId: input.providerID)
+        body.model = input.modelID.isEmpty ? nil : input.modelID
+        if let parent = input.parentTaskID {
+            guard let task = directory.tasks[parent], task.projectId == projectID, let owner = task.logicalSessionId else {
+                throw ClientConnectionError.invalidResponse
+            }
+            body.parentLogicalSessionId = try scope.resourceID(owner)
+        }
+        let api = ClientSessionAPI(transport: target.transport)
+        let receipt = try await api.createProjectTask(body)
+        guard let result = receipt.completedTask(in: target.id) else {
+            throw BackendError.message(receipt.errorCode ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
+        }
+        let owner = try ClientSessionOwnershipContract.requireLogicalID(result.logicalSessionId)
+        var session = TaskSession.workspace(scope, owner: owner, task: result.taskId, project: result.projectId,
+            title: body.title, role: body.mainRoleId, updated: receipt.updatedAt, status: "complete",
+            parent: body.parentLogicalSessionId)
+        guard directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
+        directory.accept(session)
+        let capabilities = try await api.capabilities(sessionId: owner)
+        guard capabilities.sessionId == owner || capabilities.logicalSessionId == owner || capabilities.sessionId == result.sessionId,
+              directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidResponse }
+        session.applyWorkspaceCapabilities(capabilities, provider: body.providerId)
+        directory.accept(session)
+        return session
+    }
+
     func configure(_ session: TaskSession, setting: ClientHostSessionSetting) async throws -> TaskSession {
         try await backend.configureComposer(session: session, setting: setting)
     }
@@ -246,7 +282,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
         do {
             let (data, response) = try await MacCredentialServices.loopbackMessageSender.sendInitialMessage(
                 baseURL: backend.baseURL, sessionID: session.id,
-                logicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId), messageID: input.messageID,
+                logicalSessionID: try DesktopSessionSync.owner(of: session), messageID: input.messageID,
                 deliveryID: input.deliveryID, text: input.text, managedPaths: images.map(\.managedPath), images: localImages, managedReferences: images)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))

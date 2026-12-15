@@ -10,7 +10,6 @@ struct ProjectCreateView: View {
     var dismissOnCreated = true
     var onCancel: (() -> Void)? = nil
     var onCreated: (Project) -> Void = { _ in }
-    var onRemoteCreated: ((RemoteProjectTarget) -> Void)?
     @State private var route: BackendTransport?
     @State private var options: ClientProjectCreationOptions?
     @State private var remoteRoles: Set<String> = []
@@ -279,7 +278,7 @@ struct ProjectCreateView: View {
             defer { isCreating = false }
             do {
                 let target = try await RemoteProjectTarget.create(host: host, route: route, input: input)
-                onRemoteCreated?(target)
+                onCreated(try AppStateStore.shared.deviceProjects.insert(target, created: true))
                 if dismissOnCreated { dismiss() }
             } catch let error as BackendError where error.code == "PROJECT_REPOSITORY_ROOT_REQUIRED" {
                 directoryError = error.localizedDescription

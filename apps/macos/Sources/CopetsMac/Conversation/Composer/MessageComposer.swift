@@ -180,7 +180,7 @@ struct SessionMessageComposerSurface: View {
                             Task { @MainActor in
                                 defer { stoppingCapacityWait = false }
                                 do {
-                                    try await DesktopSessionSync.client().stop(request)
+                                    try await DesktopSessionSync.client(for: session.id).stop(request)
                                     guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
                                     capacityPickerSessionID = session.id
                                 } catch {
@@ -373,7 +373,7 @@ struct SessionMessageComposerSurface: View {
             } send: { sendButton }
         }
         .onChange(of: "\(session?.external?.provider ?? ""):\(session?.external?.currentModel ?? "")") { _, _ in
-            guard acceptsPresentationUpdates, backendClient.selectedSession?.id == sessionId else { return }
+            guard !ClientWorkspaceScope.isScoped(sessionId), acceptsPresentationUpdates, backendClient.selectedSession?.id == sessionId else { return }
             backendClient.usageController.invalidateConfiguration()
             Task { await backendClient.usageController.loadUsage(for: sessionId) }
         }
@@ -425,8 +425,8 @@ struct SessionMessageComposerSurface: View {
         if let target = session {
             let owner = target.logicalSessionId ?? target.external?.logicalSessionId
             ComposerVoiceControl(available: canSend && allowsActions && !sendingMessage && !isImportingImages, model: {
-                let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
-                let api = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                let id = try DesktopSessionSync.owner(of: target)
+                let api = ClientSessionAPI(transport: try await DesktopSessionSync.transport(for: target.id))
                 return try await api.voiceInputModel(sessionId: id)
             }, submit: { clip in
                 guard allowsActions, canSend, !sendingMessage, !isImportingImages,
@@ -455,7 +455,7 @@ struct SessionMessageComposerSurface: View {
                             sendLabel: Text(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction")),
                             queue: SessionTimelineRepository.shared.state(for: sessionId).messageQueue,
                             queueAPI: {
-                                let transport = try await DesktopSessionSync.authenticatedTransport()
+                                let transport = try await DesktopSessionSync.transport(for: sessionId)
                                 guard allowsActions, canSend, !hasSendableText, attachedImages.isEmpty,
                                       !DesktopSessionSync.stopPending(in: sessionId) else {
                                     throw CancellationError()

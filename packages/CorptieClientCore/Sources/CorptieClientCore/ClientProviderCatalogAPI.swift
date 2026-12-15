@@ -1,6 +1,13 @@
 import Foundation
 
 public struct ClientProviderModels: Decodable, Sendable {
+    public init(currentModel: String?, currentReasoningLevel: String?, models: [ClientComposerConfiguration.Model]) {
+        self.currentModel = currentModel
+        self.currentReasoningLevel = currentReasoningLevel
+        self.models = models.map { ClientCatalogModel(id: $0.id, name: $0.name, description: nil,
+            defaultReasoningLevel: $0.defaultReasoningLevel, reasoningLevels: $0.reasoningLevels, serviceTiers: $0.serviceTiers) }
+    }
+
     public let currentModel: String?
     public let currentReasoningLevel: String?
     public let models: [ClientCatalogModel]
@@ -67,6 +74,17 @@ public struct ComposerServiceTier: Equatable, Sendable {
 }
 
 public struct ClientCatalogProvider: Identifiable, Decodable, Equatable, Sendable {
+    public init(workspaceProvider id: String, name: String, available: Bool, models: Bool) {
+        self.id = id
+        displayName = name
+        executionEnabled = available
+        transport = "workspace"
+        aliases = []
+        capabilities = ["session.create"] + (models ? ["configuration.model.list", "configuration.model.switch", "configuration.reasoning.switch"] : [])
+        runtime = .init(lifecycle: "managed")
+        configuration = .init(fields: [])
+    }
+
     public var executionEnabled: Bool? = nil
     public var isExecutionEnabled: Bool { executionEnabled != false }
     public let id: String

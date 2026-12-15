@@ -54,6 +54,12 @@ final class SessionChoiceController {
 
     func respondToUserInput(sessionID: String, itemID: String,
                             answers: [String: [String]], action: String = "submit") async throws {
+        if ClientWorkspaceScope.isScoped(sessionID) {
+            let route = try DesktopSessionSync.workspace(sessionID)
+            _ = try await ClientSessionAPI(transport: route.transport).respondToUserInput(
+                sessionId: route.owner, itemId: itemID, answers: answers, action: action)
+            return
+        }
         var request = URLRequest(url: baseURL.appending(path: "sessions/\(sessionID)/actions/user-input"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -96,6 +102,16 @@ final class SessionChoiceController {
         commands.sendStatusMessage = L10n("Selecting option...")
         defer { commands.isSendingMessage = false }
         do {
+            if ClientWorkspaceScope.isScoped(session.id) {
+                let route = try DesktopSessionSync.workspace(session.id)
+                guard let item = choiceId ?? SuggestedOptionRouting.pendingChoiceId(
+                    for: option.id, items: cachedDetail(session.id)?.items ?? []) else { throw ClientConnectionError.invalidResponse }
+                _ = try await ClientSessionAPI(transport: route.transport)
+                    .respondToApproval(sessionId: route.owner, itemId: item, optionId: option.id)
+                if selectedSession()?.id == session.id { markChoiceHandled(item, option.id) }
+                commands.sendStatusMessage = nil
+                return
+            }
             var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/actions/approve"))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "content-type")

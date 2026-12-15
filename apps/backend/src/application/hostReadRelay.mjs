@@ -170,7 +170,9 @@ export class HostReadRelay {
   async proxy(req, res, hostId, path, authenticate, head) {
     const deviceId = authenticate().deviceId;
     const route = this.workspaceRoute(hostId, deviceId);
-    if (!route || !this.ssh) throw deviceError("HOST_ACCESS_DENIED", 403);
+    const expectedPrincipal = req.headers["x-corptie-host-principal"];
+    if (!route || !this.ssh || (expectedPrincipal !== undefined && expectedPrincipal !== route.principalId))
+      throw deviceError("HOST_ACCESS_DENIED", 403);
     const authorize = () => {
       if (authenticate().deviceId !== deviceId || this.workspaceRoute(hostId, deviceId)?.key !== route.key)
         throw deviceError("HOST_ACCESS_DENIED", 403);

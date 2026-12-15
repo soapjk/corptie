@@ -194,16 +194,6 @@ struct RemoteDirectoryPicker: View {
     }
 }
 
-extension UnifiedCreationDraft {
-    func updateRemoteTitle(hostID: String, project: ProjectPickerItem) {
-        guard let remote, remote.target.host.id == hostID, remote.target.id == project.id,
-              remote.target.name != project.displayName else { return }
-        // Keep the active conversation, its transport and any pending retry intact.
-        objectWillChange.send()
-        remote.target.name = project.displayName
-    }
-}
-
 struct DesktopProjectPicker: View {
     @ObservedObject var draft: UnifiedCreationDraft
     let projectName: String?
@@ -212,6 +202,9 @@ struct DesktopProjectPicker: View {
     @State private var hosts: [ProjectDevice] = []
     @State private var failure: String?
     @State private var attempt = 0
+
+    private let directory = AppStateStore.shared.deviceProjects
+    private var selected: RemoteProjectTarget? { directory.target(draft.projectID) }
 
     private var devices: [DeviceProjectGroup<BackendTransport>] {
         let local = DeviceProjectGroup<BackendTransport>(id: "local", name: L10n("本机"),
@@ -225,7 +218,10 @@ struct DesktopProjectPicker: View {
             DeviceProjectGroup<BackendTransport>(id: host.id, name: host.label,
                 gitAPI: { ClientProjectGitAPI(transport: $0) },
                 onGitResult: { event, updated in
-                    if let updated { draft.updateRemoteTitle(hostID: host.id, project: updated) }
+                    if let updated, let target = selected, target.host.id == host.id, target.id == updated.id {
+                        _ = try? directory.insert(.init(host: host, transport: target.transport, id: updated.id, name: updated.displayName))
+                        draft.objectWillChange.send()
+                    }
                     OperationNotificationManager.shared.complete(event)
                 }) { previous, cursor in
                 let route: BackendTransport
@@ -234,13 +230,16 @@ struct DesktopProjectPicker: View {
                 return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
             } choose: { route, item in
                 presented = false
-                draft.selectRemote(.init(host: host, transport: route, id: item.id, name: item.displayName))
+                do {
+                    let project = try directory.insert(.init(host: host, transport: route, id: item.id, name: item.displayName))
+                    draft.selectProject(project.id)
+                } catch { draft.error = error.localizedDescription }
             }
         }
     }
 
     var body: some View {
-        let label = draft.remote.map { $0.target.host.label + " / " + $0.target.name } ?? projectName ?? L10n("选择项目")
+        let label = selected.map { $0.host.label + " / " + $0.name } ?? projectName ?? L10n("选择项目")
         Button { presented.toggle() } label: {
             Label(label, systemImage: "folder")
                 .lineLimit(1).truncationMode(.middle)
@@ -253,8 +252,8 @@ struct DesktopProjectPicker: View {
         .accessibilityIdentifier("creation-project-button")
         .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
             ConversationProjectPicker(devices: devices,
-                selectedDevice: draft.remote?.target.host.id ?? "local",
-                selectedProject: draft.remote?.target.id ?? draft.projectID,
+                selectedDevice: selected?.host.id ?? "local",
+                selectedProject: selected?.id ?? draft.projectID,
                 localize: L10n, localFailure: client.projectsLoadError,
                 retryLocal: { Task { await client.refreshProjects() } },
                 discoveryFailure: failure, retryDiscovery: { attempt += 1 },
@@ -283,136 +282,5 @@ extension ClientProjectCreation {
            previous.contributorRoleIds == ids, previous.directoryPath == path, previous.maintenance == maintenance { return previous }
         return .init(requestId: UUID().uuidString, name: name, description: detail,
                      contributorRoleIds: ids, directoryPath: path, maintenance: maintenance)
-    }
-}
-
-@MainActor
-final class RemoteConversation {
-    fileprivate(set) var target: RemoteProjectTarget
-    private var discussionID = UUID().uuidString
-    private var taskID = UUID().uuidString
-    private var requestedRole: String?
-    private var requestedProvider: String?
-    private var source: String?
-    private var creation: ClientTaskCreation?
-    private(set) var sessionID: String?
-    private var messageID = UUID().uuidString
-    private var previousText: String?
-    private var previousURLs: [URL] = []
-
-    init(_ target: RemoteProjectTarget) { self.target = target }
-
-    func options() async throws -> ClientChatCreationOptions {
-        try await ClientSessionAPI(transport: target.transport).projectDiscussionOptions(projectId: target.id)
-    }
-
-    private func openDiscussion(api: ClientSessionAPI, agent: String, provider: String) async throws -> String {
-        if let source { return source }
-        let session = try await api.openProjectDiscussion(projectId: target.id, requestId: discussionID,
-                                                          roleId: agent, providerId: provider)
-        source = session
-        return session
-    }
-
-    func send(text: String, urls: [URL], agent: String, provider: String) async throws -> String {
-        let images = try await Task.detached(priority: .userInitiated) {
-            try urls.map { ClientDraftImage(fileName: $0.lastPathComponent, data: try Data(contentsOf: $0)) }
-        }.value
-        let api = ClientSessionAPI(transport: target.transport)
-        if sessionID == nil {
-            if requestedRole != agent || requestedProvider != provider {
-                requestedRole = agent
-                requestedProvider = provider
-                discussionID = UUID().uuidString
-                taskID = UUID().uuidString
-                source = nil
-                creation = nil
-            }
-            let source = try await openDiscussion(api: api, agent: agent, provider: provider)
-            let input = creation ?? ClientTaskCreation(requestId: taskID, projectId: target.id,
-                title: EntityTitlePolicy.generatedDefault(String(text.prefix(48))), mainRoleId: agent, providerId: provider)
-            creation = input
-            var receipt = try await api.createTask(sourceSessionId: source, input: input)
-            for _ in 0..<12 where receipt.status == "dispatching" && receipt.requestId == taskID {
-                try await Task.sleep(for: .seconds(1))
-                receipt = try await api.receipt(requestId: taskID)
-            }
-            guard receipt.matchesTaskCreation(input, sourceSessionID: source),
-                  let task = receipt.completedTask(in: target.id) else { throw failure(receipt.errorCode ?? receipt.status) }
-            sessionID = task.deliverySessionID
-        }
-        guard let sessionID else { throw ClientConnectionError.invalidResponse }
-        if previousText != text || previousURLs != urls { messageID = UUID().uuidString }
-        previousText = text
-        previousURLs = urls
-        let sent = try await api.send(sessionId: sessionID, requestId: messageID, text: text, images: images)
-        guard sent.requestId == messageID, ["accepted", "completed", "queued", "dispatched", "running"].contains(sent.status)
-        else { throw failure(sent.errorCode ?? sent.status) }
-        previousText = nil
-        previousURLs = []
-        return sessionID
-    }
-
-    private func failure(_ reason: String) -> NSError {
-        NSError(domain: "CorptieRemoteProject", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
-    }
-}
-
-struct RemoteSessionTimeline: View {
-    let target: RemoteProjectTarget
-    let sessionID: String
-    @State private var messages: [ClientMessage] = []
-    @State private var failure: String?
-    @State private var before: String?
-    @State private var earlier: [ClientMessage] = []
-    @State private var fetching = false
-
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text(target.host.label + " / " + target.name).font(.headline).lineLimit(1)
-            if let failure { Text(failure).foregroundStyle(.red) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if let before {
-                        Button(L10n("加载更多")) {
-                            fetching = true
-                            Task {
-                                defer { fetching = false }
-                                do {
-                                    let page = try await ClientSessionAPI(transport: target.transport)
-                                        .messages(sessionId: sessionID, before: before)
-                                    guard self.before == before else { return }
-                                    earlier.insert(contentsOf: page.items, at: 0)
-                                    self.before = page.nextBefore
-                                } catch { failure = error.localizedDescription }
-                            }
-                        }.buttonStyle(.corptieAction).disabled(fetching)
-                    }
-                    ForEach(earlier + messages) { message in
-                        if !message.text.isEmpty {
-                            Text(message.type == "userMessage" ? L10n("我") : (message.title ?? message.type))
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(message.text).textSelection(.enabled)
-                        }
-                    }
-                }
-            }.defaultScrollAnchor(.bottom)
-        }
-        .task(id: sessionID) {
-            let handle = await target.transport.sessionSync.openSession(sessionID)
-            for await update in handle.updates {
-                if Task.isCancelled { break }
-                if update.status == .removed || update.status == .authenticationRequired {
-                    messages = []
-                    earlier = []
-                    before = nil
-                    failure = L10n("无法访问该会话")
-                    break
-                }
-                if earlier.isEmpty { before = update.before }
-                messages = update.messages
-            }
-            await handle.close()
-        }
     }
 }

@@ -342,7 +342,14 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     public let entityResult: ClientEntityCommandResult?
 
     public func matchesTaskCreation(_ input: ClientTaskCreation, sourceSessionID: String) -> Bool {
-        requestId == input.requestId && sessionId == sourceSessionID && kind == "create_task"
+        guard schemaVersion == 1, requestId == input.requestId, sessionId == sourceSessionID,
+              kind == "create_task" else { return false }
+        // A direct project receipt may arrive via POST, a later lookup, or a pushed event.
+        if sourceSessionID.isEmpty, status == "completed" {
+            guard let task = completedTask(in: input.projectId) else { return false }
+            return (try? ClientSessionOwnershipContract.requireLogicalID(task.logicalSessionId)) != nil
+        }
+        return true
     }
 
     public func completedTask(in projectID: String) -> ClientTaskCreationResult? {
@@ -356,6 +363,8 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     }
 }
 public struct ClientSessionCapabilities: Decodable, Sendable {
+    public let providerId: String?
+    public let logicalSessionId: String?
     public struct ExecutionWait: Decodable, Equatable, Sendable {
         public let reason: String
         public let jobId: String
@@ -1096,6 +1105,26 @@ public struct ClientSessionAPI: Sendable {
             return nil
         }
     }
+    /// Direct UI creation. There is no Session actor or preliminary discussion.
+    public func projectTaskOptions(projectID: String, providerID: String? = nil) async throws -> ClientTaskCreationOptions {
+        let query = providerID.map { [URLQueryItem(name: "providerId", value: $0)] } ?? []
+        let result: ClientTaskCreationOptions = try await read(transport.endpoint.request(
+            path: ["client", "v1", "projects", projectID, "tasks"], query: query))
+        guard result.schemaVersion == 1, result.project.id == projectID, result.sourceSessionId.isEmpty,
+              result.providerId == providerID else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return result
+    }
+
+    public func createProjectTask(_ input: ClientTaskCreation) async throws -> ClientCommandReceipt {
+        let result = try await post(path: ["client", "v1", "projects", input.projectId, "tasks"], body: input)
+        guard result.matchesTaskCreation(input, sourceSessionID: "") else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return result
+    }
+
     public func createTask(sourceSessionId: String, input: ClientTaskCreation) async throws -> ClientCommandReceipt {
         try await command(sessionId: sourceSessionId, route: "tasks", body: input)
     }

@@ -136,10 +136,12 @@ export function startClientDeviceGateway({
             currentReasoningLevel: saved.reasoningLevel ?? catalog.currentReasoningLevel ?? null };
         },
         validate: async (id, input) => {
-          const reference = await requireAsyncSessionReference(id);
-          const logical = await messageStore.getLogicalSession(reference.logicalSessionId);
-          if (!logical || logical.archived || logical.activeBinding?.state !== "active") {
-            throw Object.assign(new Error("Source Session is not active"), { code: "SOURCE_SESSION_NOT_FOUND", status: 409 });
+          if (!input.actor) {
+            const reference = await requireAsyncSessionReference(id);
+            const logical = await messageStore.getLogicalSession(reference.logicalSessionId);
+            if (!logical || logical.archived || logical.activeBinding?.state !== "active") {
+              throw Object.assign(new Error("Source Session is not active"), { code: "SOURCE_SESSION_NOT_FOUND", status: 409 });
+            }
           }
           const providerId = agentProviderRegistry.resolveId(input.providerId);
           if (!providerId || [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND,
@@ -148,12 +150,16 @@ export function startClientDeviceGateway({
             throw Object.assign(new Error("Provider does not support Project Sessions"), { code: "PROVIDER_CAPABILITY_UNAVAILABLE", status: 409 });
           }
         },
-        create: async (id, { taskInput, providerId, model, reasoningLevel, operationID }) => {
-          const sourceSessionId = (await requireAsyncSessionReference(id)).logicalSessionId;
-          return createTaskAndSession({ projectService, settings: () => storeSettings.settings(),
+        create: async (id, { taskInput, providerId, model, reasoningLevel, operationID, actor, revalidate }) => {
+          const sourceSessionId = actor?.id ?? (await requireAsyncSessionReference(id)).logicalSessionId;
+          const result = await createTaskAndSession({ projectService, revalidate, settings: () => storeSettings.settings(),
             startProjectSession: input => projectSessionStartApplicationService.start(input),
             taskInput, sourceSessionId, providerId, model, reasoningLevel, idempotencyKey: operationID,
-            creationOrigin: { originType: "session", creatorSessionId: sourceSessionId, operationId: operationID } });
+            creationOrigin: actor ? { originType: "direct_user", operationId: operationID }
+              : { originType: "session", creatorSessionId: sourceSessionId, operationId: operationID } });
+          if (!actor) return result;
+          const { logicalSessionId } = await requireAsyncSessionReference(result.session.id);
+          return { ...result, logicalSessionId };
         }
       },
       conversationCommands: {

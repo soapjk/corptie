@@ -259,7 +259,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
 
     private var orderedProjects: [Project] {
         let index = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
-        return projectOrder.compactMap { index[$0] }.filter { !displayedTasks(for: $0).isEmpty }
+        return projectOrder.compactMap { index[$0] }.filter {
+            !displayedTasks(for: $0).isEmpty || (ClientWorkspaceScope.isScoped($0.id) && !showsArchive &&
+                (query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query)))
+        }
     }
 
     // Animate structural changes, not streaming messages, hover or container width.
@@ -562,24 +565,31 @@ private struct CompactProjectCard<Content: View>: View {
                     ObjectiveAvatarView(objectiveID: project.id, name: project.name, avatarPath: project.avatarPath, size: 14)
                     Text(project.displayName).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
-                Button(action: discuss) {
-                    Text("讨论")
-                        .font(.system(size: 10, weight: isChatSelected ? .semibold : .regular))
-                        .foregroundStyle(isChatSelected ? Color.accentColor : Color.secondary)
-                        .padding(.horizontal, 7)
-                        .frame(height: 19)
-                        .background {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isChatSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.07))
-                        }
-                        .contentShape(Rectangle())
+                if let target = AppStateStore.shared.deviceProjects.target(project.id) {
+                    ProjectDeviceBadge(name: target.host.label)
+                    Button(L10n("加载任务")) {
+                        Task { await AppStateStore.shared.deviceProjects.load(project.id) }
+                    }.buttonStyle(.corptieLink)
+                } else {
+                    Button(action: discuss) {
+                        Text("讨论")
+                            .font(.system(size: 10, weight: isChatSelected ? .semibold : .regular))
+                            .foregroundStyle(isChatSelected ? Color.accentColor : Color.secondary)
+                            .padding(.horizontal, 7)
+                            .frame(height: 19)
+                            .background {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isChatSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.07))
+                            }
+                            .contentShape(Rectangle())
+                    }
+                        .buttonStyle(SessionSelectionPressStyle())
+                        .consoleHoverFeedback()
+                        .fixedSize()
+                        .overlay { ConsoleDiscussionActivityIndicator(isRunning: isChatRunning, isActive: isActive) }
+                        .accessibilityValue(isChatSelected ? L10n("Selected") : "")
+                        .help("打开项目讨论")
                 }
-                    .buttonStyle(SessionSelectionPressStyle())
-                    .consoleHoverFeedback()
-                    .fixedSize()
-                    .overlay { ConsoleDiscussionActivityIndicator(isRunning: isChatRunning, isActive: isActive) }
-                    .accessibilityValue(isChatSelected ? L10n("Selected") : "")
-                    .help("打开项目讨论")
                 Spacer(minLength: 8)
                 Button(action: createTask) {
                     Image(systemName: "plus")

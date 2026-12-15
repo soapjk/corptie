@@ -5,7 +5,7 @@ import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
 import { projectCreationResult, wantsCreationResult } from "./clientEntityCommands.mjs";
-import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
+import { DESKTOP_TASK_CREATOR, isDirectTaskCreator } from "../contracts/projectSessionStartCommand.mjs";
 import { knowledgeCommand } from "./knowledgeCommandPort.mjs";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
 import { legacyAgentToRole, roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
@@ -1577,7 +1577,7 @@ function headerText(request, name) {
 
 function boundedHeaderText(request, name, maxLength = 200) {
   const value = headerText(request, name);
-  if (name === "x-corptie-logical-session-id" && value === DESKTOP_TASK_CREATOR) {
+  if (name === "x-corptie-logical-session-id" && isDirectTaskCreator(value)) {
     throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Expected a Session identity.", 403);
   }
   if (value && value.length > maxLength) {

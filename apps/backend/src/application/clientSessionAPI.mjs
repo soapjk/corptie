@@ -133,7 +133,7 @@ export class ClientSessionAPI {
     if (this.readSession) {
       const data = await this.readSession(id);
       if (!data?.session || data.session.archived) throw deviceError("SESSION_NOT_AVAILABLE", 404);
-      return {sessionId: data.sessionId, session: data.session};
+      return {sessionId: data.sessionId, session: data.session, logicalSessionId: data.logical?.logicalSessionId};
     }
     const sessionId = await this.resolveSession(id);
     const session = sessionId ? await this.store.getSession(sessionId) : null;
@@ -185,6 +185,13 @@ export class ClientSessionAPI {
   async createTask(identity, sourceSessionId, input, revalidateIdentity = null) {
     await this.schemaReady;
     return createClientTask(this, identity, sourceSessionId, input, revalidateIdentity);
+  }
+  projectTaskOptions(identity, projectId, query) {
+    return clientTaskCreationCatalog(this, identity, null, query, projectId);
+  }
+  async createProjectTask(identity, projectId, input, revalidateIdentity) {
+    await this.schemaReady;
+    return createClientTask(this, identity, null, input, revalidateIdentity, projectId);
   }
   discussionOptions(identity, projectId) { return clientDiscussionOptions(this, identity, projectId); }
   async openDiscussion(identity, projectId, input, revalidateIdentity = null) {
@@ -573,6 +580,8 @@ export class ClientSessionAPI {
         retryable: typeof readiness.notReadyReason.retryable === "boolean" ? readiness.notReadyReason.retryable : null }
       : null;
     return { schemaVersion: 1, sessionId,
+      providerId: resolved.session.external?.provider ?? null,
+      logicalSessionId: resolved.logicalSessionId ?? resolved.session.logicalSessionId ?? resolved.session.external?.logicalSessionId ?? null,
       preparation: Boolean(this.preparations),
       readiness: readiness?.readiness === "ready" ? "ready" : readiness?.readiness === "not_ready" ? "not_ready" : null,
       notReadyReason: readiness?.readiness === "not_ready" ? notReadyReason : null,

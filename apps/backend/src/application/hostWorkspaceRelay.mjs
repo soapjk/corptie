@@ -61,16 +61,16 @@ const reads = [
   /^\/client\/v1\/(projects|tasks|sessions|me|events|capabilities|search|settings\/project-directories|provider-settings\/task-creation)$/,
   /^\/client\/v2\/events$/,
   /^\/client\/v1\/(projects|chats)\/create$/,
-  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|task-hierarchy)$/,
+  /^\/client\/v1\/projects\/[^/]+\/(avatar|discussion|management|task-hierarchy|session-hierarchy|tasks)$/,
   /^\/client\/v1\/tasks\/[^/]+\/management$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|tasks|task-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|capabilities|composer|resources|audio|tasks|task-startup|images|quick-messages|message-queue|conversation-commands|usage|detail|detail\/(events|capabilities)|preparation)$/,
   /^\/client\/v1\/commands\/[a-zA-Z0-9_-]{8,128}$/
 ];
 const writes = [
   /^\/client\/v1\/projects\/git\/(options|refresh|switch-preview|switch|port-preview|port)$/,
   /^\/client\/v1\/(projects\/(create|browse-directory)|chats\/create)$/,
-  /^\/client\/v1\/projects\/[^/]+\/discussion$/,
-  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|tasks|read-receipt|image-uploads)$/
+  /^\/client\/v1\/projects\/[^/]+\/(discussion|tasks)$/,
+  /^\/client\/v1\/sessions\/[^/]+\/(messages|message-deliveries|message-queue|cancel-queued-message|stop|tasks|read-receipt|image-uploads|approval|user-input|collaboration-confirmation|composer|update|conversation-commands|preparation|preparation\/[^/]+\/cancel|inspector\/read)$/
 ];
 
 export function workspacePath(method, raw) {
@@ -80,6 +80,7 @@ export function workspacePath(method, raw) {
     try { const value = decodeURIComponent(s); return value === "." || value === ".." || /[\/\\%\x00-\x1f]/.test(value); }
     catch { return true; }
   })) return false;
+  if (method === "DELETE" && /^\/client\/v1\/sessions\/[^/]+\/messages\/[^/]+$/.test(path)) return true;
   if (["GET", "PUT", "DELETE"].includes(method) && /^\/client\/v1\/sessions\/[^/]+\/image-uploads\/[a-zA-Z0-9_-]{8,128}$/.test(path)) return true;
   if (raw === "/client/v1/provider-settings/engines") return method === "GET" || method === "PUT";
   if (raw === "/client/v1/provider-settings/quotas") return method === "GET";

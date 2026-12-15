@@ -119,11 +119,20 @@ final class SessionMessageController {
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
                 latencyTrace.log(stage: "request_sent", requestStartedAtMs: requestStartedAtMs)
                 let (data, response) = try await messageSender.submitMessage(baseURL: baseURL, sessionID: session.id,
-                    logicalSessionID: try ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId ?? session.external?.logicalSessionId),
+                    logicalSessionID: try DesktopSessionSync.owner(of: session),
                     messageID: messageID, deliveryID: deliveryID, text: trimmed,
                     managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages, voice: voice, managedReferences: images,
-                    mentions: mentions.map { ClientDraftMention(targetType: $0.targetType.rawValue,
-                        targetId: $0.targetId, displayName: $0.displayName) },
+                    mentions: try mentions.map { mention in
+                        let target: String
+                        if let scope = ClientWorkspaceScope.parse(session.id)?.scope {
+                            target = try scope.resourceID(mention.targetId)
+                        } else {
+                            guard !ClientWorkspaceScope.isScoped(mention.targetId) else { throw ClientConnectionError.outsideEndpoint }
+                            target = mention.targetId
+                        }
+                        return ClientDraftMention(targetType: mention.targetType.rawValue,
+                            targetId: target, displayName: mention.displayName)
+                    },
                     choice: isChoiceSelection, ordinary: ordinaryMessage,
                     freshlyAllocated: !DesktopSessionSync.stopPending(in: session.id),
                     trace: (latencyTrace.traceId, latencyTrace.clickedAtMs, requestStartedAtMs),
@@ -146,7 +155,11 @@ final class SessionMessageController {
                 // receipt can resume the pause observed before submission.
                 if let resumeGeneration, decoded?.messageId?.hasPrefix("client:") == true,
                    !DesktopSessionSync.stopPending(in: session.id) {
-                    try? await queue.resume(generation: resumeGeneration, api: queueAPI)
+                    if ClientWorkspaceScope.isScoped(session.id) {
+                        try? await queue.resume(generation: resumeGeneration) {
+                            ClientSessionAPI(transport: try DesktopSessionSync.workspace(session.id).transport)
+                        }
+                    } else { try? await queue.resume(generation: resumeGeneration, api: queueAPI) }
                 }
                 if decoded?.mode == "session-command" {
                     sendStatusMessage = decoded?.warning
@@ -193,7 +206,7 @@ final class SessionMessageController {
                 recordFailure(error.localizedDescription, session: session, messageID: messageID)
                 commands.reconcileSendFailure(sessionID: session.id, items: cachedDetail(session.id)?.items ?? [])
                 onFailure()
-                if selectedSession?.id == session.id {
+                if !ClientWorkspaceScope.isScoped(session.id), selectedSession?.id == session.id {
                     await loadWorkspaceRecoveryStatus(session)
                 }
             }
