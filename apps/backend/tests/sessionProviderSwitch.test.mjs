@@ -198,6 +198,9 @@ test("workspace_transitions gains transition_kind during migration without rewri
     // existed. SQLite lacks ALTER TABLE DROP COLUMN support before 3.35, so we
     // rebuild the table without the column, preserving its data shape.
     legacy.exec(`
+      -- This fixture predates the transition_kind migration. A current
+      -- user_version would deliberately skip the migration pass.
+      PRAGMA user_version = 0;
       ALTER TABLE workspace_transitions RENAME TO workspace_transitions_old;
       CREATE TABLE workspace_transitions (
         transition_id TEXT PRIMARY KEY,
@@ -236,6 +239,33 @@ test("workspace_transitions gains transition_kind during migration without rewri
     await initialStore.close().catch(() => {});
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("a fixed Codex transition commits without a catalog and a failed commit preserves the source", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-switch-gateway-"));
+  const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "cfg.json") });
+  t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
+  await store.initialize();
+  const before = providerSession(store, { providerId: "claude-sdk", providerThreadId: "thread:source" });
+  const transitionId = "transition:to-fixed";
+  store.beginWorkspaceTransition({ transitionId, logicalSessionId: before.logicalSessionId,
+    transitionKind: "provider", targetProviderId: "codex-app-server", targetCwd: "/repo/main",
+    sourceRoutingVersion: before.routingVersion, phase: "waitingForTurn", strategy: "fork" });
+  const target = { bindingId: "binding:new", providerThreadId: "thread:new", providerSessionId: "thread:new",
+    providerId: "codex-app-server", boundCwd: "/repo/main", providerMetadata: { toolDelivery: "restricted_gateway" },
+    sessionProjection: { external: { provider: "codex-app-server", threadId: "thread:new", sessionId: "thread:new" } } };
+  store.db.run(`CREATE TRIGGER fail_route BEFORE INSERT ON provider_thread_bindings
+    BEGIN SELECT RAISE(ABORT, 'route injection'); END`);
+  assert.throws(() => store.commitWorkspaceTransition(transitionId, target), /route injection/);
+  assert.equal(store.getLogicalSession(before.logicalSessionId).activeBinding.bindingId, before.activeBinding.bindingId);
+  store.db.run("DROP TRIGGER fail_route");
+  store.getSessionToolCatalogMaterialization = () => assert.fail("fixed transition queried legacy catalog");
+  store.commitWorkspaceTransition(transitionId, target);
+  const current = store.getLogicalSession(before.logicalSessionId);
+  assert.equal(current.activeBinding.providerMetadata.toolDelivery, "restricted_gateway");
+  assert.equal(current.activeBinding.bindingId, target.bindingId);
+  assert.equal(store.getAgentSessionBinding(before.activeBinding.bindingId).state, "superseded");
+  assert.equal(store.selectOne("SELECT COUNT(*) n FROM session_tool_catalog_materializations").n, 0);
 });
 
 test("provider switch forks the binding, preserves workspace identity, and bumps routing_version", async () => {

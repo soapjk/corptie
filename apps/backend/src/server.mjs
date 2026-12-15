@@ -151,7 +151,6 @@ import {
   RegistryToolMaterializationPort,
   ToolHostMaterializationCoordinator
 } from "./application/toolHostMaterializationCoordinator.mjs";
-import { createProviderStartupPreflights } from "./agent-provider/bootstrap/providerStartupPreflightComposition.mjs";
 import { createClaudeProviderRuntime } from "./agent-provider/bootstrap/claudeProviderBootstrap.mjs";
 import { createOpenClackyRuntimeManager } from "./agent-provider/bootstrap/openClackyRuntimeManagerComposition.mjs";
 import { createOpenClackyProvider } from "./agent-provider/providers/openClackyProvider.mjs";
@@ -1028,6 +1027,7 @@ const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
+  usesFixedGateway: id => toolHostService.usesFixedGateway(id),
   prepareToolMaterialization: async ({ logicalSessionId, sessionId, sourceBinding, binding }) => {
     const session = sessionId ? await domainStore.getSession(sessionId) : null;
     const source = sourceBinding?.bindingId
@@ -1148,6 +1148,7 @@ const openClackyWorkspaceTransitionManager = new ForkingWorkspaceTransitionManag
   resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
+  usesFixedGateway: id => toolHostService.usesFixedGateway(id),
   prepareToolMaterialization: prepareDesiredWorkspaceToolMaterialization,
   onRouteCommitted: async (event) => {
     const logical = await domainStore.getLogicalSession(event.logicalSessionId);
@@ -1176,6 +1177,7 @@ const claudeWorkspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   resolveModelWindow: workspaceHandoffModelWindow,
   requiredInstructionSources: ({ cwd }) => requiredWorkspaceInstructionSources(cwd),
   globalInstructionSources: () => knownGlobalInstructionSources(),
+  usesFixedGateway: id => toolHostService.usesFixedGateway(id),
   prepareToolMaterialization: prepareDesiredWorkspaceToolMaterialization,
   onRouteCommitted: async (event) => {
     await commitManagedClaudeWorkspaceRoute(event);
@@ -1645,9 +1647,6 @@ sessionRecoveryCoordinator = createSessionRecoveryComposition({
   runBackgroundAgent: (input) => backgroundAgentService.run(input),
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
   toolHostMaterializationCoordinator, emitEvent
-});
-const { toolBootstrapBindingPreflight } = createProviderStartupPreflights({
-  store: domainStore, toolHostMaterializationCoordinator
 });
 const readSessionRuntimeEpoch = reference => agentProviderRegistry.get(reference.providerId).readinessEpoch?.(reference) ?? null;
 sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
@@ -3321,7 +3320,7 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   recoverSandboxTurns: () => projectSessionStartApplicationService.managedSandboxCoordinator.recoverPendingTurns(),
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager,
-  toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
+  setProviderRuntimeReadiness,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   recoverPendingWorkspaceTransitions: async () => {

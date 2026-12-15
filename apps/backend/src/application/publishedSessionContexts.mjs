@@ -123,7 +123,8 @@ export function createPublishedSessionContexts({ store, catalogService, sessionT
     build: (id, previous) => store.backgroundContextRead(() => store.prepareOrdinaryReference(async () => {
       const reference = await resolveReference(id);
       const session = reference.metadata.session;
-      const catalog = catalogService.snapshot();
+      const fixed = toolHostService.usesFixedGateway?.(reference.providerId);
+      const catalog = fixed ? null : catalogService.snapshot();
       const priorTools = previous?.toolContext;
       async function prepareTools() {
         if (priorTools && priorTools.catalog === catalog && priorTools.bindingId === reference.bindingId
@@ -134,7 +135,7 @@ export function createPublishedSessionContexts({ store, catalogService, sessionT
         const started = performance.now();
         const prepared = await store.prepareOrdinaryReference(async () => {
           const metadata = await sessionToolMetadata(session);
-          const record = await store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
+          const record = fixed ? null : await store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
           const options = await toolHostService.publishedAttachment(reference.providerId, { ...metadata, actorId: session.agentId }, record);
           return { ...reference, ordinaryScopeEpoch: 0, catalog, options };
         });
@@ -156,7 +157,9 @@ export function createPublishedSessionContexts({ store, catalogService, sessionT
     report
   });
   catalogService.listeners.add(() => {
-    for (const id of publishedContexts.entries.keys()) publishedContexts.sourceChanged(id);
+    for (const [id, entry] of publishedContexts.entries) {
+      if (!toolHostService.usesFixedGateway?.(entry?.providerId)) publishedContexts.sourceChanged(id);
+    }
   });
   publishedContexts.resolveMentions = (id, mentions) => mentionDirectory.resolve(id, mentions);
   return publishedContexts;

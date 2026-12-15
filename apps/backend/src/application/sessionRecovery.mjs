@@ -474,11 +474,11 @@ export class SessionRecoveryCoordinator {
       if (created?.external?.cwd !== attempt.boundCwd || created?.capabilities?.canSend === false) {
         throw recoveryError("RECOVERY_REPLACEMENT_INVALID", "New thread cannot receive this message.");
       }
-      const { materialization } = await this.providerPort.attachToolHost({ attempt, replacement });
+      const { materialization, toolDelivery } = await this.providerPort.attachToolHost({ attempt, replacement });
       const { bindingId, providerThreadId, providerSessionId } = replacement;
       return await this.withRouteWrite(attempt.logicalSessionId, () => this.store.commitUnpromptedBinding({
         expected: attempt, expectedSourceBindingId: attempt.sourceBindingId,
-        replacement: { bindingId, providerThreadId, providerSessionId }, toolMaterialization: materialization
+        replacement: { bindingId, providerThreadId, providerSessionId }, toolDelivery, toolMaterialization: materialization
       }));
     } catch (cause) {
       // Losing the writer response cannot justify deleting a possibly live thread.
@@ -652,6 +652,7 @@ export class SessionRecoveryCoordinator {
       committed = await this.store.commitSessionRecoveryBinding({
         attemptId: attempt.attemptId,
         replacement,
+        toolDelivery: toolReceipt.toolDelivery,
         toolMaterialization: toolReceipt.materialization,
         manifestHash: plan.manifestHash,
         capabilityRevision: capabilities.revision,
@@ -717,7 +718,9 @@ export function validateRecoveryReceipts({ attempt, replacement, capabilities, p
   fail(validation?.boundCwd === attempt.boundCwd && validation?.worktreeId === attempt.worktreeId, "RECOVERY_WORKTREE_MISMATCH", "Replacement Workspace or Worktree does not match.");
   fail(validation?.permissionSnapshotHash === stableRecoveryHash(attempt.permissionSnapshot), "RECOVERY_PERMISSION_MISMATCH", "Replacement permission snapshot does not match.");
   fail(instructionReceipt?.sourcesHash === stableRecoveryHash(attempt.instructionSources), "RECOVERY_INSTRUCTION_MISMATCH", "Replacement instruction sources do not match.");
-  fail(toolReceipt?.catalogHash === stableRecoveryHash(attempt.toolCatalog), "RECOVERY_TOOL_CATALOG_MISMATCH", "Replacement Tool Host catalog does not match.");
+  if (toolReceipt?.toolDelivery !== "restricted_gateway") {
+    fail(toolReceipt?.catalogHash === stableRecoveryHash(attempt.toolCatalog), "RECOVERY_TOOL_CATALOG_MISMATCH", "Replacement Tool Host catalog does not match.");
+  }
   if (replacement.toolConfirmation) {
     fail(toolReceipt?.materialization?.logicalSessionId === attempt.logicalSessionId
       && toolReceipt?.materialization?.providerBindingId === replacement.bindingId

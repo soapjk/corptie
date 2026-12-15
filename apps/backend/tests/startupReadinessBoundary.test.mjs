@@ -62,10 +62,10 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     "resumeSessionRecoveryAttemptsAtStartup",
     "recoverPendingWorkspaceTransitions",
     "reconcileMovedWorkspaceRoutes",
-    "toolBootstrapBindingPreflight.run"
   ]) {
     assert.ok(maintenance.includes(operation), `${operation} must remain scheduled as background maintenance`);
   }
+  assert.doesNotMatch(maintenance, /toolBootstrapBindingPreflight/);
   assert.doesNotMatch(
     source,
     /repairBrokenTaskSessionsAtStartup|selfRepairTaskSession/,
@@ -78,8 +78,8 @@ test("Provider initialization and recovery stay outside the backend readiness pa
     /promise\.finally\(/,
     "startup task tracking must not create an unhandled rejected finally Promise"
   );
-  const preflights = await readFile(new URL("../src/agent-provider/bootstrap/providerStartupPreflightComposition.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(maintenance + preflights, /emptyCodexBindingPreflight|startup-empty-binding-recovery|listEmptyActiveProviderBindings/,
+  assert.doesNotMatch(source, /createProviderStartupPreflights/);
+  assert.doesNotMatch(maintenance, /emptyCodexBindingPreflight|startup-empty-binding-recovery|listEmptyActiveProviderBindings/,
     "startup must not scan or recreate unprompted threads");
   // A retired Tool Domain id is rewritten in the stored intent at startup. It is
   // never translated on the read path: the persisted materialization row is

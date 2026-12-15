@@ -243,38 +243,29 @@ test("public Port accepts a contract-compatible definition upgrade on its first 
   }
 });
 
-test("Claude startup reaches the strict domain gate after an authenticated MCP observation", async () => {
-  const value = await fixture({
-    capability: {
-      bootstrapAttach: false, appendInPlace: false, replaceAtTurnBoundary: false,
-      generatedMcpRefresh: true, restrictedGateway: false, bindingReplacement: false,
-      capabilityRevision: "fake:mcp:1"
-    },
-    apply: async () => ({ status: "awaiting_provider_observation", observationKind: "mcp_tools_list" })
-  });
+test("Claude startup and an ordinary send use the fixed MCP attachment without a catalog receipt", async () => {
+  const value = await fixture();
+  value.store.getSessionToolCatalogMaterialization = () => assert.fail("fixed Claude read the old catalog");
   let resumed = false;
   let sent = false;
   value.store.createAgent({ id: "agent:one", name: "MCP startup test" });
   const provider = createClaudeAcpProvider({
     async send() {
       assert.equal(resumed, true);
-      assert.equal(value.store.getSessionToolCatalogMaterialization("logical:one", "binding:one").status, "applied");
+      assert.equal(value.applyCount, 0);
       sent = true;
       return { id: "session:one", turnId: "turn:one", delivery: "accepted" };
     },
     async reconnect() {
-      const pending = value.store.getSessionToolCatalogMaterialization("logical:one", "binding:one");
-      assert.equal(pending.status, "refreshing");
-      assert.equal(pending.appliedVersion, null);
-      // The SDK's authenticated tools/list callback is the external boundary.
-      await value.coordinator.observeGeneratedMcpToolsList({
-        logicalSessionId: "logical:one", providerBindingId: "binding:one",
-        desiredVersion: pending.desiredVersion, observationId: "mcp:startup"
-      });
       resumed = true;
       return { id: "session:one" };
     }
-  }, { attachTools: async () => ({ mcpServers: {} }) });
+  }, { attachTools: async attachment => {
+    assert.equal(attachment.metadata.providerBindingId, "binding:one");
+    assert.deepEqual(attachment.tools.map(tool => tool.name),
+      ["corptie_tool_catalog_search", "corptie_tool_domain_load", "corptie_tool_call"]);
+    return { mcpServers: {} };
+  } });
   const registry = new AgentProviderRegistry([provider]);
   const service = new SessionApplicationService({
     registry,
@@ -293,12 +284,12 @@ test("Claude startup reaches the strict domain gate after an authenticated MCP o
   try {
     await service.resumeSession("session:one", { purpose: "session-create-finalization" });
     assert.equal(resumed, true);
-    assert.equal(await value.port.assertCanonicalToolApplied("logical:one", "corptie_artifact_get"), true);
-    const event = value.store.selectOne("SELECT status, details_json FROM skill_runtime_events WHERE stage='provider-materialization' ORDER BY rowid DESC LIMIT 1");
-    assert.equal(event.status, "info");
-    assert.equal(JSON.parse(event.details_json).materializationStatus, "applying");
+    assert.equal(value.store.selectOne("SELECT COUNT(*) n FROM session_tool_catalog_materializations").n, 0);
+    assert.equal(value.store.selectOne("SELECT COUNT(*) n FROM skill_runtime_events WHERE stage='provider-materialization'").n, 0);
     await service.sendMessage("session:one", "hello");
     assert.equal(sent, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(value.applyCount, 0);
   } finally {
     value.store.close();
     await rm(value.directory, { recursive: true, force: true });

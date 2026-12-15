@@ -41,6 +41,39 @@ const event = (type, providerEventId = type) => ({ schemaVersion: 1, providerId:
   bindingId: "binding:one", logicalSessionId: "logical:one", routingVersion: 1, providerEventId, providerSequence: null,
   turnId: "turn:one", type, occurredAt: "2026-11-21T00:00:00Z", receivedAt: "2026-11-21T00:00:00Z", payload: {} });
 
+test("real worker resolves Artifact read scope on the active turn and upgrades an old binding on dispatch", async t => {
+  const { createAsyncSessionToolContextResolver } = await import("../src/application/sessionToolScope.mjs");
+  const { callArtifactDynamicTool } = await import("../src/application/artifactDynamicTools.mjs");
+  const { store, binding } = await fixture(t);
+  const resolve = createAsyncSessionToolContextResolver(store);
+  const evidence = { kind: "provider-binding", providerBindingId: binding.bindingId };
+  const input = { evidence, tool: "corptie_tool_call", arguments: { tool: "corptie_artifact_get" } };
+  await store.ingestProviderEvent(event("turn.started"));
+  const current = await resolve(input);
+  assert.equal(current.metadata.turnId, "turn:one");
+  assert.ok(current.metadata.turnExecutionId);
+  assert.equal((await resolve({ evidence, tool: "corptie_tool_catalog_search" })).metadata.turnExecutionId, undefined);
+  let calls = 0;
+  const read = await callArtifactDynamicTool({ get: (scope, id, options) => {
+    calls++;
+    assert.equal(id, "artifact:one");
+    assert.equal(scope.providerBindingId, binding.bindingId);
+    assert.equal(options.turnExecutionId, current.metadata.turnExecutionId);
+    return { version: options.version };
+  } }, { ...current, turnId: "forged", turnExecutionId: "forged", tool: "corptie_artifact_get",
+    arguments: { artifact_id: "artifact:one", version: 1 } });
+  assert.equal(read.version, 1);
+  assert.equal(calls, 1);
+  await store.recordSkillRuntimeEvent({ stage: "tool-call", status: "success",
+    fixedRoute: { logicalSessionId: binding.logicalSessionId, providerBindingId: binding.bindingId } });
+  assert.equal((await resolve(input)).context.binding.toolDelivery, "restricted_gateway");
+  await store.ingestProviderEvent(event("turn.completed", "terminal:read"));
+  await assert.rejects(current.context.revalidate(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+  const stale = await resolve(input);
+  await assert.rejects(callArtifactDynamicTool({}, { ...stale, tool: "corptie_artifact_get", turnId: "forged" }),
+    { code: "ARTIFACT_TURN_REQUIRED" });
+});
+
 test("active tools bypass the Store until their single timeline batch and recover through timeline sync", {timeout: 40000}, async t => {
   const counts = new Int32Array(new SharedArrayBuffer(8));
   const {store, paths, binding} = await fixture(t, {

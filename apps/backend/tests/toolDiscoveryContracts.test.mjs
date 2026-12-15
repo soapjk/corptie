@@ -87,7 +87,8 @@ test("all required deferred domains expose one recommended tool and self-contain
     for (const tool of contract.tools) {
       assert.ok(tool.inputSchema && tool.fieldDescriptions && tool.constraints, tool.canonicalName);
       assert.ok(tool.minimalExample && typeof tool.minimalExample === "object", tool.canonicalName);
-      await catalog.execute({ ...context, tool: tool.canonicalName, arguments: tool.minimalExample });
+      await assert.doesNotReject(() => catalog.execute({ ...context, tool: tool.canonicalName,
+        arguments: tool.minimalExample }), tool.canonicalName);
     }
   }
 });

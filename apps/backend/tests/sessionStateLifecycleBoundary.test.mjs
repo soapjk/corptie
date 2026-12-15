@@ -248,7 +248,7 @@ test("startup recovery runs after readiness and waits for isolated Provider runt
   assert.notEqual(maintenanceIndex, -1);
   assert.match(source, /const \{ runProviderStartupMaintenance \} = createProviderStartupMaintenance\(/);
   assert.notEqual(recoveryCall, -1);
-  assert.notEqual(toolPreflightCall, -1);
+  assert.equal(toolPreflightCall, -1);
   for (const prerequisite of [
     "await ensureCorptieOpenClackyRuntime",
     "openClackyManager.start()",
@@ -260,10 +260,6 @@ test("startup recovery runs after readiness and waits for isolated Provider runt
     assert.ok(
       prerequisiteIndex < recoveryCall,
       `${prerequisite} must complete before persisted Session recovery resumes`
-    );
-    assert.ok(
-      prerequisiteIndex < toolPreflightCall,
-      `${prerequisite} must complete before Tool bootstrap preflight recovery starts`
     );
   }
   assert.match(

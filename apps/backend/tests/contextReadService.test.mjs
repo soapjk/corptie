@@ -43,7 +43,7 @@ async function fixture() {
     title: "Relay plan", summary: "Gateway topology", visibility: "project_private", scope: "project",
     actorId: agent.agentId, createdAt: "2026-10-01T00:00:00Z" });
   store.createArtifactVersion({ artifactId: "artifact:relay", version: 1,
-    contentHash: "a".repeat(64), byteLength: 8, mimeType: "text/markdown", storageKey: null,
+    byteLength: 8, mimeType: "text/markdown", storageKey: null,
     approvalStatus: "approved", actorId: agent.agentId, createdAt: "2026-10-01T00:00:00Z" });
   store.updateArtifact("artifact:relay", { currentVersion: 1, approvedVersion: 1 });
   const service = new ContextReadService({ store, now: () => "2026-10-02T00:00:00Z" });
@@ -52,7 +52,7 @@ async function fixture() {
   return { directory, store, service, catalog };
 }
 
-test("all authenticated Session kinds discover and read another Project without mutating bindings", async () => {
+test("all authenticated Session kinds discover and read another Project without mutating bindings", async t => {
   const f = await fixture();
   try {
     for (const sessionId of ["session:assistant", "session:project", "session:worker"]) {
@@ -80,10 +80,22 @@ test("all authenticated Session kinds discover and read another Project without 
         query: "end-to-end identity" } });
     assert.deepEqual(matched.items.map((item) => item.id), ["msg:2"]);
     assert.equal(f.store.getSession("session:target").archived, true);
-    const artifact = await f.catalog.execute({ tool: "corptie_context_read",
+    const readArtifact = () => f.catalog.execute({ tool: "corptie_context_read",
       metadata: { sessionId: "session:worker" },
       arguments: { target_type: "artifact", target_id: "artifact:relay" } });
+    const { item } = await readArtifact();
+    // SQLite stores the immutable ID/version. The gateway preserves a hash only when supplied.
+    assert.equal(item.contentHash, null);
+    assert.deepEqual(JSON.parse(JSON.stringify(item.bodyLocator)), {
+      tool: "corptie_artifact_get", artifact_id: "artifact:relay", version: 1
+    });
+    const getVersion = f.store.getArtifactVersion.bind(f.store);
+    const enriched = t.mock.method(f.store, "getArtifactVersion", (id, version) =>
+      ({ ...getVersion(id, version), contentHash: "a".repeat(64) }));
+    const artifact = await readArtifact();
+    enriched.mock.restore();
     assert.equal(artifact.item.contentHash, "a".repeat(64));
+    assert.equal(artifact.item.bodyLocator.content_hash, artifact.item.contentHash);
     for (const section of ["deliveries","verification","checklist"]) {
       const page = await f.catalog.execute({tool:"corptie_context_read",metadata:{sessionId:"session:worker"},
         arguments:{target_type:"task",target_id:"task:b",section}});
@@ -93,7 +105,8 @@ test("all authenticated Session kinds discover and read another Project without 
       metadata: { sessionId: "session:assistant" },
       arguments: { target_type: "task", target_id: "task:b", section: "definition" } });
     assert.equal(definition.item.field, "title");
-    assert.equal(definition.item.text, "Relay_forwarding");
+    assert.equal(definition.item.resourceId, "task:b");
+    assert.equal(definition.item.text, "Relay discussion"); // task_presentation uses the current Session title.
     assert.equal(definition.nextCursor, null);
     assert.equal(JSON.stringify(definition).includes("acceptanceCriteria"), false);
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }

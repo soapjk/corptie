@@ -8,9 +8,9 @@ export const TOOL_HOST_CONTRACT_REVISION = "th2";
 export const TOOL_CATALOG_SEARCH = "corptie_tool_catalog_search";
 export const TOOL_DOMAIN_LOAD = "corptie_tool_domain_load";
 export const TOOL_RESTRICTED_GATEWAY = "corptie_tool_call";
-export const TOOL_HOST_BOOTSTRAP_ABI_REVISION = "tool-host-bootstrap:3";
-export const TOOL_HOST_BOOTSTRAP_CONTRACT_REVISION = "tool-host-contract:2";
-export const TOOL_HOST_BOOTSTRAP_GUIDANCE_REVISION = "tool-host-guidance:3";
+export const TOOL_HOST_BOOTSTRAP_ABI_REVISION = "tool-host-bootstrap:4";
+export const TOOL_HOST_BOOTSTRAP_CONTRACT_REVISION = "tool-host-contract:3";
+export const TOOL_HOST_BOOTSTRAP_GUIDANCE_REVISION = "tool-host-guidance:4";
 export const TOOL_HOST_BOOTSTRAP_COMPATIBILITY_EPOCH = 1;
 export const TOOL_DELIVERY_SURFACES = Object.freeze([
   "native_dynamic", "generated_authenticated_mcp", "restricted_gateway"
@@ -30,11 +30,11 @@ const BOOTSTRAP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: TOOL_DOMAIN_LOAD,
-    description: "Materialize one authorized Corptie capability domain at a Turn boundary and return its complete directly-callable or restricted-gateway-equivalent tool contracts.",
+    description: "Read the latest authorized tool definitions and argument schemas for a domain. This does not install tools or grant access.",
     inputSchema: strictObject({
       domain_id: { type: "string", minLength: 1, maxLength: 200 },
       expected_catalog_version: { type: "string", minLength: 1, maxLength: 200 }
-    }, ["domain_id", "expected_catalog_version"]),
+    }, ["domain_id"]),
     deferLoading: false
   })
 ]);
@@ -63,8 +63,8 @@ export const TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS = Object.freeze([
 // Changing this value is a deliberate Provider bootstrap ABI migration. CI
 // recomputes it from the three entry definitions so ordinary Tool additions
 // cannot silently force every existing Provider binding to be replaced.
-export const TOOL_HOST_BOOTSTRAP_SCHEMA_HASH = "5b870e13abf762e37f2a04e95365e35dc0c30a3af0394094ccb3a0420a12d75b";
-export const TOOL_HOST_BOOTSTRAP_CONTRACT_HASH = "27fb0d66616631a1f8bc9f8e22629eb3c173a7678db61bac00406bc68fa10442";
+export const TOOL_HOST_BOOTSTRAP_SCHEMA_HASH = "c4c797c45ef1316d464012a18a154c9af59332d683c53be0673a064c13758fd6";
+export const TOOL_HOST_BOOTSTRAP_CONTRACT_HASH = "078594f187003706f12cdf615b7a68b8957ca03c6101bca681c8860d923d6b0d";
 
 // Definition hashes are exact Provider payload identities. This registry does
 // not claim that an old payload was refreshed; it only records audited wire-
@@ -143,8 +143,7 @@ export class HostToolCatalog {
         source: normalizedSource(rawDefinition?.source ?? source),
         eligibleSurfaces: normalizedSurfaces(rawDefinition?.eligibleSurfaces ?? eligibleSurfaces),
         execute: namespace.execute,
-        // Resource operation policy must not hide a tool's contract. Explicit
-        // discovery policy is reserved for integration availability, not scope.
+        // Discovery checks Session eligibility. Resource-specific checks need the actual call arguments.
         authorizeDiscover: typeof namespace.authorizeDiscover === "function"
           ? namespace.authorizeDiscover
           : null,
@@ -179,6 +178,7 @@ export class HostToolCatalog {
         || options.exposure != null
         || registered.exposure !== "bootstrap")
       .filter((registered) => options.exposure == null || registered.exposure === options.exposure)
+      .filter((registered) => !options.surface || registered.eligibleSurfaces.includes(options.surface))
       .filter((registered) => this.#isAuthorized(registered, context, "discover"));
   }
 
@@ -190,9 +190,9 @@ export class HostToolCatalog {
     return this.definitions(context, { exposure: "bootstrap", includeBootstrap: true });
   }
 
-  domains(context = {}) {
+  domains(context = {}, options = {}) {
     const grouped = new Map();
-    for (const entry of this.entries(context)) {
+    for (const entry of this.entries(context, options)) {
       if (entry.exposure === "bootstrap") continue;
       const values = grouped.get(entry.domainId) ?? [];
       values.push(entry);
@@ -202,7 +202,7 @@ export class HostToolCatalog {
   }
 
   domainContract(context = {}, domainId, options = {}) {
-    const entries = this.domains(context).get(domainId) ?? [];
+    const entries = this.entries(context, { domains: [domainId], surface: options.surface });
     if (entries.length === 0) return null;
     const profile = domainDiscoveryProfile(domainId);
     const recommendedTool = entries.some((entry) => entry.canonicalName === profile.recommendedTool)
@@ -221,13 +221,11 @@ export class HostToolCatalog {
         ? Object.freeze({
           mode: "restricted_gateway",
           gatewayTool: TOOL_RESTRICTED_GATEWAY,
-          expectedCatalogVersion: options.catalogVersion ?? null,
           contract: "Pass the selected tool's minimalExample as arguments; its inputSchema is authoritative."
         })
         : surface == null
           ? Object.freeze({
             mode: "load_then_call",
-            expectedCatalogVersion: options.catalogVersion ?? null,
             maximumAdditionalRoundTrips: 2,
             contract: "Load this domain once, then call the recommended canonical tool using the complete contract below."
           })

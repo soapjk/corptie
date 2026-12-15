@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 import { handleSessionToolHttpRequest } from "../src/application/sessionToolHttpApi.mjs";
-import { associateStartupGateway, bindStartupGateway, issueStartupGateway, revokeStartupGateway } from "../src/application/startupGatewayAttachment.mjs";
+import { collaborationMcpEnvironment } from "../src/utils/collaborationRuntime.mjs";
 
 function fixture() {
   const calls = [];
@@ -12,12 +12,15 @@ function fixture() {
   const resolve = createSessionToolContextResolver({
     store: {
       getSession: id => id === session.id ? session : null,
+      getAgentSessionBinding: id => id === "binding" ? { logicalSessionId: "logical", state: "active" } : null,
+      getLogicalSession: id => id === "logical" ? {
+        logicalSessionId: "logical", legacySessionId: session.id, activeBinding: { bindingId: "binding" }
+      } : null,
       getLogicalSessionByLegacySessionId: id => id === session.id ? {
         logicalSessionId: "logical", legacySessionId: session.id, activeBinding: { bindingId: "binding" }
       } : null
     },
-    collaborationCore: { getAgentForSession: () => ({ agentId: "agent" }) },
-    resolveToolHostBinding: () => ({ providerBindingId: "binding", state: "active", isCurrent: true })
+    projectToolHostBinding: () => ({ providerBindingId: "binding", state: "active", isCurrent: true })
   });
   const record = input => { resolve(input); calls.push(input); };
   const dependencies = {
@@ -42,6 +45,7 @@ function fixture() {
       ...dependencies,
       request: { method, headers: {
         "x-corptie-agent-id": " agent ", "x-corptie-session-id": " session ",
+        "x-corptie-mcp-binding-proof": collaborationMcpEnvironment({ metadata: { providerBindingId: "binding" } }).CORPTIE_MCP_BINDING_PROOF,
         "x-corptie-provider-binding-id": " binding ", ...headers
       }, body, bodyError },
       response: { resolve, setHeader() {} }, url: new URL(path, "http://localhost")
@@ -62,6 +66,8 @@ test("Session tool dispatch keeps trimmed credentials and metadata", async () =>
 test("Session tool requests reject stale bindings and untrusted header shapes before execution", async () => {
   for (const headers of [
     { "x-corptie-provider-binding-id": "stale" },
+    { "x-corptie-mcp-binding-proof": undefined },
+    { "x-corptie-mcp-binding-proof": ["malformed"] },
     { "x-corptie-session-id": "missing" },
     { "x-corptie-session-id": ["session"] }
   ]) {
@@ -84,40 +90,20 @@ test("catalog revision and generated list preserve distinct response contracts",
   assert.deepEqual(f.calls[1], { evidence: f.evidence, desiredVersion: "v2", observationId: "probe" });
 });
 
-test("startup pins stay server-side and a consumed ticket cannot dispatch a second call", async t => {
+test("a reserved connection works without a Session header only through its active binding", async () => {
   const f = fixture();
-  const ticket = issueStartupGateway("test-operation");
-  t.after(() => revokeStartupGateway("test-operation", ticket));
-  associateStartupGateway(ticket, "session");
-  assert.equal(bindStartupGateway("test-operation", "session", "binding"), true);
-  const generation = { desiredVersion: "internal", attempt: 2 };
-  f.dependencies.toolHostService.prepareGatewayHandoff = async () => generation;
-  const setup = await f.dispatch("/internal/session/tool/startup", {
-    method: "GET", headers: { "x-corptie-startup-ticket": ticket }
-  }).result;
-  assert.deepEqual(setup.body, { route: { sessionId: "session", providerBindingId: "binding" }, observeBootstrap: true });
-  const invoke = binding => f.dispatch("/internal/session/tool", {
-    headers: { "x-corptie-bootstrap-call": ticket, "x-corptie-provider-binding-id": binding },
-    body: { tool: "corptie_tool_call", bootstrapGeneration: { attempt: 777 } }
-  }).result;
-  assert.equal((await invoke("wrong")).status, 403);
-  assert.equal((await invoke("binding")).status, 200);
-  assert.equal((await invoke("binding")).body.code, "STARTUP_GATEWAY_EXPIRED");
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].bootstrapGeneration, generation);
-});
-
-test("a retry hint is limited to an unpinned tools/list that raced a catalog change", async () => {
-  const f = fixture();
-  const reject = async () => { throw Object.assign(new Error("stale"), {
-    code: "PROVIDER_TOOL_OBSERVATION_STALE", observationReason: "preparation_changed", statusCode: 409
-  }); };
-  f.dependencies.toolHostService.observeGeneratedMcpToolsList = reject;
-  f.dependencies.toolHostService.execute = reject;
-  const list = "/internal/session/tool/catalog?observationId=id";
-  assert.deepEqual((await f.dispatch(list, { method: "GET" }).result).body.details, { retryList: true });
-  assert.equal((await f.dispatch(list + "&desiredVersion=old", { method: "GET" }).result).body.details, undefined);
-  assert.equal((await f.dispatch("/internal/session/tool").result).body.details, undefined);
+  assert.equal(f.dispatch("/internal/session/tool/startup", { method: "GET" }).handled, false);
+  const headers = { "x-corptie-session-id": undefined };
+  const body = { tool: "corptie_tool_call", sessionId: "forged", arguments: {} };
+  const responses = await Promise.all(Array.from({ length: 100 }, () =>
+    f.dispatch("/internal/session/tool", { headers, body }).result));
+  assert.ok(responses.every(response => response.status === 200));
+  assert.equal(f.calls.length, 100);
+  assert.ok(f.calls.every(call => call.evidence.kind === "provider-binding"
+    && call.evidence.providerBindingId === "binding" && !call.evidence.sessionId));
+  f.session.archived = true;
+  assert.equal((await f.dispatch("/internal/session/tool", { headers, body }).result).status, 403);
+  assert.equal(f.calls.length, 100);
 });
 
 test("tool body and execution failures preserve status and fallback error codes", async () => {

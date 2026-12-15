@@ -1,8 +1,7 @@
 import { unsupportedAudio } from "../application/voiceClip.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { randomUUID } from "node:crypto";
-import { providerToolSchemaCapabilities } from "./toolSchemaCapabilities.mjs";
-import { associateStartupGateway, bindStartupGateway, issueStartupGateway, revokeStartupGateway } from "../application/startupGatewayAttachment.mjs";
+import { usesFixedToolGateway } from "./toolSchemaCapabilities.mjs";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, AgentProviderNotFoundError, AgentProviderCapabilityError, providerSupports, validateConversationSendReceipt } from "./contracts.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
@@ -113,21 +112,15 @@ export class SessionApplicationService {
     const preparedInput = typeof provider.prepareSessionInput === "function"
       ? await measureStartup(startupTiming, "session.prepare-input", () => provider.prepareSessionInput(input, context))
       : input;
-    const needsStartupGateway = !context.startupGatewayTicket && !context.deferSessionBinding
-      && !context.forkSource && context.actorId && this.toolHostService && this.bindCreatedSession
-      && this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
-      && (await providerToolSchemaCapabilities(provider)).generatedMcpRefresh;
-    const operationId = needsStartupGateway ? randomUUID() : null;
-    const ticket = operationId && issueStartupGateway(operationId);
-    try {
-      return await this.#createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket, runtimeWarmup);
-    } catch (error) {
-      if (operationId) revokeStartupGateway(operationId);
-      throw error;
-    }
+    // Reserve the route identity before the Provider can request its MCP list.
+    // The existing route transaction activates it only after a successful bind.
+    const reserve = !context.deferSessionBinding && context.actorId && this.bindCreatedSession
+      && this.toolHostService && usesFixedToolGateway(this.registry, providerId);
+    if (reserve) context = { ...context, reservedBindingId: `binding:${randomUUID()}` };
+    return this.#createAndBind(providerId, preparedInput, context, startupTiming, runtimeWarmup);
   }
 
-  async #createAndBind(providerId, preparedInput, context, startupTiming, operationId, ticket, runtimeWarmup) {
+  async #createAndBind(providerId, preparedInput, context, startupTiming, runtimeWarmup) {
     const hasPreparedToolHost = Object.prototype.hasOwnProperty.call(context, "preparedToolHost");
     if (hasPreparedToolHost && context.deferSessionBinding !== true) {
       throw new TypeError("A prepared Tool Host attachment is only valid for an internal route transition.");
@@ -135,7 +128,7 @@ export class SessionApplicationService {
     const { forkSource: _forkSource, ...attachmentContext } = context;
     const bootstrapContext = this.#materializationContext({
       ...attachmentContext,
-      ...(ticket ? { startupGatewayTicket: ticket } : {}),
+      ...(context.reservedBindingId ? { providerBindingId: context.reservedBindingId } : {}),
       sessionKind: context.sessionKind ?? preparedInput.sessionKind ?? "legacy"
     });
     const toolHost = hasPreparedToolHost
@@ -161,13 +154,6 @@ export class SessionApplicationService {
       reference = this.bindCreatedSession && context.deferSessionBinding !== true
         ? await measureStartup(startupTiming, "session.store.bind", () => this.bindCreatedSession({ providerId, session, input: preparedInput, context }))
         : null;
-      if (operationId) {
-        const productID = reference?.sessionId ?? session.id;
-        associateStartupGateway(ticket, productID);
-        if (!bindStartupGateway(operationId, productID, reference?.bindingId ?? reference?.providerBindingId)) {
-          throw new Error("Could not associate the startup gateway with the created Session binding.");
-        }
-      }
     } catch (error) {
       // A database write may have committed despite its missing acknowledgement.
       // Preserve the Provider resource until the durable startup/binding receipt
@@ -188,7 +174,8 @@ export class SessionApplicationService {
       if (this.removeSessionBinding) await this.removeSessionBinding({ reference: failedReference, context });
       throw error;
     }
-    if (context.deferToolHostFinalization !== true) {
+    if (context.deferToolHostFinalization !== true && (!context.reservedBindingId
+        || reference?.bindingId !== context.reservedBindingId)) {
       try {
         await measureStartup(startupTiming, "session.tool-host.finalize", () => this.#finalizeCreatedSessionTools(providerId, preparedInput, context, reference));
       } catch (error) {
@@ -310,7 +297,15 @@ export class SessionApplicationService {
       forceProviderResume: _forceProviderResume,
       ...providerContext
     } = context;
+    const fixed = usesFixedToolGateway(this.registry, reference.providerId);
+    if (fixed && !context.forceProviderResume) {
+      const current = await this.referenceFor(reference.requestedSessionId ?? reference.sessionId);
+      assertSameBinding(reference, current);
+      assertSameToolScope(reference, current);
+      return { reference: current, providerSession: current.metadata?.session ?? storedSession, materialization: null };
+    }
     const readinessContext = this.#materializationContext({
+      providerId: reference.providerId,
       ...providerContext,
       ...(executionPolicy === "delegated-session" && { sessionPurpose: "coordinationShadow" }),
       purpose: normalizedText(context.purpose) ?? "session-tool-readiness",
@@ -442,7 +437,7 @@ export class SessionApplicationService {
     const storedSession = reference.metadata?.session ?? null;
     const actorId = normalizedText(context.actorId ?? storedSession?.agentId);
     const materializationContext = this.#materializationContext({
-      actorId,
+      actorId, providerId: reference.providerId,
       purpose: "session",
       sessionKind: storedSession?.sessionKind ?? context.sessionKind ?? "legacy",
       sessionPurpose: storedSession?.sessionPurpose,
@@ -515,7 +510,7 @@ export class SessionApplicationService {
   }
 
   async #ensureDomains(context, domains) {
-    if (context.sessionPurpose === "coordinationShadow") return null;
+    if (context.sessionPurpose === "coordinationShadow" || usesFixedToolGateway(this.registry, context.providerId)) return null;
     if (!this.toolMaterializationPort) return null;
     const requestedDomains = Array.isArray(domains) ? domains : [];
     const logicalSessionId = normalizedText(context.logicalSessionId ?? context.sessionId);
@@ -961,7 +956,7 @@ export class SessionApplicationService {
   }
 
   #scheduleToolReadinessNotice(reference, turnId) {
-    if (!this.toolMaterializationPort) return;
+    if (!this.toolMaterializationPort || usesFixedToolGateway(this.registry, reference.providerId)) return;
     // After admission, never resume or replace a physical Session as a tool
     // repair side effect. The coordinator advertises which in-turn refreshes
     // are supported; unsupported refreshes produce a notice instead.

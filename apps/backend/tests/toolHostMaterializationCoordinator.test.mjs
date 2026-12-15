@@ -6,7 +6,6 @@ import test from "node:test";
 import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import { codexAppliedToolProofIsCurrent } from "../src/application/codexToolPlanConfirmation.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
-import { ToolBootstrapBindingPreflight } from "../src/application/toolBootstrapBindingPreflight.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import {
   RegistryToolMaterializationPort,
@@ -108,7 +107,7 @@ async function gatewayFixture(t, overrides = {}) {
   return value;
 }
 
-test("a compatible domain change keeps the original Codex proof across upgrades and late preflight", async t => {
+test("a compatible domain change keeps the original Codex proof across upgrades", async t => {
   const { coordinator, scope, binding, read, service } = await gatewayFixture(t);
   const original = await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "first" });
   const expanded = await coordinator.ensureApplied({ ...scope, desiredDomains: ["memory"] });
@@ -136,12 +135,6 @@ test("a compatible domain change keeps the original Codex proof across upgrades 
   modified.providerDefinitions[0].inputSchema.type = "array";
   assert.equal(current({ exposurePlan: modified }), false);
   assert.equal(current({ providerReceipt: { ...record.providerReceipt, providerBindingId: "other" } }), false);
-  const preflight = new ToolBootstrapBindingPreflight({
-    coordinator, readCandidates: () => [{ logical: scope, binding: { bindingId: scope.providerBindingId },
-      record: original, untrustedAppliedProof: true }]
-  });
-  assert.equal((await preflight.run()).results[0].status, "superseded");
-  assert.equal(read().resourceVersion, record.resourceVersion);
   const result = await service.observeGeneratedMcpToolsList({ observationId: "after-upgrade" });
   assert.deepEqual(result.tools.map(tool => tool.name).sort(),
     ["corptie_tool_call", "corptie_tool_catalog_search", "corptie_tool_domain_load"]);
@@ -165,7 +158,7 @@ test("only a fresh authenticated list can repair a missing proof, including an o
   assert.equal(value.events.filter(event => event.type === "provider_tools_list_observed").length, 2);
   await coordinator.markBindingRecoveryRequired(scope.logicalSessionId, scope.providerBindingId,
     "PROVIDER_TOOL_RECOVERY_REQUIRED", "old preflight", restored.resourceVersion);
-  await assert.rejects(coordinator.observeGeneratedMcpToolsList({ ...stale, observationKind: "mcp_bootstrap_call" }),
+  await assert.rejects(coordinator.observeGeneratedMcpToolsList(stale),
     { observationReason: "not_ready" });
   assert.equal(read().status, "error");
   const count = value.applyCount;
@@ -261,26 +254,17 @@ test("the response cannot pair observed definitions with another catalog revisio
   assert.equal(result.tools.length, 3);
 });
 
-test("a cached bootstrap call is pinned to its startup attempt before business execution", async t => {
+test("cached bootstrap generations cannot block an authorized direct gateway call", async t => {
   let calls = 0;
   const catalog = new HostToolCatalog([{ id: "artifacts",
     tools: [{ name: "corptie_artifact_get", inputSchema: { type: "object" } }],
     execute: () => ({ calls: ++calls }) }]);
-  const { service, read, binding } = await gatewayFixture(t, { catalog });
-  const pin = await service.prepareGatewayHandoff({});
-  const call = bootstrapGeneration => service.execute({ bootstrapGeneration, tool: "corptie_tool_call",
-    arguments: { tool: "corptie_artifact_get", arguments: {} } });
-  for (const change of [{ attempt: pin.attempt + 1 }, { desiredCatalogVersion: "old" }, { desiredVersion: "old" },
-    { providerBindingId: "other" }, { exposurePlan: { exposurePlanHash: "different" } }]) {
-    await assert.rejects(call({ ...pin, ...change }), { observationReason: "version_mismatch" });
-  }
-  binding.authorizationRevision++;
-  await assert.rejects(call(pin), { code: "SESSION_BINDING_CHANGED" });
-  binding.authorizationRevision--;
-  assert.equal(calls, 0);
-  assert.equal(read().status, "refreshing");
-  assert.deepEqual(await call(pin), { calls: 1 });
-  assert.equal(read().providerReceipt.providerObservationKind, "mcp_bootstrap_call");
+  const { service, read } = await gatewayFixture(t, { catalog });
+  const before = read();
+  const result = await service.execute({ bootstrapGeneration: { desiredVersion: "old" }, tool: "corptie_tool_call",
+    arguments: { tool: "corptie_artifact_get", arguments: {}, expected_catalog_version: "old" } });
+  assert.deepEqual(result, { calls: 1 });
+  assert.deepEqual(read(), before);
 });
 
 test("100 concurrent desiredVersion requests single-flight into one Provider apply", async () => {

@@ -123,7 +123,8 @@ async function executeArtifactTool(service, input, options) {
     actorId: input.actorId,
     sessionId: input.metadata?.sessionId,
     logicalSessionId: input.metadata?.logicalSessionId,
-    turnExecutionId: input.turnExecutionId ?? input.turnId ?? input.metadata?.turnExecutionId,
+    turnExecutionId: input.context ? input.context.metadata?.turnExecutionId
+      : input.metadata?.turnExecutionId ?? input.turnExecutionId ?? input.turnId,
     projectId: input.metadata?.projectId,
     taskId: input.metadata?.taskId,
     routingVersion: input.metadata?.routingVersion,
@@ -147,11 +148,15 @@ async function executeArtifactTool(service, input, options) {
       edits: args.edits.map(edit => ({ oldText: edit.old_text, newText: edit.new_text }))
     });
     case "corptie_artifact_list": return { artifacts: await service.list(context, { includeRevoked: args.include_revoked }) };
-    case "corptie_artifact_get": return service.get(context, args.artifact_id, {
-      version: args.version, offset: args.offset,
-      referenceId: args.reference_id, contentHash: args.content_hash, limit: args.limit, format: args.format,
-      turnExecutionId: context.turnExecutionId
-    });
+    case "corptie_artifact_get":
+      if (!context.turnExecutionId) throw Object.assign(new Error("Artifact reads require an active Session turn."), {
+        code: "ARTIFACT_TURN_REQUIRED", statusCode: 409
+      });
+      return service.get(context, args.artifact_id, {
+        version: args.version, offset: args.offset,
+        referenceId: args.reference_id, contentHash: args.content_hash, limit: args.limit, format: args.format,
+        turnExecutionId: context.turnExecutionId
+      });
     case "corptie_artifact_search": return service.search(context, args.query, {
       limit: args.limit, scope: args.scope, kinds: args.kinds,
       categoryPrefix: args.category_prefix, tags: args.tags

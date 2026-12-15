@@ -4,7 +4,7 @@ export class CollaborationHttpClient {
     this.baseUrl = String(options.baseUrl ?? defaultBackendUrl()).replace(/\/$/, "");
     this.roleId = options.roleId ?? null;
     this.fetch = options.fetch ?? globalThis.fetch;
-    this.startupTicket = options.startupTicket;
+    this.bindingProof = options.bindingProof;
     this.sessionScope = options.sessionScope ?? {};
   }
 
@@ -33,80 +33,14 @@ export class CollaborationHttpClient {
     });
   }
 
-  subscribeCatalogChanges(onChange) {
-    const controller = new AbortController();
-    let stopped = false;
-    const run = async () => {
-      while (!stopped) {
-        try {
-          const response = await this.fetch(new URL("/events", this.baseUrl), { signal: controller.signal });
-          if (!response.ok || !response.body) throw new Error(`Event stream returned HTTP ${response.status}.`);
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-          while (!stopped) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
-            let boundary;
-            while ((boundary = buffer.indexOf("\n\n")) >= 0) {
-              const frame = buffer.slice(0, boundary);
-              buffer = buffer.slice(boundary + 2);
-              const type = frame.split("\n").find((line) => line.startsWith("event:"))?.slice(6).trim();
-              const data = frame.split("\n").filter((line) => line.startsWith("data:"))
-                .map((line) => line.slice(5).trim()).join("\n");
-              if (!data || !["AgentChanged", "SkillChanged"].includes(type)) continue;
-              const event = JSON.parse(data);
-              const changedAgentId = event?.payload?.entity?.agentId ?? event?.entity?.agentId ?? null;
-              if (type === "SkillChanged" || (this.roleId && changedAgentId === this.roleId)) onChange();
-            }
-          }
-        } catch (error) {
-          if (stopped || error?.name === "AbortError") break;
-          logError("collaboration-http.events", error);
-        }
-        if (!stopped) await delay(500);
-      }
-    };
-    run().catch((error) => {
-      if (!stopped && error?.name !== "AbortError") logError("collaboration-http.events-terminal", error);
-    });
-    return () => {
-      stopped = true;
-      controller.abort();
-    };
-  }
-
   async #request(url, init) {
-    if (this.startupTicket && url.pathname !== "/internal/session/tool/startup") {
-      const ticket = this.startupTicket;
-      this.pendingExchange ??= this.#request(new URL("/internal/session/tool/startup", this.baseUrl), {
-        method: "GET", headers: { "x-corptie-startup-ticket": ticket }
-      }).finally(() => { this.pendingExchange = null; });
-      const setup = await this.pendingExchange;
-      if (setup.route) {
-        this.sessionScope = setup.route;
-        if (this.startupTicket === ticket && this.listedStartupTools && setup.observeBootstrap !== false) {
-          this.bootstrapObservation = ticket;
-        }
-        this.startupTicket = null;
-      } else if (init.method === "GET" && url.pathname.startsWith("/internal/session/tool/catalog")) {
-        if (url.pathname === "/internal/session/tool/catalog") this.listedStartupTools = true;
-        return setup;
-      } else {
-        throw Object.assign(new Error("Session binding is still being prepared."), { code: "SESSION_BINDING_PENDING" });
-      }
-    }
-    const observation = init.method === "POST" && url.pathname === "/internal/session/tool"
-      ? this.bootstrapObservation : null;
-    if (observation) this.bootstrapObservation = null;
     let response;
     try {
       response = await this.fetch(url, {
         ...init,
         headers: {
           ...init.headers,
-          ...(observation ? { "x-corptie-bootstrap-call": observation } : {}),
+          ...(this.bindingProof ? { "x-corptie-mcp-binding-proof": this.bindingProof } : {}),
           ...(this.roleId ? { "x-corptie-role-id": this.roleId } : {}),
           ...(this.sessionScope.sessionId ? { "x-corptie-session-id": this.sessionScope.sessionId } : {}),
           ...(this.sessionScope.providerBindingId ? { "x-corptie-provider-binding-id": this.sessionScope.providerBindingId } : {}),
@@ -134,17 +68,8 @@ export class CollaborationHttpClient {
       if (payload.details && typeof payload.details === "object") error.details = payload.details;
       throw error;
     }
-    // A successful bound list supersedes any cached startup definitions.
-    if (init.method === "GET" && url.pathname === "/internal/session/tool/catalog") this.bootstrapObservation = null;
     return payload;
   }
-}
-
-function delay(milliseconds) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, milliseconds);
-    timer.unref?.();
-  });
 }
 
 function defaultBackendUrl() {

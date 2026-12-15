@@ -561,6 +561,7 @@ test("new Session finalizes Tool Host with the authoritative binding before retu
   assert.equal(toolHostContexts[0].sessionId, undefined);
   assert.deepEqual(toolHostContexts[0].desiredToolDomains, ["artifacts"]);
   assert.deepEqual(toolHostContexts[1], {
+    providerId: "tool-host-provider",
     actorId: "agent:one",
     projectId: "work:one",
     taskId: "task:one",
@@ -784,6 +785,42 @@ test("frozen tool readiness errors produce a notice after the message is accepte
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].type, "SessionToolPreparationWarning");
   assert.equal(warnings[0].errorCode, "TOOL_GATE_UNAVAILABLE");
+});
+
+test("1,000 ordinary sends skip fixed catalog gates without changing delivery count", async t => {
+  for (const fixed of [false, true]) {
+    let sends = 0, gates = 0;
+    const provider = new CallbackAgentProvider({
+      id: "gateway-test", displayName: "Gateway Test", transport: "fake",
+      ...(fixed ? { metadata: { toolSchemaCapabilities: { restrictedGateway: true } } } : {}),
+      capabilities: [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
+    }, { send: async () => ({ turnId: "turn:" + (++sends), delivery: "accepted" }) });
+    const service = new SessionApplicationService({ registry: new AgentProviderRegistry([provider]),
+      resolveSessionReference: async id => ({
+        sessionId: id, logicalSessionId: id, bindingId: "binding:" + id,
+        providerId: "gateway-test", providerSessionId: "native:" + id, routingVersion: 1,
+        metadata: { session: { agentId: "agent", sessionKind: "worker" } }
+      }),
+      resolveRequiredToolDomains: () => ["artifacts"],
+      toolMaterializationPort: { ensureDomainsApplied: async () => { gates++; } }
+    });
+    const times = [[], []];
+    for (let i = 0; i < 1000; i++) {
+      const start = performance.now();
+      const receipt = await service.sendMessage("logical:" + (i % 100), "continue");
+      times[Number(i >= 100)].push(performance.now() - start);
+      assert.equal(receipt.delivery, "accepted");
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(sends, 1000);
+    assert.equal(gates, fixed ? 0 : 1000);
+    const stats = times.map(values => {
+      values.sort((a, b) => a - b);
+      return { n: values.length, p50ms: values[Math.ceil(values.length * 0.5)-1],
+        p95ms: values[Math.ceil(values.length * 0.95)-1] };
+    });
+    t.diagnostic(JSON.stringify({ fixed, sends, gates, first: stats[0], reused: stats[1] }));
+  }
 });
 
 test("an unconfirmed tool receipt does not block ordinary message admission", async () => {
@@ -1751,34 +1788,38 @@ test("Session application service rejects unresolved logical Sessions", async ()
   );
 });
 
-test("new generated MCP Sessions attach before creation and claim only their own committed binding", async () => {
-  const { readStartupGateway, finishStartupGateway } = await import("../src/application/startupGatewayAttachment.mjs");
-  for (const sessionKind of ["projectChat", "assistantChat", "worker"]) {
-    let ticket;
+test("concurrent creations attach to distinct binding IDs reserved before Provider creation", async () => {
+  const reservations = new Set();
+  await Promise.all(Array.from({ length: 100 }, async (_, i) => {
+    const sessionKind = ["projectChat", "assistantChat", "worker"][i % 3];
+    let reserved;
     const service = new SessionApplicationService({
       resolveSessionReference: () => null,
       registry: {
-        get: () => ({ probeToolSchemaCapabilities: () => ({ capabilityRevision: "test", generatedMcpRefresh: true }) }),
+        get: () => ({ descriptor: { metadata: { toolSchemaCapabilities: { restrictedGateway: true } } } }),
         supports: () => true,
         async invoke(_provider, capability, input) {
           assert.equal(capability, AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE);
-          assert.equal(input.toolHost.providerAttachment, ticket);
-          assert.equal(readStartupGateway(ticket), null);
+          assert.equal(input.toolHost.providerAttachment, reserved);
           return { id: "new" };
         },
         decorateSession: (_provider, session) => session
       },
       toolHostService: { prepareSession(_provider, context) {
-        ticket = context.startupGatewayTicket;
-        assert.ok(ticket);
-        return { providerAttachment: ticket };
+        reserved = context.providerBindingId;
+        assert.match(reserved, /^binding:/);
+        assert.equal(context.startupGatewayTicket, undefined);
+        return { providerAttachment: reserved };
       } },
-      bindCreatedSession: () => ({ sessionId: "new", bindingId: "new-binding" })
+      bindCreatedSession: ({ context }) => {
+        assert.equal(context.reservedBindingId, reserved);
+        reservations.add(reserved);
+        return { sessionId: "new", bindingId: reserved };
+      }
     });
     await service.createSession("provider", { sessionKind }, {
-      actorId: "agent", expectedOwnerBindingId: "parent-binding", deferToolHostFinalization: true
+      actorId: "agent", expectedOwnerBindingId: "parent-binding"
     });
-    assert.deepEqual(readStartupGateway(ticket), { sessionId: "new", providerBindingId: "new-binding" });
-    finishStartupGateway(ticket);
-  }
+  }));
+  assert.equal(reservations.size, 100);
 });

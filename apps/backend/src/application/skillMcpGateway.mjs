@@ -94,7 +94,6 @@ export class SkillMcpGateway {
         invocation: Object.freeze({
           mode: "restricted_gateway",
           gatewayTool: "corptie_tool_call",
-          expectedCatalogVersion: entry.catalogVersion,
           contract: "Call the selected assigned Skill MCP tool through the fixed Corptie gateway using its minimalExample and authoritative inputSchema."
         }),
         tools: Object.freeze(ranked.slice(0, toolLimit).map(({ name, target }) => toolDiscoveryContract({
@@ -125,17 +124,14 @@ export class SkillMcpGateway {
     return result.domains.find((domain) => domain.domainId === domainId) ?? null;
   }
 
-  async execute(input = {}, options = {}) {
+  async execute(input = {}, { previousTarget = null } = {}) {
     await this.assertSessionRequest(input);
     const entry = await this.#entry(input);
-    if (options.expectedCatalogVersion && options.expectedCatalogVersion !== entry.catalogVersion) {
-      const error = gatewayError("TOOL_CATALOG_STALE", "The assigned Skill MCP catalog changed; search again before calling the gateway.", 409);
-      error.expectedCatalogVersion = options.expectedCatalogVersion;
-      error.currentCatalogVersion = entry.catalogVersion;
-      throw error;
-    }
     const target = entry.tools.get(requiredText(input.tool, "tool"));
     if (!target) throw gatewayError("HOST_TOOL_UNSUPPORTED", `Unsupported assigned Skill MCP tool: ${input.tool}`, 404);
+    if (previousTarget && ["serverId", "serverName", "remoteName", "computerUse"].some(key => previousTarget[key] !== target[key])) {
+      throw gatewayError("MCP_TARGET_CHANGED", "The assigned MCP target changed before dispatch.", 409);
+    }
     // Recheck after asynchronous connection/catalog work, immediately before dispatch.
     await this.assertSessionEnabled(input, target);
     // #entry re-resolves the current assignment fingerprint before every call,
@@ -170,7 +166,9 @@ export class SkillMcpGateway {
     // may retire this host while that check is pending; never dispatch a stale
     // client after the permission result arrives.
     if (lease.retired || lease.closePromise) {
-      throw gatewayError("TOOL_CATALOG_STALE", "The MCP host changed during authorization. Reload its tools before retrying.", 409);
+      // Nothing has been dispatched. Resolve the current authorized target once.
+      if (!previousTarget) return this.execute(input, { previousTarget: target });
+      throw gatewayError("MCP_SERVER_BUSY", "The MCP connection changed again before dispatch.", 409);
     }
     if (this.clientCalls.has(target.client) || (desktop && this.desktopCall)) {
       throw gatewayError("MCP_SERVER_BUSY", "The MCP runtime is already executing a Session request. Retry after it finishes.", 409);

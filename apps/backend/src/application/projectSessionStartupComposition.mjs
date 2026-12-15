@@ -1,5 +1,4 @@
-import { providerToolSchemaCapabilities } from "../agent-provider/toolSchemaCapabilities.mjs";
-import { issueStartupGateway, associateStartupGateway, bindStartupGateway, revokeStartupGateway } from "./startupGatewayAttachment.mjs";
+import { usesFixedToolGateway } from "../agent-provider/toolSchemaCapabilities.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -79,34 +78,25 @@ export function createProjectSessionStartupComposition({
     createSession: async input => {
       const { taskId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming } = input;
       const { task, agent, forkSource } = await (input.sessionContext ?? providerProjectSessionPort.prepareSessionContext(input));
-      const capability = input.startupOperationId && await providerToolSchemaCapabilities(agentProviderRegistry.get(providerId));
-      const ticket = capability?.generatedMcpRefresh ? issueStartupGateway(input.startupOperationId) : null;
-      try {
-        const session = await createProviderProjectSession({
-          startupGatewayTicket: ticket, reservedSessionId: input.reservedSessionId,
-          assigneeAgentId,
-          assigneeName: agent?.name,
-          taskId,
-          taskTitle: task.title,
-          projectId: task.project_id,
-          providerId,
-          title,
-          model,
-          reasoningLevel,
-          forkSource,
-          runtimeWarmup: input.runtimeWarmup,
-          ...(startupTiming ? { startupTiming } : {}),
-          workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
-          autoUniqueTitle: true,
-          deferInitialPromptUntilBound: true,
-          deferToolHostFinalization: true
-        });
-        if (ticket) associateStartupGateway(ticket, session.id);
-        return session;
-      } catch (error) {
-        if (ticket) revokeStartupGateway(input.startupOperationId, ticket);
-        throw error;
-      }
+      return createProviderProjectSession({
+        reservedSessionId: input.reservedSessionId,
+        assigneeAgentId,
+        assigneeName: agent?.name,
+        taskId,
+        taskTitle: task.title,
+        projectId: task.project_id,
+        providerId,
+        title,
+        model,
+        reasoningLevel,
+        forkSource,
+        runtimeWarmup: input.runtimeWarmup,
+        ...(startupTiming ? { startupTiming } : {}),
+        workingDirectory: workspace.canonicalExecutionPath ?? workspace.canonicalWorktreePath,
+        autoUniqueTitle: true,
+        deferInitialPromptUntilBound: true,
+        deferToolHostFinalization: true
+      });
     },
     activateSession: async ({
       session, taskId, assigneeAgentId, workingDirectory, dispatchInitialTurn,
@@ -165,13 +155,13 @@ export function createProjectSessionStartupComposition({
         throw Object.assign(new Error(`Tool attachment lost the active route for ${session.id} (${startupOperationId}).`),
           { code: "STARTUP_GATEWAY_ROUTE_CHANGED" });
       }
-      if (bindStartupGateway(startupOperationId, session.id, providerBindingId)) return;
+      if (usesFixedToolGateway(agentProviderRegistry, logical.activeBinding.providerId)
+          || logical.activeBinding.providerMetadata?.toolDelivery === "restricted_gateway") return;
       void sessionApplicationService.resumeSession(session.id, {
         source: "task-start", purpose: "session-create-finalization", taskId, sessionKind: "worker"
       }).catch(error => console.warn("[task-start] Tool refresh failed", session.id, error.code, error.message));
     },
     compensateSession: async ({ sessionId, reservedSessionId, startupOperationId, errorCode }) => {
-      revokeStartupGateway(startupOperationId);
       try {
         if (reservedSessionId && sessionId === reservedSessionId) {
           await sessionApplicationService.compensateStartupSession(sessionId, {reservedSessionId, reason:errorCode});

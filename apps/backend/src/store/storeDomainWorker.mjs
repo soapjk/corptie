@@ -8,8 +8,7 @@ import { readMcpInteractionRoute, createMcpInteractionItem, settleMcpInteraction
 import { McpRegistryDatabase } from "./mcpRegistryDatabase.mjs";
 import { PlatformConfirmationService } from "../application/platformConfirmationService.mjs";
 import { ensureBuiltinComputerUse, reconcileInterruptedSkillInstallations } from "./startupCatalogDomain.mjs";
-import { readBootstrapCandidates } from "./toolBootstrapCandidates.mjs";
-import { codexAppliedToolProofIsCurrent } from "../application/codexToolPlanConfirmation.mjs";
+import { providerTurnDigest } from "../observability/codeTaskObservability.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createTaskSummaryDomain } from "./taskSummaryDomain.mjs";
 import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
@@ -109,8 +108,7 @@ refreshRuntimeConfiguration = input => {
 };
 const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
 const toolBinding = createSessionToolBindingProjection({ store });
-const resolveToolInvocation = createSessionToolContextResolver({ store, collaborationCore: coordination.services.core,
-  resolveToolHostBinding: toolBinding.resolveToolHostBinding });
+const resolveToolInvocation = createSessionToolContextResolver({ store, projectToolHostBinding: toolBinding.projectToolHostBinding });
 const mcpRegistry = new McpRegistryDatabase(store);
 handlers = {
   readStoreWriteReceipt: requestId => readStoreWriteReceipt(store, requestId),
@@ -188,12 +186,32 @@ handlers = {
   sshWorkspaceRegisterWorkspace: (...args) => store.sshWorkspaces.registerWorkspace(...args),
   sshWorkspaceRecordObservation: (...args) => store.sshWorkspaces.recordObservation(...args),
   sshWorkspaceRecordConnectionState: (...args) => store.sshWorkspaces.recordConnectionState(...args),
+  // Migrate a legacy binding only on its first successful gateway dispatch.
+  // The existing audit transaction fences late responses against a route switch.
+  recordSkillRuntimeEvent({ fixedRoute, ...event }) {
+    if (fixedRoute && event.stage === "tool-call" && event.status === "success") {
+      store.db.run(`UPDATE provider_thread_bindings
+        SET provider_metadata_json = json_set(provider_metadata_json, '$.toolDelivery', 'restricted_gateway')
+        WHERE logical_session_id = ? AND binding_id = ? AND state = 'active'
+          AND json_extract(provider_metadata_json, '$.toolDelivery') IS NULL`,
+        [fixedRoute.logicalSessionId, fixedRoute.providerBindingId]);
+    }
+    return store.recordSkillRuntimeEvent(event);
+  },
   readSessionToolMetadata: toolBinding.sessionToolMetadata,
   readSessionToolBinding: toolBinding.resolveToolHostBinding,
   readProspectiveSessionToolBinding: toolBinding.prospectiveToolHostBinding,
   readSessionToolInvocation(credentials) {
     const { context } = resolveToolInvocation(credentials);
-    return { actorId: context.actorId, metadata: context.metadata, binding: context.binding };
+    const { actorId, metadata, binding } = context;
+    if (!credentials.artifactRead || !metadata.turnId) return { actorId, metadata, binding };
+    const startup = startupReceipts.get(metadata.logicalSessionId);
+    // A non-project Session has no startup receipt. Its read cursor is scoped
+    // by the verified binding and live Turn, separate from project observations.
+    const turnExecutionId = startup
+      ? `turn_execution:${providerTurnDigest(startup, metadata.turnId)}`
+      : `artifact_turn:${JSON.stringify([metadata.providerBindingId, metadata.turnId])}`;
+    return { actorId, metadata: { ...metadata, turnExecutionId }, binding };
   },
   readTaskCollaborationEdges: () => taskCollaborationEdges(store),
   readProjectCodeContext: id => readProjectCodeContext(store, startupReceipts, id),
@@ -249,10 +267,6 @@ handlers = {
   issuePlatformConfirmation: input => new PlatformConfirmationService({store}).issue(input),
   resolvePlatformConfirmation: (id, approved) => new PlatformConfirmationService({store}).resolve(id, approved),
   consumePlatformConfirmation: input => new PlatformConfirmationService({store}).consume(input),
-  readStartupBootstrapCandidates(limit, capabilityRevision) {
-    return readBootstrapCandidates(store, {maxCandidates:limit, isSessionBusy:sessionHasActiveRun,
-      isAppliedProofCurrent:({binding, record}) => codexAppliedToolProofIsCurrent(binding, record, capabilityRevision)});
-  },
   readWorkspaceHandoffPage({ sessionId, lastCompletedTurnId, cursor }) {
     if (!sessionId || !lastCompletedTurnId || lastCompletedTurnId.startsWith("corptie-empty:")) {
       return { items: [], cursor: null };

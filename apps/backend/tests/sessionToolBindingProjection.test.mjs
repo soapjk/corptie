@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 import {
   createSessionToolBindingProjection, desiredToolDomainIds, appliedToolDomainIds
 } from "../src/application/sessionToolBindingProjection.mjs";
@@ -52,6 +53,28 @@ test("current binding identity is read afresh and stale binding IDs are rejected
   const changed = f.projection.resolveToolHostBinding("logical:1", "binding:1");
   assert.equal(changed.isCurrent, false);
   assert.equal(changed.tombstoned, true);
+});
+
+test("Session ownership supplies current task and parent together for tool discovery", () => {
+  const f = fixture();
+  Object.assign(f.logical, { lifecycleState: "active", sessionKind: "worker", agentId: f.session.agentId });
+  let reads = 0;
+  f.store.getSessionOwnership = () => { reads++; return { isCurrentWorker: true, parentTaskId: "task:root" }; };
+  f.store.getTask = () => assert.fail("ownership already resolved the Task");
+  let lookups = 0;
+  f.store.getLogicalSessionByLegacySessionId = () => { lookups++; return f.logical; };
+  f.store.getLogicalSession = () => assert.fail("do not reload a route already obtained from transport evidence");
+  const resolve = createSessionToolContextResolver({ store: f.store, projectToolHostBinding: f.projection.projectToolHostBinding });
+  const { context } = resolve({ evidence: { kind: "session-binding", sessionId: f.session.id, providerBindingId: "binding:1" } });
+  const current = context.binding;
+  assert.equal(current.taskId, f.session.taskId);
+  assert.equal(current.parentTaskId, "task:root");
+  assert.equal(current.currentTaskSessionId, f.session.id);
+  assert.equal(reads, 1);
+  assert.equal(lookups, 1);
+  f.store.getSessionOwnership = () => ({ isCurrentWorker: false });
+  assert.throws(() => context.revalidate(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+  assert.equal(lookups, 2);
 });
 
 test("startup authorization checks managed execution fallback without granting current ownership", () => {

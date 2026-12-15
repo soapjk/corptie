@@ -9,7 +9,7 @@ export function createProviderStartupMaintenance({
   projectSessionStartupCoordinator, recoverSandboxTurns = async () => {}, projectToolsetInitializer,
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager,
-  toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
+  setProviderRuntimeReadiness,
   codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   resumeSessionPreparationsAtStartup = async () => {},
@@ -63,12 +63,6 @@ export function createProviderStartupMaintenance({
       }, "openclacky")
     ]);
     const operations = [
-      runContainedStartupOperation("tool-bootstrap-preflight", async () => {
-        const toolBootstrapSummary = await toolBootstrapBindingPreflight.run();
-        if (toolBootstrapSummary?.scanned > 0) {
-          console.info(`[tool-bootstrap-preflight] ${JSON.stringify(toolBootstrapSummary)}`);
-        }
-      }),
       runContainedStartupOperation("codex-reset-monitor", async () => {
         codexResetForecastMonitor.start();
       }),

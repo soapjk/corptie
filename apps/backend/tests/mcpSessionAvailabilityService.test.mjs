@@ -20,6 +20,25 @@ function fakeStore(overrides = {}) {
   };
 }
 
+test("fixed diagnostics never consult stale installation state or promise a retry", async () => {
+  const current = { ...logical, activeBinding: { ...logical.activeBinding, providerMetadata: { toolDelivery: "restricted_gateway" } } };
+  const store = fakeStore({ getLogicalSession: () => current,
+    getSessionToolCatalogMaterialization: () => assert.fail("unexpected legacy lookup") });
+  const service = new McpSessionAvailabilityService({ store, gateway: { availability: async () => ({ servers: [] }) } });
+  const view = await service.inspect(logical.logicalSessionId);
+  assert.equal(view.status, "no_mcp_assigned");
+  assert.equal(view.toolHostStatus, "fixed");
+  assert.equal(view.canRetryTools, false);
+  assert.equal(view.lastGatewayCall, null);
+  service.gateway.availability = async () => ({ servers: [{ available: true, toolNames: ["ping"] }] });
+  const call = providerBindingId => ({ status: "success", createdAt: "2026-12-15T00:00:00Z",
+    details: { providerBindingId, gatewayTool: "corptie_tool_call" } });
+  store.listSkillRuntimeEvents = () => [call("superseded")];
+  assert.equal((await service.inspect(logical.logicalSessionId)).status, "gateway_available_host_unverified");
+  store.listSkillRuntimeEvents = () => [call(logical.activeBinding.bindingId)];
+  assert.equal((await service.inspect(logical.logicalSessionId)).status, "available");
+});
+
 test("Session MCP availability diagnoses its active Agent and Provider without replacing the binding", async () => {
   const calls = [];
   const service = new McpSessionAvailabilityService({ store: fakeStore(), gateway: {

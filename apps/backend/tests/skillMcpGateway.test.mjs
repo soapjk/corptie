@@ -50,7 +50,7 @@ test("an MCP host retired while async permission is pending cannot receive a cal
     })
   });
   const input = { actorId: "agent:one", providerId: "test", tool: "run" };
-  const pending = assert.rejects(gateway.execute(input), { code: "TOOL_CATALOG_STALE" });
+  const pending = assert.rejects(gateway.execute(input), { code: "HOST_TOOL_UNSUPPORTED" });
   try {
     await guarded;
     servers = {};
@@ -282,7 +282,7 @@ test("Skill MCP gateway exposes assigned tools as restricted-gateway discovery c
     assert.equal(result.domains[0].domainId, "skill-mcp:investrace");
     assert.equal(result.domains[0].recommendedTool, "investrace_context");
     assert.equal(result.domains[0].invocation.mode, "restricted_gateway");
-    assert.match(result.domains[0].invocation.expectedCatalogVersion, /^skill-mcp:1:/);
+  assert.equal(result.domains[0].invocation.expectedCatalogVersion, undefined);
     assert.deepEqual(result.domains[0].tools.map((tool) => tool.canonicalName), [
       "investrace_context", "investrace_diagnostics"
     ]);

@@ -2,11 +2,7 @@ import { createSessionToolBindingProjection } from "../../src/application/sessio
 import { createSessionToolContextResolver } from "../../src/application/sessionToolScope.mjs";
 
 export function sessionToolTestAuthority(store) {
-  const { resolveToolHostBinding } = createSessionToolBindingProjection({ store });
-  return createSessionToolContextResolver({
-    store, resolveToolHostBinding,
-    collaborationCore: { getAgentForSession: id => ({ agentId: store.getSession(id)?.agentId }) }
-  });
+  return createSessionToolContextResolver({ store, projectToolHostBinding: createSessionToolBindingProjection({ store }).projectToolHostBinding });
 }
 
 export function sessionToolTestContext(store, metadata) {

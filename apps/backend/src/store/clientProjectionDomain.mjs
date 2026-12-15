@@ -28,12 +28,14 @@ export function createClientProjectionDomain(store) {
   const bySession=new Map(all.map(session=>[session.id,session])),byLegacy=new Map(),byLogical=new Map(),mailbox=new Map(),tools=new Map();
   const legacyIds=idsOf(all.map(session=>session.id));
   for(const ids of chunks(legacyIds)){
-   const routes=store.selectAll(`SELECT l.*,b.binding_id,b.provider_thread_id,b.state AS binding_state
+   const routes=store.selectAll(`SELECT l.*,b.binding_id,b.provider_thread_id,b.state AS binding_state,
+     json_extract(b.provider_metadata_json,'$.toolDelivery') AS tool_delivery
      FROM logical_sessions l LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
      WHERE l.deleted_at IS NULL AND l.legacy_session_id IN (${placeholders(ids)})`,ids);
    for(const row of routes){const logical={logicalSessionId:row.logical_session_id,legacySessionId:row.legacy_session_id,
     activeThreadId:row.active_thread_id,activeWorkspaceId:row.active_workspace_id,repositoryId:row.repository_id,
     routingVersion:Number(row.routing_version),transitionState:row.transition_state,archived:Boolean(row.archived),
+    toolDelivery:row.tool_delivery,
     activeBinding:row.provider_thread_id?{bindingId:row.binding_id,providerThreadId:row.provider_thread_id,state:row.binding_state}:null};
     byLegacy.set(logical.legacySessionId,logical);byLogical.set(logical.logicalSessionId,logical);}
   }
@@ -46,10 +48,12 @@ export function createClientProjectionDomain(store) {
      FROM session_mailbox_messages mm LEFT JOIN session_collaboration_deliveries d ON d.delivery_id=mm.channel_delivery_id
      LEFT JOIN agent_operations op ON op.task_id=mm.operation_id WHERE mm.recipient_session_id IN (${placeholders(ids)}) GROUP BY mm.recipient_session_id`,ids))
      mailbox.set(row.recipient_session_id,{pendingCount:Number(row.pending??0),unreadCount:Number(row.unread??0)});
+   const nativeIds=ids.filter(id=>byLogical.get(id).activeBinding && byLogical.get(id).toolDelivery!=="restricted_gateway");
+   if (!nativeIds.length) continue;
    for(const row of store.selectAll(`SELECT m.logical_session_id,m.provider_binding_id,m.status,m.applied_version,m.desired_version,
      m.last_error_code,m.last_error_summary,m.exposure_plan_json,m.provider_receipt_json FROM session_tool_catalog_materializations m
      JOIN logical_sessions l ON l.logical_session_id=m.logical_session_id JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
-     WHERE m.provider_binding_id=b.binding_id AND m.logical_session_id IN (${placeholders(ids)})`,ids)){
+     WHERE m.provider_binding_id=b.binding_id AND m.logical_session_id IN (${placeholders(nativeIds)})`,nativeIds)){
      const exposure=parse(row.exposure_plan_json,{}),receipt=parse(row.provider_receipt_json);
      tools.set(row.logical_session_id,{status:row.status,appliedVersion:row.applied_version,desiredVersion:row.desired_version,
       lastErrorCode:row.last_error_code,lastErrorSummary:row.last_error_summary,

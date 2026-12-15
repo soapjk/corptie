@@ -13,6 +13,9 @@ import { workspaceDynamicTools } from "../src/runtime/workspaceDynamicTools.mjs"
 import { executionChecklistDynamicTools, callExecutionChecklistTool } from "../src/application/executionChecklistDynamicTools.mjs";
 import { handleSessionToolHttpRequest } from "../src/application/sessionToolHttpApi.mjs";
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
+import { createSessionToolBindingProjection } from "../src/application/sessionToolBindingProjection.mjs";
+import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
+import { collaborationMcpEnvironment } from "../src/utils/collaborationRuntime.mjs";
 
 async function fixture(t, providerId) {
   const dir = await mkdtemp(join(tmpdir(), "session-tool-contract-"));
@@ -62,6 +65,7 @@ async function fixture(t, providerId) {
       handleSessionToolHttpRequest({
         request: { method: "POST", headers: {
           "x-corptie-agent-id": overrides.actorId ?? agent.agentId, "x-corptie-session-id": sessionId,
+          "x-corptie-mcp-binding-proof": collaborationMcpEnvironment({ metadata: { providerBindingId: bindingId } }).CORPTIE_MCP_BINDING_PROOF,
           "x-corptie-provider-binding-id": overrides.bindingId ?? bindingId
         } }, response: {}, url: new URL("http://localhost/internal/session/tool"), toolHostService: host,
         readJson: async () => ({ tool, arguments: args, metadata: { logicalSessionId: "forged" } }),
@@ -72,6 +76,47 @@ async function fixture(t, providerId) {
   }
   return { store, task, sessionId, logical, bindingId, agent, host, catalog, evidence, invoke, domainCalls: () => domainCalls };
 }
+
+test("fixed gateway scope reads current SQLite rows once per resolution and never touches the catalog table", async t => {
+  const { store, bindingId } = await fixture(t, "codex-app-server");
+  const input = { evidence: { kind: "provider-binding", providerBindingId: bindingId } };
+  const projection = createSessionToolBindingProjection({ store });
+  // Reproduce the previous second lookup, holding the transport and policy checks constant.
+  const reload = createSessionToolContextResolver({ store,
+    projectToolHostBinding: route => projection.resolveToolHostBinding(route.logicalSessionId, route.activeBinding.bindingId) });
+  const reuse = sessionToolTestAuthority(store);
+  assert.deepEqual(reuse(input).metadata, reload(input).metadata);
+  const observer = store.db.observability;
+  const record = observer.record.bind(observer);
+  let counters;
+  t.mock.method(observer, "record", sample => {
+    if (counters) {
+      if (/^\s*(SELECT|WITH)\b/i.test(sample.sql)) counters.reads++;
+      if (/^\s*(INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sample.sql)) counters.writes++;
+      if (/session_tool_catalog_materializations/i.test(sample.sql)) counters.catalog++;
+    }
+    record(sample);
+  });
+  const measurements = [reload, reuse].map(resolve => ({ resolve, reads: 0, writes: 0, catalog: 0, ms: [] }));
+  for (let i = 0; i < 100; i++) {
+    for (const sample of i % 2 ? [...measurements].reverse() : measurements) {
+      counters = sample;
+      const start = performance.now();
+      const result = sample.resolve(input);
+      sample.ms.push(performance.now() - start);
+      counters = null;
+      assert.equal(result.metadata.providerBindingId, bindingId);
+    }
+  }
+  for (const sample of measurements) {
+    const { reads, writes, catalog, ms } = sample;
+    ms.sort((a, b) => a - b);
+    t.diagnostic(JSON.stringify({ reuse: sample.resolve === reuse, reads, writes, catalog, p50ms: ms[49], p95ms: ms[94] }));
+    assert.equal(writes, 0);
+    assert.equal(catalog, 0);
+  }
+  assert.ok(measurements[1].reads > 0 && measurements[1].reads < measurements[0].reads);
+});
 
 for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`Provider evidence → authority → catalog → domain contract (${provider})`, async t => {

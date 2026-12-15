@@ -181,7 +181,9 @@ export class SessionProviderSwitchCoordinator {
       throw error;
     }
 
+    const newBindingId = `binding:${randomUUID()}`;
     const context = await this.resolveTargetContext?.({
+      candidateBindingId: newBindingId,
       reference,
       logical: sourceLogical,
       providerId: resolvedTargetProviderId,
@@ -291,7 +293,6 @@ export class SessionProviderSwitchCoordinator {
         toolConfirmation
       });
       const sessionProjection = created?.sessionProjection ?? created?.session ?? null;
-      const newBindingId = `binding:${randomUUID()}`;
       const binding = {
         bindingId: newBindingId,
         providerThreadId: newThreadId,
@@ -304,7 +305,8 @@ export class SessionProviderSwitchCoordinator {
         routingVersion: transition.sourceRoutingVersion + 1,
         bindingGeneration: Number(sourceLogical.activeBinding.bindingGeneration ?? 1) + 1
       };
-      const sourceToolMaterialization = sourceLogical.activeBinding.bindingId
+      const fixed = context.fixedGateway === true && !requiresAtomicTools;
+      const sourceToolMaterialization = !fixed && sourceLogical.activeBinding.providerMetadata?.toolDelivery !== "restricted_gateway" && sourceLogical.activeBinding.bindingId
         ? await this.store.getSessionToolCatalogMaterialization(
             transition.logicalSessionId,
             sourceLogical.activeBinding.bindingId
@@ -313,7 +315,7 @@ export class SessionProviderSwitchCoordinator {
       const preservesDesiredTools = requiresAtomicTools
         || sourceToolMaterialization != null
         || (Array.isArray(context.desiredToolDomains) && context.desiredToolDomains.length > 0);
-      const toolMaterialization = preservesDesiredTools
+      const toolMaterialization = !fixed && preservesDesiredTools
         ? await this.prepareTargetToolMaterialization({
             transitionId,
             logicalSessionId: transition.logicalSessionId,
@@ -342,6 +344,7 @@ export class SessionProviderSwitchCoordinator {
         permissionSnapshot: providerPermissionSnapshot(sessionProjection),
         reusedBindingId: reusable?.bindingId ?? null,
         providerMetadata: {
+          ...(fixed && { toolDelivery: "restricted_gateway" }),
           switchedFromProviderId: sourceLogical.activeBinding.providerId
         },
         sessionProjection,
@@ -406,7 +409,7 @@ export class SessionProviderSwitchCoordinator {
     const current = logical ?? await this.store.getLogicalSession(transition.logicalSessionId);
     assertCommittedTargetBinding(transition, current);
     const binding = current.activeBinding;
-    const materialization = binding.bindingId
+    const materialization = binding.providerMetadata?.toolDelivery !== "restricted_gateway" && binding.bindingId
       ? await this.store.getSessionToolCatalogMaterialization(
           transition.logicalSessionId,
           binding.bindingId

@@ -8,7 +8,6 @@ export const TASK_WORKSPACE_INSTRUCTIONS = "Corptie programmatically binds the T
 export function buildProjectSessionContext({
   session, task, project, artifactIndex = null, artifactReferences = null, startupReceipt = null, coordination = null,
   toolDomains = [],
-  toolCatalogVersion = null
 } = {}) {
   if (!session || session.sessionKind !== "worker" || !task) return null;
   if (session.taskId !== task.id || session.projectId !== task.project_id) {
@@ -46,7 +45,7 @@ export function buildProjectSessionContext({
     );
   }
 
-  const navigationPrompt = projectCodeInstructions(toolDomains, toolCatalogVersion);
+  const navigationPrompt = projectCodeInstructions(toolDomains);
   const requestShadow = coordination?.delegationKind === "request-shadow";
   const coordinationPrompt = buildTaskCoordinationContext(task, coordination);
   const prefixLines = [
@@ -223,15 +222,13 @@ function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function projectCodeInstructions(toolDomains, toolCatalogVersion) {
+function projectCodeInstructions(toolDomains) {
   if (!Array.isArray(toolDomains) || !toolDomains.includes("project-code")) return "";
-  const catalogVersion = text(toolCatalogVersion);
-  if (!catalogVersion) return "";
   return [
     "Code navigation policy:",
     "- For source-code location, exact symbols, callers/imports, directory-scoped searches, and natural-language source queries, use corptie_project_code_search first.",
     "- Read a bounded code window from a search hit with corptie_project_code_read.",
-    `- The project-code domain is already applied. Call it directly through corptie_tool_call with expected_catalog_version=${catalogVersion}; do not search or load the domain first.`,
+    "- Call project-code tools directly through corptie_tool_call. You do not need to search or load the domain first.",
     "- Search arguments require query and may include mode=auto|exact|files|symbols|semantic, paths, languages, kinds, limit, min_results, timeout_ms, snapshot_policy, and response_detail.",
     "- Read arguments require snapshot_receipt_id and path; start_line, line_count, max_bytes, and max_scan_bytes are optional.",
     "- Fall back to Provider-native search or rg only when project-code reports warming, degraded, unavailable, timed out, stale source, or insufficient results; retain the reported reason as fallback evidence.",

@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { normalizeToolSchemaCapabilities } from "../application/toolExposurePlan.mjs";
 
+export function usesFixedToolGateway(registry, providerId) {
+  if (!providerId || !registry?.get || (registry.resolveId && !registry.resolveId(providerId))) return false;
+  const declared = registry.get(providerId)?.descriptor?.metadata?.toolSchemaCapabilities;
+  return declared?.restrictedGateway === true && !declared.appendInPlace && !declared.bindingReplacement;
+}
+
 export function providerToolSchemaCapabilities(provider, binding = null) {
   if (typeof provider?.probeToolSchemaCapabilities === "function") {
     return Promise.resolve(provider.probeToolSchemaCapabilities(binding)).then(normalizeToolSchemaCapabilities);

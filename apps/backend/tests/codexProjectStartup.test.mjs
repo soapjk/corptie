@@ -7,7 +7,6 @@ import { createCollaborationProviderOptions } from "../src/adapters/collaboratio
 import { SessionApplicationService } from "../src/agent-provider/sessionApplicationService.mjs";
 import { createEntitySessionLaunchers } from "../src/application/entitySessionLaunchers.mjs";
 import { createProjectSessionStartupComposition } from "../src/application/projectSessionStartupComposition.mjs";
-import { revokeStartupGateway } from "../src/application/startupGatewayAttachment.mjs";
 
 // Exercise the production capability list and launch path. A coordinator-only
 // mock would miss an omitted capability or a discarded transport along the way.
@@ -76,7 +75,6 @@ test("Codex project creation claims one ACP connection and never passes it to th
   assert.deepEqual(calls, []);
   assert.deepEqual(routes, []);
   const startupOperationId = "startup:codex-warmup";
-  t.after(() => revokeStartupGateway(startupOperationId));
   await port.createSession({ taskId: "task:one", assigneeAgentId: "agent", providerId: "codex-app-server",
     startupOperationId, runtimeWarmup, workspace: { canonicalWorktreePath: "/work" },
     sessionContext: { agent: { name: "Worker" }, task: { title: "Task", project_id: "project" } } });

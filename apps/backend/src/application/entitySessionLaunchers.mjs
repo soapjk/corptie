@@ -29,7 +29,6 @@ export function createEntitySessionLaunchers({
     deferInitialPromptUntilBound = false,
     deferToolHostFinalization = false,
     reservedSessionId = null,
-    startupGatewayTicket = null,
     forkSource = null,
     startupTiming = null,
     runtimeWarmup,
@@ -77,7 +76,6 @@ export function createEntitySessionLaunchers({
         taskId,
         sessionKind: "worker",
         deferToolHostFinalization,
-        ...(startupGatewayTicket ? { startupGatewayTicket } : {}),
         ...(startupTiming ? { startupTiming } : {}),
         ...(runtimeWarmup ? { runtimeWarmup } : {}),
         forkSource

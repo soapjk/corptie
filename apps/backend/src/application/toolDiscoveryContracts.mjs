@@ -83,7 +83,7 @@ const EXAMPLE_OVERRIDES = Object.freeze({
     user_message_event_id:"user-message:example",user_message_sequence:1,turn_id:"turn:example",idempotency_key:"task:example"
   }),
   corptie_artifact_materialize: Object.freeze({
-    artifact_id: "artifact:example", version: 1, content_hash: "0".repeat(64), path: "artifacts/example.md"
+    artifact_id: "artifact:example", version: 1, path: "artifacts/example.md"
   }),
   corptie_automations_create: Object.freeze({
     name: "One-time reminder",

@@ -68,13 +68,13 @@ export function createProjectCodeHostNamespace(options = {}) {
   if (typeof options.getService !== "function") {
     throw new TypeError("Project-code Host namespace requires getService().");
   }
+  const authorize = ({ tool, metadata }) => Boolean(metadata?.logicalSessionId)
+    && (tool === "corptie_project_code_read"
+      || Boolean(metadata.sessionKind === "worker" && metadata.taskId && metadata.projectId));
   return Object.freeze({
     id: "project-code",
     tools: projectCodeDynamicTools,
-    authorize: ({ tool, metadata }) => (tool === "corptie_project_code_read" && Boolean(metadata?.logicalSessionId)) || metadata?.sessionKind === "worker"
-      && Boolean(metadata?.logicalSessionId)
-      && Boolean(metadata?.taskId)
-      && Boolean(metadata?.projectId),
+    authorizeDiscover: authorize, authorize,
     execute: (input) => callProjectCodeDynamicTool(options.getService(), input)
   });
 }
