@@ -74,42 +74,6 @@ struct DiscoveredAccountSource: Decodable, Identifiable {
     var id: String { "\(kind)|\(path)" }
 }
 
-/// The program and account controls share one closed row and transient choice list.
-struct ProviderSelectionDropdown<Rows: View>: View {
-    let title: String
-    let value: String
-    let compact: Bool
-    @Binding var isPresented: Bool
-    @ViewBuilder let rows: () -> Rows
-
-    var body: some View {
-        Button { isPresented.toggle() } label: {
-            HStack(spacing: 10) {
-                Text(title).font(.callout.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
-                Text(verbatim: value).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, compact ? 6 : 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.corptieEmbedded)
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
-        .conversationCard(isPresented: $isPresented, above: true) {
-            ViewThatFits(in: .vertical) {
-                VStack(alignment: .leading, spacing: 0) { rows() }.fixedSize(horizontal: false, vertical: true)
-                ScrollView { LazyVStack(alignment: .leading, spacing: 0) { rows() } }
-                    .frame(height: 324)
-            }
-            .padding(8)
-            .frame(width: 350)
-            .frame(maxHeight: 340)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
 struct ProviderAccountsView: View {
     let provider: FirstRunProvider
     let projection: ProviderAccountsProjection

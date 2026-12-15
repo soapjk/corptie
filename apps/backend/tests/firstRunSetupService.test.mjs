@@ -52,7 +52,7 @@ test("account changes invalidate connection proof without replacing provider or 
   const previous = structuredClone(f.service.state);
   await f.service.invalidateConnectionTest(id);
   const saved = f.service.state.providers[id];
-  assert.equal(saved.probe.state, "unknown");
+  assert.equal(saved.probe.state, "unchecked");
   assert.equal((await f.service.status()).providers[0].enabled, true);
   assert.equal(saved.probe.code, "PROVIDER_ACCOUNT_CHANGED");
   assert.equal(saved.configuredPath, previous.providers[id].configuredPath);
@@ -60,7 +60,7 @@ test("account changes invalidate connection proof without replacing provider or 
   assert.equal(saved.userDisabled, previous.providers[id].userDisabled);
   assert.equal(f.service.state.defaultProvider, previous.defaultProvider);
   await f.service.setEnabled({ providerId: id, path: f.binary, enabled: true });
-  assert.equal((await f.service.status()).providers[0].checkState, "unknown");
+  assert.equal((await f.service.status()).providers[0].checkState, "unchecked");
 });
 
 test("automatic inventory adopts exactly the tested program; failed candidates and rescans preserve it", async t => {
@@ -89,7 +89,7 @@ test("automatic inventory adopts exactly the tested program; failed candidates a
   assert.equal(f.probes.length, 1);
   await writeFile(second, "#!/bin/sh\n# upgraded\nexit 0\n");
   const upgraded = (await f.service.status()).providers[0];
-  assert.equal(upgraded.checkState, "unknown");
+  assert.equal(upgraded.checkState, "unchecked");
   assert.equal(upgraded.enabled, true);
   assert.equal(f.service.command(provider.id, () => "wrong"), second);
   assert.deepEqual(f.service.state, saved);
@@ -187,7 +187,7 @@ test("environment checks commit only successful candidates and invalidate on Hom
   assert.equal(current.profileId, "new");
   configRevision++;
   assert.equal((await f.service.status()).providers[0].enabled, true);
-  assert.equal((await f.service.status()).providers[0].checkState, "unknown");
+  assert.equal((await f.service.status()).providers[0].checkState, "unchecked");
 });
 
 test("same CLI with different environments does not coalesce or commit stale results", async t => {
@@ -216,9 +216,9 @@ test("same CLI with different environments does not coalesce or commit stale res
 test("discovery and legacy user confirmation cannot substitute for a reply test", async t => {
   const f = await fixture(t);
   f.service.state.providers["codex-app-server"] = { path: f.binary, confirmed: true };
-  assert.ok((await f.service.status()).providers.every(p => !p.enabled && p.checkState === "unknown"));
+  assert.ok((await f.service.status()).providers.every(p => !p.enabled && p.checkState === "unchecked"));
   await f.service.setEnabled({ providerId: "codex-app-server", path: f.binary, enabled: true });
-  assert.equal((await f.service.status()).providers[0].checkState, "unknown");
+  assert.equal((await f.service.status()).providers[0].checkState, "unchecked");
   await f.service.prepareAssistant();
   assert.equal(f.probes.length, 0);
 });
@@ -300,7 +300,7 @@ test("replaced executable invalidates persisted success", async t => {
   await f.service.check({ providerId: "openclacky", path: f.binary });
   await writeFile(f.binary, "#!/bin/sh\nexit 1\n# different build\n");
   const row = (await f.service.status()).providers[2];
-  assert.equal(row.checkState, "unknown");
+  assert.equal(row.checkState, "unchecked");
   assert.equal(row.enabled, true);
 });
 
@@ -418,7 +418,7 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await migrated.initialize();
     const row = (await migrated.status()).providers.find(p => p.id === providerId);
     assert.equal(row.enabled, true);
-    assert.equal(row.checkState, "unknown");
+    assert.equal(row.checkState, "unchecked");
     assert.equal(f.probes.length, 0);
     assert.equal(f.configured.length, 0);
     await migrated.prepareAssistant();
@@ -451,7 +451,7 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await f.service.setEnabled({ providerId, path: f.binary, enabled: true });
     assert.equal(f.service.isEnabled(providerId), true);
     assert.equal(f.probes.length, 0);
-    assert.equal((await f.service.row(f.service.provider(providerId))).checkState, "unknown");
+    assert.equal((await f.service.row(f.service.provider(providerId))).checkState, "unchecked");
     await f.service.setEnabled({ providerId, path: f.binary, enabled: false });
     assert.throws(() => f.service.assertExecutionAllowed(providerId), { code: "PROVIDER_DISABLED", dispatchState: "not_dispatched" });
     assert.equal(f.service.state.defaultProviderId, providerId);

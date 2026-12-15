@@ -2,6 +2,17 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+private struct OpenProviderQuotaKey: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable (ProviderQuotaDestination) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var openProviderQuota: @MainActor @Sendable (ProviderQuotaDestination) -> Void {
+        get { self[OpenProviderQuotaKey.self] }
+        set { self[OpenProviderQuotaKey.self] = newValue }
+    }
+}
+
 /// The desktop `ThreadMetaView` on iPad: readiness light (tap for the reason),
 /// execution state, activity text, then context / quota usage at the trailing
 /// edge. All values come from the capabilities projection and the usage read.
@@ -12,6 +23,7 @@ struct PadThreadMetaView: View {
     let usage: ClientSessionUsage?
     let refreshAccount: () async -> ClientSessionUsage?
     var compactUsage = false
+    var hostID: String? = nil
 
     private var isReady: Bool {
         // Older hosts do not project readiness; treat their sessions as ready like the desktop did.
@@ -29,7 +41,7 @@ struct PadThreadMetaView: View {
             activity: activity, compact: compactUsage
         ) {
             if let usage {
-                PadUsageBar(usage: usage, compact: compactUsage, refreshAccount: refreshAccount)
+                PadUsageBar(usage: usage, compact: compactUsage, hostID: hostID, refreshAccount: refreshAccount)
             }
         }
     }
@@ -38,8 +50,11 @@ struct PadThreadMetaView: View {
 /// Desktop `ChatUsageBar`: context tokens and remaining plan quota as 10pt rings.
 private struct PadUsageBar: View {
     @Environment(\.padComposerFocus) private var focusComposer
+    @Environment(\.openProviderQuota) private var openQuota
+    @Environment(\.colorScheme) private var scheme
     let usage: ClientSessionUsage
     let compact: Bool
+    let hostID: String?
     let refreshAccount: () async -> ClientSessionUsage?
     @State private var isResetNoticePresented = false
     @State private var verification: SessionQuotaResetDetails.Verification = .idle
@@ -116,7 +131,7 @@ private struct PadUsageBar: View {
                 icon: "bolt.fill",
                 value: "\(SessionUsagePolicy.percent(remaining))%",
                 progress: remaining / 100,
-                color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remaining)))
+                color: ProviderQuotaColor.color(remaining, scheme: scheme))
         }
     }
 
@@ -138,7 +153,7 @@ private struct PadUsageBar: View {
             .map(Date.init(timeIntervalSince1970:))
             .sorted()
         let formattedDate: (Date) -> String = { $0.formatted(date: .abbreviated, time: .shortened) }
-        let resetDate = window.resetsAt.map { formattedDate(Date(timeIntervalSince1970: $0)) } ?? "未知"
+        let resetDate = window.resetsAt.map { formattedDate(Date(timeIntervalSince1970: $0)) } ?? "未提供"
         return SessionQuotaResetDetails(
             verification: verification,
             loadingText: "正在刷新",
@@ -150,7 +165,10 @@ private struct PadUsageBar: View {
                 ? expirationDates.first.map { "最早过期：\(formattedDate($0))" } ?? "已存额度重置的过期时间暂不可用"
                 : "过期时间：暂无可用额度重置",
             expiryHelp: expirationDates.map(formattedDate).joined(separator: "\n"),
-            refreshedText: "已刷新", fixedWidth: 280, rowHeight: 16
+            refreshedText: "已刷新", fixedWidth: 280, rowHeight: 16, onOpenOverview: {
+                isResetNoticePresented = false
+                openQuota(.init(hostID: hostID, providerID: usage.account?.provider))
+            }
         )
         .accessibilityIdentifier("conversation-usage-quota-details")
     }

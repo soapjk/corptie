@@ -91,6 +91,9 @@ struct SettingsView: View {
     /// alone would not redraw the embedded page when the focus target changes.
     @ObservedObject private var memoryNavigation = AppTabRouter.shared.memoryNavigation
     @State private var selectedTab = SettingsTab.general
+    @ObservedObject private var appSelection = AppTabRouter.shared.selectionState
+    @State private var providerPage = ProviderSettingsState()
+    @State private var managedEngine: String?
     @State private var archivedSessionPendingDeletion: TaskSession?
     @State private var draft = SettingsDraftState()
     @State private var foundationDraft = FoundationModelDraft()
@@ -140,6 +143,7 @@ struct SettingsView: View {
         .task { if loadsSettings { await loadSettings() } }
         .onChange(of: router.pendingSettingsTab, initial: true) { _, pending in
             guard let pending else { return }
+            if pending == .provider && router.pendingQuota != nil && !draft.providerDraft.isDirty { managedEngine = nil }
             selectedTab = pending
             router.pendingSettingsTab = nil
         }
@@ -327,7 +331,6 @@ struct SettingsView: View {
         await backendClient.loadSettings()
         if let settings = settingsState.settings { draft.receive(settings) }
         else { draft.loadError = backendClient.lastError ?? L10n("Unable to load settings.") }
-        await draft.providerDraft.load()
         // Only the gateway needs these inventories. Do not put them ahead of the
         // first visible form or fetch them on every settings entry.
     }
@@ -398,7 +401,7 @@ struct SettingsView: View {
             }
             .frame(minHeight: 52)
         }
-        .frame(maxWidth: SettingsPageLayout.formMaximumWidth, alignment: .leading)
+        .frame(maxWidth: selectedTab == .provider ? 960 : SettingsPageLayout.formMaximumWidth, alignment: .leading)
         .padding(inset)
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -456,7 +459,7 @@ struct SettingsView: View {
                 .disabled(draft.isSaving)
                 .accessibilityIdentifier("settings.discard")
         }
-        if selectedTab.hasSharedSettings || !draft.dirtyTabs.isEmpty {
+        if (selectedTab.hasSharedSettings && selectedTab != .provider) || !draft.dirtyTabs.isEmpty {
             Button {
                 Task { await saveAllSettings() }
             } label: {
@@ -674,37 +677,94 @@ struct SettingsView: View {
         }
     }
 
-    private var providerSettingsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                SettingsSectionHeading(title: L10n("共用配置"), mode: L10n("Session defaults use Save Settings below. Background models are saved separately."))
-                GroupBox {
-                    VerificationBudgetSettingsView {
-                        ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
-                    }.padding(8).disabled(draft.isReadOnly)
-                }
-                GroupBox {
-                    TaskCreationDefaultsSettingsView(
-                        load: { try await ProviderSettingsAPI.readTaskDefaults(providerId: $0) },
-                        save: { try await ProviderSettingsAPI.saveTaskDefaults($0) },
-                        draft: Binding(
-                            get: { draft.taskCreation },
-                            set: { draft.taskCreation = $0 }))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .disabled(draft.isReadOnly)
-                }
-                GroupBox {
-                    FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                }
-                ProviderEnvironmentSettingsView(defaultProviderId: backendClient.settings?.newSessionDefaults?.taskCreation?.providerId, draft: draft.providerDraft)
-                    .disabled(draft.isReadOnly)
+    @ViewBuilder private var providerSettingsTab: some View {
+        if let managedEngine {
+            ProviderEnvironmentSettingsView(providerID: managedEngine, draft: draft.providerDraft) {
+                self.managedEngine = nil
+                providerPage.reload()
             }
-            .groupBoxStyle(CorptieGroupBoxStyle())
+        } else {
+            ProviderSettingsPanel(model: providerPage, active: appSelection.selectedTab == .settings,
+                addPath: addProviderProgram, manage: { engine in
+                    if providerPage.drafts.isEmpty { self.managedEngine = engine.id }
+                    else { providerPage.message = "请先保存或放弃当前引擎修改，再管理账号与来源" }
+                }, brand: { id, name in
+                    ProviderBrandLabel(iconAsset: id, label: name, iconSize: 16, spacing: 6, font: .callout.weight(.semibold))
+                }) {
+                VStack(alignment: .leading, spacing: 16) {
+                    SettingsSectionHeading(title: L10n("共用配置"), mode: L10n("Session defaults use Save Settings below. Background models are saved separately."))
+                    GroupBox {
+                        VerificationBudgetSettingsView {
+                            ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
+                        }.padding(8).disabled(draft.isReadOnly)
+                    }
+                    GroupBox {
+                        TaskCreationDefaultsSettingsView(
+                            load: { try await ProviderSettingsAPI.readTaskDefaults(providerId: $0) },
+                            save: { try await ProviderSettingsAPI.saveTaskDefaults($0) },
+                            draft: Binding(
+                                get: { draft.taskCreation },
+                                set: { draft.taskCreation = $0 }))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .disabled(draft.isReadOnly)
+                    }
+                    GroupBox {
+                        FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    }
+                }
+                .groupBoxStyle(CorptieGroupBoxStyle())
+            }
+            .disabled(draft.isReadOnly || draft.isSaving)
             .padding(.trailing, 8)
+            .task(id: appSelection.selectedTab == .settings) {
+                guard appSelection.selectedTab == .settings else { return }
+                await loadProviderDevices()
+            }
+            .onChange(of: router.pendingQuota, initial: true) { _, _ in openPendingQuota() }
         }
+    }
+
+    private func openPendingQuota() {
+        guard !providerPage.hosts.isEmpty, let target = router.pendingQuota else { return }
+        providerPage.open(target)
+        router.pendingQuota = nil
+    }
+
+    private func loadProviderDevices() async {
+        let local = ProviderSettingsHost(id: "local", name: ProcessInfo.processInfo.hostName.split(separator: ".").first.map(String.init) ?? "本机", isLocal: true) {
+            try await DesktopSessionSync.authenticatedTransport()
+        }
+        if providerPage.hosts.isEmpty {
+            providerPage.install([local])
+            openPendingQuota()
+        }
+        do {
+            let devices = try await ProjectDevice.available(enrolledOnly: true)
+            guard !Task.isCancelled else { return }
+            let remote = devices.map { device in
+                ProviderSettingsHost(id: device.id, name: device.label, expectedServer: device.id) {
+                    try await device.connect()
+                }
+            }
+            providerPage.install([local] + remote)
+            openPendingQuota()
+        } catch {
+            if !Task.isCancelled { providerPage.message = "未能读取远端设备列表" }
+        }
+    }
+
+    private func addProviderProgram(_ engine: ProviderEngine) {
+        guard providerPage.host?.isLocal == true else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.message = L10nFormat("选择 %@ 的二进制文件", engine.name)
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        Task { await providerPage.chooseProgram(engineID: engine.id, path: path) }
     }
 
     private var archivedSessionsTab: some View {
@@ -828,7 +888,7 @@ struct SettingsView: View {
             // The endpoint can save ordinary fields before migration fails.
             await backendClient.loadSettings()
             if let settings = settingsState.settings { draft.receive(settings) }
-            await draft.providerDraft.load()
+            if draft.providerDraft.isLoaded { await draft.providerDraft.load() }
         }
         return success
     }

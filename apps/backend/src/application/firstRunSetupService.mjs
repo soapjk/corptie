@@ -66,13 +66,19 @@ export class FirstRunSetupService {
       || discovery?.describe().recommendedPath || fallback();
   }
 
-  async row(provider) {
+  async row(provider, compact = false) {
     const saved = this.state.providers?.[provider.id];
     const check = this.checks.get(provider.id);
     const program = provider.programDiscovery?.describe(saved);
     const path = check?.path ?? (["controlled", "auto"].includes(program?.mode) && program.recommendedPath ? program.recommendedPath :
       saved?.configuredPath ?? saved?.path ?? program?.recommendedPath ?? provider.discover());
     const fingerprint = await executableFingerprint(path);
+    if (compact) {
+      return { id: provider.id, path, executable: Boolean(fingerprint), enabled: this.isEnabled(provider.id),
+        program, checkState: check ? "checking" : (fingerprint ? "unchecked" : "missing"),
+        accounts: provider.accounts ? { selectedAccountId: provider.accounts.settingsAccounts().find(row => row.current)?.id } : null,
+        runtime: { source: this.runtimeSettings?.sources?.[provider.id] ?? null } };
+    }
     const environment = provider.environmentDescriptor?.();
     const environmentFingerprint = environment ? await provider.environmentFingerprint(environment) : null;
     const environmentMatches = !environment || saved?.probe?.environmentFingerprint === environmentFingerprint;
@@ -81,7 +87,7 @@ export class FirstRunSetupService {
     const sourceUnchanged = !runtime || (!runtime.sourceChanged && !["account_changed", "unavailable", "missing"].includes(runtime.state));
     const available = Boolean(sourceUnchanged && fingerprint && environmentMatches && saved?.probe?.state === "available" && saved.probe.fingerprint === fingerprint);
     const checkState = check ? "checking" : (!fingerprint ? "missing" : (available ? "available"
-      : (sourceUnchanged && environmentMatches && saved?.probe?.fingerprint === fingerprint ? saved.probe.state : "unknown")));
+      : (sourceUnchanged && environmentMatches && saved?.probe?.fingerprint === fingerprint && saved.probe.state === "failed" ? "failed" : "unchecked")));
     return { id: provider.id, name: provider.name, path: fingerprint || saved || check ? path : "",
       executable: Boolean(fingerprint), enabled: saved?.enabled === true && saved?.userDisabled !== true,
       checkState, message: checkState === "failed" ? saved.probe.message : null,
@@ -242,12 +248,14 @@ export class FirstRunSetupService {
       // Keep the selected Provider and explicit enable/disable intent. An
       // account notification invalidates proof, not the user's configuration.
       await this.save({ ...this.state, providers: { ...this.state.providers,
-        [id]: { ...saved, probe: { ...saved.probe, state: "unknown", code: "PROVIDER_ACCOUNT_CHANGED" } } } });
+        [id]: { ...saved, probe: { ...saved.probe, state: "unchecked", code: "PROVIDER_ACCOUNT_CHANGED" } } } });
     });
   }
 
-  saveSettings(input) {
+  saveSettings(input, { prepare, revalidate } = {}) {
     const operation = this.settingsPending.then(async () => {
+      const compact = Boolean(prepare);
+      if (prepare) input = await prepare();
       if (!Array.isArray(input.providers) || input.providers.length > this.providers.length) throw new Error("执行引擎设置无效。");
       const seen = new Set(), changes = [];
       // Validate the entire submitted form locally before applying any configuration.
@@ -255,9 +263,9 @@ export class FirstRunSetupService {
         const provider = this.provider(value.providerId);
         if (seen.has(provider.id) || typeof value.enabled !== "boolean") throw new Error("执行引擎设置无效。");
         seen.add(provider.id);
-        const before = await this.row(provider);
-        const path = typeof value.path === "string" ? value.path.trim() : "";
-        const programChanged = path !== (before.program?.adoptedPath || before.path);
+        const before = await this.row(provider, compact);
+        const path = typeof value.path === "string" ? value.path.trim() : (compact ? before.path : "");
+        const programChanged = path !== (compact ? before.path : before.program?.adoptedPath || before.path);
         if ((value.enabled || programChanged) && (!isAbsolute(path) || !await executableFingerprint(path))) throw new Error(`${provider.name}：请选择可执行的程序。`);
         const controlled = provider.programDiscovery?.controlledPath();
         if (programChanged && controlled && controlled !== path) throw new Error("程序路径由运行环境指定，不能覆盖。");
@@ -271,7 +279,7 @@ export class FirstRunSetupService {
         if (value.connection != null && !connection) throw new Error("此执行引擎不支持手动模型来源。");
         if (connection && provider.accounts) throw new Error("此执行引擎使用账号列表。");
         const oldSource = before.runtime?.source ?? null;
-        const source = value.source ?? null;
+        const source = value.source ?? (compact ? oldSource : null);
         const sourceChanged = JSON.stringify(source && { kind: source.kind, path: source.path })
           !== JSON.stringify(oldSource && { kind: oldSource.kind, path: oldSource.path });
         const applySource = !connection && (sourceChanged || value.confirmSource === true);
@@ -285,21 +293,28 @@ export class FirstRunSetupService {
         }
         changes.push({ provider, value, before, path, programChanged, source, applySource, accountChanged, connection });
       }
+      revalidate?.();
       for (const change of changes) {
         const { provider, value, before, path, programChanged, source, applySource, accountChanged } = change;
         if (change.connection) await this.runtimeSettings.saveConnection(provider.id, change.connection);
-        if (applySource) await this.saveCredentialSource({ providerId: provider.id, ...source });
-        if (programChanged) await this.setProgram({ providerId: provider.id, path });
-        if (accountChanged) await provider.accounts.select(value.accountId);
-        if (value.enabled !== before.enabled) await this.setEnabled({ providerId: provider.id, path, enabled: value.enabled });
+        if (applySource) {
+          revalidate?.();
+          await this.saveCredentialSource({ providerId: provider.id, ...source }, compact);
+        }
+        if (programChanged) await this.setProgram({ providerId: provider.id, path }, compact, revalidate, value.expectedFile);
+        if (accountChanged) {
+          revalidate?.();
+          await provider.accounts.select(value.accountId);
+        }
+        if (value.enabled !== before.enabled) await this.setEnabled({ providerId: provider.id, path, enabled: value.enabled }, compact, revalidate);
       }
-      return this.status();
+      if (!compact) return this.status();
     });
     this.settingsPending = operation.catch(() => {});
     return operation;
   }
 
-  setProgram(input) {
+  setProgram(input, compact = false, revalidate, expectedFile) {
     return this.serialize(async () => {
       const provider = this.provider(input.providerId);
       const path = typeof input.path === "string" ? input.path.trim() : "";
@@ -308,26 +323,29 @@ export class FirstRunSetupService {
       const controlled = provider.programDiscovery?.controlledPath();
       if (controlled && path !== controlled) throw new Error("程序路径由运行环境指定，不能覆盖。");
       if (await this.runtimeSettings?.isBusy(provider.id) || this.checks.has(provider.id)) throw new Error("请等待此引擎的当前请求结束。");
+      if (expectedFile && expectedFile !== fingerprint) throw new Error("程序文件已更改，请重新选择。");
+      revalidate?.();
       await provider.configure(path, { fingerprint });
       const saved = this.state.providers[provider.id] ?? {};
       await this.saveRow(provider.id, { ...saved, path, configuredPath: path,
-        selectionMode: controlled ? "controlled" : "manual", probe: { ...saved.probe, state: "unknown" } });
-      return this.row(provider);
+        selectionMode: controlled ? "controlled" : "manual", probe: { ...saved.probe, state: "unchecked" } });
+      if (!compact) return this.row(provider);
     });
   }
 
-  setEnabled(input) {
+  setEnabled(input, compact = false, revalidate) {
     return this.serialize(async () => {
       const provider = this.provider(input.providerId);
-      const row = await this.row(provider);
+      const row = await this.row(provider, compact);
       if (typeof input.enabled !== "boolean") throw new Error("启用状态无效。");
       if (input.path !== row.path || row.checkState === "checking") throw new Error("路径已变更，请等待检测完成。");
       if (input.enabled && !row.executable) throw new Error("请选择可执行的程序。");
+      revalidate?.();
       if (input.enabled) await provider.configure(row.path, this.state.providers[provider.id]?.probe);
       await this.saveRow(provider.id, { ...this.state.providers[provider.id], enabled: input.enabled, userDisabled: !input.enabled,
         ...(row.program ? { selectionMode: row.program.mode } : {}),
         configuredPath: input.enabled ? row.path : this.state.providers[provider.id]?.configuredPath });
-      return this.row(provider);
+      if (!compact) return this.row(provider);
     });
   }
 
@@ -341,11 +359,11 @@ export class FirstRunSetupService {
       { code: "PROVIDER_DISABLED", dispatchState: "not_dispatched", statusCode: 409 });
   }
 
-  async saveCredentialSource(input) {
+  async saveCredentialSource(input, compact = false) {
     if (this.provider(input.providerId).accounts) throw new Error("此执行引擎使用账号列表：请在账号列表中指定账号，无需导入凭证来源。");
     if (!this.runtimeSettings) throw new Error("此环境不支持凭证来源设置。");
     await this.runtimeSettings.saveSource(input.providerId, input);
-    return this.row(this.provider(input.providerId));
+    if (!compact) return this.row(this.provider(input.providerId));
   }
 
   async accountOperation(id, input) {
@@ -363,11 +381,12 @@ export class FirstRunSetupService {
   }
 
   async saveRow(id, row) {
+    const previousDefault = this.state.defaultProviderId;
     const providers = { ...this.state.providers, [id]: row };
     // Explicit defaults remain selected when disabled; execution reports the blocker instead of switching accounts/providers.
     const defaultProviderId = this.state.defaultProviderId ?? this.providers.find(p => providers[p.id]?.enabled)?.id ?? null;
     await this.save({ ...this.state, providers, defaultProviderId });
-    this.onDefaultChanged(defaultProviderId);
+    if (previousDefault !== defaultProviderId || id === defaultProviderId) this.onDefaultChanged(defaultProviderId);
   }
 
   prepareAssistant() {

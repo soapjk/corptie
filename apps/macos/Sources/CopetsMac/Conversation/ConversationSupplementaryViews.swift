@@ -86,6 +86,7 @@ struct OrphanedWorkspaceRecoveryView: View {
 }
 
 struct ChatUsageBar: View {
+    @Environment(\.colorScheme) private var scheme
     let sessionID: String
     let usage: SessionUsageResponse?
     var loadState: UsageLoadState = .ready
@@ -176,7 +177,7 @@ struct ChatUsageBar: View {
                         icon: "bolt.fill",
                         value: "\(SessionUsagePolicy.percent(remainingPercent))%",
                         progress: remainingPercent / 100,
-                        color: SessionMetaPalette.color(for: SessionUsagePolicy.quotaTone(remainingPercent: remainingPercent)),
+                        color: ProviderQuotaColor.color(remainingPercent, scheme: scheme),
                         compact: compact
                     )
                 }
@@ -223,14 +224,18 @@ struct ChatUsageBar: View {
                     L10nFormat("Earliest banked reset expiry: %@", formattedBankedResetDate($0))
                 } ?? L10n("Banked reset expiry unavailable")
             },
-            expiryHelp: expirationDates.map(formattedBankedResetDate).joined(separator: "\n")
+            expiryHelp: expirationDates.map(formattedBankedResetDate).joined(separator: "\n"),
+            onOpenOverview: {
+                isResetNoticePresented = false
+                AppTabRouter.shared.openProviderQuota(usage.account.provider)
+            }
         )
         .foregroundStyle(CorptiePalette.primaryText)
         .fixedSize(horizontal: true, vertical: true)
     }
 
     private func formattedResetDate(_ epochSeconds: Double?) -> String {
-        guard let epochSeconds else { return L10n("Unknown") }
+        guard let epochSeconds else { return L10n("未提供") }
         return Date(timeIntervalSince1970: epochSeconds).formatted(
             date: .abbreviated,
             time: .shortened

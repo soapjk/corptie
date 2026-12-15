@@ -8,6 +8,16 @@ import AppKit
 
 @Suite struct SessionQuotaResetDetailsTests {
     #if os(macOS)
+    @MainActor @Test func quotaColorsTrackRemainingIndependentlyOfTime() {
+        for scheme in [ColorScheme.light, .dark] {
+            let colors = [0, 20, 35, 50, 75, 100].map { ProviderQuotaColor.color(Double($0), scheme: scheme) }
+            #expect(colors[0] == colors[1])
+            #expect(Set(colors).count == 5)
+            let mid = ProviderQuotaColor.color(60, scheme: scheme)
+            #expect(mid != colors[3] && mid != colors[4])
+        }
+    }
+
     @MainActor @Test func fixedPopoverHasIdenticalSizeInEveryRefreshState() {
         var sizes: [CGSize] = []
         for state in [SessionQuotaResetDetails.Verification.loading, .idle, .failed] {

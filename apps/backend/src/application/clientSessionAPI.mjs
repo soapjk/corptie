@@ -40,10 +40,13 @@ export function approvalRequestIsCurrent(item, bindingId, input, source) {
 }
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
+import { clientAccountUsage } from "./clientQuotaProjection.mjs";
+
 export class ClientSessionAPI {
-  constructor({ holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
+  constructor({ holdLiveInterrupt = null, warmMessageSession = null, liveToolItems = null, fork = null, preparations = null, engineSettings = null, providerSettings = null, chatManagement = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, setMessageQueuePaused = null, quickMessages = null, /* userMessageNavigation = null, */ messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, cachedAccountUsage = null, accountScope = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, captureActiveMessageBinding = () => null, admitReliableMessage = null }) {
     this.fork = fork;
     this.providerSettings = providerSettings;
+    this.engineSettings = engineSettings;
     this.preparations = preparations;
     this.chatManagement = chatManagement;
     this.chatCreation = chatCreation;
@@ -622,24 +625,6 @@ export class ClientSessionAPI {
     const snapshot = cached ? cachedSnapshot
       : await this.usageReader(sessionId, { requireFreshAccount: freshAccount });
     const number = value => (typeof value === "number" && Number.isFinite(value) ? value : null);
-    const window = value => value && typeof value === "object"
-      ? { usedPercent: number(value.usedPercent), windowDurationMins: number(value.windowDurationMins), resetsAt: number(value.resetsAt) }
-      : null;
-    const limit = value => value && typeof value === "object"
-      ? { limitId: value.limitId == null ? null : String(value.limitId), limitName: value.limitName == null ? null : String(value.limitName),
-        primary: window(value.primary), secondary: window(value.secondary) }
-      : null;
-    const resetCredits = value => value && typeof value === "object"
-      ? { availableCount: Number.isSafeInteger(value.availableCount) && value.availableCount >= 0 ? value.availableCount : null,
-        credits: Array.isArray(value.credits) ? value.credits.filter(credit => credit && typeof credit === "object").map(credit => ({
-          id: typeof credit.id === "string" ? credit.id : null,
-          resetType: typeof credit.resetType === "string" ? credit.resetType : null,
-          status: typeof credit.status === "string" ? credit.status : null,
-          grantedAt: number(credit.grantedAt), expiresAt: number(credit.expiresAt),
-          title: typeof credit.title === "string" ? credit.title : null,
-          description: typeof credit.description === "string" ? credit.description : null
-        })) : null }
-      : null;
     const account = snapshot?.account && typeof snapshot.account === "object" ? snapshot.account : null;
     const context = snapshot?.context && typeof snapshot.context === "object" ? snapshot.context : null;
     const route = snapshot?.route ?? cachedSnapshot.route;
@@ -650,12 +635,7 @@ export class ClientSessionAPI {
       accountFresh: cached ? false : snapshot?.accountFresh ?? null,
       context: context ? { usedTokens: number(context.usedTokens), contextWindow: number(context.contextWindow),
         remainingTokens: number(context.remainingTokens), usedPercent: number(context.usedPercent) } : null,
-      account: account ? { available: account.available === true, ...(typeof account.accountScope === "string" ? { accountScope: account.accountScope } : {}), provider: account.provider == null ? null : String(account.provider),
-        model: account.model == null ? null : String(account.model), rateLimits: limit(account.rateLimits),
-        rateLimitResetCredits: resetCredits(account.rateLimitResetCredits),
-        rateLimitsByLimitId: account.rateLimitsByLimitId && typeof account.rateLimitsByLimitId === "object"
-          ? Object.fromEntries(Object.entries(account.rateLimitsByLimitId).map(([key, value]) => [key, limit(value)]).filter(([, value]) => value))
-          : null } : null };
+      account: clientAccountUsage(account, true) };
   }
 
   async configuration(identity, id, input = null) {

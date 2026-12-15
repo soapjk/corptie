@@ -18,7 +18,7 @@ export function createProviderRuntimeRegistryComposition({
   interruptCodexProviderSession, respondCodexProviderApproval,
   respondCodexProviderUserInput, manageCodexTurnChanges,
   updateCodexProviderConfiguration, updateCodexProviderPermissions,
-  readCodexProviderAccountUsage, readCodexProviderSessionUsage,
+  readCodexProviderAccountUsage, readCodexProviderSessionUsage, readCodexQuotaOverview,
   switchCodexProviderWorkspace, codexToolHostAttachment,
   withProjectChatCodexContext, collaborationProviderRuntimeOptionsWithAgentContext
 }) {
@@ -93,6 +93,7 @@ export function createProviderRuntimeRegistryComposition({
         accountUsageScope: reference => codexRuntime.accountUsageScope(reference.providerSessionId)
       } : {}),
       readAccountUsage: readCodexProviderAccountUsage,
+      ...(readCodexQuotaOverview ? { readAccountQuotaOverview: readCodexQuotaOverview } : {}),
       readSessionUsage: readCodexProviderSessionUsage,
       prepareWorkspaceTransition: switchCodexProviderWorkspace,
       bindWorkspace: (input) => readProviderWorkspaceProof(input),

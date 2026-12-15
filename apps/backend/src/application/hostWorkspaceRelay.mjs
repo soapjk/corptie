@@ -81,6 +81,9 @@ export function workspacePath(method, raw) {
     catch { return true; }
   })) return false;
   if (["GET", "PUT", "DELETE"].includes(method) && /^\/client\/v1\/sessions\/[^/]+\/image-uploads\/[a-zA-Z0-9_-]{8,128}$/.test(path)) return true;
+  if (raw === "/client/v1/provider-settings/engines") return method === "GET" || method === "PUT";
+  if (raw === "/client/v1/provider-settings/quotas") return method === "GET";
+  if (raw === "/client/v1/provider-settings/quotas/refresh" || raw === "/client/v1/provider-settings/engines/programs") return method === "POST";
   const routes = method === "GET" ? reads : method === "POST" ? writes : [];
   return routes.some(pattern => pattern.test(path));
 }
