@@ -240,7 +240,8 @@ struct SessionMessageComposerSurface: View {
         .onChange(of: attachedImages) { _, images in
             if acceptsPresentationUpdates { editorController.draft.images = images }
         }
-        .conversationCard(isPresented: Binding(get: { capacityPickerSessionID == sessionId }, set: { if !$0 { capacityPickerSessionID = nil } })) {
+        .conversationCard(isPresented: Binding(get: { capacityPickerSessionID == sessionId },
+                                              set: { if !$0 { capacityPickerSessionID = nil } }), surface: .solidWhite) {
             if let session, capacityPickerSessionID == session.id {
                 ComposerProviderModelPicker(context: .session(session), activeModels: modelCatalog.models(for: session.external?.provider),
                     activeModelID: session.external?.currentModel ?? "", catalog: modelCatalog, backend: backendClient,
