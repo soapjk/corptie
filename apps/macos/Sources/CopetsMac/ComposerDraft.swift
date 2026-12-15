@@ -116,6 +116,7 @@ final class ComposerDraftBuffer {
     var focusEventNumber: Int?
     var sessionId: String?
     var images: [ComposerDraftImage] = [] { didSet { changed() } }
+    let voiceDraft = ComposerVoiceDraft()
     var onChange: (() -> Void)?
     private(set) var persistenceRevision: UInt64 = 0
     private func changed() { persistenceRevision &+= 1; onChange?() }
@@ -169,7 +170,7 @@ final class ComposerDraftBuffer {
     func restoreWithdrawnMessage(id: String, message: WithdrawnUserMessage) -> Bool {
         if restoredWithdrawalIDs.contains(id) { return true }
         let newImages = message.images.filter { image in !images.contains(where: { $0.server?.managedPath == image.managedPath }) }.map { ComposerDraftImage(server: $0) }
-        guard images.count + newImages.count <= 8 else { return false }
+        guard images.count + newImages.count + voiceDraft.entries.count <= ComposerShellMetrics.maximumAttachments else { return false }
         restoredWithdrawalIDs.insert(id)
         let existing = text
         updateFromEditor(existing.isEmpty ? message.text : existing + (message.text.isEmpty ? "" : "\n\n" + message.text))
@@ -325,7 +326,7 @@ final class ComposerEditorController {
             presentedDraftRevision = draft.revision
         }
         if let submission = draft.submission() { return submission }
-        guard allowingImageOnly, !draft.images.isEmpty else { return nil }
+        guard allowingImageOnly, !draft.images.isEmpty || !draft.voiceDraft.isEmpty else { return nil }
         return ComposerDraftBuffer.Submission(text: draft.text, revision: draft.revision)
     }
 

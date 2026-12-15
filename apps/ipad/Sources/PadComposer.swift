@@ -201,35 +201,41 @@ struct PadComposer: View {
         Binding(get: { workspace.drafts[sessionID] ?? "" }, set: { workspace.drafts[sessionID] = $0 })
     }
     private var attachedImages: [ClientDraftImage] { workspace.draftImages[sessionID] ?? [] }
+    private var voiceDraft: ComposerVoiceDraft { workspace.voiceDraft(connection, sessionID: sessionID) }
+    private var attachmentCount: Int { attachedImages.count + voiceDraft.entries.count }
+    private var canAddAttachment: Bool {
+        !importing && !voiceDraft.busy && attachmentCount < ComposerShellMetrics.maximumAttachments
+    }
     private var isSubmitting: Bool {
         workspace.pending.map { $0.draftSessionID == sessionID && $0.kind != "stop" } ?? false
     }
     private var canAttachImages: Bool {
-        workspace.capabilities?.sendImages == true && !importing && attachedImages.count < ComposerShellMetrics.maximumAttachments
+        workspace.capabilities?.sendImages == true && canAddAttachment
     }
     private var draftIsEmpty: Bool {
-        attachedImages.isEmpty && draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        attachmentCount == 0 && !voiceDraft.busy && draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var isSendDisabled: Bool {
-        !workspace.sendControlEnabled(connection, sessionID: sessionID) || isSubmitting
+        !workspace.sendControlEnabled(connection, sessionID: sessionID) || isSubmitting || voiceDraft.busy || importing
             || draft.wrappedValue.utf16.count > 16000
     }
     private var canScheduleMessage: Bool {
         workspace.capabilities?.scheduleMessage == true && workspace.pending == nil
             && !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && attachedImages.isEmpty && (workspace.draftMentions[sessionID] ?? []).isEmpty
+            && attachmentCount == 0 && !voiceDraft.busy && (workspace.draftMentions[sessionID] ?? []).isEmpty
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             editorRow
-            SessionComposerToolbar {
+            SessionComposerToolbar(compact: toolbarCompact) {
                 PadComposerSuperMode(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
                 if workspace.capabilities?.composer == true {
                     PadModelMenu(connection: connection, workspace: workspace, sessionID: sessionID,
                                  maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
                 }
             } usage: {
+                moreMenu.disabled(voiceDraft.busy)
                 PadComposerUsage(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
             } voice: {
                 voiceButton
@@ -277,27 +283,31 @@ struct PadComposer: View {
         }
     }
 
+    private func voiceModel() async throws -> String? {
+        let scope = connection.automationNotificationScope
+        guard let target = workspace.detailSession(sessionID), let owner = target.logicalSessionId else { return nil }
+        let api = ClientSessionAPI(transport: try await connection.transport())
+        let model = try await api.voiceInputModel(sessionId: owner)
+        guard workspace.selection == sessionID, scope == connection.automationNotificationScope,
+              let current = workspace.detailSession(sessionID), current.logicalSessionId == owner,
+              current.bindingId == target.bindingId else { throw CancellationError() }
+        return model
+    }
+
     @ViewBuilder private var voiceButton: some View {
         if let session = workspace.detailSession(sessionID), let owner = session.logicalSessionId {
-            let server = connection.serverID
-            let device = connection.deviceID
-            ComposerVoiceControl(available: workspace.sendControlEnabled(connection, sessionID: sessionID), model: {
-                let api = ClientSessionAPI(transport: try await connection.transport())
-                return try await api.voiceInputModel(sessionId: owner)
-            }, submit: { clip in
-                guard connection.serverID == server, connection.deviceID == device else { return false }
-                return await workspace.sendVoice(clip, connection: connection, sessionID: sessionID,
-                    logicalID: owner, bindingID: session.bindingId)
-            })
-            .id([server, device, owner, session.bindingId, workspace.capabilities?.currentModel])
+            ComposerVoiceControl(draft: voiceDraft, available: workspace.sendControlEnabled(connection, sessionID: sessionID)
+                && attachmentCount < ComposerShellMetrics.maximumAttachments, model: voiceModel)
+                .id([connection.automationNotificationScope, owner, session.bindingId, workspace.capabilities?.currentModel])
         }
     }
 
     private var editorRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !attachedImages.isEmpty {
+            if attachmentCount > 0 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
+                        ComposerVoiceChips(draft: voiceDraft)
                         ForEach(attachedImages) { image in
                             PadDraftImageChip(image: image) {
                                 workspace.draftImages[sessionID]?.removeAll { $0.id == image.id }
@@ -310,7 +320,7 @@ struct PadComposer: View {
                 }
                 .frame(height: ComposerShellMetrics.attachmentStripHeight)
             }
-            HStack(alignment: .bottom, spacing: 4) {
+            ComposerVoiceEditor(draft: voiceDraft) {
                 PadComposerTextView(
                     text: draft,
                     placeholder: "Send a instruction",
@@ -320,13 +330,12 @@ struct PadComposer: View {
                     onSelectionChange: updateMentionQuery,
                     onKey: handleKey,
                     onSubmit: submit,
-                    allowsEmptyTextSubmission: isPhone && !attachedImages.isEmpty,
+                    allowsEmptyTextSubmission: isPhone && attachmentCount > 0,
                     onPasteImages: pasteImages
                 )
                 .frame(height: PadComposerHeightPolicy.height(
                     text: draft.wrappedValue, measured: inputHeight, isPhone: isPhone))
                 .frame(minWidth: 0, maxWidth: .infinity)
-                moreMenu
             }
             .padding(.horizontal, 10)
         }
@@ -348,13 +357,15 @@ struct PadComposer: View {
             if rounded != composerWidth { composerWidth = rounded }
         }
         .photosPicker(isPresented: $showPhotos, selection: $photos,
-                      maxSelectionCount: max(1, ComposerShellMetrics.maximumAttachments - attachedImages.count),
+                      maxSelectionCount: max(1, ComposerShellMetrics.maximumAttachments - attachmentCount),
                       matching: .images)
         .onChange(of: draft.wrappedValue) { _, text in
             if text.isEmpty { inputHeight = ComposerShellMetrics.minimumInputHeight }
         }
         .task(id: photos) { await importPhotos() }
-        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image], allowsMultipleSelection: true, onCompletion: importFiles)
+        .fileImporter(isPresented: $showFiles,
+                      allowedContentTypes: workspace.capabilities?.sendImages == true ? [.image, .audio] : [.audio],
+                      allowsMultipleSelection: true, onCompletion: importFiles)
 
     }
 
@@ -392,7 +403,7 @@ struct PadComposer: View {
             } label: {
                 Label("从文件选择", systemImage: "folder")
             }
-            .disabled(!canAttachImages)
+            .disabled(!canAddAttachment)
             Button {
                 scheduleMessage()
             } label: {
@@ -402,11 +413,11 @@ struct PadComposer: View {
         } label: {
             ComposerActionGlyph(systemName: "plus", tint: ComposerPalette.secondaryText,
                                 weight: .semibold, showsSurface: false)
-                .contentShape(Circle().inset(by: -8))
+                .frame(width: 36, height: 44).contentShape(Rectangle())
         }
         .corptieIconMenuStyle()
         .menuIndicator(.hidden)
-        .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
+        .frame(width: 36, height: 44)
         .fixedSize()
         .accessibilityLabel("更多功能")
         .accessibilityIdentifier("composer.more-actions")
@@ -523,27 +534,33 @@ struct PadComposer: View {
     }
 
     private func importFiles(_ result: Result<[URL], Error>) {
-        Task { await importImageFiles(result) }
+        guard case .success(let urls) = result else { return }
+        guard canAddAttachment, urls.count + attachmentCount <= ComposerShellMetrics.maximumAttachments else {
+            workspace.conversationNotice = "最多添加 8 个附件。"
+            return
+        }
+        let images = urls.filter { !ComposerVoiceDraft.isAudio($0) }
+        voiceDraft.importFiles(urls.filter(ComposerVoiceDraft.isAudio), imageCount: attachedImages.count + images.count,
+                               model: voiceModel)
+        guard !images.isEmpty else { return }
+        importing = true
+        Task { await importImageFiles(images) }
     }
 
-    private func importImageFiles(_ result: Result<[URL], Error>) async {
-        importing = true
+    private func importImageFiles(_ urls: [URL]) async {
         workspace.importingImagesForSession = sessionID
         defer {
             importing = false
             if workspace.importingImagesForSession == sessionID { workspace.importingImagesForSession = nil }
         }
         do {
-            for url in try result.get() {
+            for url in urls {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard size > 0, size <= 20 * 1024 * 1024 else {
-                    workspace.conversationNotice = "图片总大小不能超过 20 MB。"
-                    continue
-                }
                 let data = try await Task.detached(priority: .userInitiated) {
-                    try Data(contentsOf: url, options: .mappedIfSafe)
+                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard size > 0, size <= 20 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+                    return try Data(contentsOf: url, options: .mappedIfSafe)
                 }.value
                 await addPreparedImage(data, name: url.lastPathComponent)
             }
@@ -555,9 +572,9 @@ struct PadComposer: View {
     private func addImage(_ data: Data, name: String) {
         guard workspace.pending == nil else { return }
         let images = attachedImages
-        guard images.count < ComposerShellMetrics.maximumAttachments, !data.isEmpty,
-              images.reduce(data.count, { $0 + $1.data.count }) <= 20 * 1024 * 1024 else {
-            workspace.conversationNotice = "最多添加 8 张图片，总大小不能超过 20 MB。"
+        guard attachmentCount < ComposerShellMetrics.maximumAttachments, !data.isEmpty,
+              images.reduce(data.count + voiceDraft.byteCount, { $0 + $1.data.count }) <= 20 * 1024 * 1024 else {
+            workspace.conversationNotice = "最多添加 8 个附件，总大小不能超过 20 MB。"
             return
         }
         guard CGImageSourceCreateWithData(data as CFData, nil) != nil else {

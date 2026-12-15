@@ -9,18 +9,17 @@ import CorptieConversation
 @MainActor
 final class ConversationNativeRowBuilderTests: XCTestCase {
     func testVoiceRowPreservesMessageIdentityAndCannotReplayWithdrawnAudio() throws {
-        let json = #"{"id":"clip:1","turnId":"t","type":"userMessage","text":"🎙 0:02","audio":{"sampleCount":24001}}"#
+        let json = #"{"id":"clip:1","turnId":"t","type":"userMessage","text":"compare","audio":[{"sampleCount":24001},{"sampleCount":6000}]}"#
         let message = try JSONDecoder().decode(ClientMessage.self, from: Data(json.utf8))
         var stored = CodexThreadItem(syncMessage: message)
         var row = builder().nativeAppKitRow(.init(kind: .message(stored)), expandedTurnIds: [])
         row.sessionID = "s"
         XCTAssertEqual(row.voice?.itemID, "clip:1")
-        XCTAssertEqual(row.voice?.attachment.seconds, 2)
+        XCTAssertEqual(row.voice?.attachments.map(\.seconds), [2, 1])
         XCTAssertTrue(MacSharedMessageTextCard.supports(row))
         for width in [240.0, 390.0, 1080.0] {
             let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: .codexFlat)
-            XCTAssertEqual(layout.textHeight, ConversationVoicePlayback.height)
-            XCTAssertEqual(layout.attributedText.length, 0)
+            XCTAssertEqual(layout.attributedText.string, "compare")
             XCTAssertLessThanOrEqual(layout.cardWidth, width)
         }
         stored.syncWithdrawn = true

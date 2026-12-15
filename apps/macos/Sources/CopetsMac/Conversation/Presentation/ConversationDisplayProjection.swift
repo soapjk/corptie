@@ -163,7 +163,7 @@ private func detailSourceItemSignature(_ item: CodexThreadItem) -> String {
             item.status ?? "",
             item.userMessageStatus ?? "",
             item.messageHandlers.map { String($0.hashValue) } ?? "",
-            item.audio.map { "voice:\($0.sampleCount)" } ?? "",
+            item.audio.map { "voice:\($0.map(\.sampleCount))" } ?? "",
             item.withdrawalAvailable == true ? "withdrawable" : "",
             item.timelineIsWithdrawn ? "withdrawn" : "",
             item.queuePosition.map(String.init) ?? "",
@@ -651,7 +651,7 @@ func detailItemSignature(_ item: CodexThreadItem) -> String {
     signatureParts.append(item.status ?? "")
     signatureParts.append(item.userMessageStatus ?? "")
     signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
-    signatureParts.append(item.audio.map { "voice:\($0.sampleCount)" } ?? "")
+    signatureParts.append(item.audio.map { "voice:\($0.map(\.sampleCount))" } ?? "")
     signatureParts.append(item.withdrawalAvailable == true ? "withdrawable" : "")
     signatureParts.append(item.timelineIsWithdrawn ? "withdrawn" : "")
     signatureParts.append(item.queuePosition.map(String.init) ?? "")

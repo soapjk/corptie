@@ -451,15 +451,14 @@ final class NativeTimelineLayoutCache {
             : row.isCollaboration && row.expandableTurnId != nil && !row.isExpanded
             ? NSAttributedString(string: row.nativeText, attributes: [
                 .font: NSFont.systemFont(ofSize: typography.bodySize), .foregroundColor: NSColor.labelColor])
-            : row.voice != nil || row.userInput != nil || row.executionPlan != nil || row.coordinationProgress != nil || row.isCoordinationCard
+            : row.userInput != nil || row.executionPlan != nil || row.coordinationProgress != nil || row.isCoordinationCard
             || !processBlocks.isEmpty || hasRich || (row.nativeStyle == .process && !row.isExpanded)
             ? NSAttributedString(string: "")
             : NativeMarkdownTextCache.shared.value(text: row.nativeText, style: row.nativeStyle, typography: typography))
         var content = Layout(typography: typography,
             imageLayout: MessageImageGalleryLayout.layout(geometries: geometry, width: textWidth),
             attributedText: text, richBlocks: rich, processBlocks: processBlocks,
-            cardWidth: cardWidth, textHeight: row.voice != nil ? ConversationVoicePlayback.height
-                : sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
+            cardWidth: cardWidth, textHeight: sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
             rawStatusHeight: 0, rowHeight: 0)
         content.heldTableWidth = heldTableWidth
         // A lone table has no width-dependent text outside its document.

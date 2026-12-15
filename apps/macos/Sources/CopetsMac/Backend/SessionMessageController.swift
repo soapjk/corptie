@@ -75,7 +75,7 @@ final class SessionMessageController {
         _ text: String,
         images: [ChatImageReference],
         localImages: [ComposerDraftImage] = [],
-        voice: ClientVoiceClip? = nil,
+        voices: [ClientVoiceClip] = [],
         onPersisted: @escaping @MainActor () -> Void = {},
         mentions: [ConversationMention] = [],
         to session: TaskSession,
@@ -85,7 +85,7 @@ final class SessionMessageController {
         onFailure: @escaping () -> Void = {}
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty || !localImages.isEmpty else {
+        guard !trimmed.isEmpty || !images.isEmpty || !localImages.isEmpty || !voices.isEmpty else {
             return false
         }
         let latencyTrace = SessionMessageLatencyTrace(sessionId: session.id)
@@ -95,7 +95,7 @@ final class SessionMessageController {
         let isClearCommand = trimmed.lowercased() == "/clear"
         let resolvesCollaborationConfirmation = cachedDetail(session.id)?.items.contains(where: {
             $0.type == "collaborationConfirmation" && $0.collaborationConfirmationStatus == "pending"
-        }) == true && Self.isCollaborationConfirmationReply(trimmed)
+        }) == true && voices.isEmpty && Self.isCollaborationConfirmationReply(trimmed)
         let ordinaryMessage = !isClearCommand
             && !resolvesCollaborationConfirmation
         let queue = SessionTimelineRepository.shared.state(for: session.id).messageQueue
@@ -121,7 +121,7 @@ final class SessionMessageController {
                 let (data, response) = try await messageSender.submitMessage(baseURL: baseURL, sessionID: session.id,
                     logicalSessionID: try DesktopSessionSync.owner(of: session),
                     messageID: messageID, deliveryID: deliveryID, text: trimmed,
-                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages, voice: voice, managedReferences: images,
+                    managedImages: images.map { ($0.managedPath, $0.originalPath) }, images: outgoingImages, voices: voices, managedReferences: images,
                     mentions: try mentions.map { mention in
                         let target: String
                         if let scope = ClientWorkspaceScope.parse(session.id)?.scope {
@@ -191,7 +191,7 @@ final class SessionMessageController {
                 ClientFailureDiagnostics.log(error, operation: "SessionMessageController.sendText", sessionID: session.id)
                 if ordinaryMessage,
                    let failure = try? await messageSender.failedSubmission(baseURL: baseURL, sessionID: session.id, messageID: messageID) {
-                    storeDetail(timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages,
+                    storeDetail(timelineLocalOverlay.acknowledge(failure.text, images: images, localImages: localImages,
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
                         now: failure.createdAt, failed: true, outcomeUnknown: failure.outcomeUnknown,
                         failureReason: error.localizedDescription), session.id)

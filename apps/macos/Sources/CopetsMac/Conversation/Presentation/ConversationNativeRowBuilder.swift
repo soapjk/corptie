@@ -638,7 +638,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.sourceType ?? "")
         signatureParts.append(item.localRetryMessageID ?? "")
         signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
-        signatureParts.append(item.audio.map { "voice:\($0.sampleCount)" } ?? "")
+        signatureParts.append(item.audio.map { "voice:\($0.map(\.sampleCount))" } ?? "")
         signatureParts.append(item.processingError ?? "")
         signatureParts.append(item.executionBlock?.code ?? "")
         signatureParts.append(item.executionBlock?.message ?? "")

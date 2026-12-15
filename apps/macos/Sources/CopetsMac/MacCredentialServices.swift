@@ -35,7 +35,7 @@ enum MacCredentialServices {
                 stage = "submit"
                 let receipt = try await api.sendSynchronized(using: DesktopSessionSync.client(for: record.displaySessionID),
                     sessionID: record.sessionID, commandID: record.id, messageID: messageID, createdAt: record.createdAt,
-                    text: body.text, images: images, mentions: body.mentions ?? [], voice: record.voice, imagePins: pins,
+                    text: body.text, images: images, mentions: body.mentions ?? [], voices: record.voices, imagePins: pins,
                     retryRejectedAt: record.retryRejectedAt, beforeSubmission: beforeSubmission)
                 stage = "validateReceipt"
                 guard let id = receipt.messageId else { throw ClientConnectionError.invalidResponse }

@@ -1,6 +1,7 @@
 import Foundation
 import CorptieClientCore
 import CorptieClientSecurity
+import CorptieConversation
 import OSLog
 #if canImport(UIKit)
 import UIKit
@@ -32,7 +33,7 @@ extension PadWorkspace {
     @discardableResult
     func enqueueReliableMessage(_ connection: PadConnection, sessionID: String, displaySessionID: String,
                                 text: String, images: [ClientDraftImage], mentions: [ClientDraftMention],
-                                clearsDraft: Bool, voice: ClientVoiceClip? = nil, resumeQueueGeneration: Int? = nil) async -> Bool {
+                                clearsDraft: Bool, voiceDraft: ComposerVoiceDraft? = nil, resumeQueueGeneration: Int? = nil) async -> Bool {
         guard !outboxSaving, let deviceID = connection.deviceID, !connection.serverID.isEmpty else {
             status = "尚未建立可信连接，消息仍保留在草稿中。"
             return false
@@ -43,8 +44,9 @@ extension PadWorkspace {
         defer { messageDeliveryLifetime.release(lease) }
         outboxSaving = true
         defer { outboxSaving = false }
+        let submittedVoices = voiceDraft?.entries ?? []
         var message = ReliableOutgoingMessage(serverID: connection.serverID, deviceID: deviceID,
-            sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, voice: voice, mentions: mentions,
+            sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, voices: submittedVoices.map(\.clip), mentions: mentions,
             resumeQueueGeneration: resumeQueueGeneration)
         message.sessionSyncVersion = 1
         do {
@@ -57,6 +59,7 @@ extension PadWorkspace {
                 }
             }
             #endif
+            voiceDraft?.removeSubmitted(submittedVoices)
             if clearsDraft, drafts[displaySessionID] == text,
                (draftImages[displaySessionID] ?? []).map(\.id) == images.map(\.id),
                (draftMentions[displaySessionID] ?? []).map(\.id) == mentions.map(\.id) {
@@ -99,7 +102,8 @@ extension PadWorkspace {
             case .cancelled: .cancelled
             case .waiting: .sending
             }
-            let projected = ClientMessage(id: id, text: message.text.isEmpty ? "图片消息" : message.text,
+            let fallback = message.voices.isEmpty ? "图片消息" : message.voices.map(\.label).joined(separator: " ")
+            let projected = ClientMessage(id: id, text: message.text.isEmpty ? fallback : message.text,
                 submissionState: state, createdAt: message.enqueuedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
             if let index = outgoingMessages[sessionID]?.firstIndex(where: { $0.id == id }) {
                 if outgoingMessages[sessionID]?[index] != projected { outgoingMessages[sessionID]?[index] = projected }
@@ -274,7 +278,7 @@ extension PadWorkspace {
                     let client = await connection.sessionSyncClient()
                     receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
                         commandID: message.id, messageID: message.messageID, createdAt: message.createdAt,
-                        text: message.text, images: message.images, mentions: message.mentions, voice: message.voice,
+                        text: message.text, images: message.images, mentions: message.mentions, voices: message.voices,
                         retryRejectedAt: message.retryRejectedAt) { @MainActor in
                         try Task.checkCancellation()
                         guard self.deliveryKey(connection) == generation else { throw CancellationError() }

@@ -64,6 +64,30 @@ final class VoiceMessagePlayback {
     }
 }
 
+public struct ConversationVoiceAttachments: View {
+    let sessionID: String
+    let clips: [ClientVoiceAttachment]
+    let load: @MainActor (Int, ClientVoiceAttachment) async throws -> Data
+
+    public init(sessionID: String, clips: [ClientVoiceAttachment],
+                load: @escaping @MainActor (Int, ClientVoiceAttachment) async throws -> Data) {
+        self.sessionID = sessionID
+        self.clips = clips
+        self.load = load
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            ForEach(clips.indices, id: \.self) { index in
+                ConversationVoicePlayback(sessionID: sessionID, attachment: clips[index]) {
+                    try await load(index, clips[index])
+                }
+                .accessibilityIdentifier("conversation-message-voice-\(index)")
+            }
+        }
+    }
+}
+
 public struct ConversationVoicePlayback: View {
     public static let height: CGFloat = 40
     public static let minimumWidth: CGFloat = 146

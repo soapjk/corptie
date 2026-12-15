@@ -1,4 +1,4 @@
-import { messageVoiceReference } from "./voiceClip.mjs";
+import { messageVoiceReferences, voiceLabel } from "./voiceClip.mjs";
 import { attachmentPin } from "./attachmentPin.mjs";
 import { coordinationMessageMetadata, coordinationEventForMessage } from "../utils/coordinationMessageMetadata.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
@@ -102,11 +102,11 @@ export function publicClientMessage(item) {
         sourceSessionId: typeof metadata.sourceSessionId === "string" ? metadata.sourceSessionId.slice(0, 512) : null };
     }
   } catch { /* Legacy/provider metadata is not a public message contract. */ }
-  const audio = messageVoiceReference(item);
+  const audio = messageVoiceReferences(item);
   const message = {
-    ...(audio && { audio: { sampleCount: audio.sampleCount } }),
+    ...(audio && { audio: audio.map(({ sampleCount }) => ({ sampleCount })) }),
     id: item.id, turnId: item.turnId ?? null, type: item.type, replyAssociation, coordinationEvent, commandId, clientMessageId,
-    text: typeof item.text === "string" ? item.text : "", status: item.status ?? null,
+    text: typeof item.text === "string" && (!audio || item.text !== voiceLabel(audio)) ? item.text : "", status: item.status ?? null,
     createdAt: item.createdAt ?? null,
     executionTurn: item.executionTurn?.turnId === item.turnId && typeof item.executionTurn?.bindingId === "string"
       && typeof item.executionTurn.status === "string" ? {

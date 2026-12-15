@@ -42,16 +42,16 @@ public actor LoopbackMessageSender {
     private var failureWrites: [String: Task<Void, Never>] = [:]
 
     public func send(_ request: URLRequest, baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String,
-                     images: [ClientDraftImage] = [], voice: ClientVoiceClip? = nil,
+                     images: [ClientDraftImage] = [], voices: [ClientVoiceClip] = [],
                      onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         guard let body = request.httpBody, let text = String(data: body, encoding: .utf8),
               let id = messageID.split(separator: ":").last, UUID(uuidString: String(id)) != nil else { throw ReliableOutboxError.invalidIdentity }
         var candidate = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
-            sessionID: logicalSessionID ?? sessionID, displaySessionID: sessionID, text: text, images: images, voice: voice, id: String(id))
+            sessionID: logicalSessionID ?? sessionID, displaySessionID: sessionID, text: text, images: images, voices: voices, id: String(id))
         if synchronizedSend != nil, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1" {
             candidate.sessionSyncVersion = 1
         }
-        guard voice == nil || candidate.sessionSyncVersion == 1 else { throw ReliableOutboxError.invalidIdentity }
+        guard voices.isEmpty || candidate.sessionSyncVersion == 1 else { throw ReliableOutboxError.invalidIdentity }
         let outbox = try await resolveOutbox()
         let record: ReliableOutgoingMessage
         let previous = try await outbox.record(id: candidate.id)
@@ -59,7 +59,7 @@ public actor LoopbackMessageSender {
             guard previous.serverID == candidate.serverID, previous.deviceID == candidate.deviceID,
                   previous.sessionID == candidate.sessionID, previous.displaySessionID == candidate.displaySessionID,
                   Self.samePayload(previous.text, candidate.text),
-                  previous.voice == voice, previous.images.count == images.count,
+                  previous.voices == voices, previous.images.count == images.count,
                   zip(previous.images, images).allSatisfy({ pair in pair.0.fileName == pair.1.fileName && pair.0.data == pair.1.data }) else {
                 throw ReliableOutboxError.invalidIdentity
             }
@@ -88,7 +88,7 @@ public actor LoopbackMessageSender {
 
     public func submitMessage(baseURL: URL, sessionID: String, logicalSessionID: String? = nil, messageID: String, deliveryID: String,
                               text: String, managedImages: [(path: String, original: String?)],
-                              images: [ClientDraftImage], voice: ClientVoiceClip? = nil, managedReferences: [ClientImportedImage] = [], mentions: [ClientDraftMention] = [],
+                              images: [ClientDraftImage], voices: [ClientVoiceClip] = [], managedReferences: [ClientImportedImage] = [], mentions: [ClientDraftMention] = [],
                               choice: Bool = false, ordinary: Bool = true, initial: Bool = false, freshlyAllocated: Bool = false,
                               trace: (id: String, clicked: Int64, started: Int64)? = nil,
                               onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
@@ -137,10 +137,10 @@ public actor LoopbackMessageSender {
             },
             "mentions": mentions.map { ["targetType": $0.targetType, "targetId": $0.targetId, "displayName": $0.displayName] }
         ])
-        if voice != nil, !ordinaryText || choice || !images.isEmpty || !managedImages.isEmpty || !mentions.isEmpty {
+        if !voices.isEmpty, !ordinaryText || choice {
             throw ReliableOutboxError.invalidIdentity
         }
-        if voice == nil, freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
+        if voices.isEmpty, freshlyAllocated, let synchronizedSend, request.value(forHTTPHeaderField: "X-Corptie-Session-Sync") == "1",
            let id = messageID.split(separator: ":").last.map(String.init), UUID(uuidString: id) != nil,
            let body = request.httpBody, let payload = String(data: body, encoding: .utf8) {
             // Only the composer that just allocated this UUID can take this path.
@@ -177,7 +177,7 @@ public actor LoopbackMessageSender {
         }
         if scoped || initial || ordinaryText || !images.isEmpty {
             return try await send(request, baseURL: baseURL, sessionID: sessionID, logicalSessionID: targetSessionID, messageID: messageID,
-                                  images: images, voice: voice, onPersisted: onPersisted)
+                                  images: images, voices: voices, onPersisted: onPersisted)
         }
         await onPersisted()
         return try await transport(request)
@@ -194,7 +194,8 @@ public actor LoopbackMessageSender {
     private func failure(_ record: ReliableOutgoingMessage) throws -> FailedSubmission {
         struct Payload: Decodable { let messageId: String; let text: String }
         let payload = try JSONDecoder().decode(Payload.self, from: Data(record.text.utf8))
-        return FailedSubmission(messageID: payload.messageId, text: payload.text, createdAt: record.createdAt,
+        let display = payload.text.isEmpty ? record.voices.map(\.label).joined(separator: " ") : payload.text
+        return FailedSubmission(messageID: payload.messageId, text: display, createdAt: record.createdAt,
             errorCode: record.errorCode, outcomeUnknown: record.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
     }
 
@@ -336,7 +337,7 @@ public actor LoopbackMessageSender {
                 throw error
             }
         }
-        guard record.voice == nil, !ClientWorkspaceScope.isScoped(record.displaySessionID) else {
+        guard record.voices.isEmpty, !ClientWorkspaceScope.isScoped(record.displaySessionID) else {
             throw LoopbackSubmissionError.awaitingConfirmation
         }
         func readOriginalReceipt() async throws -> (Data, URLResponse, Bool) {

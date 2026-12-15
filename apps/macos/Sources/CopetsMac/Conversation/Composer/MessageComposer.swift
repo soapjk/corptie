@@ -116,6 +116,11 @@ struct SessionMessageComposerSurface: View {
     @State private var attachedImages: [ComposerDraftImage] = []
     @State private var imageImportState = ComposerImageImportState()
     private var isImportingImages: Bool { imageImportState.busy }
+    private var voiceDraft: ComposerVoiceDraft { editorController.draft.voiceDraft }
+    private var attachmentCount: Int { attachedImages.count + voiceDraft.entries.count }
+    private var canAddAttachment: Bool {
+        !voiceDraft.busy && !isImportingImages && attachmentCount < ComposerShellMetrics.maximumAttachments
+    }
     @State private var isShowingPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var selectedMentions: [ConversationMention] = []
@@ -257,7 +262,7 @@ struct SessionMessageComposerSurface: View {
         .photosPicker(
             isPresented: $isShowingPhotoPicker,
             selection: $selectedPhotoItems,
-            maxSelectionCount: max(1, 8 - attachedImages.count),
+            maxSelectionCount: max(1, ComposerShellMetrics.maximumAttachments - attachmentCount),
             matching: .images,
             preferredItemEncoding: .current
         )
@@ -317,17 +322,16 @@ struct SessionMessageComposerSurface: View {
 
     private var editorRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !attachedImages.isEmpty {
-                ComposerAttachmentsSurface(images: attachedImages, onRemove: removeAttachedImage)
+            if attachmentCount > 0 {
+                ComposerAttachmentsSurface(images: attachedImages, voiceDraft: voiceDraft, onRemove: removeAttachedImage)
             }
-            HStack(alignment: .bottom, spacing: 4) {
+            ComposerVoiceEditor(draft: voiceDraft) {
                 ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
                     backendClient: backendClient, renderInputs: renderInputs,
                     legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
                     hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
                     onPasteImages: importImagesFromPasteboard, onSubmit: send)
                     .frame(minWidth: 0, maxWidth: .infinity)
-                moreMenu
             }
             .padding(.horizontal, 10)
         }
@@ -337,7 +341,7 @@ struct SessionMessageComposerSurface: View {
     }
 
     private var composerToolbar: some View {
-        SessionComposerToolbar {
+        SessionComposerToolbar(compact: toolbarCompact) {
             if let session {
                 if session.resolvedSessionKind == .worker, !session.isCoordinationShadow {
                     let ownerID = session.logicalSessionId ?? session.external?.logicalSessionId
@@ -364,6 +368,7 @@ struct SessionMessageComposerSurface: View {
                     compact: toolbarCompact)
             }
         } usage: {
+            moreMenu.disabled(voiceDraft.busy)
             ComposerUsageSurface(sessionID: sessionId, renderInputs: renderInputs, compact: toolbarCompact)
                 .id(sessionId)
         } voice: {
@@ -396,20 +401,22 @@ struct SessionMessageComposerSurface: View {
 
     private var compactEditorRow: some View {
         VStack(spacing: 0) {
-            if !attachedImages.isEmpty {
-                ComposerAttachmentsSurface(images: attachedImages, onRemove: removeAttachedImage)
+            if attachmentCount > 0 {
+                ComposerAttachmentsSurface(images: attachedImages, voiceDraft: voiceDraft, onRemove: removeAttachedImage)
             }
-            HStack(spacing: 2) {
-                ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
-                backendClient: backendClient, renderInputs: renderInputs,
-                legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
-                hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
-                onPasteImages: importImagesFromPasteboard, onSubmit: send)
-                    .frame(minWidth: 0, maxWidth: .infinity)
-                    .padding(.leading, 8)
-                    .padding(.trailing, 2)
-                    .layoutPriority(-1)
-                moreMenu
+            HStack(alignment: .bottom, spacing: 2) {
+                moreMenu.disabled(voiceDraft.busy).padding(.leading, 4)
+                ComposerVoiceEditor(draft: voiceDraft) {
+                    ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
+                        backendClient: backendClient, renderInputs: renderInputs,
+                        legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
+                        hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
+                        onPasteImages: importImagesFromPasteboard, onSubmit: send)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .padding(.leading, 2)
+                        .padding(.trailing, 2)
+                        .layoutPriority(-1)
+                }
                 voiceButton
                 sendButton.padding(.trailing, 4)
             }
@@ -422,42 +429,34 @@ struct SessionMessageComposerSurface: View {
         }
     }
 
+    private func voiceModel() async throws -> String? {
+        guard let target = session, allowsActions else { throw CancellationError() }
+        let owner = try DesktopSessionSync.owner(of: target)
+        let api = ClientSessionAPI(transport: try await DesktopSessionSync.transport(for: target.id))
+        let model = try await api.voiceInputModel(sessionId: owner)
+        guard allowsActions, let current = session, current.id == target.id,
+              current.external?.routingVersion == target.external?.routingVersion,
+              try DesktopSessionSync.owner(of: current) == owner else { throw CancellationError() }
+        return model
+    }
+
     @ViewBuilder private var voiceButton: some View {
         if let target = session {
-            let owner = target.logicalSessionId ?? target.external?.logicalSessionId
-            ComposerVoiceControl(available: canSend && allowsActions && !sendingMessage && !isImportingImages, model: {
-                let id = try DesktopSessionSync.owner(of: target)
-                let api = ClientSessionAPI(transport: try await DesktopSessionSync.transport(for: target.id))
-                return try await api.voiceInputModel(sessionId: id)
-            }, submit: { clip in
-                guard allowsActions, canSend, !sendingMessage, !isImportingImages,
-                      let current = session, current.id == target.id,
-                      current.external?.routingVersion == target.external?.routingVersion,
-                      (current.logicalSessionId ?? current.external?.logicalSessionId) == owner else { return false }
-                return await withCheckedContinuation { continuation in
-                    var saved = false
-                    let started = backendClient.messageController.sendText(clip.label, images: [], voice: clip,
-                        onPersisted: { saved = true; continuation.resume(returning: true) },
-                        to: current, reloadDetail: backendClient.selectedSession?.id == current.id,
-                        isChoiceSelection: false, onSuccess: didSendMessage,
-                        onFailure: { if !saved { continuation.resume(returning: false) } })
-                    if started { onSubmissionStarted() }
-                    else { continuation.resume(returning: false) }
-                }
-            })
-            .id([sessionId, owner, target.external?.provider, target.external?.currentModel,
-                 target.external?.routingVersion.map(String.init)])
+            ComposerVoiceControl(draft: voiceDraft, available: canSend && allowsActions && !sendingMessage
+                && !isImportingImages && attachmentCount < ComposerShellMetrics.maximumAttachments, model: voiceModel)
+                .id([sessionId, target.logicalSessionId ?? target.external?.logicalSessionId,
+                     target.external?.provider, target.external?.currentModel, target.external?.routingVersion.map(String.init)])
         }
     }
 
     private var sendButton: ComposerSendControl {
-        ComposerSendControl(disabled: !canSend, busy: sendingMessage || isImportingImages,
-                            expandedHitArea: !compact, draftIsEmpty: !hasSendableText && attachedImages.isEmpty,
+        ComposerSendControl(disabled: !canSend || voiceDraft.busy, busy: sendingMessage || isImportingImages,
+                            expandedHitArea: !compact, draftIsEmpty: !voiceDraft.busy && !hasSendableText && attachmentCount == 0,
                             sendLabel: Text(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction")),
                             queue: SessionTimelineRepository.shared.state(for: sessionId).messageQueue,
                             queueAPI: {
                                 let transport = try await DesktopSessionSync.transport(for: sessionId)
-                                guard allowsActions, canSend, !hasSendableText, attachedImages.isEmpty,
+                                guard allowsActions, canSend, !hasSendableText, !voiceDraft.busy, attachmentCount == 0,
                                       !DesktopSessionSync.stopPending(in: sessionId) else {
                                     throw CancellationError()
                                 }
@@ -479,11 +478,11 @@ struct SessionMessageComposerSurface: View {
                 Label(isImportingImages ? L10n("正在导入图片…") : L10n("从照片选择"),
                       systemImage: "photo.on.rectangle")
             }
-            .disabled(!canAttachImages || isImportingImages || attachedImages.count >= 8)
-            Button(action: chooseImageFiles) {
+            .disabled(!canAttachImages || !canAddAttachment)
+            Button(action: chooseAttachmentFiles) {
                 Label(L10n("从文件选择"), systemImage: "folder")
             }
-            .disabled(!canAttachImages || isImportingImages || attachedImages.count >= 8)
+            .disabled(!canAddAttachment || (!canAttachImages && !canSend))
             Button {
                 guard allowsActions else { return }
                 scheduleSubmission = editorController.submission()
@@ -492,12 +491,12 @@ struct SessionMessageComposerSurface: View {
                 Label(L10n("创建定时消息"), systemImage: ScheduledSessionAccessibilityID.composerSymbol)
             }
             .accessibilityIdentifier(ScheduledSessionAccessibilityID.composerEntry)
-            .disabled(!attachedImages.isEmpty)
-            .help(attachedImages.isEmpty ? L10n("创建定时消息") : L10n("定时消息目前仅支持文字，图片会保留在当前草稿中。"))
+            .disabled(attachmentCount > 0)
+            .help(attachmentCount == 0 ? L10n("创建定时消息") : L10n("定时消息目前仅支持文字，附件会保留在当前草稿中。"))
         } label: {
             ComposerActionGlyph(systemName: "plus", tint: ComposerPalette.secondaryText,
                                 weight: .semibold, showsSurface: false)
-                .contentShape(Circle().inset(by: compact ? 0 : -8))
+                .contentShape(Rectangle())
         }
         .corptieIconMenuStyle()
         .menuIndicator(.hidden)
@@ -526,13 +525,18 @@ struct SessionMessageComposerSurface: View {
         guard let session,
               canSend,
               !isImportingImages,
+              voiceDraft.canSubmit(text: submission.text, imageCount: attachedImages.count,
+                  imageBytes: attachedImages.reduce(0) { $0 + ($1.local?.byteLength ?? 0) },
+                  currentModel: session.external?.currentModel),
               !sendingMessage else {
             return
         }
         let submittedImages = attachedImages
+        let submittedVoices = voiceDraft.entries
         let submittedMentions = selectedMentions.filter { submission.text.contains("@\($0.displayName)") }
         func clearSubmittedDraft() {
-            guard editorController.draft.images == submittedImages,
+            voiceDraft.removeSubmitted(submittedVoices)
+            guard editorController.draft.images == submittedImages, voiceDraft.isEmpty,
                   editorController.clear(ifUnchangedSince: submission) else { return }
             editorController.draft.images = []
             editorController.draft.mentions = []
@@ -543,11 +547,11 @@ struct SessionMessageComposerSurface: View {
             }
         }
         let didStartSending = backendClient.sendMessage(submission.text, to: session,
-            draftImages: submittedImages,
+            draftImages: submittedImages, voices: submittedVoices.map(\.clip),
             mentions: submittedMentions,
             onPersisted: {
                 // Keep attachment files owned by the draft until the outbox has them.
-                if !submittedImages.isEmpty { clearSubmittedDraft() }
+                if !submittedImages.isEmpty || !submittedVoices.isEmpty { clearSubmittedDraft() }
             },
             onSuccess: {
                 // The local timeline overlay retains previews until the
@@ -556,8 +560,9 @@ struct SessionMessageComposerSurface: View {
             },
             onFailure: {
             guard renderInputs?.acceptsScopeResults ?? true,
-                  editorController.draft.images.isEmpty, editorController.draft.mentions.isEmpty,
+                  editorController.draft.images.isEmpty, editorController.draft.mentions.isEmpty, voiceDraft.isEmpty, !voiceDraft.busy,
                   editorController.restoreAfterFailedSubmission(submission) else { return }
+            voiceDraft.restore(submittedVoices)
             editorController.draft.images = submittedImages
             editorController.draft.mentions = submittedMentions
             if acceptsPresentationUpdates {
@@ -569,7 +574,7 @@ struct SessionMessageComposerSurface: View {
         guard didStartSending else {
             return
         }
-        if submittedImages.isEmpty { clearSubmittedDraft() }
+        if submittedImages.isEmpty && submittedVoices.isEmpty { clearSubmittedDraft() }
         onSubmissionStarted()
     }
 
@@ -583,15 +588,23 @@ struct SessionMessageComposerSurface: View {
         session?.capabilities?.canSendImages == true
     }
 
-    private func chooseImageFiles() {
-        guard allowsActions else { return }
+    private func chooseAttachmentFiles() {
+        guard allowsActions, canAddAttachment else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = (canAttachImages ? [UTType.image] : []) + (canSend ? [.audio] : [])
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        guard panel.runModal() == .OK else { return }
-        let urls = panel.urls
-        startImageImport { ComposerImagePasteboard.Snapshot(items: urls.prefix(9).map { [.file($0)] }) }
+        guard panel.runModal() == .OK, allowsActions, canAddAttachment else { return }
+        guard panel.urls.count + attachmentCount <= ComposerShellMetrics.maximumAttachments else {
+            imageImportState.showError(L10n("最多添加 8 个附件。"))
+            return
+        }
+        let sounds = panel.urls.filter(ComposerVoiceDraft.isAudio)
+        let images = panel.urls.filter { !ComposerVoiceDraft.isAudio($0) }
+        if !images.isEmpty {
+            startImageImport { ComposerImagePasteboard.Snapshot(items: images.map { [.file($0)] }) }
+        }
+        voiceDraft.importFiles(sounds, imageCount: attachedImages.count + images.count, model: voiceModel)
     }
 
     private func importPhotoItems(_ items: [PhotosPickerItem]) {
@@ -664,12 +677,12 @@ struct SessionMessageComposerSurface: View {
     private func startImageImport(
         _ load: @escaping @MainActor () async throws -> ComposerImagePasteboard.Snapshot
     ) {
-        guard allowsActions else { return }
+        guard allowsActions, !voiceDraft.busy else { return }
         guard canAttachImages else {
             imageImportState.showError(ComposerImagePasteboard.PasteError.unsupported.message)
             return
         }
-        let capacity = max(0, 8 - attachedImages.count)
+        let capacity = max(0, ComposerShellMetrics.maximumAttachments - attachmentCount)
         guard capacity > 0 else {
             imageImportState.showError(ComposerImagePasteboard.PasteError.full.message)
             return

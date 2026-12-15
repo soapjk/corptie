@@ -626,7 +626,7 @@ struct ConversationStatusInteractionTests {
             recording = id
         }
 
-        func isRecording(_ id: UUID) async -> Bool { recording == id }
+        func meter(_ id: UUID) async -> Float? { recording == id ? 0.6 : nil }
 
         func finish(_ id: UUID, model: String, automatic: Bool) async throws -> ClientVoiceClip {
             #expect(recording == id)
@@ -635,129 +635,134 @@ struct ConversationStatusInteractionTests {
             return try #require(ClientVoiceClip(pcm16: Data(count: 12_000), model: model))
         }
 
-        func play(_ clip: ClientVoiceClip, id: UUID) async throws -> TimeInterval {
-            Issue.record("Preview must not autoplay")
-            return 0
-        }
-
         func cancel(_ id: UUID) async {
             if recording == id { recording = nil }
         }
     }
 
-    private func voice(_ device: Microphone, available: Bool = true, model: String? = "fixture",
-                       submit: @escaping @MainActor (ClientVoiceClip) async -> Bool = { _ in
-                           Issue.record("Unexpected voice submission")
-                           return false
-                       }) -> some View {
-        ComposerVoiceControl(available: available, model: { model }, submit: submit, device: device)
-            .environment(\.accessibilityEnabled, true)
-            .environment(\.scenePhase, .inactive)
+    private func voice(_ draft: ComposerVoiceDraft, available: Bool = true, model: String? = "fixture") -> some View {
+        VStack {
+            ScrollView {
+                LazyVStack {
+                    ForEach(0..<1200, id: \.self) { i in
+                        Text("Message \(i) · A proposed change to the implementation with a second line.")
+                    }
+                }
+            }.frame(height: 100).accessibilityHidden(true)
+            HStack { ComposerVoiceChips(draft: draft) }
+            ComposerVoiceEditor(draft: draft) { Text("Unsent caption").accessibilityIdentifier("voice-caption") }
+            ComposerVoiceControl(draft: draft, available: available, model: { model })
+        }
+        .frame(width: 440, height: 300)
+        .environment(\.accessibilityEnabled, true)
     }
 
     private func clickVoiceButton(_ name: String, owner: NSWindow) async throws {
-        let panel = try #require(card(owner))
-        let root = try #require(panel.contentView)
+        let root = try #require(owner.contentView)
         try await settle(root)
         let button = try #require(controls(root).first { $0.identifier == name && $0.role == .button })
         let frame = try #require((button.element as AnyObject).accessibilityFrame?())
-        let rect = root.convert(panel.convertFromScreen(frame), from: nil)
+        let rect = root.convert(owner.convertFromScreen(frame), from: nil)
         #expect(root.bounds.contains(rect))
-        try click(root, in: panel, point: NSPoint(x: rect.midX, y: rect.midY))
+        let start = ContinuousClock.now
+        try click(root, in: owner, point: NSPoint(x: rect.midX, y: rect.midY))
+        root.layoutSubtreeIfNeeded()
+        root.displayIfNeeded()
+        print("Voice event through AppKit display callback", name, start.duration(to: .now))
+        try await settle(root)
     }
 
-    @Test func voiceCardSurvivesPermissionFocusChangeAndSendsOnlyOnClick() async throws {
+    private func mountVoice(_ view: NSView) -> NSWindow {
+        let window = mount(view)
+        window.setContentSize(NSSize(width: 440, height: 300))
+        return window
+    }
+
+    @Test func voiceInlineSurvivesPermissionAndAddsTwoClipsWithoutSending() async throws {
         let mic = Microphone()
-        var submissions: [String] = []
-        let host = NSHostingView(rootView: voice(mic) { clip in submissions.append(clip.model); return true })
-        let window = mount(host)
+        let draft = ComposerVoiceDraft(device: mic)
+        let host = NSHostingView(rootView: voice(draft))
+        let window = mountVoice(host)
         defer { mic.answer(false); window.contentView = nil; window.close() }
-        try await settle(host)
         #expect(mic.permission == nil)
-        try click(host, in: window)
-        try await settle(host)
-        let panel = try #require(card(window))
-        #expect(!panel.hidesOnDeactivate)
-        try #require(mic.permission != nil)
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApplication.shared)
-        #expect(card(window) === panel)
-        #expect(mic.starts == 0)
-        mic.answer(true)
-        try await settle(host)
-        #expect(mic.starts == 1)
-        try await clickVoiceButton("voice-stop", owner: window)
-        try await settle(host)
-        #expect(mic.recording == nil)
-        #expect(submissions.isEmpty)
-        try await clickVoiceButton("conversation-composer-send", owner: window)
-        try await settle(host)
-        #expect(submissions == ["fixture"])
+        for count in 1...2 {
+            try await clickVoiceButton("conversation-composer-voice", owner: window)
+            try #require(mic.permission != nil)
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApplication.shared)
+            #expect(card(window) == nil)
+            mic.answer(true)
+            try await Task.sleep(for: .milliseconds(720))
+            #expect(mic.starts == count)
+            #expect(draft.levels.count > 1)
+            #expect(draft.busy)
+            try await clickVoiceButton("voice-stop", owner: window)
+            #expect(mic.recording == nil)
+            #expect(draft.entries.count == count)
+            #expect(!draft.busy)
+            #expect(controls(host).contains { $0.identifier == "voice-caption" })
+            #expect(controls(host).filter { $0.identifier == "composer-voice-preview" }.count == count)
+        }
+        let initial = try #require(draft.entries.first?.id)
+        try await clickVoiceButton("composer-voice-remove", owner: window)
+        #expect(draft.entries.count == 1)
+        #expect(draft.entries.first?.id != initial)
         #expect(card(window) == nil)
     }
 
-    @Test func voiceCardKeepsDenialAndUnsupportedModelReadable() async throws {
+    @Test func voiceInlineKeepsDenialAndUnsupportedModelReadable() async throws {
         for model: String? in [nil, "fixture"] {
             let mic = Microphone()
-            let host = NSHostingView(rootView: voice(mic, model: model))
-            let window = mount(host)
+            let draft = ComposerVoiceDraft(device: mic)
+            let host = NSHostingView(rootView: voice(draft, model: model))
+            let window = mountVoice(host)
             defer { mic.answer(false); window.contentView = nil; window.close() }
-            try await settle(host)
-            try click(host, in: window)
-            try await settle(host)
+            try await clickVoiceButton("conversation-composer-voice", owner: window)
             #expect((mic.permission != nil) == (model != nil))
             mic.answer(false)
             try await settle(host)
-            let root = try #require(card(window)?.contentView)
-            #expect(controls(root).contains { $0.identifier == "voice-failure" && !$0.text.isEmpty })
+            #expect(controls(host).contains { $0.identifier == "voice-failure" && !$0.text.isEmpty })
             #expect(mic.starts == 0)
             try await clickVoiceButton("voice-cancel", owner: window)
-            try await settle(host)
+            #expect(draft.failure == nil)
             #expect(card(window) == nil)
         }
     }
 
-    @Test func voiceCardCancelsLatePermissionAndStopsOnDeactivation() async throws {
+    @Test func voiceInlineCancelsLatePermissionAndStopsOnDeactivation() async throws {
         let mic = Microphone()
-        let host = NSHostingView(rootView: voice(mic))
-        let window = mount(host)
+        let draft = ComposerVoiceDraft(device: mic)
+        let host = NSHostingView(rootView: voice(draft))
+        let window = mountVoice(host)
         defer { mic.answer(false); window.contentView = nil; window.close() }
-        try await settle(host)
-        try click(host, in: window)
-        try await settle(host)
+        try await clickVoiceButton("conversation-composer-voice", owner: window)
         try #require(mic.permission != nil)
         try await clickVoiceButton("voice-cancel", owner: window)
-        try await settle(host)
         mic.answer(true)
         try await settle(host)
         #expect(mic.starts == 0)
-        #expect(card(window) == nil)
-
-        try click(host, in: window)
-        try await settle(host)
+        try await clickVoiceButton("conversation-composer-voice", owner: window)
         mic.answer(true)
         try await settle(host)
         try #require(mic.recording != nil)
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApplication.shared)
         try await settle(host)
-        #expect(card(window) == nil)
         #expect(mic.recording == nil)
+        #expect(draft.isEmpty && !draft.busy)
     }
 
-    @Test func voiceCardShowsInterruptionWhenSendingBecomesUnavailable() async throws {
+    @Test func voiceInlineShowsInterruptionWhenSendingBecomesUnavailable() async throws {
         let mic = Microphone()
-        let host = NSHostingView(rootView: voice(mic))
-        let window = mount(host)
+        let draft = ComposerVoiceDraft(device: mic)
+        let host = NSHostingView(rootView: voice(draft))
+        let window = mountVoice(host)
         defer { mic.answer(false); window.contentView = nil; window.close() }
-        try await settle(host)
-        try click(host, in: window)
-        try await settle(host)
+        try await clickVoiceButton("conversation-composer-voice", owner: window)
         try #require(mic.permission != nil)
-        host.rootView = voice(mic, available: false)
+        host.rootView = voice(draft, available: false)
         try await settle(host)
         mic.answer(true)
         try await settle(host)
-        let root = try #require(card(window)?.contentView)
-        #expect(controls(root).contains { $0.identifier == "voice-failure" })
+        #expect(controls(host).contains { $0.identifier == "voice-failure" })
         #expect(mic.starts == 0)
     }
 

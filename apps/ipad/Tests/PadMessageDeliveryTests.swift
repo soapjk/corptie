@@ -3,7 +3,7 @@ import CryptoKit
 import Testing
 @testable import CorptieClientCore
 import CorptieClientSecurity
-import CorptieClientSecurity
+@testable import CorptieConversation
 @testable import CorptieMobileState
 
 @MainActor
@@ -18,7 +18,7 @@ struct PadMessageDeliveryTests {
         connection.serverID = "server"
         return connection
     }
-    @Test func recordingIsAnIndependentMessageAndNeverClearsTheEditor() async throws {
+    @Test func recordingsStayInTheirDraftUntilOneCombinedMessageIsSaved() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let name = "voice-\(UUID().uuidString)"
@@ -30,17 +30,23 @@ struct PadMessageDeliveryTests {
         workspace.selection = "session"
         workspace.drafts["session"] = "unfinished"
         let clip = try #require(ClientVoiceClip(pcm16: Data(count: 48_000), model: "voice"))
-        let stale = await workspace.sendVoice(clip, connection: connection, sessionID: "old",
-                                              logicalID: "logical:old", bindingID: nil)
-        #expect(!stale)
-        let saved = await workspace.enqueueReliableMessage(connection, sessionID: "logical:session",
-            displaySessionID: "session", text: clip.label, images: [], mentions: [], clearsDraft: false, voice: clip)
-        #expect(saved)
+        let draft = workspace.voiceDraft(connection, sessionID: "session")
+        draft.restore([await ComposerVoiceDraft.Entry.prepare(clip), await ComposerVoiceDraft.Entry.prepare(clip)])
+        let other = workspace.voiceDraft(connection, sessionID: "old")
+        #expect(other.isEmpty)
+        await workspace.command(connection, expectedSessionID: "old")
+        #expect(draft.entries.count == 2)
         #expect(workspace.drafts["session"] == "unfinished")
+        let saved = await workspace.enqueueReliableMessage(connection, sessionID: "logical:session",
+            displaySessionID: "session", text: "unfinished", images: [], mentions: [], clearsDraft: true, voiceDraft: draft)
+        #expect(saved)
+        #expect(workspace.drafts["session"] == "")
+        #expect(draft.isEmpty)
         let records = try await outbox.all()
         #expect(records.count == 1)
         #expect(records.first?.sessionID == "logical:session")
-        #expect(records.first?.voice == clip)
+        #expect(records.first?.text == "unfinished")
+        #expect(records.first?.voices == [clip, clip])
     }
 
     @Test func rejectedLocalMessageDeletionRemovesDurablePayloadAndCard() async throws {

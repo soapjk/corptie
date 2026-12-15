@@ -98,7 +98,7 @@ final class LoopbackMessageSenderTests: XCTestCase {
         let voice = try XCTUnwrap(ClientVoiceClip(pcm16: Data(repeating: 7, count: 48_000), model: "voice"))
         let id = UUID().uuidString
         let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, _, _ in
-            XCTAssertEqual(record.voice, voice)
+            XCTAssertEqual(record.voices, [voice, voice])
             let saved = try Data(contentsOf: directory.appendingPathComponent(id + ".sealed"))
             XCTAssertNil(saved.range(of: voice.data.prefix(64)))
             throw URLError(.networkConnectionLost)
@@ -106,16 +106,16 @@ final class LoopbackMessageSenderTests: XCTestCase {
         let base = URL(string: "http://127.0.0.1")!
         do {
             _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: "message:" + id,
-                deliveryID: "delivery", text: voice.label, managedImages: [], images: [], voice: voice, freshlyAllocated: true)
+                deliveryID: "delivery", text: "caption", managedImages: [], images: [], voices: [voice, voice], freshlyAllocated: true)
             XCTFail("Expected simulated transport failure")
         } catch let failure as URLError { XCTAssertEqual(failure.code, .networkConnectionLost) }
         let recovered = try await ReliableMessageOutbox(directory: directory, key: key).record(id: id)
-        XCTAssertEqual(recovered?.voice, voice)
+        XCTAssertEqual(recovered?.voices, [voice, voice])
         XCTAssertEqual(recovered?.state, .rejected)
         let replacement = try XCTUnwrap(ClientVoiceClip(pcm16: Data(repeating: 8, count: 48_000), model: "voice"))
         do {
             _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: "message:" + id,
-                deliveryID: "delivery", text: voice.label, managedImages: [], images: [], voice: replacement)
+                deliveryID: "delivery", text: "caption", managedImages: [], images: [], voices: [voice, replacement])
             XCTFail("Cannot replace an existing clip under its request ID")
         } catch ReliableOutboxError.invalidIdentity {}
     }

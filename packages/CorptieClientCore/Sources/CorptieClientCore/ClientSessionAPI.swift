@@ -15,7 +15,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let deletionAvailable: Bool?
     public var withdrawalAvailable: Bool? = nil
     public var withdrawn: Bool? = nil
-    public private(set) var audio: ClientVoiceAttachment? = nil
+    public private(set) var audio: [ClientVoiceAttachment]? = nil
     public var receiptWaitTaskId: String? = nil
     public let queuedMessageTaskId: String?
     public var cancellableQueuedMessageTaskID: String? {
@@ -135,7 +135,8 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         deletionAvailable = try container.decodeIfPresent(Bool.self, forKey: .deletionAvailable)
         withdrawn = try container.decodeIfPresent(Bool.self, forKey: .withdrawn)
         if type == "userMessage", withdrawn != true {
-            audio = try? container.decode(ClientVoiceAttachment.self, forKey: .audio)
+            if let clips = try? container.decode([ClientVoiceAttachment].self, forKey: .audio),
+               (1...8).contains(clips.count) { audio = clips }
         }
         receiptWaitTaskId = try container.decodeIfPresent(String.self, forKey: .receiptWaitTaskId)
         queuedMessageTaskId = try container.decodeIfPresent(String.self, forKey: .queuedMessageTaskId)
@@ -919,14 +920,12 @@ public struct ClientSessionAPI: Sendable {
 
     public func sendSynchronized(using client: SessionSyncClient, sessionID: String, commandID: String,
                                  messageID: String, createdAt: String, text: String, images: [ClientDraftImage],
-                                 mentions: [ClientDraftMention], voice: ClientVoiceClip? = nil, imagePins: [ClientMessageImageResource.Pin?] = [],
+                                 mentions: [ClientDraftMention], voices: [ClientVoiceClip] = [], imagePins: [ClientMessageImageResource.Pin?] = [],
                                  retryRejectedAt: String? = nil, onProgress: (@Sendable (String) async -> Void)? = nil,
                                  beforeSubmission: @Sendable () async throws -> Void)
         async throws -> ClientCommandReceipt {
-        if let voice {
-            guard images.isEmpty, mentions.isEmpty, text == voice.label || text.isEmpty else {
-                throw ClientServiceFailure(statusCode: 400, code: "INVALID_AUDIO")
-            }
+        if let first = voices.first, !voices.allSatisfy({ $0.model == first.model }) {
+            throw ClientServiceFailure(statusCode: 400, code: "INVALID_AUDIO")
         }
         let pins = try Self.imagePinParameters(imagePins, images: images)
         var params: [String: ClientInspectorValue] = ["createdAt": .string(createdAt)]
@@ -936,20 +935,21 @@ public struct ClientSessionAPI: Sendable {
                 "targetId": .string($0.targetId), "displayName": .string($0.displayName)]) })
         }
         if let pins { params["imagePins"] = pins }
-        if voice != nil || !images.isEmpty {
+        if !voices.isEmpty || !images.isEmpty {
             let uploads = try await uploadAttachments(sessionId: sessionID, requestId: commandID,
-                images: images, voice: voice, onProgress: onProgress)
-            if let voice {
-                guard let upload = uploads.first else { throw ClientConnectionError.invalidResponse }
-                params["audioUpload"] = .object(["uploadId": .string(upload.id),
-                    "sha256": .string(upload.sha), "model": .string(voice.model)])
-            } else {
-                params["imageUploadIds"] = .array(uploads.map { .string($0.id) })
+                images: images, voices: voices, onProgress: onProgress)
+            if !images.isEmpty {
+                params["imageUploadIds"] = .array(uploads.prefix(images.count).map { .string($0.id) })
+            }
+            if !voices.isEmpty {
+                params["audioUpload"] = .array(zip(voices, uploads.dropFirst(images.count)).map { clip, upload in
+                    .object(["uploadId": .string(upload.id), "sha256": .string(upload.sha), "model": .string(clip.model)])
+                })
             }
         }
         try Task.checkCancellation()
         try await beforeSubmission()
-        let draft = SessionSyncDraft(text: voice == nil ? text : "", clientMessageID: messageID, parameters: params)
+        let draft = SessionSyncDraft(text: text, clientMessageID: messageID, parameters: params)
         try Task.checkCancellation()
         do {
             let receipt = try await client.submitMessage(draft, sessionID: sessionID, commandID: commandID)
@@ -979,15 +979,16 @@ public struct ClientSessionAPI: Sendable {
     // The v1 "image-uploads" endpoint stages opaque, hash-verified bytes.
     // Session Sync identifies the media type separately at admission.
     private func uploadAttachments(sessionId: String, requestId: String, images: [ClientDraftImage],
-                                   voice: ClientVoiceClip? = nil,
+                                   voices: [ClientVoiceClip] = [],
                                    onProgress: (@Sendable (String) async -> Void)?) async throws -> [(id: String, sha: String)] {
         let capability = try await capabilities(sessionId: sessionId)
-        if let voice {
+        if let voice = voices.first {
             guard capability.sendAudio == true, capability.currentModel == nil || capability.currentModel == voice.model else {
                 throw ClientServiceFailure(statusCode: 409, code: "AUDIO_INPUT_UNSUPPORTED",
                     message: "当前模型不支持语音输入，或发送前模型已切换。")
             }
-        } else if capability.sendImages != true {
+        }
+        if !images.isEmpty && capability.sendImages != true {
             throw ClientServiceFailure(statusCode: 409, code: "IMAGE_CAPABILITY_UNSUPPORTED")
         }
         guard let policy = capability.imageUploads, policy.version == 1,
@@ -995,8 +996,8 @@ public struct ClientSessionAPI: Sendable {
               policy.maximumBytes > 0, policy.maximumBytes <= 20 * 1024 * 1024 else {
             throw ClientServiceFailure(statusCode: 409, code: "IMAGE_UPLOAD_REQUIRES_HOST_UPDATE")
         }
-        let files = voice.map { [(fileName: "voice.wav", data: $0.data)] }
-            ?? images.map { (fileName: $0.fileName, data: $0.data) }
+        let files = images.map { (fileName: $0.fileName, data: $0.data) }
+            + voices.map { (fileName: "voice.wav", data: $0.data) }
         let total = files.reduce(0) { $0 + $1.data.count }
         guard files.count <= policy.maximumImages, files.allSatisfy({ !$0.data.isEmpty }),
               total <= policy.maximumBytes else {
@@ -1009,7 +1010,8 @@ public struct ClientSessionAPI: Sendable {
         var completed = 0
         for (index, image) in files.enumerated() {
             try Task.checkCancellation()
-            let id = voice == nil ? "\(requestId)-\(index)" : "\(requestId)-audio"
+            let id = index < images.count ? "\(requestId)-\(index)"
+                : index == images.count ? "\(requestId)-audio" : "\(requestId)-audio-\(index - images.count)"
             let sha = digest(image.data)
             let path = ["client", "v1", "sessions", sessionId, "image-uploads"]
             var status: ImageUploadStatus = try await uploadRequest(path: path, method: "POST",
@@ -1018,7 +1020,7 @@ public struct ClientSessionAPI: Sendable {
                   status.offset >= 0, status.offset <= image.data.count else { throw ClientConnectionError.invalidResponse }
             while status.offset < image.data.count {
                 try Task.checkCancellation()
-                await onProgress?(voice == nil ? "上传图片 \(min(100, (completed + status.offset) * 100 / max(1, total)))%" : "正在上传语音")
+                await onProgress?(index < images.count ? "上传图片 \(min(100, (completed + status.offset) * 100 / max(1, total)))%" : "正在上传语音")
                 let start = status.offset
                 let end = min(image.data.count, start + policy.chunkBytes)
                 let bytes = image.data.subdata(in: start..<end)
@@ -1030,7 +1032,7 @@ public struct ClientSessionAPI: Sendable {
             completed += image.data.count
             uploads.append((id, sha))
         }
-        await onProgress?(voice == nil ? "图片已上传，正在提交" : "语音已上传，正在提交")
+        await onProgress?(voices.isEmpty ? "图片已上传，正在提交" : "附件已上传，正在提交")
         return uploads
     }
     private func uploadRequest<Body: Encodable>(path: [String], method: String, body: Body) async throws -> ImageUploadStatus {
@@ -1083,9 +1085,9 @@ public struct ClientSessionAPI: Sendable {
         return try await transport.data(for: request).0
     }
 
-    public func voice(sessionId: String, itemId: String, attachment: ClientVoiceAttachment) async throws -> Data {
+    public func voice(sessionId: String, itemId: String, index: Int, attachment: ClientVoiceAttachment) async throws -> Data {
         var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "audio"],
-            query: [URLQueryItem(name: "itemId", value: itemId)])
+            query: [URLQueryItem(name: "itemId", value: itemId), URLQueryItem(name: "index", value: String(index))])
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await transport.data(for: request)
         guard response.mimeType == "audio/wav", attachment.matches(data) else {

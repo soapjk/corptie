@@ -63,7 +63,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var coordinationFailures: [CodexThreadItem] = []
     var isCoordinationCard: Bool { coordinationEvent != nil || !coordinationFailures.isEmpty }
     var messageHandlers: [MessageHandler]? = nil
-    var voice: (itemID: String, attachment: ClientVoiceAttachment)?
+    var voice: (itemID: String, attachments: [ClientVoiceAttachment])?
     var coordinationProgress: ClientCoordinationProgress? = nil
     var scheduledTrigger: ScheduledTriggerPresentation? = nil
     var replyIdentity: ConversationReplyIdentity? = nil

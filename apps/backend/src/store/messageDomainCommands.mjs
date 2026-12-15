@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { parseJson } from "./storedJson.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isUserConversation } from "../application/conversationMessage.mjs";
+import { voiceLabel } from "../application/voiceClip.mjs";
 
 export function sessionDispatchBusy(store, session, sessionId, deliveryId) {
   return sessionHasActiveRun(session) || store.hasUnsettledSessionTurn(sessionId)
@@ -405,8 +406,9 @@ function withdrawCommand(store, sessionId, messageId) {
     if (!eligibility.available) throw withdrawalFailure(eligibility.reason);
     const { item, delivery, tasks } = eligibility;
     const metadata = parseJson(item.rawMetadataJSON, {}) ?? {};
-    // A voice caption is not a text draft. Withdrawing must not turn it into a sendable instruction.
-    const withdrawnMessage = { text: metadata.audio ? "" : item.text, images: item.images ?? metadata.images ?? [] };
+    // Only the synthesized duration is omitted. Preserve the user's caption.
+    const withdrawnMessage = { text: metadata.audio && item.text === voiceLabel(metadata.audio) ? "" : item.text,
+      images: item.images ?? metadata.images ?? [] };
     const now = new Date().toISOString();
     for (const task of tasks) {
       const source = { ...parseJson(task.source_json, {}), withdrawnMessage };
