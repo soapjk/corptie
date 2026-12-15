@@ -27,6 +27,11 @@ public struct ConversationQuickMessages: View {
         }
         .frame(maxHeight: 260)
         .fixedSize(horizontal: false, vertical: true)
+        #if os(macOS)
+        // Let the outer shadows fade past the 3 pt content padding without changing wrapping.
+        .scrollClipDisabled()
+        .clipShape(Rectangle().inset(by: -5))
+        #endif
         .accessibilityIdentifier("conversation-quick-messages")
     }
 
@@ -44,13 +49,13 @@ public struct ConversationQuickMessages: View {
             .font(.system(size: 11, weight: .medium))
             .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 9).frame(height: 24)
-            .platformGlassSurface(in: Capsule(), interactive: true, variant: .regular)
     }
 
     @ViewBuilder private func chip(_ item: ClientQuickMessage) -> some View {
         switch interaction {
         case let .touch(dragScope, singleTap):
             let content = label(item)
+                .platformGlassSurface(in: Capsule(), interactive: true, variant: .regular)
                 .frame(minHeight: 44).contentShape(Rectangle())
                 .opacity(enabled ? 1 : 0.45)
                 .gesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { value in
@@ -69,7 +74,9 @@ public struct ConversationQuickMessages: View {
                 content.draggable(ConversationQuickMessageDrag(scope: dragScope, text: item.text))
             } else { content }
         case .click:
-            Button { send(item.text) } label: { label(item) }.buttonStyle(.corptieContainer)
+            Button { send(item.text) } label: { label(item).contentShape(Capsule()) }
+                .buttonStyle(.corptieContainer)
+                .shortcutCardBackground(Capsule())
         }
     }
 }

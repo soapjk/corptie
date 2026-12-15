@@ -103,6 +103,12 @@ struct ConversationStatusInteractionTests {
         return children.flatMap { controls($0) }
     }
 
+    private func scroll(_ view: NSView) -> NSScrollView? {
+        if let area = view as? NSScrollView, area.bounds.height > 12 { return area }
+        for child in view.subviews { if let area = scroll(child) { return area } }
+        return nil
+    }
+
     private func settle(_ view: NSView) async throws {
         view.layoutSubtreeIfNeeded()
         _ = view.accessibilityChildrenInNavigationOrder()
@@ -226,11 +232,6 @@ struct ConversationStatusInteractionTests {
         window.contentView = host
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
-        func scroll(_ view: NSView) -> NSScrollView? {
-            if let area = view as? NSScrollView, area.bounds.height > 12 { return area }
-            for child in view.subviews { if let area = scroll(child) { return area } }
-            return nil
-        }
         func expand() async throws {
             let pill: AnyObject = try #require(controls(host).first { $0.identifier == "scheduled-tasks-shortcut" }?.element)
             try #require(pill.accessibilityPerformPress?() == true)
@@ -306,6 +307,65 @@ struct ConversationStatusInteractionTests {
         host.rootView = bar(0, nil)
         try await settle(host)
         #expect(card(window) == nil)
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark], [CGFloat(240), 760])
+    func quickMessagesKeepIndividualShadowsOnTheSolidPanel(scheme: ColorScheme, width: CGFloat) async throws {
+        _ = NSApplication.shared
+        let texts = ["汇报现状", "继续", "开始开发", "上线", "?", "给我一个完整方案", "现在呢", "现在再试一次"]
+        let items = texts.map { ClientQuickMessage(id: $0, text: $0, scope: "task", count: 1) }
+        var sent: [String] = []
+        let bar = ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+            noticeCount: 0, showsQuickMessages: true, quickMessages: { panel in
+                panel.messages(items: items, enabled: true) { sent.append($0) }
+            }, panel: { _, _ in EmptyView() })
+        let host = NSHostingView(rootView: bar.frame(width: width, height: 320, alignment: .bottomLeading)
+            .padding(12).background(scheme == .light ? Color.white : Color(white: 0.1))
+            .environment(\.colorScheme, scheme).environment(\.layoutDirection, .leftToRight)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: .init(origin: .init(x: -10000, y: -10000), size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        try await settle(host)
+        let shortcut: AnyObject = try #require(controls(host).first { $0.role == .button }?.element)
+        try #require(shortcut.accessibilityPerformPress?() == true)
+        try await settle(host)
+
+        let area = try #require(scroll(host))
+        let frame = host.convert(area.bounds, from: area)
+        window.displayIfNeeded()
+        let topInset: CGFloat = 14 + 12
+        let top = (host.isFlipped ? frame.minY : host.bounds.maxY - frame.maxY) - topInset
+        let panel = NSRect(x: 0, y: host.isFlipped ? top : 0, width: host.bounds.width, height: host.bounds.height - top)
+        let image = try #require(host.bitmapImageRepForCachingDisplay(in: panel))
+        host.cacheDisplay(in: panel, to: image)
+        let scale = CGFloat(image.pixelsWide) / panel.width
+        if let path = ProcessInfo.processInfo.environment["CORPTIE_CONTROL_PREVIEW_DIR"] {
+            let data = try #require(image.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: path).appendingPathComponent("quick-\(scheme)-\(Int(width)).png"))
+        }
+        // Scan below each 24 pt row, clear of the text. Each separate shadow must
+        // lead to exactly one clickable message, even when the layout wraps.
+        var hits: [NSPoint] = []
+        for offset in stride(from: CGFloat(3 + 12), to: frame.height, by: 24 + 8) {
+            let y = host.isFlipped ? frame.minY + offset : frame.maxY - offset
+            let pixelY = Int((topInset + offset + 13) * scale)
+            var inShadow = false
+            for x in Int(frame.minX * scale)..<Int(frame.maxX * scale) {
+                let pixel = image.colorAt(x: x, y: pixelY)
+                let shaded = try #require(pixel?.usingColorSpace(.sRGB)).redComponent < 0.98
+                if shaded && !inShadow {
+                    hits.append(NSPoint(x: CGFloat(x) / scale, y: y))
+                }
+                inShadow = shaded
+            }
+        }
+        try #require(hits.count == texts.count, "Shadow positions in \(frame): \(hits)")
+        for point in hits { try click(host, in: window, point: point) }
+        #expect(sent == texts)
     }
 
     @Test func shortcutShadowStaysFixedThroughPressAndSelection() async throws {
