@@ -6,6 +6,8 @@ import test from "node:test";
 import { CODEX_TOOL_SCHEMA_CAPABILITIES } from "../src/agent-provider/providers/codexAcpProvider.mjs";
 import { codexAppliedToolProofIsCurrent } from "../src/application/codexToolPlanConfirmation.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
+import { ToolBootstrapBindingPreflight } from "../src/application/toolBootstrapBindingPreflight.mjs";
+import { ToolHostService } from "../src/application/toolHostService.mjs";
 import {
   RegistryToolMaterializationPort,
   ToolHostMaterializationCoordinator
@@ -84,6 +86,202 @@ function receipt(input, patch = {}) {
     ...patch
   });
 }
+
+async function gatewayFixture(t, overrides = {}) {
+  const value = await fixture({
+    providerId: "codex-app-server", capability: CODEX_TOOL_SCHEMA_CAPABILITIES,
+    apply: async () => ({ status: "awaiting_provider_observation", observationKind: "mcp_tools_list" }),
+    ...overrides
+  });
+  t.after(async () => {
+    value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  });
+  const { logicalSessionId, providerBindingId } = value.binding;
+  value.scope = { logicalSessionId, providerBindingId };
+  value.read = () => value.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+  const context = { binding: value.binding, metadata: value.binding, revalidate: async () => context };
+  value.service = new ToolHostService({
+    registry: {}, catalog: value.catalog, coordinator: value.coordinator,
+    resolveInvocation: input => ({ ...input, actorId: value.binding.agentId, metadata: value.binding, context })
+  });
+  return value;
+}
+
+test("a compatible domain change keeps the original Codex proof across upgrades and late preflight", async t => {
+  const { coordinator, scope, binding, read, service } = await gatewayFixture(t);
+  const original = await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "first" });
+  const expanded = await coordinator.ensureApplied({ ...scope, desiredDomains: ["memory"] });
+  binding.authorizationRevision++;
+  const { record } = await coordinator.ensureApplied(scope);
+  assert.notEqual(record.appliedVersion, expanded.record.appliedVersion);
+  assert.notEqual(expanded.record.appliedVersion, original.appliedVersion);
+  assert.deepEqual(record.providerReceipt, original.providerReceipt);
+  const current = (patch = {}) => codexAppliedToolProofIsCurrent(binding, { ...record, ...patch },
+    CODEX_TOOL_SCHEMA_CAPABILITIES.capabilityRevision);
+  assert.ok(current());
+  const { compatibilityProof, ...plan } = record.exposurePlan;
+  const { targetPlanHash, targetVersion, targetCatalogVersion, sourceVersion, ...previousProof } = compatibilityProof;
+  assert.equal(targetVersion, record.appliedVersion);
+  assert.equal(targetCatalogVersion, record.appliedCatalogVersion);
+  assert.equal(sourceVersion, original.appliedVersion);
+  assert.equal(targetPlanHash, plan.exposurePlanHash);
+  assert.ok(current({ exposurePlan: { ...plan, compatibilityProof: previousProof } }));
+  for (const patch of [{ sourceReceiptId: "other" }, { providerContractHash: "other" },
+    { sourceVersion: "other" }, { targetVersion: "other" }, { targetPlanHash: "other" }, { targetCatalogVersion: "other" }]) {
+    assert.equal(current({ exposurePlan: { ...plan, compatibilityProof: { ...compatibilityProof, ...patch } } }), false);
+  }
+  assert.equal(current({ exposurePlan: plan }), false);
+  const modified = structuredClone(record.exposurePlan);
+  modified.providerDefinitions[0].inputSchema.type = "array";
+  assert.equal(current({ exposurePlan: modified }), false);
+  assert.equal(current({ providerReceipt: { ...record.providerReceipt, providerBindingId: "other" } }), false);
+  const preflight = new ToolBootstrapBindingPreflight({
+    coordinator, readCandidates: () => [{ logical: scope, binding: { bindingId: scope.providerBindingId },
+      record: original, untrustedAppliedProof: true }]
+  });
+  assert.equal((await preflight.run()).results[0].status, "superseded");
+  assert.equal(read().resourceVersion, record.resourceVersion);
+  const result = await service.observeGeneratedMcpToolsList({ observationId: "after-upgrade" });
+  assert.deepEqual(result.tools.map(tool => tool.name).sort(),
+    ["corptie_tool_call", "corptie_tool_catalog_search", "corptie_tool_domain_load"]);
+  assert.equal(read().resourceVersion, record.resourceVersion);
+});
+
+test("only a fresh authenticated list can repair a missing proof, including an old recovery marker", async t => {
+  const value = await gatewayFixture(t);
+  const { coordinator, scope, read } = value;
+  const applied = await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "initial" });
+  const stale = { ...scope, desiredVersion: applied.appliedVersion, observationId: "pinned" };
+  value.store.db.run("UPDATE session_tool_catalog_materializations SET provider_receipt_json = ?", [
+    JSON.stringify({ ...applied.providerReceipt, receiptId: "untrusted" })
+  ]);
+  await assert.rejects(coordinator.observeGeneratedMcpToolsList(stale), { observationReason: "invalid_proof" });
+  const repaired = await Promise.all(Array.from({ length: 100 }, (_, i) =>
+    coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "repair-" + i })));
+  const restored = repaired[0];
+  assert.match(restored.providerReceipt.providerRevision, /^mcp-tools-list:repair-/);
+  assert.equal(new Set(repaired.map(result => result.providerReceipt.receiptId)).size, 1);
+  assert.equal(value.events.filter(event => event.type === "provider_tools_list_observed").length, 2);
+  await coordinator.markBindingRecoveryRequired(scope.logicalSessionId, scope.providerBindingId,
+    "PROVIDER_TOOL_RECOVERY_REQUIRED", "old preflight", restored.resourceVersion);
+  await assert.rejects(coordinator.observeGeneratedMcpToolsList({ ...stale, observationKind: "mcp_bootstrap_call" }),
+    { observationReason: "not_ready" });
+  assert.equal(read().status, "error");
+  const count = value.applyCount;
+  const recovered = await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "resume" });
+  assert.deepEqual(recovered.providerReceipt, restored.providerReceipt);
+  assert.equal(read().status, "applied");
+  assert.equal(value.applyCount, count);
+});
+
+test("a real list can commit while the provider is still returning the pending marker", async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { coordinator, scope, read } = await gatewayFixture(t, {
+    apply: async () => {
+      started.resolve();
+      await release.promise;
+      return { status: "awaiting_provider_observation", observationKind: "mcp_tools_list" };
+    }
+  });
+  const preparing = coordinator.ensureApplied(scope);
+  await started.promise;
+  try {
+    await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "early" });
+  } finally { release.resolve(); }
+  assert.equal((await preparing).status, "applied");
+  assert.equal(read().providerReceipt.providerRevision, "mcp-tools-list:early");
+});
+
+test("the pending marker winning the receipt CAS permits just one same-attempt retry", async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { coordinator, scope, store } = await gatewayFixture(t, {
+    apply: async () => {
+      started.resolve();
+      await release.promise;
+      return { status: "awaiting_provider_observation", observationKind: "mcp_tools_list" };
+    }
+  });
+  const preparing = coordinator.ensureApplied(scope);
+  await started.promise;
+  let writes = 0;
+  coordinator.store = {
+    getSessionToolCatalogMaterialization: store.getSessionToolCatalogMaterialization.bind(store),
+    recordSessionToolCatalogPendingReceipt: store.recordSessionToolCatalogPendingReceipt.bind(store),
+    applySessionToolCatalogReceipt: async (...args) => {
+      writes++;
+      release.resolve();
+      assert.equal((await preparing).status, "applying");
+      return store.applySessionToolCatalogReceipt(...args);
+    }
+  };
+  const observed = await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "race" });
+  assert.equal(observed.providerReceipt.providerRevision, "mcp-tools-list:race");
+  assert.equal(writes, 2);
+});
+
+test("a delayed observation cannot claim a different applied plan or changed ownership", async t => {
+  const { coordinator, scope, binding, read } = await gatewayFixture(t);
+  await coordinator.ensureApplied(scope);
+  const resolve = coordinator.resolveBinding;
+  let reads = 0;
+  coordinator.resolveBinding = async (...args) => {
+    if (++reads === 2) binding.ownershipRevision = 2;
+    return resolve(...args);
+  };
+  await assert.rejects(coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "revoked" }),
+    { code: "SESSION_BINDING_CHANGED" });
+  assert.equal(read().status, "refreshing");
+  reads = 0;
+  coordinator.resolveBinding = async (...args) => {
+    if (++reads === 2) {
+      await coordinator.ensureApplied({ ...scope, desiredDomains: ["memory"] });
+      await coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "winner" });
+    }
+    return resolve(...args);
+  };
+  await assert.rejects(coordinator.observeGeneratedMcpToolsList({ ...scope, observationId: "late" }),
+    { code: "PROVIDER_TOOL_OBSERVATION_STALE", observationReason: "commit_race" });
+  assert.equal(read().providerReceipt.providerRevision, "mcp-tools-list:winner");
+});
+
+test("the response cannot pair observed definitions with another catalog revision", async t => {
+  const { coordinator, scope, service, read } = await gatewayFixture(t);
+  service.skillMcpGateway = { revision: async () => {
+    await coordinator.ensureApplied({ ...scope, desiredDomains: ["memory"] });
+    return "current";
+  } };
+  await assert.rejects(service.observeGeneratedMcpToolsList({ observationId: "changed" }),
+    { observationReason: "preparation_changed" });
+  const result = await service.observeGeneratedMcpToolsList({ observationId: "retry" });
+  assert.equal(result.revision, read().desiredVersion + ":current");
+  assert.equal(result.appliedVersion, read().appliedVersion);
+  assert.equal(result.tools.length, 3);
+});
+
+test("a cached bootstrap call is pinned to its startup attempt before business execution", async t => {
+  let calls = 0;
+  const catalog = new HostToolCatalog([{ id: "artifacts",
+    tools: [{ name: "corptie_artifact_get", inputSchema: { type: "object" } }],
+    execute: () => ({ calls: ++calls }) }]);
+  const { service, read, binding } = await gatewayFixture(t, { catalog });
+  const pin = await service.prepareGatewayHandoff({});
+  const call = bootstrapGeneration => service.execute({ bootstrapGeneration, tool: "corptie_tool_call",
+    arguments: { tool: "corptie_artifact_get", arguments: {} } });
+  for (const change of [{ attempt: pin.attempt + 1 }, { desiredCatalogVersion: "old" }, { desiredVersion: "old" },
+    { providerBindingId: "other" }, { exposurePlan: { exposurePlanHash: "different" } }]) {
+    await assert.rejects(call({ ...pin, ...change }), { observationReason: "version_mismatch" });
+  }
+  binding.authorizationRevision++;
+  await assert.rejects(call(pin), { code: "SESSION_BINDING_CHANGED" });
+  binding.authorizationRevision--;
+  assert.equal(calls, 0);
+  assert.equal(read().status, "refreshing");
+  assert.deepEqual(await call(pin), { calls: 1 });
+  assert.equal(read().providerReceipt.providerObservationKind, "mcp_bootstrap_call");
+});
 
 test("100 concurrent desiredVersion requests single-flight into one Provider apply", async () => {
   const value = await fixture();

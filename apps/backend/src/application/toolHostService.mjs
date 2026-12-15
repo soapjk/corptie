@@ -9,8 +9,8 @@ import {
   TOOL_RESTRICTED_GATEWAY,
   RESTRICTED_GATEWAY_DEFINITION
 } from "./hostToolCatalog.mjs";
-import { buildToolExposurePlan } from "./toolExposurePlan.mjs";
-import { matchesToolMaterializationGeneration } from "./toolHostMaterializationCoordinator.mjs";
+import { buildToolExposurePlan, matchesGeneratedMcpProof } from "./toolExposurePlan.mjs";
+import { gatewayAuthority, matchesToolMaterializationGeneration } from "./toolHostMaterializationCoordinator.mjs";
 import { buildCapabilityMap, normalizeDiscoveryText, rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
 import { allowsPlatformCatalog } from "./platformCatalogPermission.mjs";
 import { FIRST_RUN_GUIDE_TOOL, firstRunGreetingId, isFirstRunAssistantCandidate,
@@ -200,12 +200,19 @@ export class ToolHostService {
     try {
       input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
-      if (!input.context?.binding?.delegation && input.bootstrapVersion && [TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD, TOOL_RESTRICTED_GATEWAY].includes(input.tool)) {
-        await this.coordinator.observeGeneratedMcpToolsList({
-          ...exactScope(input), desiredVersion: input.bootstrapVersion, observationKind: "mcp_bootstrap_call", observationId: randomUUID()
+      const bootstrap = input.bootstrapGeneration;
+      let observed;
+      if (bootstrap) {
+        if (input.context?.binding?.delegation || ![TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD, TOOL_RESTRICTED_GATEWAY].includes(input.tool)) {
+          throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Invalid startup gateway invocation.", 409);
+        }
+        observed = await this.coordinator.observeGeneratedMcpToolsList({
+          ...exactScope(input), desiredVersion: bootstrap.desiredVersion,
+          expectedGeneration: bootstrap, observationKind: "mcp_bootstrap_call", observationId: randomUUID()
         });
+        if (!observed) throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "Missing startup gateway observation.", 409);
       }
-      const result = await this.#execute(input);
+      const result = await this.#execute(input, observed);
       await this.#recordToolCall(input, "success", performance.now() - started, null, result);
       return result;
     } catch (error) {
@@ -214,7 +221,7 @@ export class ToolHostService {
     }
   }
 
-  async #execute(input = {}) {
+  async #execute(input = {}, observed) {
     const canonical = input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments?.tool : input.tool;
     const entry = canonical ? this.catalog.entry(canonical) : null;
     const discovery = input.tool === TOOL_CATALOG_SEARCH || input.tool === TOOL_DOMAIN_LOAD;
@@ -222,6 +229,7 @@ export class ToolHostService {
     await this.assertExecutionAllowed?.({ ...input, executionEffect: discovery || firstRunGuide ? "read" : entry?.executionEffect ?? "write" });
     const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
+    if (observed) await this.#readCatalogRecord(input, observed);
     input.signal?.throwIfAborted();
     if (firstRunGuide) {
       const { sessionId, sessionKind, projectId, taskId } = input.metadata ?? {};
@@ -435,12 +443,24 @@ export class ToolHostService {
     return this.#appliedDefinitions(await this.resolveInvocation(input), surface);
   }
 
-  async #appliedDefinitions(input, surface) {
-    if (!this.coordinator) throw toolError("TOOL_HOST_COORDINATOR_REQUIRED", "The authoritative Tool Host coordinator is unavailable.");
+  async #readCatalogRecord(input, observed) {
     const scope = exactScope(input);
-    const record = await this.coordinator.store.getSessionToolCatalogMaterialization(
+    const record = await this.coordinator?.store.getSessionToolCatalogMaterialization(
       scope.logicalSessionId, scope.providerBindingId
     );
+    if (observed && (record?.status !== "applied" || record.resourceVersion !== observed.resourceVersion
+      || !matchesToolMaterializationGeneration(record, observed)
+      || record.appliedVersion !== observed.appliedVersion || record.appliedCatalogVersion !== observed.appliedCatalogVersion
+      || record.desiredCatalogVersion !== this.catalog.snapshot().catalogVersion)) {
+      throw Object.assign(toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The MCP tool plan changed after observation.", 409),
+        { observationReason: "preparation_changed" });
+    }
+    return record;
+  }
+
+  async #appliedDefinitions(input, surface, observed) {
+    if (!this.coordinator) throw toolError("TOOL_HOST_COORDINATOR_REQUIRED", "The authoritative Tool Host coordinator is unavailable.");
+    const record = observed ?? await this.#readCatalogRecord(input);
     if (!record || record.status !== "applied" || record.appliedVersion !== record.desiredVersion) {
       throw toolError("TOOL_DOMAIN_NOT_APPLIED", "The Session Tool catalog is not currently applied.", 409);
     }
@@ -455,7 +475,7 @@ export class ToolHostService {
       if (entry) definitions.push(entry.definition);
     }
     return Object.freeze({
-      catalogVersion: record.catalogVersion,
+      catalogVersion: record.appliedCatalogVersion ?? record.catalogVersion,
       desiredVersion: record.desiredVersion,
       appliedVersion: record.appliedVersion,
       surface,
@@ -468,7 +488,17 @@ export class ToolHostService {
     if (input.context?.binding?.delegation) return null;
     const application = await this.coordinator.ensureApplied({ ...exactScope(input), phase: "refresh" });
     await input.context.revalidate();
-    return application.record?.desiredVersion;
+    const { record } = application;
+    if (!["applied", "applying"].includes(application.status) || !matchesToolMaterializationGeneration(record, record)) {
+      throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "No current gateway plan for the startup handoff.", 409);
+    }
+    // This pin stays in the backend's one-shot ticket. It is never supplied by a caller.
+    return {
+      logicalSessionId: record.logicalSessionId, providerBindingId: record.providerBindingId,
+      desiredVersion: record.desiredVersion, desiredCatalogVersion: record.desiredCatalogVersion,
+      authority: gatewayAuthority(input.context.binding),
+      exposurePlan: { exposurePlanHash: record.exposurePlan.exposurePlanHash }, attempt: record.attempt
+    };
   }
 
   async observeGeneratedMcpToolsList(input = {}) {
@@ -501,6 +531,8 @@ export class ToolHostService {
         details: {
           observationKind: "mcp_tools_list",
           observationOutcome: outcome,
+          ...(["not_ready", "version_mismatch", "invalid_proof", "commit_race", "preparation_changed"].includes(error?.observationReason)
+            ? { observationReason: error.observationReason } : {}),
           observationId: normalizedText(input.observationId),
           providerBindingId: normalizedText(input.metadata?.providerBindingId)
         }
@@ -512,19 +544,18 @@ export class ToolHostService {
 
   async #observeGeneratedMcpToolsList(input) {
     const scope = exactScope(input);
-    await this.coordinator.observeGeneratedMcpToolsList({
+    const observed = await this.coordinator.observeGeneratedMcpToolsList({
       ...scope,
       desiredVersion: input.desiredVersion,
       observationId: input.observationId
     });
-    const current = await input.context?.revalidate();
-    if (current) input = { ...input, metadata: current.metadata, context: current };
-    const applied = await this.#appliedDefinitions(input, "generated_authenticated_mcp");
+    if (!observed) throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "Missing MCP list observation.", 409);
+    const applied = await this.#appliedDefinitions(input, "generated_authenticated_mcp", observed);
     let skillTools = [];
     if (!applied.tools.some(tool => tool.name === TOOL_RESTRICTED_GATEWAY) && this.skillMcpGateway) {
-      skillTools = await this.skillMcpGateway.definitions(input);
       const current = await input.context?.revalidate();
       if (current) input = { ...input, metadata: current.metadata, context: current };
+      skillTools = await this.skillMcpGateway.definitions(input);
     }
     const names = new Set(applied.tools.map((tool) => tool.name.toLocaleLowerCase()));
     for (const tool of skillTools) {
@@ -534,7 +565,8 @@ export class ToolHostService {
       }
       names.add(key);
     }
-    const revision = await this.#catalogRevision(input);
+    const revision = await this.#catalogRevision(input, observed);
+    await input.context?.revalidate();
     return Object.freeze({
       ...applied,
       revision,
@@ -548,12 +580,9 @@ export class ToolHostService {
     return this.#catalogRevision(resolved);
   }
 
-  async #catalogRevision(input) {
-    const scope = exactScope(input);
-    const record = await this.coordinator?.store.getSessionToolCatalogMaterialization(
-      scope.logicalSessionId, scope.providerBindingId
-    );
+  async #catalogRevision(input, observed) {
     const skillRevision = await this.skillMcpGateway?.revision(input.actorId) ?? "none";
+    const record = await this.#readCatalogRecord(input, observed);
     return `${record?.desiredVersion ?? record?.appliedVersion ?? "none"}:${skillRevision}`;
   }
 
@@ -584,7 +613,9 @@ export class ToolHostService {
         if (record.status === "applied"
           && record.appliedVersion === expected.desiredVersion
           && record.appliedCatalogVersion === expected.desiredCatalogVersion
-          && record.providerReceipt?.appliedExposurePlanHash === expected.exposurePlan.exposurePlanHash) {
+          && (record.exposurePlan.refreshMode === "generated_mcp_refresh"
+            ? matchesGeneratedMcpProof(record, providerBindingId, record.exposurePlan.capabilityRevision)
+            : record.providerReceipt?.appliedExposurePlanHash === expected.exposurePlan.exposurePlanHash)) {
           return { ...prepared, materialization: { ...prepared.materialization, status: "applied", record } };
         }
         diagnostic = `Session ${logicalSessionId}, binding ${providerBindingId}, status ${record.status}, expected ${expected.desiredVersion}, applied ${record.appliedVersion ?? "none"}, receipt time ${record.appliedAt ?? "none"}`;

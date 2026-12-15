@@ -31,7 +31,8 @@ export function createCatalogBackedMcpServer(options = {}) {
       instructions: "Tool definitions are supplied exclusively by the authoritative Corptie Tool Host catalog for this exact Session and Provider binding."
     }
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  async function listTools(signal, canRetry) {
+    signal?.throwIfAborted();
     const observationId = randomUUID();
     const diagnostic = (status, errorCode = null) => {
       // stderr only: stdout belongs to the MCP transport. Never log schemas,
@@ -44,16 +45,23 @@ export function createCatalogBackedMcpServer(options = {}) {
     };
     diagnostic("received");
     try {
-      const result = await client.get("/internal/session/tool/catalog", { observationId });
+      const result = await client.get("/internal/session/tool/catalog", { observationId }, { signal });
+      signal?.throwIfAborted();
       observedRevision = result.revision ?? observedRevision;
       diagnostic("catalog-returned");
       return { tools: (result.tools ?? []).map(toMcpDefinition) };
     } catch (error) {
-      logError("catalog-mcp.list", error);
       diagnostic("rejected", error.code ?? "SESSION_TOOL_CATALOG_FAILED");
+      // A concurrent catalog transition needs a new observation, never a
+      // replay of tools/call. Pinned/denied requests cannot opt into this.
+      if (canRetry && !signal?.aborted && error.code === "PROVIDER_TOOL_OBSERVATION_STALE" && error.details?.retryList === true) {
+        return listTools(signal, false);
+      }
+      logError("catalog-mcp.list", error);
       throw error;
     }
-  });
+  }
+  server.setRequestHandler(ListToolsRequestSchema, (_, { signal }) => listTools(signal, true));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       const result = await client.post("/internal/session/tool", {

@@ -41,11 +41,16 @@ async function fixture(t, providerId) {
     { id: "workspace", tools: workspaceDynamicTools, execute: workspace.callWorkspaceDynamicTool },
     { id: "execution-checklist", tools: executionChecklistDynamicTools, execute: input => callExecutionChecklistTool(checklist, input) }
   ]);
+  const applied = {
+    logicalSessionId: logical.logicalSessionId, providerBindingId: bindingId, resourceVersion: 3, status: "applied",
+    appliedVersion: "v1", desiredVersion: "v1", exposurePlan: { exposurePlanHash: "plan", ownership: {} },
+    appliedCatalogVersion: catalog.snapshot().catalogVersion, desiredCatalogVersion: catalog.snapshot().catalogVersion
+  };
   const host = new ToolHostService({ registry: {}, catalog, resolveInvocation: sessionToolTestAuthority(store),
     coordinator: {
       assertCanonicalToolApplied: () => ({ record: { appliedCatalogVersion: catalog.snapshot().catalogVersion } }),
-      store: { getSessionToolCatalogMaterialization: () => ({ status: "applied", appliedVersion: "v1", desiredVersion: "v1", exposurePlan: { ownership: {} } }) },
-      observeGeneratedMcpToolsList: async () => {}
+      store: { getSessionToolCatalogMaterialization: () => applied },
+      observeGeneratedMcpToolsList: async () => applied
     }
   });
   const evidence = providerId === "codex-app-server"
@@ -88,7 +93,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(f.domainCalls(), 3);
   });
 
-  for (const boundary of ["Provider observation", "Skill definitions"]) {
+  for (const boundary of ["Provider observation", "Skill definitions", "catalog revision"]) {
     test(`catalog reauthorizes after asynchronous ${boundary} (${provider})`, async t => {
       const f = await fixture(t, provider);
       const revoke = () => f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [f.task.id]);
@@ -96,9 +101,13 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
       f.host.coordinator.observeGeneratedMcpToolsList = async () => {
         await Promise.resolve();
         if (boundary === "Provider observation") revoke();
+        return f.host.coordinator.store.getSessionToolCatalogMaterialization();
       };
       f.host.skillMcpGateway = {
-        revision: () => "skill:v1",
+        revision: async () => {
+          if (boundary === "catalog revision") revoke();
+          return "skill:v1";
+        },
         definitions: async () => {
           skillCalls++;
           await Promise.resolve();

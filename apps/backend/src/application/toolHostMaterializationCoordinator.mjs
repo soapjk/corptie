@@ -2,7 +2,7 @@ import { catalogPermission } from "./platformCatalogPermission.mjs";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { buildToolExposurePlan } from "./toolExposurePlan.mjs";
+import { buildToolExposurePlan, matchesGeneratedMcpProof } from "./toolExposurePlan.mjs";
 import {
   TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS,
   toolContractProjection,
@@ -27,6 +27,41 @@ export function matchesToolMaterializationGeneration(record, expected) {
     && record.desiredVersion === expected.desiredVersion
     && record.desiredCatalogVersion === expected.desiredCatalogVersion
     && record.exposurePlan?.exposurePlanHash === expected.exposurePlan.exposurePlanHash);
+}
+
+function sameRefresh(record, expected) {
+  return matchesToolMaterializationGeneration(record, expected) && record.attempt === expected.attempt;
+}
+
+export function gatewayAuthority(binding) {
+  return stableStringify([authorizationScopeFingerprint(binding), binding.routingVersion,
+    binding.ownershipRevision, binding.agentId]);
+}
+
+function appliedGeneration(record) {
+  return record?.status === "applied" && record.appliedVersion === record.desiredVersion
+    && record.appliedCatalogVersion === record.desiredCatalogVersion && Boolean(record.providerReceipt?.receiptId);
+}
+
+function needsGatewayPreparation(record, bindingId, catalogVersion) {
+  if (!record) return true;
+  const plan = record.exposurePlan;
+  if (plan?.surface !== "restricted_gateway") return false;
+  if (plan.refreshMode === "create" && record.status === "stale") return true;
+  if (plan.refreshMode !== "generated_mcp_refresh") return false;
+  switch (record.status) {
+    case "stale":
+    case "uninitialized": return true;
+    case "refreshing": return record.desiredCatalogVersion !== catalogVersion;
+    case "error": return ["PROVIDER_TOOL_RECOVERY_REQUIRED", "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"].includes(record.lastErrorCode);
+    case "applied": return record.appliedCatalogVersion !== catalogVersion
+      || !matchesGeneratedMcpProof(record, bindingId, plan.capabilityRevision);
+    default: return false;
+  }
+}
+
+function staleObservation(reason, message) {
+  return Object.assign(toolError("PROVIDER_TOOL_OBSERVATION_STALE", message, 409), { observationReason: reason });
 }
 
 export class ToolHostMaterializationCoordinator {
@@ -58,11 +93,15 @@ export class ToolHostMaterializationCoordinator {
     }
   }
 
-  async #ensureDesiredApplied(input = {}) {
-    const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
+  async #ensureDesiredApplied(input = {}, observation = null) {
+    const binding = observation?.binding ?? await this.#binding(input.logicalSessionId, input.providerBindingId);
     const capability = await this.providerPort.probeToolSchemaCapabilities(binding);
+    if (observation && (!capability.generatedMcpRefresh || !capability.restrictedGateway)) {
+      throw staleObservation("not_ready", "No fixed MCP gateway is being prepared for this binding.");
+    }
     const context = catalogContext(binding);
-    let record = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+    let record = observation ? observation.record
+      : await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     const desiredDomainIds = desiredDomains(binding, input.desiredDomains, record);
     const snapshot = this.catalog.snapshot();
     const phase = input.phase ?? "refresh";
@@ -102,6 +141,10 @@ export class ToolHostMaterializationCoordinator {
           kind: "provider_contract_hash_match",
           providerContractHash: plan.providerContractHash,
           sourceReceiptId: record.providerReceipt.receiptId ?? null,
+          sourceVersion: record.providerReceipt.appliedVersion,
+          targetVersion: desiredVersion,
+          targetCatalogVersion: snapshot.catalogVersion,
+          targetPlanHash: plan.exposurePlanHash,
           observedAt: this.clock()
         }
       };
@@ -114,7 +157,7 @@ export class ToolHostMaterializationCoordinator {
         exposurePlan: compatiblePlan,
         updatedAt: this.clock()
       }, record.resourceVersion);
-      if (!adopted) return this.ensureApplied(input);
+      if (!adopted) return this.#lostPreparation(input, observation, desiredVersion, snapshot, plan);
       this.#emit("materialization_definition_compatibility_adopted", {
         binding,
         desiredVersion,
@@ -122,7 +165,7 @@ export class ToolHostMaterializationCoordinator {
       });
       return Object.freeze({ status: "applied", record: adopted, plan: compatiblePlan, snapshot, joined: false });
     }
-    if (record?.lastErrorCode === "PROVIDER_TOOL_RECOVERY_REQUIRED"
+    if (!observation && record?.lastErrorCode === "PROVIDER_TOOL_RECOVERY_REQUIRED"
       && matchesDesired(record, desiredVersion, snapshot.catalogVersion, domainRecords, plan)) {
       throw toolRecoveryRequired();
     }
@@ -136,10 +179,16 @@ export class ToolHostMaterializationCoordinator {
         exposurePlan: plan,
         updatedAt: this.clock()
       }, record?.resourceVersion ?? null);
-      if (!record) return this.ensureApplied(input);
+      if (!record) return this.#lostPreparation(input, observation, desiredVersion, snapshot, plan);
     }
     if (record.status === "applied" && record.appliedVersion === desiredVersion) {
-      return Object.freeze({ status: "applied", record, plan, snapshot, joined: false });
+      if (plan.refreshMode !== "generated_mcp_refresh"
+        || matchesGeneratedMcpProof(record, binding.providerBindingId, capability.capabilityRevision)) {
+        return Object.freeze({ status: "applied", record, plan, snapshot, joined: false });
+      }
+      record = await this.invalidateAppliedProof(binding.logicalSessionId, binding.providerBindingId,
+        "PROVIDER_TOOL_APPLICATION_UNCONFIRMED", "The gateway needs a fresh tools/list.", record.resourceVersion);
+      if (!record) return this.#lostPreparation(input, observation, desiredVersion, snapshot, plan);
     }
     if (record.status === "refreshing"
       && record.providerReceipt?.status === "awaiting_provider_observation"
@@ -156,7 +205,8 @@ export class ToolHostMaterializationCoordinator {
       && !["generated_mcp_refresh", "restricted_gateway"].includes(plan.refreshMode)) {
       return Object.freeze({ status: "blocked", reason: "active_turn", record, plan, snapshot, joined: false });
     }
-    const key = `${binding.logicalSessionId}\0${binding.providerBindingId}\0${desiredVersion}`;
+    const key = [binding.logicalSessionId, binding.providerBindingId, desiredVersion,
+      snapshot.catalogVersion, plan.exposurePlanHash].join("\0");
     const running = this.singleFlights.get(key);
     if (running) {
       this.#emit("materialization_singleflight_join", { binding, desiredVersion });
@@ -169,6 +219,18 @@ export class ToolHostMaterializationCoordinator {
     } finally {
       if (this.singleFlights.get(key) === operation) this.singleFlights.delete(key);
     }
+  }
+
+  async #lostPreparation(input, observation, desiredVersion, snapshot, plan) {
+    if (!observation) return this.ensureApplied(input);
+    // Never carry a real observation over to a different plan on a CAS retry.
+    const record = await this.store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.providerBindingId);
+    if (record?.desiredVersion === desiredVersion && record.desiredCatalogVersion === snapshot.catalogVersion
+      && record.exposurePlan?.exposurePlanHash === plan.exposurePlanHash) {
+      if (appliedGeneration(record)) return { status: "applied", record };
+      if (record.status === "refreshing") return { status: "applying", record };
+    }
+    throw staleObservation("preparation_changed", "The MCP tool plan changed during preparation.");
   }
 
   // Build (but do not persist) the exact applied row for a freshly created
@@ -425,9 +487,10 @@ export class ToolHostMaterializationCoordinator {
     return failed;
   }
 
-  async invalidateAppliedProof(logicalSessionId, providerBindingId, errorCode, errorSummary) {
+  async invalidateAppliedProof(logicalSessionId, providerBindingId, errorCode, errorSummary, expectedVersion) {
     const binding = await this.#binding(logicalSessionId, providerBindingId);
     const current = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    if (expectedVersion != null && expectedVersion !== current?.resourceVersion) return null;
     if (!current || current.status !== "applied") return current;
     const failed = await this.store.invalidateSessionToolCatalogAppliedProof({
       logicalSessionId,
@@ -440,9 +503,10 @@ export class ToolHostMaterializationCoordinator {
     return failed;
   }
 
-  async markBindingRecoveryRequired(logicalSessionId, providerBindingId, errorCode, errorSummary) {
+  async markBindingRecoveryRequired(logicalSessionId, providerBindingId, errorCode, errorSummary, expectedVersion) {
     const binding = await this.#binding(logicalSessionId, providerBindingId);
     const current = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    if (expectedVersion != null && expectedVersion !== current?.resourceVersion) return null;
     if (!current || !["applied", "error"].includes(current.status)) return current;
     const failed = await this.store.markSessionToolCatalogRecoveryRequired({
       logicalSessionId,
@@ -465,26 +529,40 @@ export class ToolHostMaterializationCoordinator {
   }
 
   async observeGeneratedMcpToolsList(input = {}) {
+    const observationId = requiredText(input.observationId, "observationId");
+    const cachedCall = input.observationKind === "mcp_bootstrap_call";
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
-    const current = await this.store.getSessionToolCatalogMaterialization(
+    const authority = gatewayAuthority(binding);
+    if (input.expectedGeneration && input.expectedGeneration.authority !== authority) {
+      throw toolError("SESSION_BINDING_CHANGED", "The startup gateway belongs to an earlier Session authority.", 409);
+    }
+    let current = await this.store.getSessionToolCatalogMaterialization(
       binding.logicalSessionId, binding.providerBindingId
     );
-    if (!current || current.status !== "refreshing") {
-      if (current?.status === "applied" && current.appliedVersion === current.desiredVersion) {
-        if (input.desiredVersion && input.desiredVersion !== current.desiredVersion) {
-          throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The generated MCP observation belongs to an old applied generation.", 409);
-        }
-        return current;
+    if ((cachedCall && !input.desiredVersion) || (input.desiredVersion && input.desiredVersion !== current?.desiredVersion)
+      || (input.expectedGeneration && !sameRefresh(current, input.expectedGeneration))) {
+      throw staleObservation("version_mismatch", "The generated MCP observation belongs to a different generation.");
+    }
+    // An authenticated list can arrive before the post-admission domain check.
+    // Only an unpinned list may prepare a fixed gateway. Never resume a thread,
+    // wait for another list, or turn a first business call into a refresh.
+    const freshList = !cachedCall && !input.desiredVersion && !input.expectedGeneration;
+    if (freshList && needsGatewayPreparation(current, binding.providerBindingId, this.catalog.snapshot().catalogVersion)) {
+      const prepared = await this.#ensureDesiredApplied({
+        logicalSessionId: binding.logicalSessionId, providerBindingId: binding.providerBindingId,
+        phase: "refresh", activeTurn: true, allowPendingProviderObservation: true
+      }, { binding, record: current });
+      if (!["applied", "applying"].includes(prepared.status)) {
+        throw staleObservation("preparation_changed", "The MCP tool plan changed during refresh.");
       }
-      throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The generated MCP tools/list observation has no active application.", 409);
+      current = prepared.record;
+    }
+    if (!appliedGeneration(current) && current?.status !== "refreshing") {
+      throw staleObservation("not_ready", "The generated MCP tools/list observation has no active application.");
     }
     if (current.exposurePlan?.refreshMode !== "generated_mcp_refresh") {
       throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Generated MCP cannot acknowledge another delivery surface.", 409);
     }
-    if (input.desiredVersion && input.desiredVersion !== current.desiredVersion) {
-      throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The generated MCP observation belongs to an old desired generation.", 409);
-    }
-    const cachedCall = input.observationKind === "mcp_bootstrap_call";
     if (cachedCall && (current.exposurePlan.surface !== "restricted_gateway"
       || current.exposurePlan.providerDefinitions?.length !== TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS.length
       || !current.exposurePlan.providerDefinitions.every(definition => {
@@ -493,8 +571,13 @@ export class ToolHostMaterializationCoordinator {
       }))) {
       throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Cached bootstrap invocation cannot confirm this tool plan.", 409);
     }
+    if (appliedGeneration(current)) {
+      if (!matchesGeneratedMcpProof(current, binding.providerBindingId, current.exposurePlan.capabilityRevision)) {
+        throw staleObservation("invalid_proof", "The applied MCP tool plan lacks a matching receipt.");
+      }
+      return current;
+    }
     const prefix = cachedCall ? "mcp-bootstrap-call" : "mcp-tools-list";
-    const observationId = requiredText(input.observationId, "observationId");
     const receipt = appliedToolMaterializationReceipt({
       providerBindingId: binding.providerBindingId,
       providerCapabilityRevision: current.exposurePlan.capabilityRevision,
@@ -510,13 +593,20 @@ export class ToolHostMaterializationCoordinator {
       providerRevision: `${prefix}:${observationId}`,
       receiptId: `${prefix}:${binding.providerBindingId}:${current.desiredVersion}:${observationId}`
     });
-    const applied = await this.#commitReceipt({ binding, record: current, receipt });
-    if (!applied || applied.status !== "applied") {
-      throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The generated MCP observation lost its CAS generation.", 409);
+    const live = await this.#binding(binding.logicalSessionId, binding.providerBindingId);
+    if (gatewayAuthority(live) !== authority) {
+      throw toolError("SESSION_BINDING_CHANGED", "The Session authority changed before MCP confirmation.", 409);
     }
-    this.#emit("provider_tools_list_observed", {
-      binding, desiredVersion: current.desiredVersion, receiptId: receipt.receiptId
-    });
+    const applied = await this.#commitReceipt({ binding, record: current, receipt });
+    if (!sameRefresh(applied, current) || !appliedGeneration(applied)
+      || !matchesGeneratedMcpProof(applied, binding.providerBindingId, current.exposurePlan.capabilityRevision)) {
+      throw staleObservation("commit_race", "The generated MCP observation lost its CAS generation.");
+    }
+    if (applied.providerReceipt.receiptId === receipt.receiptId) {
+      this.#emit("provider_tools_list_observed", {
+        binding, desiredVersion: current.desiredVersion, receiptId: receipt.receiptId
+      });
+    }
     return applied;
   }
 
@@ -532,12 +622,13 @@ export class ToolHostMaterializationCoordinator {
         state.binding.logicalSessionId,
         state.binding.providerBindingId
       );
-      if (winner?.status === "applied" && winner.appliedVersion === state.desiredVersion) {
+      const samePlan = matchesToolMaterializationGeneration(winner, state.record);
+      if (samePlan && appliedGeneration(winner)) {
         return { status: "applied", record: winner, plan: state.plan, snapshot: state.snapshot };
       }
       // This operation already owns the single-flight entry. A competing
       // generation (or a pending Provider observation) owns the winning row.
-      const status = winner?.status === "refreshing" && winner.desiredVersion === state.desiredVersion
+      const status = samePlan && winner.status === "refreshing"
         ? "applying" : "stale";
       return { status, record: winner, plan: state.plan, snapshot: state.snapshot };
     }
@@ -572,7 +663,7 @@ export class ToolHostMaterializationCoordinator {
             state.binding.logicalSessionId, state.binding.providerBindingId
           );
           let status = "stale";
-          if (matchesToolMaterializationGeneration(winner, refreshing)) {
+          if (sameRefresh(winner, refreshing)) {
             if (winner.status === "applied" && winner.appliedVersion === state.desiredVersion
               && winner.appliedCatalogVersion === state.snapshot.catalogVersion && winner.providerReceipt?.receiptId) {
               status = "applied";
@@ -613,14 +704,14 @@ export class ToolHostMaterializationCoordinator {
       const replacementRequired = state.capability.bindingReplacement === true
         && error?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED";
       const recovery = replacementRequired ? toolRecoveryRequired(error) : null;
-      await this.store.failSessionToolCatalogRefresh({
+      const failed = await this.store.failSessionToolCatalogRefresh({
         logicalSessionId: state.binding.logicalSessionId,
         providerBindingId: state.binding.providerBindingId,
         errorCode: recovery?.code ?? error?.code ?? "SESSION_TOOL_CATALOG_REFRESH_FAILED",
         errorSummary: recovery?.message ?? safeErrorSummary(error),
         updatedAt: this.clock()
       }, refreshing.resourceVersion);
-      if (recovery) throw recovery;
+      if (recovery) throw Object.assign(recovery, { failedResourceVersion: failed?.resourceVersion });
       const failure = toolError(
         "SESSION_TOOL_CATALOG_REFRESH_FAILED",
         error?.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED"
@@ -632,6 +723,7 @@ export class ToolHostMaterializationCoordinator {
       // Provider schema application is a pre-dispatch gate. No user message
       // has reached turn/start when this path fails, so the durable Delivery
       // must remain safely retryable instead of being marked ambiguous.
+      failure.failedResourceVersion = failed?.resourceVersion;
       failure.dispatchState = "not_sent";
       throw failure;
     }
@@ -639,10 +731,12 @@ export class ToolHostMaterializationCoordinator {
 
   async #commitReceipt({ binding, record, receipt }) {
     const current = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
-    if (!current || current.status === "canceled" || current.desiredVersion !== record.desiredVersion) {
+    if (!sameRefresh(current, record) || current.status === "canceled") {
       this.#emit("MATERIALIZATION_RECEIPT_STALE", { binding, receiptId: receipt?.receiptId ?? null });
-      return current;
+      return null;
     }
+    if (appliedGeneration(current)) return current;
+    if (current.status !== "refreshing") return null;
     validateToolMaterializationReceipt(receipt, {
       providerBindingId: binding.providerBindingId,
       providerCapabilityRevision: current.exposurePlan.capabilityRevision,
@@ -656,7 +750,7 @@ export class ToolHostMaterializationCoordinator {
         : current.exposurePlan.providerDefinitions?.length,
       appliedDomains: current.desiredDomains
     });
-    const applied = await this.store.applySessionToolCatalogReceipt({
+    const update = {
       logicalSessionId: binding.logicalSessionId,
       providerBindingId: binding.providerBindingId,
       appliedVersion: receipt.appliedVersion,
@@ -664,15 +758,27 @@ export class ToolHostMaterializationCoordinator {
       appliedDomains: receipt.appliedDomains,
       providerReceipt: receipt,
       appliedAt: receipt.appliedAt
-    }, current.resourceVersion);
+    };
+    let applied = await this.store.applySessionToolCatalogReceipt(update, current.resourceVersion);
+    if (!applied && current.status === "refreshing" && current.exposurePlan.refreshMode === "generated_mcp_refresh"
+      && current.providerReceipt?.status !== "awaiting_provider_observation") {
+      // The pending marker may have been stored while the real list was
+      // committing. Only that specific write within this attempt is retryable.
+      const pending = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+      if (sameRefresh(pending, record) && pending.status === "refreshing"
+        && pending.providerReceipt?.status === "awaiting_provider_observation"
+        && pending.providerReceipt.requestedVersion === record.desiredVersion) {
+        applied = await this.store.applySessionToolCatalogReceipt(update, pending.resourceVersion);
+      } else if (sameRefresh(pending, record) && appliedGeneration(pending)) return pending;
+    }
     if (applied) {
       this.receiptEvents.emit(binding.providerBindingId);
       return applied;
     }
     const winner = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
-    if (winner?.status === "applied" && winner.appliedVersion === receipt.appliedVersion) return winner;
+    if (sameRefresh(winner, record) && appliedGeneration(winner)) return winner;
     this.#emit("MATERIALIZATION_RECEIPT_STALE", { binding, receiptId: receipt.receiptId });
-    return winner;
+    return null;
   }
 
   async #binding(logicalSessionId, providerBindingId) {
@@ -839,7 +945,8 @@ function matchesDesired(record, version, catalogVersion, domains, plan) {
     // hashes are identical, but the observation protocol must still be repaired
     // through the normal desired-state CAS before waiting for tools/list.
     && (plan.refreshMode !== "generated_mcp_refresh"
-      || record.exposurePlan?.refreshMode === plan.refreshMode);
+      || (record.exposurePlan?.refreshMode === plan.refreshMode && record.desiredCatalogVersion === catalogVersion
+        && record.exposurePlan.exposurePlanHash === plan.exposurePlanHash));
 }
 
 function compatibleDefinitionOnly(record, binding, capability, plan, desiredVersion, catalogVersion) {
@@ -863,15 +970,9 @@ function compatibleDefinitionOnly(record, binding, capability, plan, desiredVers
       || receipt.appliedCatalogVersion !== record.appliedCatalogVersion
       || stableStringify(receipt.appliedDomains) !== stableStringify(record.appliedDomains)) return false;
   }
-  // Older generated-MCP receipts omitted the kind but carry an exact observation
-  // identity. Accept only that persisted success proof, never a pending receipt.
-  const legacyMcpProof = receipt.refreshMode === "generated_mcp_refresh"
-    && receipt.appliedVersion === record.appliedVersion
-    && typeof receipt.providerRevision === "string"
-    && receipt.providerRevision.startsWith("mcp-tools-list:")
-    && receipt.providerRevision.length > "mcp-tools-list:".length
-    && receipt.receiptId === `mcp-tools-list:${binding.providerBindingId}:${receipt.appliedVersion}:${receipt.providerRevision.slice("mcp-tools-list:".length)}`;
-  if ((!receipt.providerObservationKind && !legacyMcpProof) || !receipt.providerDefinitionsHash) return false;
+  if (plan.refreshMode === "generated_mcp_refresh") {
+    if (!matchesGeneratedMcpProof(record, binding.providerBindingId, capability.capabilityRevision)) return false;
+  } else if (!receipt.providerObservationKind || !receipt.providerDefinitionsHash) return false;
   const installedContractHash = providerContractHashFromReceipt(
     receipt,
     record.exposurePlan?.providerDefinitions

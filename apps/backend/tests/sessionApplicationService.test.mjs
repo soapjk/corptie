@@ -1668,6 +1668,7 @@ test("Session application service resolves model catalogs through the Session Pr
     defaultModel: null,
     defaultReasoningLevel: null,
     currentModel: null,
+    currentServiceTier: null,
     currentReasoningLevel: null
   });
   assert.deepEqual(calls, [["listModels", { source: "dsh" }]]);

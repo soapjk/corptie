@@ -8,12 +8,61 @@ import {
   TOOL_HOST_BOOTSTRAP_SCHEMA_HASH,
   TOOL_RESTRICTED_GATEWAY,
   RESTRICTED_GATEWAY_DEFINITION,
+  providerContractHashFromReceipt,
   schemaHash,
   toolDefinitionsContractHash,
   stableStringify
 } from "./hostToolCatalog.mjs";
 
 export { RESTRICTED_GATEWAY_DEFINITION } from "./hostToolCatalog.mjs";
+
+// A receipt identifies the original observation. Adopting a compatible catalog
+// changes the effective version, never the observation or the installed schema.
+export function matchesGeneratedMcpProof(record, bindingId, capabilityRevision) {
+  const receipt = record?.providerReceipt;
+  const plan = record?.exposurePlan;
+  const definitions = plan?.providerDefinitions;
+  if (!bindingId || !capabilityRevision || !Array.isArray(definitions)
+    || plan.capabilityRevision !== capabilityRevision
+    || (record.providerBindingId != null && record.providerBindingId !== bindingId)
+    || receipt?.providerBindingId !== bindingId
+    || receipt.providerCapabilityRevision !== capabilityRevision
+    || (receipt.refreshMode != null && receipt.refreshMode !== "generated_mcp_refresh")
+    || !record.appliedVersion || !receipt.providerDefinitionsHash) return false;
+
+  // Older tools/list receipts omitted kind and count, but have the full
+  // observation identity. Pending receipts and thread creation are not proof.
+  const legacy = receipt.providerObservationKind == null && receipt.refreshMode === "generated_mcp_refresh";
+  const prefix = receipt.providerObservationKind === "mcp_bootstrap_call" ? "mcp-bootstrap-call:"
+    : legacy || receipt.providerObservationKind === "mcp_tools_list" ? "mcp-tools-list:" : null;
+  const original = receipt.appliedVersion ?? (plan.exposurePlanHash ? null : record.appliedVersion);
+  if (!prefix || !original || typeof receipt.providerRevision !== "string" || !receipt.providerRevision.startsWith(prefix)
+    || receipt.providerRevision.length === prefix.length
+    || (receipt.requestedVersion != null && receipt.requestedVersion !== original)
+    || (receipt.providerDefinitionsCount !== definitions.length && !(legacy && receipt.providerDefinitionsCount == null))
+    || receipt.receiptId !== `${prefix}${bindingId}:${original}:${receipt.providerRevision.slice(prefix.length)}`) return false;
+
+  const contract = toolDefinitionsContractHash(definitions);
+  const definitionHash = schemaHash(definitions);
+  if ((plan.providerContractHash != null && plan.providerContractHash !== contract)
+    || (plan.providerDefinitionsHash != null && plan.providerDefinitionsHash !== definitionHash)
+    || providerContractHashFromReceipt(receipt, definitions) !== contract) return false;
+  const installed = receipt.providerDefinitionsHash;
+  if (original === record.appliedVersion && installed === definitionHash
+    && (!plan.exposurePlanHash || receipt.appliedExposurePlanHash === plan.exposurePlanHash)
+    && (!record.appliedCatalogVersion || receipt.appliedCatalogVersion === record.appliedCatalogVersion)) return true;
+  const proof = plan.compatibilityProof;
+  return proof?.kind === "provider_contract_hash_match"
+    && proof.sourceReceiptId === receipt.receiptId
+    && proof.providerContractHash === contract
+    && plan.installedProviderDefinitionsHash === installed
+    && record.desiredVersion === record.appliedVersion
+    && record.desiredCatalogVersion === record.appliedCatalogVersion
+    && (proof.sourceVersion == null || proof.sourceVersion === original)
+    && (proof.targetCatalogVersion == null || proof.targetCatalogVersion === record.appliedCatalogVersion)
+    && (proof.targetVersion == null || proof.targetVersion === record.appliedVersion)
+    && (proof.targetPlanHash == null || proof.targetPlanHash === plan.exposurePlanHash);
+}
 
 export function buildToolExposurePlan({ catalog, context = {}, desiredDomains = [], capabilities, phase = "refresh" }) {
   if (!catalog) throw new TypeError("Tool Exposure Plan requires a Host Tool Catalog.");
