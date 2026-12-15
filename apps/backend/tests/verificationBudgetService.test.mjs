@@ -66,6 +66,40 @@ test("one batch charges once and retries never rerun or duplicate outputs", asyn
   assert.equal(f.store.selectOne("SELECT * FROM verification_budget_charges").stdout, undefined);
 });
 
+test("long verification detaches, uses the original receipt and delivers output without a second charge", async t => {
+  const command = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let launched = 0;
+  const f = await fixture(t, { run: () => { launched++; entered.resolve(); return command.promise; } });
+  const executionId = "slow";
+  const query = () => callVerificationBudgetTool(f.service, { context: f.metadata, arguments: { action: "get", executionId } });
+  const submit = () => callVerificationBudgetTool(f.service, { context: f.metadata,
+    arguments: { action: "run", ...f.input(executionId) } }, { waitMs: 150 });
+  const original = f.service.execute.bind(f.service);
+  let completion;
+  f.service.execute = (...args) => (completion = original(...args));
+  const keepAlive = setTimeout(() => command.resolve({ stdout: "too late", stderr: "" }), 5000);
+  t.after(() => clearTimeout(keepAlive));
+  const pending = submit();
+  await entered.promise;
+  const receipt = await pending;
+  assert.equal(receipt.executionId, executionId);
+  assert.equal(receipt.executionReceipt.matches[0].status, "running");
+  assert.equal((await query()).results, undefined);
+  const finished = completion;
+  assert.equal((await submit()).launch, false);
+  command.resolve({ stdout: "original output", stderr: "" });
+  await finished;
+  const result = await query();
+  assert.equal(result.executionReceipt.matches[0].status, "passed");
+  assert.equal(result.results[0].stdout, "original output");
+  assert.equal(result.budget.used, 1);
+  assert.equal(launched, 1);
+  assert.equal(f.store.selectOne("SELECT * FROM verification_budget_charges").stdout, undefined);
+  const revoked = { ...f.metadata, revalidate: () => { throw new Error("revoked"); } };
+  await assert.rejects(callVerificationBudgetTool(f.service, { context: revoked, arguments: { action: "get", executionId } }), /revoked/);
+});
+
 test("verification reads the executor's bound child directory when the session summary points at the parent", async t => {
   const f = await fixture(t, { run: promisify(execFile) });
   const parent = await mkdtemp(join(tmpdir(), "verification-parent-"));

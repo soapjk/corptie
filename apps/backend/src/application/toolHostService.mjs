@@ -1,7 +1,6 @@
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
-import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { providerToolSchemaCapabilities } from "../agent-provider/toolSchemaCapabilities.mjs";
+import { providerToolSchemaCapabilities, usesFixedToolGateway } from "../agent-provider/toolSchemaCapabilities.mjs";
 import {
   TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS,
   TOOL_CATALOG_SEARCH,
@@ -10,7 +9,7 @@ import {
   RESTRICTED_GATEWAY_DEFINITION
 } from "./hostToolCatalog.mjs";
 import { buildToolExposurePlan, matchesGeneratedMcpProof } from "./toolExposurePlan.mjs";
-import { gatewayAuthority, matchesToolMaterializationGeneration } from "./toolHostMaterializationCoordinator.mjs";
+import { matchesToolMaterializationGeneration } from "./toolHostMaterializationCoordinator.mjs";
 import { buildCapabilityMap, normalizeDiscoveryText, rankDiscoveryCandidates, domainDiscoveryProfile } from "./toolDiscoveryContracts.mjs";
 import { allowsPlatformCatalog } from "./platformCatalogPermission.mjs";
 import { FIRST_RUN_GUIDE_TOOL, firstRunGreetingId, isFirstRunAssistantCandidate,
@@ -34,6 +33,10 @@ export class ToolHostService {
     if (!this.catalog) throw new TypeError("ToolHostService requires a Host Tool Catalog.");
   }
 
+  usesFixedGateway(providerId) {
+    return usesFixedToolGateway(this.registry, providerId);
+  }
+
   ensureDomainsApplied(logicalSessionId, domains, turnBoundary) {
     if (!this.materializationPort) {
       throw toolError("TOOL_MATERIALIZATION_OUTCOME_UNKNOWN", "The authoritative Tool materialization Port is unavailable.");
@@ -51,25 +54,27 @@ export class ToolHostService {
   discoveryContext(input = {}, { compact = false } = {}) {
     if (compact) return { contextKey: "tool-discovery", contextReusable: true,
       prompt: "<corptie_tool_discovery>Use this Session’s Corptie MCP gateway. Search corptie_tool_catalog_search for unfamiliar capabilities or arguments; follow its contract for domain load and corptie_tool_call. For direct-user evidence search the exact tool this turn. Confirm an uncertain write before retrying.</corptie_tool_discovery>" };
-    const domains = [...this.catalog.domains(input)].map(([domainId, entries]) => ({
+    const domains = [...this.catalog.domains(input, this.usesFixedGateway(input.providerId) ? { surface: "restricted_gateway" } : {})].map(([domainId, entries]) => ({
       domainId, canonicalToolNames: entries.map(entry => entry.canonicalName),
       aliases: domainDiscoveryProfile(domainId).aliases
     }));
     const map = buildCapabilityMap(domains);
     return {
       contextKey: "tool-discovery", contextReusable: true,
-      prompt: `<corptie_tool_discovery>\nThe native tool list, including ALL_TOOLS, is not the complete capability inventory. Search corptie_tool_catalog_search with the user's intent or exact tool name; domain_hint is an optional ranking hint, never a hard filter.\n${map}\nThis map describes discoverable capabilities, not loaded tools, execution permission or successful connection. Follow the returned invocation contract and each domain's expectedCatalogVersion. Empty search means no match, not missing capability or denied permission: use recovery guidance or retry once with the exact tool name and no hint. Report unresolved discovery as unknown; do not ask the user to perform the operation manually solely because search failed. For tools requiring direct-user evidence, search the exact tool name in the current turn to obtain currentDirectUserEvidence. Task creation still requires explicit current-user authorization and authentic source evidence. Do not blindly retry an uncertain write.\n</corptie_tool_discovery>`
+      prompt: `<corptie_tool_discovery>\nThe native tool list, including ALL_TOOLS, is not the complete capability inventory. Search corptie_tool_catalog_search with the user's intent or exact tool name; domain_hint is an optional ranking hint, never a hard filter.\n${map}\nThis map describes discoverable capabilities, not loaded tools, execution permission or successful connection. Follow the returned invocation contract. Empty search means no match, not missing capability or denied permission: use recovery guidance or retry once with the exact tool name and no hint. Report unresolved discovery as unknown; do not ask the user to perform the operation manually solely because search failed. For tools requiring direct-user evidence, search the exact tool name in the current turn to obtain currentDirectUserEvidence. Task creation still requires explicit current-user authorization and authentic source evidence. Do not blindly retry an uncertain write.\n</corptie_tool_discovery>`
     };
   }
 
   async publishedAttachment(providerId, context, record) {
     if (!context.actorId || !this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)) return {};
-    const plan = record?.exposurePlan;
+    const fixed = this.usesFixedGateway(providerId);
+    const plan = fixed ? null : record?.exposurePlan;
     const tools = plan?.providerDefinitions ?? TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS;
     return this.registry.invoke(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH, {
       actorId: context.actorId, tools, mcpServers: {}, metadata: { ...context,
-        catalogVersion: record?.desiredCatalogVersion ?? this.catalog.snapshot().catalogVersion,
-        exposurePlanHash: plan?.exposurePlanHash ?? null, toolDeliverySurface: plan?.surface ?? null }
+        ...(fixed ? { toolDeliverySurface: "restricted_gateway" } : {
+          catalogVersion: record?.desiredCatalogVersion ?? this.catalog.snapshot().catalogVersion,
+          exposurePlanHash: plan?.exposurePlanHash ?? null, toolDeliverySurface: plan?.surface ?? null }) }
     }, context);
   }
 
@@ -85,7 +90,7 @@ export class ToolHostService {
     let materialization = null;
     let tools;
     const provider = this.registry.get(providerId);
-    const fixed = context.source === "coordination-request" || context.source === "coordination-shadow"
+    const fixed = this.usesFixedGateway(providerId) || context.source === "coordination-request" || context.source === "coordination-shadow"
       || context.sessionPurpose === "coordinationShadow";
     if (fixed) {
       tools = TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS;
@@ -157,7 +162,7 @@ export class ToolHostService {
         purpose: context.purpose ?? "session",
         catalogVersion: materialization?.snapshot?.catalogVersion ?? null,
         exposurePlanHash: materialization?.plan?.exposurePlanHash ?? null,
-        toolDeliverySurface: materialization?.plan?.surface ?? null
+        toolDeliverySurface: fixed ? "restricted_gateway" : materialization?.plan?.surface ?? null
       })
     });
     let providerAttachment;
@@ -200,19 +205,7 @@ export class ToolHostService {
     try {
       input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
-      const bootstrap = input.bootstrapGeneration;
-      let observed;
-      if (bootstrap) {
-        if (input.context?.binding?.delegation || ![TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD, TOOL_RESTRICTED_GATEWAY].includes(input.tool)) {
-          throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Invalid startup gateway invocation.", 409);
-        }
-        observed = await this.coordinator.observeGeneratedMcpToolsList({
-          ...exactScope(input), desiredVersion: bootstrap.desiredVersion,
-          expectedGeneration: bootstrap, observationKind: "mcp_bootstrap_call", observationId: randomUUID()
-        });
-        if (!observed) throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "Missing startup gateway observation.", 409);
-      }
-      const result = await this.#execute(input, observed);
+      const result = await this.#execute(input);
       await this.#recordToolCall(input, "success", performance.now() - started, null, result);
       return result;
     } catch (error) {
@@ -221,7 +214,7 @@ export class ToolHostService {
     }
   }
 
-  async #execute(input = {}, observed) {
+  async #execute(input = {}) {
     const canonical = input.tool === TOOL_RESTRICTED_GATEWAY ? input.arguments?.tool : input.tool;
     const entry = canonical ? this.catalog.entry(canonical) : null;
     const discovery = input.tool === TOOL_CATALOG_SEARCH || input.tool === TOOL_DOMAIN_LOAD;
@@ -229,7 +222,17 @@ export class ToolHostService {
     await this.assertExecutionAllowed?.({ ...input, executionEffect: discovery || firstRunGuide ? "read" : entry?.executionEffect ?? "write" });
     const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
-    if (observed) await this.#readCatalogRecord(input, observed);
+    if (input.providerId && this.registry.resolveId && !this.registry.resolveId(input.providerId)) {
+      throw toolError("SESSION_TOOL_FORBIDDEN", "The current Provider is unavailable.", 403);
+    }
+    const fixed = input.context?.binding?.delegation || this.usesFixedGateway(input.providerId);
+    if (input.context?.binding?.toolDelivery === "restricted_gateway" && (!fixed
+        || this.registry.supports?.(input.providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH) === false)) {
+      throw toolError("SESSION_TOOL_FORBIDDEN", "The current Provider no longer supports the gateway.", 403);
+    }
+    if (fixed && !discovery && input.tool !== TOOL_RESTRICTED_GATEWAY) {
+      throw toolError("GATEWAY_MCP_REQUIRED", "Use corptie_tool_call on the active MCP connection.", 403);
+    }
     input.signal?.throwIfAborted();
     if (firstRunGuide) {
       const { sessionId, sessionKind, projectId, taskId } = input.metadata ?? {};
@@ -255,14 +258,14 @@ export class ToolHostService {
         intent: input.arguments?.intent,
         domainHint: input.arguments?.domain_hint
       };
-      const [host, skill] = await Promise.all([
-        input.context?.binding?.delegation
-          ? this.coordinator.searchCatalog(searchInput, input.context.binding, "restricted_gateway")
-          : this.coordinator.search(searchInput),
-        this.skillMcpGateway
-          ? this.skillMcpGateway.search({ ...input, ...searchInput })
-          : { domains: [] }
-      ]);
+      const fixedScope = fixed ? input.context.binding : null;
+      const host = fixed
+        ? this.coordinator.searchCatalog(searchInput, fixedScope, "restricted_gateway")
+        : await this.coordinator.search(searchInput);
+      const exact = host.domains.some(domain => domain.tools.some(tool => tool.canonicalName === searchInput.intent));
+      const skill = !exact && this.skillMcpGateway
+        ? await searchAssignedTools(this.skillMcpGateway, { ...input, ...searchInput }) : { domains: [] };
+      if (fixed) await input.context.revalidate();
       const matched = [...host.domains, ...skill.domains];
       const ranked = rankDiscoveryCandidates(matched.map((domain) => {
         const selected = domain.tools.find(tool => tool.canonicalName === domain.recommendedTool) ?? domain.tools[0];
@@ -298,6 +301,7 @@ export class ToolHostService {
         domains,
         search: {
           outcome: domains.length ? "matched" : skill.unavailableServers?.length ? "unavailable" : "no_match",
+          ...(skill.incomplete ? { incompleteSources: ["assigned_mcp"] } : {}),
           truncated: domains.length < matched.length || domains.some(domain => domain.tools.length < domain.toolCount),
           hintDisposition: !hint ? "absent" : hintRecognized ? "ranking_only" : "unrecognized",
           ...(domains.length ? {} : { capabilityMap: this.discoveryContext(input).prompt,
@@ -312,30 +316,18 @@ export class ToolHostService {
       if ((domainId.startsWith("skill-mcp:") || domainId.startsWith("mcp:")) && this.skillMcpGateway) {
         const contract = await this.skillMcpGateway.domain(input, domainId);
         if (!contract) throw toolError("TOOL_DOMAIN_NOT_FOUND", `Assigned Skill MCP domain is unavailable: ${domainId}`, 404);
-        const expectedCatalogVersion = requiredText(input.arguments?.expected_catalog_version, "expected_catalog_version");
-        if (contract.invocation.expectedCatalogVersion !== expectedCatalogVersion) {
-          throw toolError("TOOL_CATALOG_STALE", "The assigned Skill MCP catalog changed; search again before loading the domain.", 409);
-        }
-        return {
-          status: "applied",
-          catalogVersion: expectedCatalogVersion,
-          desiredVersion: expectedCatalogVersion,
-          appliedVersion: expectedCatalogVersion,
-          domains: [{ domainId, domainRevision: contract.domainRevision }],
-          contract
-        };
+        await input.context?.revalidate();
+        return { status: "available", contract };
       }
-      if (input.context?.binding?.delegation) {
-        const catalogVersion = this.catalog.snapshot().catalogVersion;
-        if (input.arguments.expected_catalog_version !== catalogVersion) throw toolError("TOOL_CATALOG_STALE", "Tool catalog changed.", 409);
-        const contract = this.catalog.domainContract(input, domainId, { surface: "restricted_gateway", catalogVersion });
+      if (fixed) {
+        const contract = this.catalog.domainContract(input, domainId, { surface: "restricted_gateway" });
         if (!contract) throw toolError("TOOL_DOMAIN_NOT_FOUND", "Tool domain unavailable.", 404);
-        return { status: "applied", catalogVersion, contract };
+        return { status: "available", contract };
       }
       const result = await this.coordinator.loadDomain({
         ...scope,
         domainId,
-        expectedCatalogVersion: requiredText(input.arguments?.expected_catalog_version, "expected_catalog_version"),
+        expectedCatalogVersion: this.catalog.snapshot().catalogVersion,
         // A domain_load invocation is itself inside a Provider Turn. Native
         // schema mutation remains blocked; generated MCP refresh and the fixed
         // restricted gateway can safely observe/apply their unchanged surface.
@@ -365,7 +357,7 @@ export class ToolHostService {
           ...input,
           tool: canonicalName,
           arguments: input.arguments?.arguments ?? {}
-        }, { expectedCatalogVersion: input.arguments?.expected_catalog_version });
+        });
       }
       if (!entry?.eligibleSurfaces.includes("restricted_gateway")
         || !this.catalog.entries(input, { domains: [entry.domainId] }).includes(entry)) {
@@ -419,14 +411,19 @@ export class ToolHostService {
         }
       : null;
     await this.#record({
+      ...(status === "success" && gatewayTool && input.context?.binding?.toolDelivery == null
+          && this.usesFixedGateway(input.providerId) && input.metadata?.providerBindingId
+        ? { fixedRoute: exactScope(input) } : {}),
       stage: "tool-call",
       status,
+      providerId: input.providerId ?? null,
       agentId: input.actorId ?? null,
       sessionId: input.metadata?.sessionId ?? null,
       errorCode: error?.code ?? null,
       reason: error?.message ?? "Tool Host call completed.",
       toolCount: 1,
       details: {
+        providerBindingId: input.metadata?.providerBindingId ?? null,
         tool: canonicalTool ?? null,
         gatewayTool,
         domainId: entry?.domainId ?? "tool-catalog",
@@ -440,7 +437,9 @@ export class ToolHostService {
   }
 
   async appliedDefinitions(input = {}, surface = "generated_authenticated_mcp") {
-    return this.#appliedDefinitions(await this.resolveInvocation(input), surface);
+    const resolved = await this.resolveInvocation(input);
+    if (this.usesFixedGateway(resolved.providerId)) return { tools: TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS, revision: "fixed" };
+    return this.#appliedDefinitions(resolved, surface);
   }
 
   async #readCatalogRecord(input, observed) {
@@ -483,27 +482,11 @@ export class ToolHostService {
     });
   }
 
-  async prepareGatewayHandoff(route) {
-    const input = await this.resolveInvocation({ evidence: { kind: "session-binding", ...route } });
-    if (input.context?.binding?.delegation) return null;
-    const application = await this.coordinator.ensureApplied({ ...exactScope(input), phase: "refresh" });
-    await input.context.revalidate();
-    const { record } = application;
-    if (!["applied", "applying"].includes(application.status) || !matchesToolMaterializationGeneration(record, record)) {
-      throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "No current gateway plan for the startup handoff.", 409);
-    }
-    // This pin stays in the backend's one-shot ticket. It is never supplied by a caller.
-    return {
-      logicalSessionId: record.logicalSessionId, providerBindingId: record.providerBindingId,
-      desiredVersion: record.desiredVersion, desiredCatalogVersion: record.desiredCatalogVersion,
-      authority: gatewayAuthority(input.context.binding),
-      exposurePlan: { exposurePlanHash: record.exposurePlan.exposurePlanHash }, attempt: record.attempt
-    };
-  }
-
   async observeGeneratedMcpToolsList(input = {}) {
     input = await this.resolveInvocation(input);
-    if (input.context?.binding?.delegation) return { tools: TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS, revision: "fixed" };
+    if (input.context?.binding?.delegation || this.usesFixedGateway(input.providerId)) {
+      return { tools: TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS, revision: "fixed" };
+    }
     await this.#recordMcpObservation(input, "received");
     try {
       const result = await this.#observeGeneratedMcpToolsList(input);
@@ -576,7 +559,7 @@ export class ToolHostService {
 
   async catalogRevision(input = {}) {
     const resolved = await this.resolveInvocation(input);
-    if (resolved.context?.binding?.delegation) return "fixed";
+    if (resolved.context?.binding?.delegation || this.usesFixedGateway(resolved.providerId)) return "fixed";
     return this.#catalogRevision(resolved);
   }
 
@@ -665,6 +648,18 @@ export class ToolHostService {
   #record(event) {
     if (typeof this.recordRuntimeEvent !== "function") return null;
     return this.recordRuntimeEvent(event);
+  }
+}
+
+async function searchAssignedTools(gateway, input) {
+  let timer;
+  try {
+    return await Promise.race([gateway.search(input), new Promise(resolve => {
+      timer = setTimeout(() => resolve({ domains: [], incomplete: true, unavailableServers: ["assigned_mcp"] }), 3000);
+      timer.unref();
+    })]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

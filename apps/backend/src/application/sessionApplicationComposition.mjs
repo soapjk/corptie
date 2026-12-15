@@ -124,6 +124,8 @@ export function createSessionApplicationComposition({
         });
       }
       const snapshot = await measure("dispatchSnapshot", () => store.readSessionDispatchContext({ reference: referenceIdentity(reference),
+        gatewayDomains: toolHostService?.usesFixedGateway?.(reference.providerId)
+          ? requiredToolDomainsForSession({ sessionKind: reference.metadata?.session?.sessionKind }) : null,
         includeTopicProfile: Boolean(memoryTopicService && !memoryTopicService.cachedProfile?.(reference.sessionId)),
         messageContext: { message: messageContext.preparingOrdinary ? null : normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null,
           hasReservedEvidence: Object.hasOwn(messageContext, "directUserIntentContext") } }));
@@ -310,6 +312,8 @@ export function createSessionApplicationComposition({
         context: creationScope(context) });
       const logical = await ensureLogicalRouteForProviderSession({ ...productSession,
         projectId: created.projectId, sessionKind: created.sessionKind }, providerId, {
+        ...(context.reservedBindingId ? { bindingId: context.reservedBindingId,
+          providerMetadata: { toolDelivery: "restricted_gateway" } } : {}),
         parentLogicalSessionId: context.parentLogicalSessionId ?? null,
         instructionSources: input.instructionSources,
         runtimeWorkspaceRoots: input.runtimeWorkspaceRoots,

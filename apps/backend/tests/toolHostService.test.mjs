@@ -341,7 +341,7 @@ test("domain_load returns the exact directly callable or restricted-gateway cont
     arguments: { domain_id: "memory", expected_catalog_version: snapshot.catalogVersion }
   });
   assert.equal(result.contract.invocation.mode, "restricted_gateway");
-  assert.equal(result.contract.invocation.expectedCatalogVersion, snapshot.catalogVersion);
+  assert.equal(result.contract.invocation.expectedCatalogVersion, undefined);
   assert.equal(result.contract.tools[0].canonicalName, "corptie_memory_search");
   assert.ok(result.contract.tools[0].inputSchema);
   assert.ok(result.contract.tools[0].minimalExample);
@@ -448,7 +448,7 @@ test("fixed Tool Host bootstrap discovers and calls hot-assigned Skill MCP tools
   });
   assert.equal(result.content[0].text, "portfolio");
   assert.equal(calls[0].input.tool, "investrace_context");
-  assert.equal(calls[0].options.expectedCatalogVersion, "skill-mcp:1:assigned");
+  assert.equal(calls[0].options, undefined);
 });
 
 test("Tool Host telemetry records business latency and aggregate schema failures without arguments", async () => {
@@ -1060,7 +1060,7 @@ test("request and summary Sessions attach the same fixed gateway without materia
     const attached = await service.prepareSession("hosted", { actorId: "role", source });
     assert.equal(attached.providerAttachment, TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS);
   }
-  assert.equal(await service.prepareGatewayHandoff({}), null);
+  assert.equal(service.prepareGatewayHandoff, undefined);
   assert.equal((await service.observeGeneratedMcpToolsList()).tools, TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS);
   assert.equal(await service.catalogRevision(), "fixed");
 });

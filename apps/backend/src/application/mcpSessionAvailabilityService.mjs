@@ -19,16 +19,24 @@ export class McpSessionAvailabilityService {
     const binding = logical.activeBinding;
     const session = logical.legacySessionId ? await this.store.getSession(logical.legacySessionId) : null;
     const agentId = session?.agentId ?? null;
-    const materialization = binding?.bindingId && await this.store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId);
+    const fixed = binding?.providerMetadata?.toolDelivery === "restricted_gateway";
+    const materialization = !fixed && binding?.bindingId && await this.store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId);
+    const recent = fixed && logical.legacySessionId ? await this.store.listSkillRuntimeEvents?.({
+      sessionId: logical.legacySessionId, providerId: binding.providerId, stage: "tool-call", limit: 20
+    }) : null;
+    const businessCall = recent?.find(event => event.details?.providerBindingId === binding.bindingId
+      && event.details.gatewayTool === "corptie_tool_call");
     const base = {
+      ...(fixed ? { lastGatewayCall: businessCall ? { status: businessCall.status, createdAt: businessCall.createdAt,
+        errorCode: businessCall.errorCode ?? null } : null } : {}),
       logicalSessionId: logical.logicalSessionId,
       sessionName: logical.sessionName,
       bindingId: binding?.bindingId ?? null,
       providerId: binding?.providerId ?? null,
       agentId,
-      toolHostStatus: materialization?.status ?? "pending",
+      toolHostStatus: fixed ? "fixed" : materialization?.status ?? "pending",
       toolError: materialization?.lastErrorSummary ?? materialization?.lastErrorCode ?? null,
-      canRetryTools: binding?.state === "active" && Boolean(session && !session.external?.activeTurnId
+      canRetryTools: !fixed && binding?.state === "active" && Boolean(session && !session.external?.activeTurnId
         && this.supportsToolRefresh?.(binding.providerId))
     };
     if (!binding || binding.state !== "active") {
@@ -65,7 +73,8 @@ export class McpSessionAvailabilityService {
         : noServers ? "no_mcp_assigned"
           : noAuthorizedTools ? "no_tools_allowed"
           : result.servers.some((server) => !server.available) ? "degraded"
-            : base.toolHostStatus === "applied" ? "available" : "gateway_available_host_unverified";
+            : (fixed ? businessCall?.status === "success" : base.toolHostStatus === "applied")
+              ? "available" : "gateway_available_host_unverified";
       return { ...base,
         status,
         errorCode: assignedButUnresolved ? "MCP_ASSIGNED_SERVER_UNRESOLVED"

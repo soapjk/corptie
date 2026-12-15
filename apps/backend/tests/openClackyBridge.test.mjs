@@ -111,7 +111,7 @@ test("OpenClacky bridge installs Session-scoped tools and executes calls with tr
     actorId: "agent:owner",
     providerAttachment: {
       kind: "corptie_call",
-      metadata: { sessionId: "session:logical", sessionKind: "worker" },
+      metadata: { sessionId: "session:logical", providerBindingId: "binding:clacky", sessionKind: "worker" },
       tools: [{ name: "corptie_scheduled_tasks_manage", inputSchema: { type: "object" } }]
     }
   };
@@ -134,7 +134,7 @@ test("OpenClacky bridge installs Session-scoped tools and executes calls with tr
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(toolCalls, [{
     actorId: "agent:owner",
-    evidence: { kind: "provider-session", providerId: "openclacky", providerSessionId: "clacky-tools" },
+    evidence: { kind: "provider-session", providerId: "openclacky", providerSessionId: "clacky-tools", providerBindingId: "binding:clacky" },
     tool: "corptie_scheduled_tasks_manage",
     arguments: { action: "create", schedule_type: "after", delay_seconds: 60 }
   }]);

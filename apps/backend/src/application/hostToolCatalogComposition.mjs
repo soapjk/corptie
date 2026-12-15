@@ -18,6 +18,8 @@ import { sceneDynamicTools, callSceneDynamicTool } from "../scenes/sceneDynamicT
 import { contextReadDynamicTools, callContextReadDynamicTool } from "./contextReadDynamicTools.mjs";
 import { integrationRegistryDynamicTools, callIntegrationRegistryDynamicTool } from "./integrationRegistryDynamicTools.mjs";
 
+const hasBoundTask = ({ metadata }) => Boolean(metadata?.sessionId && metadata.taskId);
+
 export function createHostToolCatalog({
   executionChecklistService, verificationBudgetService, memoryOperationService, artifactService, callWorkspaceDynamicTool,
   getProjectCodeApplicationService,
@@ -30,10 +32,10 @@ export function createHostToolCatalog({
 }) {
   return new HostToolCatalog([
     ...(verificationBudgetService ? [{ id: "verification", tools: verificationBudgetDynamicTools,
-      authorize: ({ metadata }) => Boolean(metadata?.sessionId && metadata?.taskId),
+      authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
       execute: input => callVerificationBudgetTool(verificationBudgetService, input) }] : []),
     { id: "execution-checklist", tools: executionChecklistDynamicTools,
-      authorize: ({ metadata }) => Boolean(metadata?.sessionId && metadata?.taskId),
+      authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
       execute: input => callExecutionChecklistTool(executionChecklistService, input) },
     { id: "mailbox", tools: sessionMailboxDynamicTools,
       authorize: ({ actorId, metadata }) => Boolean(actorId && metadata?.sessionId),
@@ -75,7 +77,7 @@ export function createHostToolCatalog({
         : collaborationDynamicTools.filter((tool) => !tool.name.startsWith("corptie_sessions_")
           && !tool.name.startsWith("corptie_collaboration_tasks_")
           && tool.name !== "corptie_collaboration_capabilities"),
-      authorize: authorizeCollaborationTool,
+      authorizeDiscover: authorizeCollaborationTool, authorize: authorizeCollaborationTool,
       execute: (input) => {
         const client = new CollaborationHttpClient({
           roleId: input.actorId,
@@ -104,6 +106,7 @@ export function createHostToolCatalog({
     {
       id: "task-acceptance",
       tools: taskAcceptanceDynamicTools,
+      authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
       execute: (input) => callTaskAcceptanceDynamicTool({
         getBoundTask: getBoundTaskForAgent,
         reportAcceptance: reportTaskAcceptanceForAgent,

@@ -113,6 +113,9 @@ export function createSessionRecoveryComposition({
         }
       },
       attachToolHost: async ({ attempt, replacement }) => {
+        if (!replacement.toolConfirmation && toolHostService.usesFixedGateway?.(attempt.providerId)) {
+          return { toolDelivery: "restricted_gateway" };
+        }
         const storedSession = attempt.session ?? await store.getSession(attempt.sessionId);
         const prospectiveBinding = await prospectiveToolHostBinding({
           logicalSessionId: attempt.logicalSessionId,

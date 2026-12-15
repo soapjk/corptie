@@ -221,8 +221,8 @@ test("Worker Session context prefers applied project-code tools with bounded fal
 
   assert.match(context.prompt, /use corptie_project_code_search first/);
   assert.match(context.prompt, /corptie_project_code_read/);
-  assert.match(context.prompt, /do not search or load the domain first/);
-  assert.match(context.prompt, /expected_catalog_version=catalog:project-code:1/);
+  assert.match(context.prompt, /do not need to search or load the domain first/);
+  assert.doesNotMatch(context.prompt, /expected_catalog_version/);
   assert.match(context.prompt, /Fall back to Provider-native search or rg only when/);
   assert.match(context.prompt, /does not apply to builds, tests, Git operations/);
 });

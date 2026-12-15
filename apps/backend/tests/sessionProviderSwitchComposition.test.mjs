@@ -107,20 +107,19 @@ test("Fast selection is scoped to the resumed Codex binding", async () => {
   }
 });
 
-test("returning to Codex uses cached native resume and the previous thread's Tool receipt", async () => {
+test("returning to Codex resumes with the new binding instead of the previous receipt", async () => {
   const resumed = [];
   const f = fixture({ codexRuntime: { ensureThreadResumed: (...args) => resumed.push(args) } });
-  f.options.store.getSessionToolCatalogMaterialization = (_logicalId, bindingId) => {
-    assert.equal(bindingId, "old-binding");
-    return { providerReceipt: { providerRevision: "thread-start:native:1" } };
-  };
+  f.options.store.getSessionToolCatalogMaterialization = () => assert.fail("historical receipt was consulted");
   const result = await f.coordinator.resumeTargetSession({
+    context: { preparedToolHost: { providerAttachment: { dynamicToolMetadata: { providerBindingId: "new-binding" } } } },
     providerId: "codex-app-server", providerSessionId: "native", providerThreadId: "native",
     logicalSessionId: "logical", reusedBinding: { bindingId: "old-binding", boundCwd: "/workspace",
       providerMetadata: { nativeSettings: { currentModel: "codex-model" } } }
   });
   assert.equal(resumed.length, 1);
   assert.equal(resumed[0][0], "native");
-  assert.equal(resumed[0][1].dynamicToolConfirmation.providerRevision, "thread-start:native:1");
+  assert.equal(resumed[0][1].dynamicToolMetadata.providerBindingId, "new-binding");
+  assert.equal(resumed[0][1].dynamicToolConfirmation, undefined);
   assert.equal(result.sessionProjection.external.currentModel, "codex-model");
 });

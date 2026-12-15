@@ -1,5 +1,4 @@
 import { unsupportedAudio } from "../../application/voiceClip.mjs";
-import { readStartupGateway } from "../../application/startupGatewayAttachment.mjs";
 import { acpNoticeItem, acpContentText, acpToolContentText, acpPlanSnapshot } from "../../adapters/acpTimeline.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -141,7 +140,7 @@ export class CodexProviderRuntime {
     if (input.executionPolicy === "no-tools") throw unsupported("no-tools outside an isolated background session");
     const record = { cwd: input.cwd ?? tmpdir(), turn: null, policy: input.approvalPolicy,
       fingerprint: fingerprint(input), usage: previous?.usage ?? null, lastTurn: previous?.lastTurn ?? null, messageIds: previous?.messageIds ?? new Map() };
-    record.startupGatewayTicket = input.dynamicToolMetadata?.startupGatewayTicket ?? null;
+    record.gatewayBindingId = input.dynamicToolMetadata?.providerBindingId ?? null;
     const instructionSources = input.instructionSources ?? [];
     const instructions = [input.developerInstructions, ...await Promise.all(instructionSources.map(path => readFile(path, "utf8")))]
       .filter(Boolean).join("\n\n");
@@ -233,13 +232,12 @@ export class CodexProviderRuntime {
     const record = this.sessions.get(id);
     return { ready: Boolean(record && (input.bindingReadinessProbe
       ? record.cwd === input.cwd : (record.fingerprint === fingerprint(input)
-        && record.startupGatewayTicket === (input.dynamicToolMetadata?.startupGatewayTicket ?? null)))),
+        && record.gatewayBindingId === (input.dynamicToolMetadata?.providerBindingId ?? null)))),
       canRetryVerification: !this.threadResumePromises.has(id) };
   }
-  hasFreshStartupGateway(id, cwd, roots, sessionId, bindingId) {
+  hasFreshStartupGateway(id, cwd, roots, _sessionId, bindingId) {
     const record = this.sessions.get(id);
-    const route = readStartupGateway(record?.startupGatewayTicket);
-    return Boolean(route && route.sessionId === sessionId && route.providerBindingId === bindingId
+    return Boolean(bindingId && record?.gatewayBindingId === bindingId
       && this.freshThreadIds.has(id) && record.cwd === cwd
       && JSON.stringify(record.summary.runtimeWorkspaceRoots ?? [cwd]) === JSON.stringify(roots ?? [cwd]));
   }

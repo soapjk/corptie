@@ -28,21 +28,28 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
 
   function resolveToolHostBinding(logicalSessionId, providerBindingId) {
     const logical = store.getLogicalSession(logicalSessionId);
-    const active = logical?.activeBinding ?? null;
-    if (!logical || !active || active.bindingId !== providerBindingId) return null;
-    const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
+    if (!logical?.activeBinding || logical.activeBinding.bindingId !== providerBindingId) return null;
+    return projectToolHostBinding(logical, logical.legacySessionId ? store.getSession(logical.legacySessionId) : null);
+  }
+
+  // Synchronous worker projection. Only use rows just resolved from the transport evidence.
+  function projectToolHostBinding(logical, session) {
+    const { logicalSessionId, activeBinding: active } = logical;
+    if (!active || (session && logical.legacySessionId !== session.id)) return null;
     if (logical.lifecycleState != null) {
       if (!session || session.deletedAt || session.archived || logical.archived || logical.lifecycleState === 'canceled'
         || logical.projectId !== session.projectId || logical.sessionKind !== session.sessionKind
         || logical.routingVersion !== active.routingVersion) return null;
       const delegation = coordinationDelegation(store,logicalSessionId);
+      const ownership = session.taskId && !delegation ? store.getSessionOwnership(logicalSessionId) : null;
       if (!delegation && (session.sessionPurpose === 'coordinationShadow'
-        || session.taskId && !store.getSessionOwnership(logicalSessionId)?.isCurrentWorker)) return null;
+        || session.taskId && !ownership?.isCurrentWorker)) return null;
       return { delegation,logicalSessionId,providerBindingId:active.bindingId,providerId:active.providerId,
         providerSessionId:active.providerSessionId,routingVersion:logical.routingVersion,state:active.state,
         isCurrent:logical.activeThreadId===active.providerThreadId,tombstoned:false,sessionId:session.id,
-        sessionKind:logical.sessionKind,projectId:logical.projectId,taskId:null,parentTaskId:null,
-        parentLogicalSessionId:logical.parentLogicalSessionId,currentTaskSessionId:null,
+        sessionKind:logical.sessionKind,projectId:logical.projectId,taskId:session.taskId ?? null,
+        parentTaskId:ownership?.parentTaskId ?? null,parentLogicalSessionId:logical.parentLogicalSessionId,
+        currentTaskSessionId:ownership?.isCurrentWorker ? session.id : null,
         taskSessionAuthorization:delegation?.kind ?? 'session',sessionOwnershipAuthorization:true,
         startupOperationId:null,agentId:logical.agentId,platformAdmin:isPlatformSession(store,session),
         ownershipRevision:logical.ownershipRevision,authorizationRevision:Number(logical.routingVersion) };
@@ -124,7 +131,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     binding
   }) {
     const session = sessionId ? store.getSession(sessionId) : null;
-    const source = sourceBinding?.bindingId
+    const source = sourceBinding?.providerMetadata?.toolDelivery !== "restricted_gateway" && sourceBinding?.bindingId
       ? store.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId)
       : null;
     return prepareDesiredReplacement({
@@ -136,6 +143,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
   return {
     sessionToolMetadata,
     resolveToolHostBinding,
+    projectToolHostBinding,
     prospectiveToolHostBinding,
     prepareDesiredWorkspaceToolMaterialization
   };
@@ -170,7 +178,8 @@ export function createAsyncSessionToolBindingProjection({ store, prepareDesiredR
     async prepareDesiredWorkspaceToolMaterialization({ logicalSessionId, sessionId, sourceBinding, binding }) {
       const [session, source] = await Promise.all([
         sessionId ? store.getSession(sessionId) : null,
-        sourceBinding?.bindingId ? store.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId) : null
+        sourceBinding?.providerMetadata?.toolDelivery !== "restricted_gateway" && sourceBinding?.bindingId
+          ? store.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId) : null
       ]);
       return prepareDesiredReplacement({
         binding: await prospectiveToolHostBinding({ logicalSessionId, binding, session }),

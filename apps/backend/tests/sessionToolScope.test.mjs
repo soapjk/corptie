@@ -15,8 +15,7 @@ function fixture(providerId = "claude-sdk") {
     getLogicalSessionByProviderSessionId: (provider, id) => provider === providerId && id === "native" ? logical : null
   };
   const resolve = createSessionToolContextResolver({ store,
-    collaborationCore: { getAgentForSession: () => ({ agentId: "agent" }) },
-    resolveToolHostBinding: () => ({ ...binding, isCurrent: binding.isCurrent && logical.activeThreadId === activeBinding.providerThreadId }) });
+    projectToolHostBinding: () => ({ ...binding, isCurrent: binding.isCurrent && logical.activeThreadId === activeBinding.providerThreadId }) });
   const input = { actorId: "agent", evidence: { kind: "session-binding", sessionId: "session", providerBindingId: "binding" } };
   return { session, logical, binding, store, resolve, input };
 }
@@ -44,6 +43,7 @@ test("all evidence surfaces derive role configuration from the Session and rejec
     assert.equal(f.resolve({ evidence }).metadata.roleId, "agent");
   }
   for (const evidence of [undefined, {}, { ...thread, threadId: "old" }, { ...native, providerId: "other" },
+    { ...native, providerBindingId: "retired" },
     { ...f.input.evidence, providerBindingId: "old" }]) {
     assert.throws(() => f.resolve({ ...f.input, evidence }), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
   }
@@ -58,6 +58,13 @@ test("reauthorization retains the original transport credentials", () => {
   f.input.evidence.providerBindingId = "forged";
   assert.equal(result.context.revalidate().actorId, "agent");
   f.binding.state = "retired";
+  assert.throws(() => result.context.revalidate(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+});
+
+test("reauthorization cannot retain parent privileges after a task becomes a child", () => {
+  const f = fixture();
+  const result = f.resolve(f.input);
+  f.binding.parentTaskId = "task:parent";
   assert.throws(() => result.context.revalidate(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
 });
 

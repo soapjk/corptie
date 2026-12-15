@@ -53,7 +53,7 @@ export function createCollaborationProviderOptions({
   }
 
   function collaborationProviderRuntimeOptions(agentId, metadata = null) {
-    const authenticatedMcpServers = metadata?.startupGatewayTicket || (metadata?.sessionId && metadata.providerBindingId?.trim())
+    const authenticatedMcpServers = metadata?.providerBindingId?.trim()
       ? {
           [collaborationMcpServerName(agentId)]: {
             ...collaborationMcpProcessOptions(agentId, metadata),
@@ -72,7 +72,7 @@ export function createCollaborationProviderOptions({
   }
 
   function claudeCollaborationRuntimeOptions(agentId, metadata = null) {
-    const authenticatedMcpServers = metadata?.startupGatewayTicket || (metadata?.sessionId && metadata.providerBindingId?.trim())
+    const authenticatedMcpServers = metadata?.providerBindingId?.trim()
       ? {
           [collaborationMcpServerName(agentId)]: {
             type: "stdio",

@@ -41,6 +41,7 @@ export function createProviderSessionRouteBootstrap({
       return await store.commitProviderSessionRoute({ snapshot, routeInput: {
         logicalSessionId: existing?.logicalSessionId ?? `logical:${randomUUID()}`,
         legacySessionId: session.id,
+        ...(options.bindingId ? { bindingId: options.bindingId } : {}),
         providerThreadId,
         providerId,
         providerSessionId: providerThreadId,

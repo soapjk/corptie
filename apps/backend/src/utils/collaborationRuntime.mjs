@@ -1,4 +1,18 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+
+// A process-local key authenticates the transport, never the tool grants.
+// Binding IDs are reserved by the host before launch and never reassigned.
+const transportKey = randomBytes(32);
+function bindingProof(bindingId) {
+  return createHmac("sha256", transportKey).update(bindingId).digest("base64url");
+}
+
+export function authenticGatewayBinding(bindingId, proof) {
+  if (!bindingId || !proof) return false;
+  const expected = Buffer.from(bindingProof(bindingId));
+  const actual = Buffer.from(proof);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
 
 export function collaborationMcpServerName(roleId) {
   const identity = String(roleId ?? "").trim();
@@ -15,8 +29,9 @@ export function collaborationMcpEnvironment({
   environmentName,
   metadata = null
 }) {
-  if (!metadata?.startupGatewayTicket && (!metadata?.sessionId?.trim() || !metadata.providerBindingId?.trim())) {
-    throw Object.assign(new Error("Preparing the Corptie MCP gateway requires CORPTIE_SESSION_ID and CORPTIE_PROVIDER_BINDING_ID."), {
+  const bindingId = metadata?.providerBindingId?.trim();
+  if (!bindingId) {
+    throw Object.assign(new Error("Preparing the Corptie MCP gateway requires a reserved Provider binding."), {
       code: "MCP_GATEWAY_BINDING_REQUIRED"
     });
   }
@@ -24,9 +39,9 @@ export function collaborationMcpEnvironment({
     CORPTIE_ROLE_ID: String(roleId ?? "").trim(),
     CORPTIE_BACKEND_URL: backendUrl,
     CORPTIE_ENV: environmentName,
-    ...(metadata.startupGatewayTicket
-      ? { CORPTIE_STARTUP_GATEWAY_TICKET: metadata.startupGatewayTicket }
-      : { CORPTIE_SESSION_ID: metadata.sessionId, CORPTIE_PROVIDER_BINDING_ID: metadata.providerBindingId }),
+    CORPTIE_PROVIDER_BINDING_ID: bindingId,
+    CORPTIE_MCP_BINDING_PROOF: bindingProof(bindingId),
+    ...(metadata.sessionId ? { CORPTIE_SESSION_ID: metadata.sessionId } : {}),
     CORPTIE_SESSION_KIND: metadata?.sessionKind ?? "",
     CORPTIE_PROJECT_ID: metadata?.projectId ?? "",
     CORPTIE_TASK_ID: metadata?.taskId ?? "",

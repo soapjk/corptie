@@ -540,6 +540,11 @@ class ExternalObservationStore {
   }
 }
 
+export function providerTurnDigest(startup, turnId) {
+  return sha256(stableStringify({ startupOperationId: startup.startupOperationId,
+    providerBindingId: startup.providerBindingId, bindingGeneration: startup.bindingGeneration, turnId })).slice(0, 32);
+}
+
 export function authoritativeProviderReceipts({ event, binding, sessionEvent } = {}) {
   const startup = binding?.providerMetadata?.startupBindingReceipt ?? null;
   if (!startup) return { ok: false, reason: "startup_binding_receipt_unavailable" };
@@ -558,11 +563,10 @@ export function authoritativeProviderReceipts({ event, binding, sessionEvent } =
   }
   const turnId = optionalId(event?.turnId, "turnId");
   if (!turnId) return { ok: false, reason: "event_without_turn" };
-  const turnDigest = sha256(stableStringify({ startupOperationId: startup.startupOperationId,
-    providerBindingId: startup.providerBindingId, bindingGeneration: startup.bindingGeneration, turnId }));
-  const turnExecutionId = `turn_execution:${turnDigest.slice(0, 32)}`;
+  const turnDigest = providerTurnDigest(startup, turnId);
+  const turnExecutionId = `turn_execution:${turnDigest}`;
   const turnExecutionReceipt = Object.freeze({ schemaVersion: 1,
-    receiptId: `turn_execution_receipt:${turnDigest.slice(0, 32)}`, turnExecutionId, turnId,
+    receiptId: `turn_execution_receipt:${turnDigest}`, turnExecutionId, turnId,
     logicalSessionId: startup.logicalSessionId, providerBindingId: startup.providerBindingId,
     bindingGeneration: startup.bindingGeneration, sourceSessionEventId: sessionEvent?.eventId ?? null });
   const identity = Object.freeze({ projectId: startup.projectId, taskId: startup.taskId,

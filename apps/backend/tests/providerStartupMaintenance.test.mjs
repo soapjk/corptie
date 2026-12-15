@@ -45,11 +45,10 @@ test("construction is inert and startup preserves initialization and cleanup bar
   before("toolset", "codex");
   assert.ok(!events.includes("empty-prepare") && !events.includes("empty-run"));
   for (const prerequisite of ["codex-initialize", "claude", "openclacky-start"]) {
-    before(prerequisite, "tool-run");
     before(prerequisite, "session-recovery");
     before(prerequisite, "session-preparation");
   }
-  before("tool-run", "release");
+  assert.ok(!events.includes("tool-run"));
   before("transitions", "release");
   assert.equal(events.at(-1), "release");
   assert.deepEqual(events.filter((entry) => entry?.state === "ready").map((entry) => entry.id).sort(),

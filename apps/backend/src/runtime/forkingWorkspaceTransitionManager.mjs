@@ -28,6 +28,7 @@ export class ForkingWorkspaceTransitionManager {
     this.compressHandoff = options.compressHandoff ?? null;
     this.resolveModelWindow = options.resolveModelWindow ?? null;
     this.prepareToolMaterialization = options.prepareToolMaterialization ?? null;
+    this.usesFixedGateway = options.usesFixedGateway ?? (() => false);
     this.onRouteCommitted = options.onRouteCommitted ?? null;
   }
 
@@ -359,7 +360,7 @@ export class ForkingWorkspaceTransitionManager {
         forkedAtTurnId: lastCompletedTurnId,
         instructionSources: instructionValidation.instructionSources,
         permissionSnapshot,
-        toolMaterialization
+        ...toolMaterialization
       }));
       const sourceThreadDeletion = await this.deleteSupersededThread(transition.sourceThreadId);
       const event = {
@@ -573,7 +574,7 @@ export class ForkingWorkspaceTransitionManager {
         forkedAtTurnId: transition.lastCompletedTurnId,
         instructionSources: validation.instructionSources,
         permissionSnapshot: permissionSnapshotFromAppServerResponse(response),
-        toolMaterialization
+        ...toolMaterialization
       }));
       const sourceThreadDeletion = await this.deleteSupersededThread(transition.sourceThreadId);
       const event = {
@@ -770,14 +771,17 @@ export class ForkingWorkspaceTransitionManager {
   }
 
   async prepareBindingToolMaterialization(input) {
-    if (!this.prepareToolMaterialization) return null;
     const sourceBinding = input.logical.activeBinding;
     const providerId = input.candidateResponse?.providerId
       ?? sourceBinding?.providerId
       ?? "codex-app-server";
+    if (this.usesFixedGateway(providerId) && !input.toolConfirmation) {
+      return { providerMetadata: { toolDelivery: "restricted_gateway" } };
+    }
+    if (!this.prepareToolMaterialization) return {};
     const providerSessionId = input.candidateResponse?.providerSessionId
       ?? input.newThreadId;
-    return this.prepareToolMaterialization({
+    return { toolMaterialization: await this.prepareToolMaterialization({
       transitionId: input.transition.transitionId,
       logicalSessionId: input.logical.logicalSessionId,
       sessionId: input.logical.legacySessionId ?? null,
@@ -800,7 +804,7 @@ export class ForkingWorkspaceTransitionManager {
       dynamicToolMetadata: input.threadOptions.dynamicToolMetadata,
       strategy: input.strategy,
       recovered: input.recovered
-    });
+    }) };
   }
 
   async requireAvailableTarget(worktreeId) {

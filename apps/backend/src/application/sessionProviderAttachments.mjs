@@ -24,7 +24,7 @@ export function createSessionProviderAttachments({
     if (!agent?.agentId) return {};
     const metadata = await sessionToolMetadata(session);
     if (options.candidateBindingId) {
-      const current = metadata.logicalSessionId && options.sourceBindingId
+      const current = !toolHostService.usesFixedGateway?.("codex-app-server") && metadata.logicalSessionId && options.sourceBindingId
         ? await store.getSessionToolCatalogMaterialization(
             metadata.logicalSessionId,
             options.sourceBindingId

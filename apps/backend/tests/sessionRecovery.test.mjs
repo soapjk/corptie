@@ -410,6 +410,20 @@ test("planner fails closed instead of silently replaying a missing message body"
   }), { code: "RECOVERY_TIMELINE_MESSAGE_INVALID" });
 });
 
+test("fixed recovery preserves the route fences without freezing or replacing a tool catalog", async t => {
+  const f = await storeFixture({ toolDelivery: "restricted_gateway" });
+  t.after(f.close);
+  for (const event of eventHistory(4)) appendEvent(f.store, event);
+  f.store.getSessionToolCatalogMaterialization = () => assert.fail("legacy catalog read during fixed recovery");
+  const coordinator = new SessionRecoveryCoordinator({ store: f.store,
+    providerPort: recoveryPort([], f.store, { fixed: true }), resolveProviderDescriptor: () => capabilityDescriptor });
+  const committed = await coordinator.recover({ logicalSessionId: "logical:recovery",
+    providerId: "test-provider", idempotencyKey: "fixed-recovery" });
+  assert.equal(committed.state, "committed");
+  assert.equal(f.store.getLogicalSession("logical:recovery").activeBinding.providerMetadata.toolDelivery, "restricted_gateway");
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_tool_catalog_materializations").n, 0);
+});
+
 test("recovery freezes Timeline, validates no-side-effect replay, commits binding by CAS, and is idempotent", async () => {
   const fixture = await storeFixture();
   const calls = [];
@@ -1048,6 +1062,7 @@ function recoveryPort(calls, store, options = {}) {
     attachToolHost: async ({ attempt }) => {
       calls.push("tools");
       if (options.toolFailure) throw new Error("tool host unavailable");
+      if (options.fixed) return { toolDelivery: "restricted_gateway" };
       return { catalogHash: stableRecoveryHash(attempt.toolCatalog), domains: [] };
     },
     applyInstructions: async ({ attempt }) => {
@@ -1091,7 +1106,7 @@ function recoveryPort(calls, store, options = {}) {
   });
 }
 
-async function storeFixture() {
+async function storeFixture(providerMetadata = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-session-recovery-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json")
@@ -1102,6 +1117,7 @@ async function storeFixture() {
     status: "running", sessionKind: "assistantChat", external: { provider: "test-provider", sessionId: "native:source", threadId: "thread:source" }
   });
   store.createLogicalSessionRoute({
+    providerMetadata,
     logicalSessionId: "logical:recovery", legacySessionId: "session:recovery",
     providerThreadId: "thread:source", providerSessionId: "native:source", providerId: "test-provider",
     bindingId: "binding:source", boundCwd: "/repo/worktree", title: "Recovery",

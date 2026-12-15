@@ -9,7 +9,7 @@ export function createSessionCreationOperation({
 }) {
   const { reserveSessionTitle } = sessionTitleReservations;
   async function createSessionThroughApplication(providerId, input = {}, context = {}, bindBeforeReady = null) {
-    if (context.forkSource) {
+    if (context.forkSource && !sessionApplicationService.toolHostService?.usesFixedGateway?.(providerId)) {
       const reference = context.forkSource.reference;
       const materialization = await store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
       context = { ...context, desiredToolDomains: desiredToolDomainIds(materialization) };

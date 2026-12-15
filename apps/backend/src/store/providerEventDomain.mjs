@@ -19,7 +19,8 @@ export function createProviderEventDomain(store, { terminal }) {
     // Missing proof returns null. Corrupt proof or an unavailable database is
     // an error, never permission to proceed with weaker binding validation.
     const receipt = startup.get(binding.logicalSessionId);
-    const materialization = store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.bindingId);
+    const materialization = binding.providerMetadata?.toolDelivery === "restricted_gateway" ? null
+      : store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.bindingId);
     const toolHostAppliedReceipt = materialization?.status === "applied" ? materialization.providerReceipt : null;
     return { ...binding, sessionId: logical.legacySessionId,
       isCurrentRoute: logical.activeBinding?.bindingId === binding.bindingId,

@@ -1,7 +1,7 @@
 import { catalogPermission } from "./platformCatalogPermission.mjs";
 // Transport evidence is supplied by the adapter, never by tool arguments.
 // Resolve it afresh for each invocation; attachment metadata is not authority.
-export function createSessionToolContextResolver({ store, resolveToolHostBinding }) {
+export function createSessionToolContextResolver({ store, projectToolHostBinding }) {
   return function resolveSessionToolContext(input = {}) {
     const evidence = Object.freeze({ ...input.evidence });
     const credentials = { evidence };
@@ -17,6 +17,13 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
       logical = providerSessionId ? store.getLogicalSessionByProviderSessionId(evidence.providerId, providerSessionId) : null;
       if (!logical || logical.activeBinding?.providerSessionId !== providerSessionId
         || logical.activeBinding?.providerId !== evidence.providerId) scopeRequired();
+    } else if (evidence.kind === "provider-binding") {
+      // The MCP process may have started before its product Session existed.
+      // Only an active, committed binding can authorize an actual request.
+      const id = normalizedText(evidence.providerBindingId);
+      const bound = id && store.getAgentSessionBinding(id);
+      logical = bound?.state === "active" ? store.getLogicalSession(bound.logicalSessionId) : null;
+      if (!logical || logical.activeBinding?.bindingId !== id) scopeRequired();
     } else if (evidence.kind === "session-binding") {
       const sessionId = normalizedText(evidence.sessionId);
       logical = sessionId ? store.getLogicalSessionByLegacySessionId(sessionId) : null;
@@ -25,8 +32,9 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
     } else {
       scopeRequired();
     }
+    if (evidence.providerBindingId != null && evidence.providerBindingId !== logical.activeBinding?.bindingId) scopeRequired();
     const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
-    const binding = resolveToolHostBinding(logical.logicalSessionId, logical.activeBinding?.bindingId);
+    const binding = projectToolHostBinding(logical, session);
     if (!session || !binding || binding.state !== "active" || !binding.isCurrent
       || binding.tombstoned || session.deletedAt || session.archived || logical.archived) scopeRequired();
     if (binding.providerBindingId !== logical.activeBinding?.bindingId
@@ -45,7 +53,8 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
     // Older domain ports take the configured role as actorId. Always derive it from the verified Session.
     const roleId = session.agentId ?? null;
     const turnId = session.external?.activeTurnId ?? session.rawStatus?.activeTurnId
-      ?? store.listUnsettledSessionTurns?.(session.id).at(-1)?.turn_id ?? null;
+      ?? store.listUnsettledSessionTurns?.(session.id)
+        .findLast(row => row.binding_id === binding.providerBindingId)?.turn_id ?? null;
     const metadata = Object.freeze({
       purpose: "session", roleId, sessionKind: session.sessionKind ?? "legacy", turnId,
       sessionId: session.id, logicalSessionId: logical.logicalSessionId,
@@ -60,6 +69,7 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
       ...input, actorId: roleId, providerId: binding.providerId, metadata,
       context: Object.freeze({
         actorId: roleId, metadata, binding: Object.freeze({ ...binding,
+          toolDelivery: logical.activeBinding.providerMetadata?.toolDelivery ?? null,
           ...(binding.delegation ? { delegation: Object.freeze({ ...binding.delegation }) } : {})
         }),
         revalidate: () => {
@@ -74,7 +84,7 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
 
 function assertSameSessionAuthority(expected, current) {
   for (const key of ["logicalSessionId","sessionId","providerBindingId","routingVersion",
-    "ownershipRevision","parentLogicalSessionId","projectId","taskId","roleId","sessionKind"]) {
+    "ownershipRevision","parentLogicalSessionId","parentTaskId","projectId","taskId","roleId","sessionKind","turnExecutionId"]) {
     if (current[key] !== expected[key]) scopeRequired();
   }
 }
@@ -92,7 +102,8 @@ function normalizedText(value) {
 
 export function createAsyncSessionToolContextResolver(store) {
   return async input => {
-    const credentials = { evidence: { ...input.evidence } };
+    const tool = input.tool === "corptie_tool_call" ? input.arguments?.tool : input.tool;
+    const credentials = { evidence: { ...input.evidence }, ...(tool === "corptie_artifact_get" ? { artifactRead: true } : {}) };
     const read = async () => {
       const result = await store.readSessionToolInvocation(credentials);
       return {...result, metadata: Object.freeze({...result.metadata, ...catalogPermission(result.binding)})};
@@ -101,6 +112,7 @@ export function createAsyncSessionToolContextResolver(store) {
     async function revalidate() {
       const current = await read();
       assertSameSessionAuthority(initial.metadata,current.metadata);
+      if (initial.binding.platformAdmin && !current.binding.platformAdmin) scopeRequired();
       return Object.freeze({ ...current, revalidate });
     }
     return { ...input, actorId: initial.actorId, providerId: initial.binding.providerId,

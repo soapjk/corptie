@@ -110,7 +110,7 @@ export class SessionRecoveryRepository {
            WHERE session_id = ? ORDER BY sequence DESC LIMIT 1`,
           [session.id]
         );
-      const toolCatalog = this.getSessionToolCatalogMaterialization(logicalSessionId, binding.bindingId);
+      const toolCatalog = binding.providerMetadata?.toolDelivery === "restricted_gateway" ? null : this.getSessionToolCatalogMaterialization(logicalSessionId, binding.bindingId);
       const artifactReferences = [
         ...this.listArtifactReferences({ sessionId: session.id }),
         ...(session.taskId ? this.listArtifactReferences({ taskId: session.taskId }) : [])
@@ -558,7 +558,7 @@ export class SessionRecoveryRepository {
        AND NOT EXISTS (SELECT 1 FROM artifact_references WHERE session_id=d.id)`, [id, logicalSessionId]
     );
     if (!clean) return null;
-    const catalog = this.getSessionToolCatalogMaterialization(logicalSessionId, missingBindingId);
+    const catalog = binding.providerMetadata?.toolDelivery === "restricted_gateway" ? null : this.getSessionToolCatalogMaterialization(logicalSessionId, missingBindingId);
     return {
       logicalSessionId, sessionId: id, triggerDeliveryId, providerId: binding.providerId,
       sourceBindingId: missingBindingId, sourceProviderSessionId: binding.providerSessionId,
@@ -597,6 +597,7 @@ export class SessionRecoveryRepository {
   #installBinding(attempt, input, sourceThreadId, currentCatalog, timestamp) {
     const { replacement } = input;
     const { providerThreadId, providerSessionId, bindingId } = replacement;
+    const fixed = input.toolDelivery === "restricted_gateway" && !replacement.toolConfirmation;
     this.db.run(
       "UPDATE provider_thread_bindings SET state='superseded', updated_at=? WHERE binding_id=? AND state='active'",
       [timestamp, attempt.sourceBindingId]
@@ -611,10 +612,10 @@ export class SessionRecoveryRepository {
       [providerThreadId, bindingId, attempt.providerId, providerSessionId, attempt.logicalSessionId,
         attempt.worktreeId, attempt.boundCwd, attempt.attemptId ? sourceThreadId : null, attempt.attemptId ? attempt.sourceBindingId : null,
         attempt.boundaryTurnId ?? null, JSON.stringify(attempt.instructionSources), JSON.stringify(attempt.permissionSnapshot),
-        JSON.stringify({ recoveryAttemptId: attempt.attemptId, replayManifestHash: input.manifestHash }),
+        JSON.stringify({ ...(fixed && { toolDelivery: "restricted_gateway" }), recoveryAttemptId: attempt.attemptId, replayManifestHash: input.manifestHash }),
         attempt.sourceRoutingVersion + 1, attempt.targetBindingGeneration, input.capabilityRevision ?? attempt.capabilityRevision, timestamp, timestamp]
     );
-    this.insertAppliedSessionToolCatalogMaterialization(input.toolMaterialization, {
+    if (!fixed) this.insertAppliedSessionToolCatalogMaterialization(input.toolMaterialization, {
       required: attempt.providerId === "codex-app-server" || Boolean(currentCatalog),
       logicalSessionId: attempt.logicalSessionId,
       providerBindingId: bindingId,
@@ -727,7 +728,8 @@ export class SessionRecoveryRepository {
         error.code = "RECOVERY_CONTEXT_REFERENCE_STALE";
         throw error;
       }
-      const currentCatalog = this.getSessionToolCatalogMaterialization(attempt.logicalSessionId, attempt.sourceBindingId);
+      const currentCatalog = input.toolDelivery === "restricted_gateway" && !input.replacement?.toolConfirmation
+        ? null : this.getSessionToolCatalogMaterialization(attempt.logicalSessionId, attempt.sourceBindingId);
       const catalogSnapshot = currentCatalog ? {
         desiredVersion: currentCatalog.desiredVersion,
         appliedVersion: currentCatalog.appliedVersion,
@@ -740,7 +742,7 @@ export class SessionRecoveryRepository {
         resourceVersion: currentCatalog.resourceVersion,
         status: currentCatalog.status
       } : {};
-      if (recoveryStableJson(catalogSnapshot) !== recoveryStableJson(attempt.toolCatalog)) {
+      if ((input.toolDelivery !== "restricted_gateway" || input.replacement?.toolConfirmation) && recoveryStableJson(catalogSnapshot) !== recoveryStableJson(attempt.toolCatalog)) {
         const error = new Error("Tool Host catalog generation changed after the recovery boundary was frozen.");
         error.code = "RECOVERY_CATALOG_STALE";
         throw error;

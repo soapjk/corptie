@@ -4,8 +4,6 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { buildToolExposurePlan, matchesGeneratedMcpProof } from "./toolExposurePlan.mjs";
 import {
-  TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS,
-  toolContractProjection,
   providerContractHashFromReceipt,
   stableStringify
 } from "./hostToolCatalog.mjs";
@@ -33,7 +31,7 @@ function sameRefresh(record, expected) {
   return matchesToolMaterializationGeneration(record, expected) && record.attempt === expected.attempt;
 }
 
-export function gatewayAuthority(binding) {
+function gatewayAuthority(binding) {
   return stableStringify([authorizationScopeFingerprint(binding), binding.routingVersion,
     binding.ownershipRevision, binding.agentId]);
 }
@@ -367,9 +365,6 @@ export class ToolHostMaterializationCoordinator {
   async loadDomain(input = {}) {
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
     const snapshot = this.catalog.snapshot();
-    if (input.expectedCatalogVersion !== snapshot.catalogVersion) {
-      throw toolError("TOOL_CATALOG_STALE", "The Tool Host catalog changed; search again before loading a domain.", 409);
-    }
     const domains = this.catalog.domains(catalogContext(binding));
     if (!domains.has(input.domainId)) {
       const globallyExists = snapshot.domains.some((domain) => domain.domainId === input.domainId);
@@ -407,7 +402,7 @@ export class ToolHostMaterializationCoordinator {
     const gateway = surface === "restricted_gateway";
     const domains = [];
     let domainOrder = 0;
-    for (const [domainId, entries] of this.catalog.domains(catalogContext(binding))) {
+    for (const [domainId, entries] of this.catalog.domains(catalogContext(binding), gateway ? { surface } : {})) {
       const profile = domainDiscoveryProfile(domainId);
       const preferred = entries.some(entry => entry.canonicalName === profile.recommendedTool)
         ? profile.recommendedTool : entries[0].canonicalName;
@@ -530,23 +525,16 @@ export class ToolHostMaterializationCoordinator {
 
   async observeGeneratedMcpToolsList(input = {}) {
     const observationId = requiredText(input.observationId, "observationId");
-    const cachedCall = input.observationKind === "mcp_bootstrap_call";
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
     const authority = gatewayAuthority(binding);
-    if (input.expectedGeneration && input.expectedGeneration.authority !== authority) {
-      throw toolError("SESSION_BINDING_CHANGED", "The startup gateway belongs to an earlier Session authority.", 409);
-    }
     let current = await this.store.getSessionToolCatalogMaterialization(
       binding.logicalSessionId, binding.providerBindingId
     );
-    if ((cachedCall && !input.desiredVersion) || (input.desiredVersion && input.desiredVersion !== current?.desiredVersion)
-      || (input.expectedGeneration && !sameRefresh(current, input.expectedGeneration))) {
+    if (input.desiredVersion && input.desiredVersion !== current?.desiredVersion) {
       throw staleObservation("version_mismatch", "The generated MCP observation belongs to a different generation.");
     }
-    // An authenticated list can arrive before the post-admission domain check.
-    // Only an unpinned list may prepare a fixed gateway. Never resume a thread,
-    // wait for another list, or turn a first business call into a refresh.
-    const freshList = !cachedCall && !input.desiredVersion && !input.expectedGeneration;
+    // The legacy generated schema can still arrive before preparation finishes.
+    const freshList = !input.desiredVersion;
     if (freshList && needsGatewayPreparation(current, binding.providerBindingId, this.catalog.snapshot().catalogVersion)) {
       const prepared = await this.#ensureDesiredApplied({
         logicalSessionId: binding.logicalSessionId, providerBindingId: binding.providerBindingId,
@@ -563,21 +551,13 @@ export class ToolHostMaterializationCoordinator {
     if (current.exposurePlan?.refreshMode !== "generated_mcp_refresh") {
       throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Generated MCP cannot acknowledge another delivery surface.", 409);
     }
-    if (cachedCall && (current.exposurePlan.surface !== "restricted_gateway"
-      || current.exposurePlan.providerDefinitions?.length !== TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS.length
-      || !current.exposurePlan.providerDefinitions.every(definition => {
-        const cached = TOOL_HOST_BOOTSTRAP_ABI_DEFINITIONS.find(tool => tool.name === definition.name);
-        return cached && stableStringify(toolContractProjection(cached)) === stableStringify(toolContractProjection(definition));
-      }))) {
-      throw toolError("PROVIDER_TOOL_OBSERVATION_CONFLICT", "Cached bootstrap invocation cannot confirm this tool plan.", 409);
-    }
     if (appliedGeneration(current)) {
       if (!matchesGeneratedMcpProof(current, binding.providerBindingId, current.exposurePlan.capabilityRevision)) {
         throw staleObservation("invalid_proof", "The applied MCP tool plan lacks a matching receipt.");
       }
       return current;
     }
-    const prefix = cachedCall ? "mcp-bootstrap-call" : "mcp-tools-list";
+    const prefix = "mcp-tools-list";
     const receipt = appliedToolMaterializationReceipt({
       providerBindingId: binding.providerBindingId,
       providerCapabilityRevision: current.exposurePlan.capabilityRevision,
@@ -588,7 +568,7 @@ export class ToolHostMaterializationCoordinator {
       providerDefinitionsHash: current.exposurePlan.providerDefinitionsHash,
       providerContractHash: current.exposurePlan.providerContractHash,
       refreshMode: current.exposurePlan.refreshMode,
-      providerObservationKind: cachedCall ? "mcp_bootstrap_call" : "mcp_tools_list",
+      providerObservationKind: "mcp_tools_list",
       providerDefinitionsCount: current.exposurePlan.providerDefinitions.length,
       providerRevision: `${prefix}:${observationId}`,
       receiptId: `${prefix}:${binding.providerBindingId}:${current.desiredVersion}:${observationId}`

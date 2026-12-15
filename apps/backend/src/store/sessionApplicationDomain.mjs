@@ -89,7 +89,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     }
     return coordinationCreationPolicy(store, input.context);
   }
-  function readSessionDispatchContext({ reference, messageContext, includeTopicProfile }) {
+  function readSessionDispatchContext({ reference, messageContext, includeTopicProfile, gatewayDomains }) {
     currentRoute(reference);
     const session = store.getSession(reference.sessionId);
     if (!session || session.deletedAt) fail("SESSION_NOT_FOUND");
@@ -111,7 +111,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         UNION ALL SELECT execution.receipt_json, execution.updated_at FROM execution_spaces execution
         WHERE execution.logical_session_id=? AND execution.status='ready' ORDER BY updated_at DESC LIMIT 1`,
       [reference.logicalSessionId, reference.logicalSessionId]);
-      const toolMaterialization = store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
+      const toolDomains = gatewayDomains ?? appliedToolDomainIds(
+        store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId));
       const assignedConflicts = assignedConflictTargets(store, task);
       baseContext = buildProjectSessionContext({ session, task, project,
         coordination: task ? {
@@ -133,7 +134,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           .filter((ref, index, all) => ref.required && ref.projectId === task.project_id && all.findIndex(item => item.referenceId === ref.referenceId) === index)
           .map(ref => ({ artifactId: ref.artifactId, pinnedVersion: ref.pinnedVersion, contentHash: ref.pinnedHash, relation: ref.relation })),
         startupReceipt: startupReceiptRow ? JSON.parse(startupReceiptRow.receipt_json) : null,
-        toolDomains: appliedToolDomainIds(toolMaterialization), toolCatalogVersion: toolMaterialization?.appliedCatalogVersion ?? null });
+        toolDomains });
       if (delegation) {
         const owner = store.getSession(task.current_session_id);
         baseContext.delegatedPermissions = {

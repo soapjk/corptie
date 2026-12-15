@@ -1,5 +1,5 @@
 export const verificationBudgetDynamicTools = [{ type: "function", name: "corptie_verification", deferLoading: false,
-  description: "Run one coordinated verification batch after ALL development and test-code edits for the instruction are complete. First get the current session admission. admission.canStart is the host budget gate for a new batch. unlimited allows verification with no count limit; disabled and remaining:null indicate the cap is off. Only report an actual blocking code for the current session. budget:null means the session has no recorded runs. An executionId on get is a read-only lookup and cannot change the session balance. Budget limits are off unless the user enables them; run records one round, retrying the same executionId never re-executes. Collect failures and fix together before the next round. Native Shell is not blocked by this entry; do not claim global enforcement or bypass exhausted budgets. Each command defaults to a 120-second timeout, configurable with timeoutSeconds. Outputs remain in the ordinary tool result. Only the user can extend a budget.",
+  description: "Run one coordinated verification batch after ALL development and test-code edits for the instruction are complete. First get the current session admission. admission.canStart is the host budget gate for a new batch. unlimited allows verification with no count limit; disabled and remaining:null indicate the cap is off. Only report an actual blocking code for the current session. budget:null means the session has no recorded runs. An executionId on get is a read-only lookup and cannot change the session balance. Budget limits are off unless the user enables them; run records one round, retrying the same executionId never re-executes. Collect failures and fix together before the next round. Native Shell is not blocked by this entry; do not claim global enforcement or bypass exhausted budgets. Each command defaults to a 120-second timeout, configurable with timeoutSeconds. A long run returns its executionId before the transport deadline. Use get with the same executionId to collect its result. Never resubmit an unknown execution. Outputs remain in ordinary tool results. Only the user can extend a budget.",
   inputSchema: { type: "object", additionalProperties: false, required: ["action"], properties: {
     action: { type: "string", enum: ["get", "run"] }, executionId: { type: "string", minLength: 1, maxLength: 512 },
     timeoutSeconds: { type: "integer", minimum: 1, maximum: 3600 },
@@ -11,11 +11,70 @@ export const verificationBudgetDynamicTools = [{ type: "function", name: "corpti
     then: { required: ["executionId", "developmentComplete", "commands"] } }] }
 }];
 
-export async function callVerificationBudgetTool(service, input) {
-  const args = input.arguments ?? {};
-  if (args.action === "get") {
-    return service.store.query('readVerificationBudgetTool',[{metadata:input.context?.metadata??null,binding:input.context?.binding??null},args]);
+// Only deferred tool responses live here. The durable ledger holds execution
+// identity and status, never command output. A lost response cannot start a run.
+const deferred = new WeakMap();
+function responseKey(context, executionId) {
+  const { logicalSessionId, providerBindingId, taskId } = context.metadata;
+  return JSON.stringify([logicalSessionId, providerBindingId, taskId, executionId]);
+}
+
+function keepResponse(service, key, results) {
+  let entries = deferred.get(service);
+  if (!entries) deferred.set(service, entries = new Map());
+  const size = results.reduce((n, r) => n + Buffer.byteLength(r.stdout ?? "") + Buffer.byteLength(r.stderr ?? ""), 0);
+  const maxBytes = 16 * 1024 * 1024;
+  if (size > maxBytes) return;
+  let total = size;
+  for (const entry of entries.values()) total += entry.size;
+  while (entries.size >= 16 || total > maxBytes) {
+    const oldest = entries.keys().next().value;
+    const entry = entries.get(oldest);
+    total -= entry.size;
+    clearTimeout(entry.expiry);
+    entries.delete(oldest);
   }
+  const expiry = setTimeout(() => entries.delete(key), 15 * 60_000);
+  expiry.unref();
+  entries.set(key, { size, results, expiry });
+}
+
+async function inspect(service, context, args) {
+  const current = await context.revalidate();
+  const state = await service.store.query("readVerificationBudgetTool", [
+    { metadata: current.metadata, binding: current.binding }, args
+  ]);
+  if (state.executionReceipt?.status !== "found") return state;
+  const { executionId, matches } = state.executionReceipt;
+  const entry = deferred.get(service)?.get(responseKey(current, executionId));
+  if (entry) {
+    await context.revalidate();
+    return { ...state, results: entry.results };
+  }
+  if (["reserved", "running"].includes(matches[0]?.status)) {
+    return { ...state, executionId, instruction: "验证仍在执行，请用原 executionId 查询结果，无需重新提交。" };
+  }
+  return state;
+}
+
+export async function callVerificationBudgetTool(service, input, { waitMs = 240_000 } = {}) {
+  const args = input.arguments ?? {};
+  if (args.action === "get") return inspect(service, input.context, args);
   if (args.action !== "run") throw Object.assign(new Error("VERIFICATION_ACTION_INVALID"), { statusCode: 400 });
-  return service.execute(input.context, args);
+  let timer, detached = false;
+  const run = service.execute(input.context, args).then(result => {
+    if (detached && result.results) keepResponse(service, responseKey(input.context, args.executionId), result.results);
+    return result;
+  });
+  try {
+    return await Promise.race([run, new Promise(resolve => {
+      timer = setTimeout(() => {
+        detached = true;
+        resolve(inspect(service, input.context, { action: "get", executionId: args.executionId }));
+      }, waitMs);
+      timer.unref();
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -15,11 +15,12 @@ export function createSessionProviderSwitchComposition({
     registry: agentProviderRegistry,
     resolveSessionReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
     hasActiveRun: (session) => sessionHasActiveRun(session),
-    resolveTargetContext: async ({ reference, logical, providerId }) => {
+    resolveTargetContext: async ({ reference, logical, providerId, candidateBindingId }) => {
+      const fixedGateway = toolHostService.usesFixedGateway?.(providerId) === true;
       const session = reference.metadata?.session ?? await store.getSession(reference.sessionId);
       const agent = await collaborationCore.getAgentForSession(reference.sessionId)
         ?? await ensureCollaborationAgentForSession(session);
-      const sourceMaterialization = logical?.activeBinding?.bindingId
+      const sourceMaterialization = !fixedGateway && logical?.activeBinding?.providerMetadata?.toolDelivery !== "restricted_gateway" && logical?.activeBinding?.bindingId
         ? await store.getSessionToolCatalogMaterialization(
             logical.logicalSessionId,
             logical.activeBinding.bindingId
@@ -39,10 +40,10 @@ export function createSessionProviderSwitchComposition({
         taskId: session?.taskId ?? null,
         desiredToolDomains
       };
-      const preparedToolHost = await toolHostService.prepareSession(providerId, toolHostContext);
+      const preparedToolHost = await toolHostService.prepareSession(providerId, toolHostContext, { candidateBindingId });
       const providerAttachment = preparedToolHost?.providerAttachment ?? null;
       return {
-        agentId: agent?.agentId ?? null,
+        fixedGateway, agentId: agent?.agentId ?? null,
         sessionKind: session?.sessionKind ?? "legacy",
         instructionSummary: summarizeProviderInstructionSources(logical),
         desiredToolDomains,
@@ -192,7 +193,7 @@ export function createSessionProviderSwitchComposition({
     },
     prepareToolMaterialization: async (input) => {
       const session = input.sessionId ? await store.getSession(input.sessionId) : null;
-      const source = input.sourceBinding?.bindingId
+      const source = input.sourceBinding?.providerMetadata?.toolDelivery !== "restricted_gateway" && input.sourceBinding?.bindingId
         ? await store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.sourceBinding.bindingId)
         : null;
       const replacement = {

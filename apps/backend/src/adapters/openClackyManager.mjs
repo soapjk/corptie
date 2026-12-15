@@ -648,7 +648,8 @@ export class OpenClackyManager {
       const result = await this.onToolCall({
         actorId: context.actorId,
         evidence: {
-          kind: "provider-session", providerId: "openclacky", providerSessionId: sessionId
+          kind: "provider-session", providerId: "openclacky", providerSessionId: sessionId,
+          ...(context.metadata?.providerBindingId ? { providerBindingId: context.metadata.providerBindingId } : {})
         },
         tool,
         arguments: event.arguments ?? {}

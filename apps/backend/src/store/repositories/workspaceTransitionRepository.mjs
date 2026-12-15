@@ -280,7 +280,8 @@ export class WorkspaceTransitionRepository {
         || Number(logical.routing_version) !== transition.sourceRoutingVersion) {
         throw new Error("The logical session route changed before the workspace transition committed.");
       }
-      const sourceToolMaterialization = sourceBinding?.bindingId
+      const fixed = binding.providerMetadata?.toolDelivery === "restricted_gateway" && !transition.toolConfirmation;
+      const sourceToolMaterialization = !fixed && sourceBinding?.providerMetadata?.toolDelivery !== "restricted_gateway" && sourceBinding?.bindingId
         ? this.getSessionToolCatalogMaterialization(transition.logicalSessionId, sourceBinding.bindingId)
         : null;
       const reused = binding.reusedBindingId ? this.getProviderThreadBinding(newThreadId) : null;
@@ -360,7 +361,7 @@ export class WorkspaceTransitionRepository {
           timestamp
         ]
       );
-      this.insertAppliedSessionToolCatalogMaterialization(binding.toolMaterialization, {
+      if (!fixed) this.insertAppliedSessionToolCatalogMaterialization(binding.toolMaterialization, {
         required: providerId === "codex-app-server" || Boolean(sourceToolMaterialization),
         logicalSessionId: transition.logicalSessionId,
         providerBindingId: bindingId,
