@@ -39,6 +39,7 @@ export class ScheduledSessionTaskService {
     this.missedGraceMs = options.missedGraceMs ?? Math.max(1_000, this.tickMs * 2);
     this.timer = null;
     this.ticking = false;
+    if (options.maintenance) this.tick = options.maintenance.guard(this.tick.bind(this), { skip: true });
     if (!this.store || !this.environment || typeof this.resolveRoute !== "function"
       || typeof this.authorize !== "function" || typeof this.enqueue !== "function") {
       throw new TypeError("ScheduledSessionTaskService requires store, environment, route, authorization, and enqueue ports.");

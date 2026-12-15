@@ -1055,7 +1055,7 @@ private struct PadNotificationSettingsView: View {
                     Toggle("操作失败或部分完成", isOn: $operations.failure)
                     Toggle("需要人工处理", isOn: $operations.attention)
                     Toggle("操作取消", isOn: $operations.cancellation)
-                    ForEach(OperationNotificationCategory.allCases, id: \.rawValue) { category in
+                    ForEach(OperationNotificationCategory.allCases.filter { $0 != .backendUpgrade }, id: \.rawValue) { category in
                         Toggle(operationNotificationLabel(category.title), isOn: Binding(
                             get: { operations.categoryEnabled(category) },
                             set: { operations.setCategory(category, enabled: $0) }))

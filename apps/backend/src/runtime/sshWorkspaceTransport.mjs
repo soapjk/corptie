@@ -1,4 +1,5 @@
 import { Duplex } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -52,7 +53,19 @@ export class SshWorkspaceTransport {
     this.active = 0;
   }
 
-  async execute({ connectionRef, expectedHostIdentity, cwd, argv, stdin = "", signal, timeoutMs = this.timeoutMs, onOutput } = {}) {
+  async execute(options = {}) {
+    if (options.inputStream != null) invalid("stdin");
+    return this.#execute(options);
+  }
+
+  async executeTransfer({ inputStream, ...options }) {
+    if (typeof inputStream?.[Symbol.asyncIterator] !== "function" || options.stdin != null) invalid("input stream");
+    const receipt = await this.#execute({ ...options, inputStream });
+    return receipt.state === "completed" || receipt.state === "not_started"
+      ? receipt : { ...receipt, state: "transfer_interrupted" };
+  }
+
+  async #execute({ connectionRef, expectedHostIdentity, cwd, argv, stdin = "", inputStream, signal, timeoutMs = this.timeoutMs, onOutput, fresh = false } = {}) {
     const directory = remoteAbsolutePath(cwd, "cwd");
     if (!Array.isArray(argv) || argv.length < 1 || argv.length > 4096
       || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) || !argv[0] || argv[0].startsWith("-")) invalid("argv");
@@ -67,7 +80,8 @@ export class SshWorkspaceTransport {
     this.active += 1;
     try {
       let connection;
-      try { connection = await this.resolveConnection(connectionRef); }
+      try { connection = fresh ? await this.resolveConnection(connectionRef, { fresh: true })
+        : await this.resolveConnection(connectionRef); }
       catch (error) { logError("ssh.resolve-connection", error, { stage: "resolve-connection" }); throw new RemoteWorkspaceError("SSH_CONNECTION_UNAVAILABLE", "SSH connection reference could not be resolved."); }
       validateConnection(connection);
       if (connection.hostIdentity !== expectedHostIdentity) {
@@ -76,7 +90,7 @@ export class SshWorkspaceTransport {
       if (signal?.aborted) return notStarted("cancelled");
       const command = `cd -- ${shellQuote(directory)} && exec ${argv.map(shellQuote).join(" ")}`;
       const args = sshConnectionArguments(connection, command);
-      return await this.#run(args, stdin, signal, timeoutMs, onOutput);
+      return await this.#run(args, inputStream ?? stdin, signal, timeoutMs, onOutput);
     } finally {
       this.active -= 1;
     }
@@ -187,7 +201,9 @@ while True:
         });
       });
       if (signal?.aborted) abort();
-      if (stdin.length) child.stdin.end(stdin);
+      if (typeof stdin !== "string") {
+        void pipeline(stdin, child.stdin, { signal }).catch(() => stop("transfer_interrupted"));
+      } else if (stdin.length) child.stdin.end(stdin);
       else child.stdin.end();
     });
   }

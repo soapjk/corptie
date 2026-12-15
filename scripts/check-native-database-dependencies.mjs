@@ -44,6 +44,18 @@ export async function verifyNativeDatabaseDependencies(directory, { requireBinar
   });
   if (!info) return;
   if (!info.isFile()) throw new Error("Invalid native binary");
+  if (process.platform === "linux") {
+    const { stdout: dynamic } = await execute("readelf", ["-dW", file]);
+    const needed = [...dynamic.matchAll(/\(NEEDED\).*?\[([^\]]+)\]/gu)].map(match => match[1]);
+    const allowed = new Set(["libgcc_s.so.1", "libc.so.6", "libm.so.6", "libpthread.so.0",
+      "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"]);
+    if (!needed.length || needed.some(name => !allowed.has(name)) || /\((?:RUNPATH|RPATH)\)/u.test(dynamic)) {
+      throw new Error("Native binary links unreviewed Linux libraries");
+    }
+    const { stdout: symbols } = await execute("nm", ["-D", file], { maxBuffer: 16777216 });
+    if (/sqlite3?_|\b(?:dlopen|dlsym|napi_run_script)\b/iu.test(symbols)) throw new Error("Invalid native imports");
+    return;
+  }
   const [{ stdout: headers }, { stdout: symbols }] = await Promise.all([
     execute("/usr/bin/otool", ["-arch", "all", "-l", file], {maxBuffer:4*1024*1024}),
     execute("/usr/bin/nm", ["-arch", "all", file], {maxBuffer:16*1024*1024})

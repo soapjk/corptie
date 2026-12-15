@@ -138,6 +138,21 @@ test("capacity is reserved before async credential lookup and released on failur
   assert.equal((await transport.execute(input)).exitCode, 0);
 });
 
+test("upgrade input streams binary content with backpressure beyond the text input limit", async () => {
+  const { transport, starts } = fixture();
+  async function* payload() {
+    const block = Buffer.alloc(65536, 255);
+    for (let i = 0; i < 257; i++) yield block;
+  }
+  const receipt = await transport.executeTransfer({ ...input, fresh: true, argv: ["wc", "-c"], inputStream: payload() });
+  assert.equal(receipt.state, "completed");
+  assert.equal(Number(receipt.stdout.trim()), 65536 * 257);
+  await assert.rejects(transport.executeTransfer({ ...input, inputStream: payload(), expectedHostIdentity: "changed" }),
+    { code: "SSH_HOST_IDENTITY_CHANGED" });
+  await assert.rejects(transport.execute({ ...input, inputStream: payload() }), { code: "SSH_WORKSPACE_INPUT_INVALID" });
+  assert.equal(starts(), 1);
+});
+
 test("invalid argument, timeout and stdin limits reject before any execution", async () => {
   const { transport, starts } = fixture();
   for (const patch of [{ argv: [] }, { argv: ["echo", "bad\0value"] }, { timeoutMs: 0 }, { timeoutMs: Infinity }, { stdin: Buffer.from("x") }]) {

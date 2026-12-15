@@ -2,7 +2,7 @@ import { Worker } from "node:worker_threads";
 import { NamedDatabaseQueue } from "../store/namedDatabaseWorkerPort.mjs";
 import { isAbsolute } from "node:path";
 
-const kinds = Object.freeze({ preflight: "read", verify: "read", backup: "write", checkpoint: "write" });
+const kinds = Object.freeze({ preflight: "read", verify: "read", upgradeCheck: "read", backup: "write", checkpoint: "write" });
 const ports = new Map();
 export function dataRootDatabaseOperation(method, input, options = {}) {
   if (!Object.hasOwn(kinds, method) || !isAbsolute(input?.sourcePath ?? "")) {

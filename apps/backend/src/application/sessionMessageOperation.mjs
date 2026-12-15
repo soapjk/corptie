@@ -17,6 +17,7 @@ import { isDirectUserOperation } from "./manualChildStop.mjs";
 // Provider-neutral message admission and dispatch. Delivery/Turn authority and
 // the queue remain existing services; this module defines their ordered use.
 export function createSessionMessageOperation({
+  maintenance,
   store, requireSessionReference, agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
@@ -691,7 +692,11 @@ async function finishParentStop(reference, operation, command) {
   return { accepted: true, queued: false, mode: "session-command", sessionId: reference.sessionId, childStop: receipt };
 }
 
-  return { sendUnifiedSessionMessage, admitReliableMessage, captureActiveMessageBinding, assertSessionRecoveryMessageBoundary };
+  return {
+    sendUnifiedSessionMessage: maintenance ? maintenance.guard(sendUnifiedSessionMessage) : sendUnifiedSessionMessage,
+    admitReliableMessage: maintenance ? maintenance.guard(admitReliableMessage) : admitReliableMessage,
+    captureActiveMessageBinding, assertSessionRecoveryMessageBoundary
+  };
 }
 
 // SessionReference.metadata may hold runtime services. The database protocol is

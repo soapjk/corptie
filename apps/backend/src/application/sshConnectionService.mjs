@@ -145,8 +145,9 @@ export class SshConnectionService {
     }
   }
 
-  async resolve(connectionId) {
-    const connection = await this.repository.connection(connectionId);
+  async resolve(connectionId, { fresh = false } = {}) {
+    const connection = fresh ? await this.repository.connection(connectionId, { fresh: true })
+      : await this.repository.connection(connectionId);
     const match = REFERENCE.exec(connection?.credentialRef ?? "");
     if (!match) throw failure("SSH_REFERENCE_UNAVAILABLE", "SSH authentication reference is unavailable.");
     const referencePath = join(this.referenceDirectory, `${match[1]}.json`);

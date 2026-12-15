@@ -69,6 +69,15 @@ test("invalid phase or failed handoff cannot schedule shutdown", async () => {
 test("health distinguishes Store, maintenance and indexing readiness", async () => {
   const f = fixture();
   const healthy = (await f.dispatch("/health", "GET").result).body;
+  assert.equal(typeof healthy.version, "string");
+  assert.ok(healthy.schemaVersion > 0);
+  assert.equal(healthy.deviceGatewayReady, false);
+  f.dependencies.upgradeMaintenance = true;
+  f.dependencies.deviceGatewayReady = true;
+  const draining = (await f.dispatch("/health", "GET").result).body;
+  assert.equal(draining.maintenance, true);
+  assert.equal(draining.deviceGatewayReady, true);
+  f.dependencies.upgradeMaintenance = false;
   assert.equal(healthy.storeReady, true);
   assert.equal(healthy.projectCode.l1Catalog, "ready");
   assert.equal(healthy.projectCode.semantic, "ready");

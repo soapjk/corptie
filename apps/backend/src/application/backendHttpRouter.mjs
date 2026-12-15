@@ -42,6 +42,11 @@ export async function routeBackendHttpRequest(request, response, ports) {
     sessionStateDiagnostics, writeStateSyncFrame
   } = ports;
   const url = new URL(request.url, `http://${request.headers.host}`);
+  // Device requests share the same check with the TLS listener in handle().
+  if (ports.maintenance && !url.pathname.startsWith("/client/") &&
+      !ports.maintenance.admit(request, response)) {
+    return sendJson(response, 503, { code: "BACKEND_MAINTENANCE", retryable: true });
+  }
   if (url.pathname.startsWith("/internal/client-devices")) {
     if (!clientDeviceGateway && request.method === "GET" && url.pathname === "/internal/client-devices"
         && !request.headers.origin) sendJson(response, 200, {
@@ -195,6 +200,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleBackendHealthHttpRequest({
+    deviceGatewayReady: Boolean(clientDeviceGateway), upgradeMaintenance: ports.maintenance?.active,
     request, response, url, developmentPreview, now, backendStoreReady, historyReadable: ports.historyReadable, stateReadable: ports.stateReadable, store: ports.dataLocation ?? store,
     schemaMigration: ports.schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
     projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson

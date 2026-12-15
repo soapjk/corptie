@@ -1,4 +1,6 @@
 import { workspacePath } from "./hostWorkspaceRelay.mjs";
+import { currentBuild } from "./backendBuildInfo.mjs";
+import { handleBackendUpgrade } from "./backendUpgradeService.mjs";
 import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
 import { clientTaskDeletionPlan, projectCreationResult, wantsCreationResult } from './clientEntityCommands.mjs';
@@ -93,6 +95,7 @@ export class ClientDeviceGateway {
     if (typeof detailWritesAllowed !== "boolean") throw deviceError("DETAIL_GATE_INVALID", 500);
     this.authority = authority;
     this.hostRelay = new HostReadRelay(authority, getSshWorkspaceServices, readAPI, sessionAPI?.store);
+    this.hostRelay.maintainBackend = input => this.maintainBackend(input);
     this.readAPI = readAPI;
     this.sessionAPI = sessionAPI;
     this.resourceWritesAllowed=resourceWritesAllowed;
@@ -190,6 +193,9 @@ export class ClientDeviceGateway {
   }
 
   async handle(request, response) {
+    if (this.maintenance && !this.maintenance.admit(request, response)) {
+      return sendClientReply(response, 503, { code: "BACKEND_MAINTENANCE", retryable: true });
+    }
     let worktreeDiagnosticAllowed = false;
     let routeOwner = null;
     let integrationOwner = false;
@@ -1118,12 +1124,40 @@ export class ClientDeviceGateway {
     throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   }
 
+  async maintainBackend({ action, operationId, buildId, serverId }) {
+    if (!this.maintenance || !this.inspectUpgradeBlockers || !currentBuild.buildId ||
+        !this.resourceWritesAllowed || process.platform !== "linux") throw deviceError("MAINTENANCE_UNAVAILABLE", 409);
+    const identity = this.authority.state.serverId;
+    if (buildId !== currentBuild.buildId || (serverId && identity !== serverId)) throw deviceError("RELEASE_CHANGED", 409);
+    if (action === "inspect" || action === "identity") {
+      const blockers = action === "inspect" ? await this.inspectUpgradeBlockers() : [];
+      return { pid: process.pid, serverId: identity, blockers };
+    }
+    if (serverId !== identity || typeof operationId !== "string" || !/^[0-9a-f-]{36}$/u.test(operationId)) {
+      throw deviceError("INVALID_UPGRADE", 400);
+    }
+    if (action === "prepare") return this.maintenance.prepare(operationId, this.inspectUpgradeBlockers);
+    if (action === "release") {
+      this.maintenance.release(operationId);
+      return { state: "released" };
+    }
+    throw deviceError("INVALID_UPGRADE", 400);
+  }
+
   async handleAdmin(request, response) {
     try {
       const address = request.socket.remoteAddress;
       if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address)
           || request.headers.origin || !this.authority.checkAdmin(bearer(request))) {
         throw deviceError("ADMIN_AUTH_REQUIRED", 403);
+      }
+      if (request.method === "POST" && request.url.startsWith("/internal/client-devices/backend-")) {
+        if (!this.resourceWritesAllowed || !isDesktopRequest(request) || !isLocalAdmin(request, this.authority, bearer(request))
+            || request.headers["x-corptie-relay-cloud-device-id"] !== undefined
+            || request.headers["x-corptie-host-key"] !== undefined) throw deviceError("ADMIN_AUTH_REQUIRED", 403);
+        const input = await body(request);
+        if (!this.hostRelay.ssh) throw deviceError("SSH_CONNECTION_UNAVAILABLE", 503);
+        return await handleBackendUpgrade(request.url, input, response, this.hostRelay, this.authority.state.serverId, reply);
       }
       if (request.method === "POST" && request.url === "/internal/client-devices/host-read-invite") {
         return reply(response, 200, await issueHostReadInvite(this.authority.directory));

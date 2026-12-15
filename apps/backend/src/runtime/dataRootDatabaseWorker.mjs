@@ -4,7 +4,7 @@ import { executeDataRootDatabaseOperation } from "./dataRootDatabaseOperations.m
 import { validateStoreDomainArguments } from "../store/storeDomainContract.mjs";
 
 if (isMainThread || !parentPort || !["read", "write"].includes(workerData?.kind)) throw new Error("Data-root SQLite requires a Worker.");
-const kinds = { preflight: "read", verify: "read", backup: "write", checkpoint: "write" };
+const kinds = { preflight: "read", verify: "read", upgradeCheck: "read", backup: "write", checkpoint: "write" };
 let active = false;
 parentPort.postMessage({ type: "ready" });
 parentPort.on("message", async message => {
