@@ -15,6 +15,7 @@ import AppKit
             #expect(Set(colors).count == 5)
             let mid = ProviderQuotaColor.color(60, scheme: scheme)
             #expect(mid != colors[3] && mid != colors[4])
+            #expect(SessionUsageItem.quota(remainingPercent: 60, scheme: scheme).color == mid)
         }
     }
 
