@@ -70,6 +70,36 @@ final class LoopbackMessageSenderTests: XCTestCase {
         await sync.shutdown()
     }
 
+    func testVoiceIsSealedBeforeUploadAndCannotBeReplacedOnRetry() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256)
+        let outbox = ReliableMessageOutbox(directory: directory, key: key)
+        let voice = try XCTUnwrap(ClientVoiceClip(pcm16: Data(repeating: 7, count: 48_000), model: "voice"))
+        let id = UUID().uuidString
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, _, _ in
+            XCTAssertEqual(record.voice, voice)
+            let saved = try Data(contentsOf: directory.appendingPathComponent(id + ".sealed"))
+            XCTAssertNil(saved.range(of: voice.data.prefix(64)))
+            throw URLError(.networkConnectionLost)
+        }, transport: { _ in XCTFail("Cannot fall back to a text request"); throw CancellationError() })
+        let base = URL(string: "http://127.0.0.1")!
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: "message:" + id,
+                deliveryID: "delivery", text: voice.label, managedImages: [], images: [], voice: voice, freshlyAllocated: true)
+            XCTFail("Expected simulated transport failure")
+        } catch let failure as URLError { XCTAssertEqual(failure.code, .networkConnectionLost) }
+        let recovered = try await ReliableMessageOutbox(directory: directory, key: key).record(id: id)
+        XCTAssertEqual(recovered?.voice, voice)
+        XCTAssertEqual(recovered?.state, .rejected)
+        let replacement = try XCTUnwrap(ClientVoiceClip(pcm16: Data(repeating: 8, count: 48_000), model: "voice"))
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: "message:" + id,
+                deliveryID: "delivery", text: voice.label, managedImages: [], images: [], voice: replacement)
+            XCTFail("Cannot replace an existing clip under its request ID")
+        } catch ReliableOutboxError.invalidIdentity {}
+    }
+
     func testFreshSynchronizedMessagesNeverOpenOutbox() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         // A regular file makes it impossible to open an outbox below this path.

@@ -195,6 +195,7 @@ extension CodexThreadItem {
         images = m.images.map { .init(messageImage: $0) }
         clientMessageId = m.clientMessageId
         rawMetadataJSON = m.rawMetadataJSON
+        audio = m.audio
         syncCoordinationEvent = m.coordinationEvent
         syncReplyAssociation = m.replyAssociation
         messageHandlers = m.messageHandlers

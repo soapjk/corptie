@@ -35,50 +35,79 @@ public enum ComposerToolbarDensity {
     }
 }
 
-public struct SessionComposerToolbar<More: View, Status: View, Controls: View>: View {
-    let more: More
-    let status: Status
-    let controls: Controls
+public struct SessionComposerToolbar<Configuration: View, Voice: View, Action: View>: View {
+    let configuration: Configuration
+    let voice: Voice
+    let action: Action
 
-    public init(@ViewBuilder more: () -> More, @ViewBuilder status: () -> Status,
-                @ViewBuilder controls: () -> Controls) {
-        self.more = more()
-        self.status = status()
-        self.controls = controls()
+    public init(@ViewBuilder configuration: () -> Configuration,
+                @ViewBuilder voice: () -> Voice, @ViewBuilder action: () -> Action) {
+        self.configuration = configuration()
+        self.voice = voice()
+        self.action = action()
     }
 
     public var body: some View {
-        HStack(spacing: 8) {
-            more
-            status.frame(maxWidth: .infinity, alignment: .leading)
-            controls
+        HStack(spacing: 4) {
+            configuration
+            Spacer(minLength: 0)
+            voice.fixedSize()
+            action.fixedSize()
         }
         .lineLimit(1)
         .accessibilityIdentifier("conversation-composer-toolbar")
     }
 }
 
-public struct ComposerActionSurface<Model: View, Stop: View, Send: View>: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let showsModel: Bool
-    let showsStop: Bool
-    private let model: Model
-    private let stop: Stop
-    private let send: Send
+enum ComposerPrimaryAction: Equatable {
+    case send, resume, stop, disabled
 
-    public init(showsModel: Bool, showsStop: Bool, @ViewBuilder model: () -> Model,
-         @ViewBuilder stop: () -> Stop, @ViewBuilder send: () -> Send) {
-        self.showsModel = showsModel; self.showsStop = showsStop
-        self.model = model(); self.stop = stop(); self.send = send()
+    static func resolve(draftIsEmpty: Bool, queuePaused: Bool, canStop: Bool) -> Self {
+        if !draftIsEmpty { return .send }
+        if queuePaused { return .resume }
+        return canStop ? .stop : .disabled
+    }
+}
+
+/// The decision observes the same draft and queue as the button performing the action.
+public struct ComposerActionSurface<Stop: View>: View {
+    private let canStop: Bool
+    private let stop: Stop
+    private let send: ComposerSendControl
+
+    public init(canStop: Bool, @ViewBuilder stop: () -> Stop, send: () -> ComposerSendControl) {
+        self.canStop = canStop
+        self.stop = stop()
+        self.send = send()
     }
 
     public var body: some View {
-        HStack(spacing: 6) {
-            if showsModel { model }
-            if showsStop { stop.transition(.move(edge: .trailing).combined(with: .opacity)) }
-            send
+        if send.primaryAction(canStop: canStop) == .stop { stop }
+        else { send }
+    }
+}
+
+private struct ComposerPrimaryGlyph: View {
+    @Environment(\.colorScheme) private var scheme
+    let symbol: String
+    let disabled: Bool
+    let busy: Bool
+    let expandedHitArea: Bool
+
+    var body: some View {
+        Group {
+            if busy { ProgressView().controlSize(.small) }
+            else { Image(systemName: symbol).font(.system(size: symbol == "arrow.up" ? 15 : 12, weight: .bold)) }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsStop)
+        .foregroundStyle(disabled ? Color.secondary : (scheme == .dark ? Color.black : Color.white))
+        .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
+        .background(disabled ? Color.primary.opacity(0.06) : Color.primary, in: Circle())
+        #if os(iOS)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        #else
+        .contentShape(Circle().inset(by: expandedHitArea ? -2 : 0))
+        #endif
     }
 }
 
@@ -106,11 +135,16 @@ public struct ComposerSendControl: View {
         self.action = action
     }
 
+    fileprivate func primaryAction(canStop: Bool) -> ComposerPrimaryAction {
+        .resolve(draftIsEmpty: draftIsEmpty, queuePaused: queue?.pausedGeneration != nil, canStop: canStop)
+    }
+
     public var body: some View {
         let generation = queue?.pausedGeneration
-        let resumeOnly = draftIsEmpty && generation != nil
+        let mode = primaryAction(canStop: false)
+        let resumeOnly = mode == .resume
         let busy = self.busy || (resumeOnly && queue?.isResuming == true)
-        let disabled = self.disabled || busy || (draftIsEmpty && (!resumeOnly || queueAPI == nil))
+        let disabled = self.disabled || busy || mode == .disabled || (resumeOnly && queueAPI == nil)
         let label = generation == nil ? sendLabel
             : resumeOnly ? Text("继续队列", bundle: .module) : Text("发送并继续队列", bundle: .module)
         Button {
@@ -120,14 +154,8 @@ public struct ComposerSendControl: View {
                 Task { try? await queue.resume(generation: generation, api: queueAPI) }
             } else { action() }
         } label: {
-            Group {
-                if busy { ProgressView().controlSize(.small) }
-                else { Image(systemName: resumeOnly ? "play.fill" : "arrow.up").font(.system(size: 13, weight: .semibold)) }
-            }
-            .foregroundStyle(disabled ? Color.secondary : Color.white)
-            .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
-            .background(disabled ? Color.primary.opacity(0.06) : Color.accentColor, in: Circle())
-            .contentShape(Circle().inset(by: expandedHitArea ? -8 : 0))
+            ComposerPrimaryGlyph(symbol: resumeOnly ? "play.fill" : "arrow.up",
+                                 disabled: disabled, busy: busy, expandedHitArea: expandedHitArea)
         }
         .buttonStyle(.corptieShaped).disabled(disabled)
         .help(label)
@@ -148,17 +176,12 @@ public struct ComposerStopControl: View {
     }
 
     public var body: some View {
-        let tint: Color = stopping ? .gray : .red
         Button(action: action) {
-            Image(systemName: "stop.fill")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(tint)
-                .frame(width: ComposerShellMetrics.actionHitEdge, height: ComposerShellMetrics.actionHitEdge)
-                .background(tint.opacity(0.12), in: Circle())
-                .contentShape(Circle())
+            ComposerPrimaryGlyph(symbol: "stop.fill", disabled: disabled || stopping,
+                                 busy: stopping, expandedHitArea: true)
         }
         .buttonStyle(.corptieShaped)
-        .disabled(disabled)
+        .disabled(disabled || stopping)
         .accessibilityLabel(Text("停止当前运行并暂停消息队列", bundle: .module))
         .accessibilityIdentifier("conversation-stop")
     }

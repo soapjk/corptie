@@ -339,7 +339,12 @@ struct ConversationNativeRowBuilder {
             messageStatus: messageStatus,
             images: images
         )
-        if case .message(let item) = entry.kind, item.type == "userMessage" { row.messageHandlers = item.messageHandlers }
+        if case .message(let item) = entry.kind, item.type == "userMessage" {
+            row.messageHandlers = item.messageHandlers
+            if let audio = item.audio, !item.timelineIsWithdrawn {
+                row.voice = (item.id, audio)
+            }
+        }
         if case .message(let item) = entry.kind, let progress = item.coordinationProgress {
             row.coordinationProgress = progress
             row.contentRevision = progress.revision
@@ -633,6 +638,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.sourceType ?? "")
         signatureParts.append(item.localRetryMessageID ?? "")
         signatureParts.append(item.messageHandlers.map { String($0.hashValue) } ?? "")
+        signatureParts.append(item.audio.map { "voice:\($0.sampleCount)" } ?? "")
         signatureParts.append(item.processingError ?? "")
         signatureParts.append(item.executionBlock?.code ?? "")
         signatureParts.append(item.executionBlock?.message ?? "")

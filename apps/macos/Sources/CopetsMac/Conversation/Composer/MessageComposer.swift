@@ -53,9 +53,6 @@ struct MessageComposer: View {
     let modelCatalog: ProviderCatalogStore
     var allowsModelSwitch = true
     var compact = false
-    let isReady: Bool
-    let notReadyReason: SessionNotReadyReason?
-    let activityStatus: String?
     var onSubmissionStarted: () -> Void = {}
     var onJumpToLatest: (() -> Void)? = nil
     var hasUnreadMessagesBelow = false
@@ -66,7 +63,6 @@ struct MessageComposer: View {
         SessionMessageComposerSurface(sessionId: sessionId, draftRepository: draftRepository,
             modelCatalog: modelCatalog, backendClient: backendClient,
             allowsModelSwitch: allowsModelSwitch, compact: compact,
-            isReady: isReady, notReadyReason: notReadyReason, activityStatus: activityStatus,
             onSubmissionStarted: onSubmissionStarted, onJumpToLatest: onJumpToLatest,
             hasUnreadMessagesBelow: hasUnreadMessagesBelow, quickMessagePresentation: quickMessagePresentation, legacyRevision: revision,
             legacyMentionCatalogRevision: mentionCatalogRevision)
@@ -107,9 +103,6 @@ struct SessionMessageComposerSurface: View {
     let draftRepository: ComposerDraftRepository
     let allowsModelSwitch: Bool
     let compact: Bool
-    let isReady: Bool
-    let notReadyReason: SessionNotReadyReason?
-    let activityStatus: String?
     let onSubmissionStarted: () -> Void
     let onJumpToLatest: (() -> Void)?
     let hasUnreadMessagesBelow: Bool
@@ -138,9 +131,6 @@ struct SessionMessageComposerSurface: View {
         backendClient: BackendClient,
         allowsModelSwitch: Bool = true,
         compact: Bool = false,
-        isReady: Bool,
-        notReadyReason: SessionNotReadyReason?,
-        activityStatus: String?,
         onSubmissionStarted: @escaping () -> Void = {},
         onJumpToLatest: (() -> Void)? = nil, hasUnreadMessagesBelow: Bool = false,
         quickMessagePresentation: ComposerQuickMessagePresentation? = nil,
@@ -156,9 +146,6 @@ struct SessionMessageComposerSurface: View {
         self.draftRepository = draftRepository
         self.allowsModelSwitch = allowsModelSwitch
         self.compact = compact
-        self.isReady = isReady
-        self.notReadyReason = notReadyReason
-        self.activityStatus = activityStatus
         self.onSubmissionStarted = onSubmissionStarted
         self.onJumpToLatest = onJumpToLatest
         self.hasUnreadMessagesBelow = hasUnreadMessagesBelow
@@ -332,13 +319,16 @@ struct SessionMessageComposerSurface: View {
             if !attachedImages.isEmpty {
                 ComposerAttachmentsSurface(images: attachedImages, onRemove: removeAttachedImage)
             }
-            ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
-                backendClient: backendClient, renderInputs: renderInputs,
-                legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
-                hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
-                onPasteImages: importImagesFromPasteboard, onSubmit: send)
-                .frame(minWidth: 0, maxWidth: .infinity)
-                .padding(.horizontal, 10)
+            HStack(alignment: .bottom, spacing: 4) {
+                ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
+                    backendClient: backendClient, renderInputs: renderInputs,
+                    legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
+                    hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
+                    onPasteImages: importImagesFromPasteboard, onSubmit: send)
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                moreMenu
+            }
+            .padding(.horizontal, 10)
         }
         .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier], isTargeted: nil) { providers in
             importDroppedImages(providers)
@@ -347,18 +337,6 @@ struct SessionMessageComposerSurface: View {
 
     private var composerToolbar: some View {
         SessionComposerToolbar {
-            moreMenu
-        } status: {
-            ComposerStatusSurface(sessionID: sessionId, status: session?.executionTaskStatus, isReady: isReady,
-                notReadyReason: notReadyReason, activityStatus: activityStatus, renderInputs: renderInputs,
-                compact: toolbarCompact)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onChange(of: "\(session?.external?.provider ?? ""):\(session?.external?.currentModel ?? "")") { _, _ in
-                    guard acceptsPresentationUpdates, backendClient.selectedSession?.id == sessionId else { return }
-                    backendClient.usageController.invalidateConfiguration()
-                    Task { await backendClient.usageController.loadUsage(for: sessionId) }
-                }
-        } controls: {
             if let session {
                 if session.resolvedSessionKind == .worker, !session.isCoordinationShadow {
                     let ownerID = session.logicalSessionId ?? session.external?.logicalSessionId
@@ -378,16 +356,22 @@ struct SessionMessageComposerSurface: View {
                 SessionComposerPermissionControl(session: session, backend: backendClient,
                     enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
             }
-            ComposerActionSurface(showsModel: allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true || session?.canSwitchReasoningNow == true),
-                                  showsStop: showsStopControl) {
+            if allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true || session?.canSwitchReasoningNow == true) {
                 ComposerModelSelectionSurface(modelCatalog: modelCatalog, backendClient: backendClient,
                     renderInputs: renderInputs, maximumWidth: modelMenuMaxWidth, session: session,
                     compact: toolbarCompact)
-            } stop: {
-                stopButton(compact: false)
-            } send: {
-                sendButton
             }
+        } voice: {
+            voiceButton
+        } action: {
+            ComposerActionSurface(canStop: showsStopControl) {
+                stopButton(compact: false)
+            } send: { sendButton }
+        }
+        .onChange(of: "\(session?.external?.provider ?? ""):\(session?.external?.currentModel ?? "")") { _, _ in
+            guard acceptsPresentationUpdates, backendClient.selectedSession?.id == sessionId else { return }
+            backendClient.usageController.invalidateConfiguration()
+            Task { await backendClient.usageController.loadUsage(for: sessionId) }
         }
         .onGeometryChange(for: Bool?.self) { geometry in
             ComposerToolbarDensity.compactPreference(for: geometry.size.width)
@@ -420,12 +404,9 @@ struct SessionMessageComposerSurface: View {
                     .padding(.leading, 8)
                     .padding(.trailing, 2)
                     .layoutPriority(-1)
-                sendButton
-                if showsStopControl {
-                    stopButton(compact: true)
-                }
                 moreMenu
-                    .padding(.trailing, 4)
+                voiceButton
+                sendButton.padding(.trailing, 4)
             }
         }
         .shortcutCardBackground(RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous))
@@ -436,7 +417,35 @@ struct SessionMessageComposerSurface: View {
         }
     }
 
-    private var sendButton: some View {
+    @ViewBuilder private var voiceButton: some View {
+        if let target = session {
+            let owner = target.logicalSessionId ?? target.external?.logicalSessionId
+            ComposerVoiceControl(available: canSend && allowsActions && !sendingMessage && !isImportingImages, model: {
+                let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
+                let api = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                return try await api.voiceInputModel(sessionId: id)
+            }, submit: { clip in
+                guard allowsActions, canSend, !sendingMessage, !isImportingImages,
+                      let current = session, current.id == target.id,
+                      current.external?.routingVersion == target.external?.routingVersion,
+                      (current.logicalSessionId ?? current.external?.logicalSessionId) == owner else { return false }
+                return await withCheckedContinuation { continuation in
+                    var saved = false
+                    let started = backendClient.messageController.sendText(clip.label, images: [], voice: clip,
+                        onPersisted: { saved = true; continuation.resume(returning: true) },
+                        to: current, reloadDetail: backendClient.selectedSession?.id == current.id,
+                        isChoiceSelection: false, onSuccess: didSendMessage,
+                        onFailure: { if !saved { continuation.resume(returning: false) } })
+                    if started { onSubmissionStarted() }
+                    else { continuation.resume(returning: false) }
+                }
+            })
+            .id([sessionId, owner, target.external?.provider, target.external?.currentModel,
+                 target.external?.routingVersion.map(String.init)])
+        }
+    }
+
+    private var sendButton: ComposerSendControl {
         ComposerSendControl(disabled: !canSend, busy: sendingMessage || isImportingImages,
                             expandedHitArea: !compact, draftIsEmpty: !hasSendableText && attachedImages.isEmpty,
                             sendLabel: Text(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction")),

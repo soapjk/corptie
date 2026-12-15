@@ -268,7 +268,7 @@ export class ClientDeviceGateway {
       const worktreeRepositoryJobs = /^\/client\/v1\/worktrees\/repositories\/([^/]+)\/integration-jobs$/.exec(path);
       const worktreeJob = /^\/client\/v1\/worktrees\/jobs\/([^/]+)$/.exec(path);
       const worktreeJobAction = /^\/client\/v1\/worktrees\/jobs\/([^/]+)\/actions\/([^/]+)$/.exec(path);
-      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|message-deliveries|quick-messages|stop|capabilities|composer|conversation-commands|tasks|task-startup|read-receipt|images|resources|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
+      const conversation = /^\/client\/v1\/sessions\/([^/]+)\/(fork|messages|message-deliveries|quick-messages|stop|capabilities|composer|conversation-commands|tasks|task-startup|read-receipt|images|audio|resources|usage|approval|user-input|collaboration-confirmation)$/.exec(path);
       const commandReceipt = /^\/client\/v1\/commands\/([A-Za-z0-9_-]{8,128})$/.exec(path);
       const checklistRead=/^\/client\/v1\/tasks\/[^/]+\/execution-checklist$/.test(path)&&request.method==='GET';
       if(checklistRead&&[...url.searchParams.keys()].some(key=>key!=='planId'))throw deviceError('REQUEST_NOT_ALLOWED',403);
@@ -283,7 +283,7 @@ export class ClientDeviceGateway {
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
-          && !(["fork", "messages", "tasks", "task-startup", "images", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
+          && !(["fork", "messages", "tasks", "task-startup", "images", "audio", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
       if (request.method === "POST" && path === "/client/v1/pairing/claim") {
@@ -905,6 +905,14 @@ export class ClientDeviceGateway {
           const result = await this.sessionAPI.messages(identity, sessionId, url.searchParams);
           this.authenticateRequest(request);
           return reply(response, 200, result);
+        }
+        if (conversation[2] === "audio") {
+          if (request.method !== "GET") throw deviceError("ROUTE_NOT_AVAILABLE", 404);
+          const data = await this.sessionAPI.voice(identity, sessionId, url.searchParams);
+          this.authenticateRequest(request);
+          response.writeHead(200, { "content-type": "audio/wav", "content-length": data.length,
+            "cache-control": "private, no-store", "x-content-type-options": "nosniff" });
+          return response.end(data);
         }
         if (conversation[2] === "resources") {
           if (request.method !== "GET") throw deviceError("ROUTE_NOT_AVAILABLE", 404);

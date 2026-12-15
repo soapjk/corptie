@@ -6,20 +6,6 @@ import UIKit
 import CorptieClientCore
 import CorptieConversation
 
-private struct PadComposerFocusKey: EnvironmentKey {
-    static let defaultValue: @MainActor @Sendable () -> Void = {}
-}
-
-extension EnvironmentValues {
-    var padComposerFocus: @MainActor @Sendable () -> Void {
-        get { self[PadComposerFocusKey.self] }
-        set { self[PadComposerFocusKey.self] = newValue }
-    }
-}
-
-/// The desktop `MessageComposer` row on iPad: attachment strip, editor, optional
-/// send glyph and more glyph inside one shell, model menu beside it. Draft text / images /
-/// mentions live in the workspace so a submission snapshot can clear them safely.
 struct PadConversationShortcuts: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
@@ -190,14 +176,13 @@ private struct PadComposerSuperMode: View {
     }
 }
 
-struct PadComposer<Header: View>: View {
+struct PadComposer: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
     let scheduleMessage: () -> Void
     let canStop: Bool
     let stop: () -> Void
-    @ViewBuilder let header: () -> Header
     @State private var editor = PadComposerEditor()
     @State private var inputHeight = ComposerShellMetrics.minimumInputHeight
     @State private var composerWidth: CGFloat = 0
@@ -239,26 +224,21 @@ struct PadComposer<Header: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             editorRow
             SessionComposerToolbar {
-                moreMenu
-            } status: {
-                header()
-            } controls: {
                 PadComposerSuperMode(connection: connection, workspace: workspace, sessionID: sessionID, compact: toolbarCompact)
-                ComposerActionSurface(showsModel: workspace.capabilities?.composer == true, showsStop: canStop) {
+                if workspace.capabilities?.composer == true {
                     PadModelMenu(connection: connection, workspace: workspace, sessionID: sessionID,
                                  maxWidth: ComposerShellMetrics.modelMenuMaxWidth(composerWidth: composerWidth))
-                } stop: {
-                    stopButton
-                } send: {
-                    sendButton
                 }
+            } voice: {
+                voiceButton
+            } action: {
+                ComposerActionSurface(canStop: canStop) { stopButton } send: { sendButton }
             }
             .padding(.horizontal, 8)
         }
         .padding(.horizontal, 6)
         .padding(.top, 10)
         .padding(.bottom, 2)
-        .environment(\.padComposerFocus, { editor.focus() })
         .background {
             // Content-owned buttons/text editing sit above this fallback.
             // Do not attach a competing parent tap to every child control.
@@ -295,6 +275,22 @@ struct PadComposer<Header: View>: View {
         }
     }
 
+    @ViewBuilder private var voiceButton: some View {
+        if let session = workspace.detailSession(sessionID), let owner = session.logicalSessionId {
+            let server = connection.serverID
+            let device = connection.deviceID
+            ComposerVoiceControl(available: workspace.sendControlEnabled(connection, sessionID: sessionID), model: {
+                let api = ClientSessionAPI(transport: try await connection.transport())
+                return try await api.voiceInputModel(sessionId: owner)
+            }, submit: { clip in
+                guard connection.serverID == server, connection.deviceID == device else { return false }
+                return await workspace.sendVoice(clip, connection: connection, sessionID: sessionID,
+                    logicalID: owner, bindingID: session.bindingId)
+            })
+            .id([server, device, owner, session.bindingId, workspace.capabilities?.currentModel])
+        }
+    }
+
     private var editorRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !attachedImages.isEmpty {
@@ -312,21 +308,24 @@ struct PadComposer<Header: View>: View {
                 }
                 .frame(height: ComposerShellMetrics.attachmentStripHeight)
             }
-            PadComposerTextView(
-                text: draft,
-                placeholder: "Send a instruction",
-                editor: editor,
-                onHeightChange: { next in if abs(inputHeight - next) > 0.5 { inputHeight = next } },
-                onFocusChange: { _ in },
-                onSelectionChange: updateMentionQuery,
-                onKey: handleKey,
-                onSubmit: submit,
-                allowsEmptyTextSubmission: isPhone && !attachedImages.isEmpty,
-                onPasteImages: pasteImages
-            )
-            .frame(height: PadComposerHeightPolicy.height(
-                text: draft.wrappedValue, measured: inputHeight, isPhone: isPhone))
-            .frame(minWidth: 0, maxWidth: .infinity)
+            HStack(alignment: .bottom, spacing: 4) {
+                PadComposerTextView(
+                    text: draft,
+                    placeholder: "Send a instruction",
+                    editor: editor,
+                    onHeightChange: { next in if abs(inputHeight - next) > 0.5 { inputHeight = next } },
+                    onFocusChange: { _ in },
+                    onSelectionChange: updateMentionQuery,
+                    onKey: handleKey,
+                    onSubmit: submit,
+                    allowsEmptyTextSubmission: isPhone && !attachedImages.isEmpty,
+                    onPasteImages: pasteImages
+                )
+                .frame(height: PadComposerHeightPolicy.height(
+                    text: draft.wrappedValue, measured: inputHeight, isPhone: isPhone))
+                .frame(minWidth: 0, maxWidth: .infinity)
+                moreMenu
+            }
             .padding(.horizontal, 10)
         }
         .dropDestination(for: Data.self) { items, _ in
@@ -363,7 +362,7 @@ struct PadComposer<Header: View>: View {
                             action: stop)
     }
 
-    private var sendButton: some View {
+    private var sendButton: ComposerSendControl {
         let queue = workspace.messageQueue
         return ComposerSendControl(disabled: isSendDisabled, busy: isSubmitting,
             expandedHitArea: true, draftIsEmpty: draftIsEmpty,
@@ -399,7 +398,7 @@ struct PadComposer<Header: View>: View {
             }
             .disabled(!canScheduleMessage)
         } label: {
-            ComposerActionGlyph(systemName: "paperclip", tint: ComposerPalette.secondaryText,
+            ComposerActionGlyph(systemName: "plus", tint: ComposerPalette.secondaryText,
                                 weight: .semibold, showsSurface: false)
                 .contentShape(Circle().inset(by: -8))
         }

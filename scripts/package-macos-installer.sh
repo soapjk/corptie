@@ -237,6 +237,8 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
     <string>com.corptie.mac</string>
     <key>CFBundleName</key>
     <string>Corptie</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Record voice messages when you tap the microphone. Audio is shared with the selected model only when you send it.</string>
     <key>NSRemovableVolumesUsageDescription</key>
     <string>Corptie accesses the data directory and project workspaces you select on removable volumes.</string>
     <key>CFBundleDisplayName</key>
@@ -369,6 +371,9 @@ PLIST
 
 xattr -cr "${STAGING_ROOT}" 2>/dev/null || true
 
+APP_ENTITLEMENTS="${STAGING_ROOT}/corptie-app-entitlements.plist"
+plutil -create xml1 "${APP_ENTITLEMENTS}"
+/usr/libexec/PlistBuddy -c 'Add :com.apple.security.device.audio-input bool true' "${APP_ENTITLEMENTS}"
 SIGN_FLAGS=(--force --sign "${APP_SIGNING_IDENTITY}")
 if [[ "${CLOUD_KEYCHAIN_ENABLED}" != true ]]; then
   plutil -insert CorptieCloudDataProtectionKeychain -bool NO "${APP_DIR}/Contents/Info.plist"
@@ -379,8 +384,6 @@ else
   if [[ "${CLOUD_KEYCHAIN_ENABLED}" == true ]]; then
     cp "${PROFILE_PATH}" "${APP_DIR}/Contents/embedded.provisionprofile"
     plutil -insert CorptieCloudDataProtectionKeychain -bool YES "${APP_DIR}/Contents/Info.plist"
-    APP_ENTITLEMENTS="${STAGING_ROOT}/corptie-cloud-entitlements.plist"
-    plutil -create xml1 "${APP_ENTITLEMENTS}"
     /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string ${SIGNING_TEAM}.com.corptie.mac" "${APP_ENTITLEMENTS}"
     /usr/libexec/PlistBuddy -c 'Add :keychain-access-groups array' "${APP_ENTITLEMENTS}"
     /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string ${SIGNING_TEAM}.com.corptie.mac" "${APP_ENTITLEMENTS}"
@@ -418,11 +421,7 @@ done < <(find "${BACKEND_DEST}" -type f -print0)
 codesign "${SIGN_FLAGS[@]}" --identifier com.corptie.computer-use "${APP_DIR}/Contents/Helpers/CorptieComputerUse"
 codesign "${SIGN_FLAGS[@]}" --identifier com.corptie.backend.node \
   --entitlements "${ROOT}/scripts/bundled-node-entitlements.plist" "${APP_DIR}/Contents/Helpers/node"
-if [[ "${CLOUD_KEYCHAIN_ENABLED}" == true ]]; then
-  codesign "${SIGN_FLAGS[@]}" --entitlements "${APP_ENTITLEMENTS}" "${APP_DIR}"
-else
-  codesign "${SIGN_FLAGS[@]}" "${APP_DIR}"
-fi
+codesign "${SIGN_FLAGS[@]}" --entitlements "${APP_ENTITLEMENTS}" "${APP_DIR}"
 codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
 # EOF exits before dispatching any Computer Use operation or permission request,
 # while exercising dyld against the signed helper without Xcode fallback paths.

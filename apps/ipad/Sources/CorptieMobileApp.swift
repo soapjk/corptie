@@ -757,8 +757,15 @@ struct ConversationView: View {
     }
     var body: some View {
         SessionConversationPage(jumpAlignment: .bottomTrailing) {
-            conversationHeader
-                .zIndex(1)
+            VStack(spacing: 0) {
+                conversationHeader
+                conversationStatusRow
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 4)
+            }
+            .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .top)
+            .overlay(alignment: .bottom) { Divider() }
+            .zIndex(1)
         } timeline: { actionsHeight in
             conversationContent(actionsHeight: actionsHeight)
         } jump: {
@@ -879,7 +886,9 @@ struct ConversationView: View {
                 workspace.resolveTimelineRowID($0)
             })
         }
+        .onChange(of: sessionID) { previous, _ in ConversationVoicePlayback.stop(in: previous) }
         .onDisappear {
+            ConversationVoicePlayback.stop(in: sessionID)
             if let value = nativeTimeline.currentPosition?() { persistNativePosition(value, scope: nativeScope) }
             cancelNativeHistory()
         }
@@ -1213,12 +1222,10 @@ struct ConversationView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
-        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .top)
-        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var conversationStatusRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 4) {
             if workspace.capabilities?.readiness == "not_ready",
                workspace.capabilities?.preparation == true {
                 SessionPreparationNotice(sessionID: sessionID, api: {
@@ -1227,15 +1234,12 @@ struct ConversationView: View {
                     await workspace.refreshPreparedCapabilities(connection, sessionID: sessionID)
                 })
             }
-        HStack(spacing: 8) {
             PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
                               capabilities: workspace.capabilities, usage: workspace.selectedSessionUsage,
                               refreshAccount: { await workspace.refreshFreshAccountUsage(connection, sessionID: sessionID) },
-                              compactUsage: UIDevice.current.userInterfaceIdiom == .phone, hostID: connection.serverID)
-            Spacer(minLength: 0)
-
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+                              compactUsage: UIDevice.current.userInterfaceIdiom == .phone,
+                              hostID: connection.serverID,
+                              queuePaused: workspace.messageQueue.pausedGeneration != nil)
         }
     }
 
@@ -1290,9 +1294,7 @@ struct ConversationView: View {
             }
             PadComposer(connection: connection, workspace: workspace, sessionID: sessionID,
                         scheduleMessage: { composerSheet = .schedule },
-                        canStop: canStopCurrentSession, stop: stopCurrentSession) {
-                conversationStatusRow
-            }
+                        canStop: canStopCurrentSession, stop: stopCurrentSession)
         }
         .background {
             Color(uiColor: .systemBackground)
@@ -2373,7 +2375,8 @@ private struct MobileMessageBubble: View {
         )
     }
     private var cardWidth: CGFloat {
-        let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260 : 0
+        let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260
+            : message.audio != nil ? ConversationVoicePlayback.minimumWidth : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
         if !fromUser && message.messageOrigin != "scheduled_task" && messageSkin.surface(for: .assistant) == .plain {
             return min(MessageBubbleWidthPolicy.maximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableLane))
@@ -2392,7 +2395,8 @@ private struct MobileMessageBubble: View {
 
     var body: some View {
         let timestamp = ConversationTimestampText.messageLabel(createdAt: message.createdAt)
-        let blocks = contentBlocks
+        let audio = fromUser && message.withdrawn != true ? message.audio : nil
+        let blocks = audio == nil ? contentBlocks : []
         let copyText = ConversationMessageDisplayText.copyText(
             type: message.type, authoritativeText: message.text,
             presentationText: message.presentationText, displayedText: displayText)
@@ -2428,6 +2432,17 @@ private struct MobileMessageBubble: View {
                     }
                     if !attachments.isEmpty || !galleryResources.isEmpty { attachmentStrip }
                 } prose: { isTextSelectionEnabled in
+                    if let audio {
+                        let scope = connection.automationNotificationScope
+                        ConversationVoicePlayback(sessionID: sessionID, attachment: audio) {
+                            guard connection.automationNotificationScope == scope else { throw CancellationError() }
+                            let api = ClientSessionAPI(transport: try await connection.transport())
+                            let data = try await api.voice(sessionId: resourceSessionID, itemId: message.id, attachment: audio)
+                            guard connection.automationNotificationScope == scope else { throw CancellationError() }
+                            return data
+                        }
+                        .id([resourceSessionID, message.id, connection.serverID, connection.deviceID ?? ""])
+                    }
                     ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                         let boundary = MessageTextBoundary.fragment(index: index, count: blocks.count)
                         switch block.content {

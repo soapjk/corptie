@@ -164,7 +164,7 @@ private struct ComposerReasoningFixture: View {
             Text(verbatim: "\(model.backend.submissions)/\(model.backend.level)/\(capability)/\(configuration)")
                 .accessibilityIdentifier("fixture-effort-state")
             PadComposer(connection: model.connection, workspace: model.workspace, sessionID: "effort-fixture",
-                        scheduleMessage: {}, canStop: false, stop: {}) { EmptyView() }
+                        scheduleMessage: {}, canStop: false, stop: {})
         }
     }
 }

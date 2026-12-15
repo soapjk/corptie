@@ -84,9 +84,11 @@ final class ComposerRegionIsolationTests: XCTestCase {
                     legacyMentionCatalogRevision: 0, compact: false,
                     hasSendableText: $sendable, selectedMentions: $mentions,
                     onPasteImages: { _ in false }, onSubmit: { _ in })
-                ComposerActionSurface(showsModel: true, showsStop: controls.running) {
-                    Text("Model")
-                } stop: { Text("Stop") } send: { Text("Send") }
+                ComposerActionSurface(canStop: controls.running) {
+                    Text("Stop")
+                } send: {
+                    ComposerSendControl(disabled: false, busy: false, draftIsEmpty: !sendable) {}
+                }
             }.frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }

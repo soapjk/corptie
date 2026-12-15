@@ -95,7 +95,7 @@ export function mapCodexThreadToLegacyTimelineItems(thread) {
         const content = item.content ?? [];
         const last = content.at(-1);
         visible = { ...item, content: [
-          ...content.filter(block => ["image", "localImage"].includes(block.type)).map(block => ({ type: block.type })),
+          ...content.filter(block => ["image", "localImage", "audio", "localAudio"].includes(block.type)).map(block => ({ type: block.type })),
           ...(last?.type === "text" ? [{ type: "text", text: last.text }] : [])
         ] };
       }

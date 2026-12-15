@@ -262,8 +262,10 @@ public struct SessionUsageRing: View {
     }
 }
 
-/// Ring and percentage for context usage or remaining quota.
+/// Header labels collapse to distinct rings when only the percentages fit.
 public struct SessionUsageItem: View {
+    public enum Caption { case context, quota }
+    private let caption: Caption?
     private let icon: String
     private let value: String
     private let progress: Double
@@ -271,11 +273,9 @@ public struct SessionUsageItem: View {
     private let numericValue: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// `compact` is retained for call-site compatibility only. The value is
-    /// now a short percentage shown in both densities, so it is never folded;
-    /// `help` on the host slot still carries the full description.
     public init(icon: String, value: String, progress: Double, color: Color,
-                numericValue: Double? = nil, compact: Bool = false) {
+                numericValue: Double? = nil, compact: Bool = false, caption: Caption? = nil) {
+        self.caption = caption
         self.icon = icon
         self.value = value
         self.progress = progress
@@ -286,13 +286,26 @@ public struct SessionUsageItem: View {
     public static func context(used: Double, percent: Double) -> Self {
         Self(icon: "text.alignleft", value: "\(SessionUsagePolicy.percent(percent))%",
              progress: percent / 100, color: SessionMetaPalette.color(for: SessionUsagePolicy.contextTone(usedPercent: percent)),
-             numericValue: used)
+             numericValue: used, caption: .context)
     }
 
     public var body: some View {
         HStack(spacing: 4) {
-            SessionUsageRing(icon: icon, progress: progress, color: color)
+            if let caption {
+                ViewThatFits(in: .horizontal) {
+                    Group {
+                        switch caption {
+                        case .context: Text("上下文已用", bundle: .module)
+                        case .quota: Text("套餐额度剩余", bundle: .module)
+                        }
+                    }.fixedSize()
+                    SessionUsageRing(icon: icon, progress: progress, color: color)
+                }
+            } else {
+                SessionUsageRing(icon: icon, progress: progress, color: color)
+            }
             Text(value)
+                .fixedSize()
                 .foregroundStyle(color)
                 .monospacedDigit()
                 .contentTransition(.numericText(value: numericValue))
@@ -301,7 +314,13 @@ public struct SessionUsageItem: View {
     }
 }
 
-/// The shared 32pt usage slot used by both composer status rows.
+private enum HeaderMetaMetrics {
+    #if os(macOS)
+    static let height: CGFloat = 18
+    #else
+    static let height: CGFloat = 28
+    #endif
+}
 public struct ConversationComposerUsageSlot<Content: View>: View {
     private let content: Content
 
@@ -313,7 +332,7 @@ public struct ConversationComposerUsageSlot<Content: View>: View {
     }
 
     public var body: some View {
-        content.padding(.horizontal, compact ? 2 : 10).frame(height: 32)
+        content.padding(.horizontal, compact ? 1 : 2).frame(height: HeaderMetaMetrics.height)
     }
 }
 
@@ -411,7 +430,7 @@ enum ConversationStatusDetail {
     }
 }
 
-/// Compact readiness, execution and usage strip above the editor on both platforms.
+/// Shared execution and usage line beneath the conversation title.
 public struct ConversationComposerStatusRow<Usage: View>: View {
     public let isReady: Bool
     public let readinessTitle: String
@@ -420,15 +439,15 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
     public let executionState: SessionExecutionState?
     public let activity: String?
     private let usage: Usage
-    /// Narrow composer drops the execution-status caption but keeps the
-    /// readiness light, which is a distinct availability signal.
+    private let queuePaused: Bool
     private let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingNotReadyReason = false
 
     public init(isReady: Bool, readinessTitle: String, readinessMessage: String,
                 readinessCode: String?, executionState: SessionExecutionState?, activity: String?,
-                compact: Bool = false, @ViewBuilder usage: () -> Usage) {
+                compact: Bool = false, queuePaused: Bool = false, @ViewBuilder usage: () -> Usage) {
+        self.queuePaused = queuePaused
         self.isReady = isReady
         self.readinessTitle = readinessTitle
         self.readinessMessage = readinessMessage
@@ -458,25 +477,28 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
 
     private var executionLabel: some View {
         Group {
-            if let executionState {
-                SessionExecutionStatusText(state: executionState,
-                    label: Self.compactStatus(for: executionState), compact: compact)
-            } else if compact {
-                Circle().fill(Color.secondary)
-                    .frame(width: 7, height: 7)
-                    .transition(.opacity.combined(with: .scale(scale: 0.6)))
+            if queuePaused {
+                Text("队列已暂停", bundle: .module)
+            } else if let executionState {
+                HStack(spacing: 4) {
+                    SessionExecutionStatusText(state: executionState, compact: true)
+                    Text(Self.compactStatus(for: executionState))
+                }
             } else {
                 Text(Self.compactStatus(for: nil))
                     .transition(.opacity)
             }
         }
         .lineLimit(1)
-        .frame(minWidth: compact ? 8 : 32, minHeight: 32, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(height: HeaderMetaMetrics.height, alignment: .leading)
     }
 
     @ViewBuilder private var executionStatus: some View {
         let title = Self.compactStatus(for: executionState)
-        if let reason = executionDetail {
+        if queuePaused {
+            executionLabel
+        } else if let reason = executionDetail {
             ConversationCardButton {
                 executionLabel.contentShape(Rectangle())
             } detail: { _ in
@@ -499,14 +521,14 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
     }
 
     public var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: compact ? 6 : 8) {
             HStack(spacing: 2) {
                 if !isReady {
                     Button {
                         showingNotReadyReason = true
                     } label: {
                         SessionReadinessLight(isReady: isReady)
-                            .frame(width: 16, height: 28)
+                            .frame(width: 16, height: HeaderMetaMetrics.height)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.corptieInline)
@@ -520,12 +542,9 @@ public struct ConversationComposerStatusRow<Usage: View>: View {
                 executionStatus
                     .accessibilityIdentifier("conversation-execution-state")
             }
-            .padding(.leading, 2)
-            .padding(.trailing, 5)
-            .frame(height: 32, alignment: .leading)
             usage
         }
-        .font(.system(size: 9, weight: .semibold))
+        .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(ComposerPalette.secondaryText)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
     }

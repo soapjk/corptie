@@ -125,6 +125,10 @@ export class BackgroundAgentService {
       allowFallback: input.allowProviderFallback !== false,
       executionPolicy: input.executionPolicy ?? "legacy"
     });
+    if (input.audio && (providerId !== resolvedProviderId ||
+        !this.registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_AUDIO))) {
+      throw new BackgroundAgentUnavailableError();
+    }
     const operationId = input.operationId ?? `background:${crypto.randomUUID()}`;
 
     const developerInstructions = [
@@ -146,7 +150,7 @@ export class BackgroundAgentService {
       signal: input.signal,
       executionPolicy: input.executionPolicy ?? "legacy",
       outputSchema: input.outputSchema ?? null,
-      images: input.images ?? [], onText: input.onText
+      images: input.images ?? [], ...(input.audio && { audio: input.audio }), onText: input.onText
     });
     this.onOperationEvent("BackgroundAgentStarted", {
       operationId,

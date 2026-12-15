@@ -244,7 +244,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         prompt, developerInstructions: `${instructions}\n\n${revisedReview ? "Reassess only reviewTaskIds from fresh evidence. Use read, then discussion with a summary and progressUpdates. Mark a child ready only when it can be delivered. Do not dispatch, delete, or change waits or decisions." : shadow ? shadowInstructions + scopeInstructions : this.dispatch.shadow ? mainInstructions : ""}${request ? "\n" + requestInstructions : ""}`, preferredProviderId: reference.providerId,
         preferredModel: session.external?.currentModel ?? null, preferredReasoning: session.external?.currentReasoningLevel ?? null,
         allowProviderFallback: false, executionPolicy: "no-tools", permissionProfile: "read-only",
-        images: message?.images ?? [], onText: request ? text => {void this.requests.preview(request.request_id,text).catch(()=>{});} : undefined,
+        images: message?.images ?? [], audio: message?.audio, onText: request ? text => {void this.requests.preview(request.request_id,text).catch(()=>{});} : undefined,
         outputSchema, signal: controller.signal, timeoutMs: callBudgetMs });
       } catch (error) {
         if (error.code !== "BACKGROUND_QUEUE_TIMEOUT" && (error.code === "BACKGROUND_TIMEOUT" || this.now() - callStartedAt >= callBudgetMs)) {

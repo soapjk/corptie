@@ -84,6 +84,18 @@ for (const providerId of [CODEX_ACP_PROVIDER_ID, CLAUDE_ACP_PROVIDER_ID, OPENCLA
   });
 }
 
+test("voice admission keeps only a durable reference and rechecks provider support on dispatch", async () => {
+  const audio = { model: "voice", sha256: "a".repeat(64), sampleCount: 24000 };
+  const { operation, calls } = fixture();
+  await operation.sendUnifiedSessionMessage("session", { audio: { ...audio, absolutePath: "/untrusted" } });
+  const message = calls.find(([name]) => name === "persist")[1].source.messageContent;
+  assert.deepEqual(message, { text: "🎙 0:01", images: [], audio });
+  const unsupported = fixture({ agentProviderRegistry: { supports: () => false } });
+  await assert.rejects(unsupported.operation.sendUnifiedSessionMessage("session", message, { type: "desktop" },
+    { fromAgentWorkQueue: true }), { code: "AUDIO_INPUT_UNSUPPORTED", dispatchState: "not_sent" });
+  assert.deepEqual(unsupported.calls, []);
+});
+
 test("local context failures settle unsent deliveries without invalidating healthy Provider bindings", async () => {
   for (const stage of ["context_assembly", "context_delivery", "provider_dispatch"]) {
     const updates = [];

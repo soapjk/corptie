@@ -1,0 +1,67 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -37522,5 +37522,5 @@
+   return (event.method === "item/started" || event.method === "item/completed") && event.params.threadId === threadId && event.params.item.type === "userMessage" && event.params.item.clientId === clientUserMessageId;
+ }
+-var SUPPORTED_PROMPT_CONTENT_TYPES = /* @__PURE__ */ new Set(["text", "image", "resource_link", "resource"]);
++var SUPPORTED_PROMPT_CONTENT_TYPES = /* @__PURE__ */ new Set(["text", "audio", "image", "resource_link", "resource"]);
+ function assertPromptContentSupported(params) {
+   for (const block of params.prompt) {
+@@ -37666,4 +37666,5 @@
+     value: model.id,
+     name: formatModelDisplayName(model.displayName),
++    ...(model.inputModalities?.includes("audio") && { _meta: { corptie: { audioInput: true } } }),
+     description: model.description
+   }));
+@@ -37682,5 +37683,5 @@
+     const model = availableModels.find((candidate) => candidate.id === option.value);
+     const efforts = model ? modelReasoningEfforts(model) : null;
+-    return efforts ? { ...option, _meta: withAirMeta(void 0, AIR_MODEL_REASONING_EFFORTS_KEY, efforts) } : option;
++    return efforts ? { ...option, _meta: withAirMeta(option._meta, AIR_MODEL_REASONING_EFFORTS_KEY, efforts) } : option;
+   });
+   const recommendation = recommendedModelId && options.some((option) => option.value === recommendedModelId) ? recommendedModelId : void 0;
+@@ -45771,5 +45772,5 @@
+       }
+       case "audio":
+-        return null;
++        return { type: "audio", url: `data:${block.mimeType};base64,${block.data}` };
+     }
+   }).filter((block) => block !== null);
+@@ -53299,4 +53300,5 @@
+         loadSession: true,
+         promptCapabilities: {
++          audio: true,
+           embeddedContext: true,
+           image: true
+@@ -55548,4 +55550,7 @@
+    */
+   assertSteerInputSupported(params, sessionState) {
++    if (params.prompt.some((block) => block.type === "audio") && !sessionState.supportedInputModalities.includes("audio")) {
++      throw RequestError.invalidRequest("The current model does not support audio input");
++    }
+     const hasImage = params.prompt.some((block) => block.type === "image");
+     if (hasImage && !sessionState.supportedInputModalities.includes("image")) {
+@@ -56557,6 +56562,7 @@
+         return desktopAttachmentHistory(input2.text) ?? (input2.text.length > 0 ? [{ type: "text", text: input2.text }] : []);
+       }
++      case "audio":
++        return [{ type: "text", text: "[Audio]" }];
+       case "image":
+-      case "audio":
+         return [{
+           type: "text",
+@@ -57152,5 +57158,5 @@
+     logger.log("Prompt received", {
+       sessionId: params.sessionId,
+-      prompt: params.prompt
++      prompt: params.prompt.map(block => block.type === "audio" ? { type: "audio" } : block)
+     });
+     const sessionState = this.getSessionState(params.sessionId);
+@@ -57401,4 +57407,7 @@
+           reason: sessionState.account?.type === "apiKey" ? "API key" : "model lacks reasoning"
+         });
++      }
++      if (params.prompt.some((b) => b.type === "audio") && !sessionState.supportedInputModalities.includes("audio")) {
++        throw RequestError.invalidRequest("The current model does not support audio input");
+       }
+       if (!sessionState.supportedInputModalities.includes("image") && params.prompt.some((b) => b.type === "image")) {

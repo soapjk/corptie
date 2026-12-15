@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>仅在你主动录制语音消息时使用麦克风。点击发送后，原始录音将交给当前会话的模型。</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>仅在您选择保存图片时，将消息原图添加到相册。</string>
 	<key>CFBundleDevelopmentRegion</key>

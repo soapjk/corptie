@@ -1,3 +1,4 @@
+import { readVoiceClip } from "./voiceClip.mjs";
 import { join } from "node:path";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { startConfiguredDeviceGateway } from "./clientDeviceGateway.mjs";
@@ -172,6 +173,13 @@ export function startClientDeviceGateway({
         runAt: schedule.runAt, expiresAt: schedule.expiresAt,
         ...(schedule.intervalSeconds ? { intervalSeconds: schedule.intervalSeconds } : {})
       }, pairedDeviceActor(identity)),
+      audio: {
+        read: async (id, clip) => readVoiceClip(await chatResourceService.resolveAudio(
+          await requireAsyncSessionReference(id), clip)),
+        available: session => withResolvedSessionActions(session, agentProviderRegistry).capabilities?.canSendAudio === true,
+        import: async (id, bytes, upload, reference) => chatResourceService.importAudio(
+          reference ?? await requireAsyncSessionReference(id), bytes, upload)
+      },
       images: {
         available: session => withResolvedSessionActions(session, agentProviderRegistry).capabilities?.canSendImages === true,
         import: async (id, image, reference, pin) => chatResourceService.importImageData(reference ?? await requireAsyncSessionReference(id),

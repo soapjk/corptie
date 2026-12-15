@@ -39,7 +39,8 @@ struct ThreadMetaView: View {
                 ?? L10n("This Session cannot accept messages right now."),
             readinessCode: notReadyReason?.code,
             executionState: status?.sharedExecutionState,
-            activity: restartState.activityBySessionID[sessionID]?.text ?? activityStatus
+            activity: restartState.activityBySessionID[sessionID]?.text ?? activityStatus,
+            queuePaused: SessionTimelineRepository.shared.state(for: sessionID).messageQueue.pausedGeneration != nil
         ) {
             ChatUsageBar(sessionID: sessionID, usage: supplementaryData.selectedSessionID == sessionID ? supplementaryData.selectedSessionUsage?.matching(provider: BackendClient.shared.selectedSession?.external?.provider, model: BackendClient.shared.selectedSession?.external?.currentModel) : nil, loadState: supplementaryData.usageLoadState, inline: true, accountSupported: BackendClient.shared.modelCatalog.agentProviders.first { $0.id == BackendClient.shared.selectedSession?.external?.provider }?.supports("usage.account.read"),
                 contextSupported: BackendClient.shared.modelCatalog.agentProviders.first { $0.id == BackendClient.shared.selectedSession?.external?.provider }?.supports("usage.session.read"))

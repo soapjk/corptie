@@ -63,8 +63,9 @@ struct ComposerModelPickerButton<Picker: View>: View {
                     )
                     .transition(.opacity)
                 }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
-            .padding(.horizontal, compact ? 0 : 7)
+            .padding(.horizontal, compact ? 0 : 3)
             .frame(maxWidth: maxWidth)
             .fixedSize(horizontal: true, vertical: false)
             .frame(height: ComposerShellMetrics.modelMenuHeight)

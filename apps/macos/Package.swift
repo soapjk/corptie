@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 
 import PackageDescription
+import Foundation
+
+let developmentInfo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("DevelopmentInfo.plist").path
 let package = Package(
     name: "CorptieMac",
     defaultLocalization: "en",
@@ -60,6 +64,9 @@ let package = Package(
                 .process("Resources/zh-Hans.lproj")
             ],
             linkerSettings: [
+                // Development launches the SwiftPM executable without an .app bundle.
+                .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                              "-Xlinker", developmentInfo], .when(configuration: .debug)),
                 .linkedFramework("WebKit"),
                 .linkedFramework("UserNotifications"),
                 .linkedLibrary("sqlite3")

@@ -1,4 +1,5 @@
 import { attachmentPin, managedImagePin, pinnedImagePath, invalidPin } from "./attachmentPin.mjs";
+import { inspectVoiceClip, invalidAudio, readVoiceClip, voiceReference } from "./voiceClip.mjs";
 import {AsyncLocalStorage} from "node:async_hooks";
 import {messageResourceReference} from "./messageResourceLinks.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -141,7 +142,7 @@ export class ChatResourceService {
     const directory = this.#safePath(relativeDirectory);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if (!importDirectory) {
-      await publishImageFile(this.#safePath(managedPath), data);
+      await publishResourceFile(this.#safePath(managedPath), data);
       return image;
     }
     const staging = join(directory, `.import-${randomUUID()}.pending`);
@@ -281,6 +282,32 @@ export class ChatResourceService {
       ...messageImageGeometry(data) };
   }
 
+  async importAudio(reference, bytes, upload) {
+    const clip = inspectVoiceClip(bytes, upload);
+    const relative = this.#relativeDirectory(reference, "audio");
+    const directory = this.#safePath(relative);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const resolved = await this.resolveAudio(reference, clip);
+    try {
+      await publishResourceFile(resolved.absolutePath, bytes);
+      await syncDirectory(directory);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      await readVoiceClip(resolved); // Same Session and digest, including lost-ACK retries.
+    }
+    return clip;
+  }
+
+  async resolveAudio(reference, value) {
+    const clip = voiceReference(value);
+    const relative = this.#relativeDirectory(reference, "audio");
+    const directory = this.#safePath(relative);
+    if (await realpath(directory).catch(() => null) !== join(this.canonicalEnvironmentRoot, relative)) {
+      throw invalidAudio();
+    }
+    return { ...clip, absolutePath: join(directory, clip.sha256 + ".wav") };
+  }
+
   async removeUnsentImage(reference, managedPath) {
     this.#assertOwned(reference, managedPath);
     if (managedImagePin(managedPath)) return { removed: true }; // The grant belongs to the Artifact.
@@ -372,16 +399,16 @@ export class ChatResourceService {
     return `${this.#relativeDirectory(reference)}/${safeSegment(identifier, "missing")}.missing`;
   }
 
-  #relativeDirectory(reference) {
+  #relativeDirectory(reference, media = "images") {
     const session = reference?.metadata?.session ?? {};
     const logicalSessionId = safeSegment(reference?.logicalSessionId ?? reference?.sessionId, "session");
     if (session.taskId) {
-      return `chat-resources/tasks/${safeSegment(session.taskId, "task")}/${logicalSessionId}/images`;
+      return `chat-resources/tasks/${safeSegment(session.taskId, "task")}/${logicalSessionId}/${media}`;
     }
     if (session.projectId) {
-      return `chat-resources/projects/${safeSegment(session.projectId, "project")}/${logicalSessionId}/images`;
+      return `chat-resources/projects/${safeSegment(session.projectId, "project")}/${logicalSessionId}/${media}`;
     }
-    return `chat-resources/sessions/${logicalSessionId}/images`;
+    return `chat-resources/sessions/${logicalSessionId}/${media}`;
   }
 
   #assertOwned(reference, managedPath) {
@@ -406,7 +433,7 @@ export class ChatResourceService {
 // Track an entire public host operation, including its nested file operations.
 // Once admission is paused, already accepted operations may finish; no new
 // import or cleanup can escape the migration/shutdown drain.
-for(const name of ['readMessageResource','importImage','readImage','bindMessageImages','importImageData','removeUnsentImage',
+for(const name of ['readMessageResource','importImage','readImage','bindMessageImages','importImageData','importAudio','resolveAudio','removeUnsentImage',
   'reclaimSession','reclaimDeletedTask','copyForkMetadata','exists']) {
   const execute=ChatResourceService.prototype[name];
   Object.defineProperty(ChatResourceService.prototype,name,{value:function(...args){
@@ -499,7 +526,7 @@ async function syncDirectory(path) {
   finally { await handle.close(); }
 }
 
-async function publishImageFile(path, data) {
+async function publishResourceFile(path, data) {
   const temporary = `${path}.${randomUUID()}.pending`;
   try {
     await durableWrite(temporary, data);

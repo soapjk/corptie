@@ -158,6 +158,108 @@ struct SessionSyncTests {
         #expect(try cache.load("s") == nil)
     }
 
+    @Test func voiceHistoryFetchesOnlyTheRequestedMessageAndRejectsInvalidBytes() async throws {
+        let json = #"{"id":"m:1","type":"userMessage","text":"🎙 0:02","audio":{"sampleCount":24001}}"#
+        let message = try JSONDecoder().decode(ClientMessage.self, from: Data(json.utf8))
+        let attachment = try #require(message.audio)
+        #expect(attachment.seconds == 2)
+        let restored = try JSONDecoder().decode(ClientMessage.self, from: JSONEncoder().encode(message))
+        #expect(restored.audio == attachment)
+        for invalid in [
+            json.replacingOccurrences(of: "24001", with: "720001"),
+            json.replacingOccurrences(of: "24001", with: "5999"),
+            json.replacingOccurrences(of: "userMessage", with: "agentMessage"),
+            json.replacingOccurrences(of: #""audio":"#, with: #""withdrawn":true,"audio":"#),
+            #"{"id":"m:1","type":"userMessage","text":"🎙 0:02"}"#
+        ] {
+            let decoded = try JSONDecoder().decode(ClientMessage.self, from: Data(invalid.utf8))
+            #expect(decoded.audio == nil)
+        }
+        let clip = try #require(ClientVoiceClip(pcm16: Data(repeating: 42, count: 48_002), model: "audio"))
+        func api(_ data: Data, mime: String = "audio/wav") throws -> ClientSessionAPI {
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+                data: { request in
+                    let url = try #require(request.url)
+                    #expect(url.path == "/client/v1/sessions/s1/audio")
+                    #expect(request.httpMethod == "GET")
+                    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                    #expect(query == [URLQueryItem(name: "itemId", value: message.id)])
+                    return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                        headerFields: ["Content-Type": mime])!)
+                }, bytes: { _ in throw CancellationError() })
+            return ClientSessionAPI(transport: transport)
+        }
+        let result = try await api(clip.data).voice(sessionId: "s1", itemId: message.id, attachment: attachment)
+        #expect(result == clip.data)
+        for invalid in try [api(Data(clip.data.dropLast())), api(Data(count: clip.data.count)),
+                            api(clip.data, mime: "text/plain")] {
+            await #expect(throws: ClientConnectionError.invalidResponse) {
+                _ = try await invalid.voice(sessionId: "s1", itemId: message.id, attachment: attachment)
+            }
+        }
+    }
+
+    @Test func voiceCommandCarriesOnlyAnUploadReferenceAndChecksTheModel() async throws {
+        let clip = try #require(ClientVoiceClip(pcm16: Data(repeating: 17, count: 48_000), model: "voice"))
+        let sha = SHA256.hash(data: clip.data).map { String(format: "%02x", $0) }.joined()
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { request in
+                let url = try #require(request.url)
+                let reply: [String: Any]
+                if url.lastPathComponent == "capabilities" {
+                    reply = ["schemaVersion": 1, "sessionId": "s1", "readMessages": true, "currentModel": "voice",
+                        "send": ["available": true], "stop": ["available": false], "sendAudio": true,
+                        "reliableMessages": ["version": 1, "messageIdentityVersion": 2, "maximumAgeSeconds": 604800],
+                        "imageUploads": ["version": 1, "maximumImages": 8, "maximumBytes": 20971520,
+                                         "chunkBytes": 524288, "maximumAgeSeconds": 604800]]
+                } else if url.lastPathComponent == "composer" {
+                    reply = ["schemaVersion": 1, "sessionId": "s1", "currentModel": "voice",
+                        "models": [["id": "voice", "name": "Voice", "reasoningLevels": [], "audioInput": true]],
+                        "switchModel": ["available": true], "switchReasoning": ["available": false]]
+                } else {
+                    let data = try #require(request.httpBody)
+                    let body = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+                    let begin = request.httpMethod == "POST"
+                    if begin {
+                        #expect(body["fileName"] as? String == "voice.wav")
+                        #expect(body["uploadId"] as? String == "request_voice-audio")
+                    } else {
+                        #expect(request.httpMethod == "PUT")
+                        #expect(body["dataBase64"] as? String == clip.data.base64EncodedString())
+                    }
+                    #expect(body["sha256"] as? String == sha)
+                    reply = ["schemaVersion": 1, "offset": begin ? 0 : clip.data.count,
+                             "byteLength": clip.data.count, "sha256": sha, "uploadId": "request_voice-audio"]
+                }
+                return (try JSONSerialization.data(withJSONObject: reply),
+                    HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw CancellationError() })
+        let api = ClientSessionAPI(transport: transport)
+        #expect(try await api.voiceInputModel(sessionId: "s1") == "voice")
+        let socket = TestSessionSocket()
+        let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })
+        let handle = await client.openSession("s1")
+        _ = try await socket.handshake()
+        let sending = Task {
+            do {
+                return try await api.sendSynchronized(using: client, sessionID: "s1", commandID: "request_voice",
+                    messageID: "msg", createdAt: "now", text: clip.label, images: [], mentions: [], voice: clip) {}
+            } catch { socket.close(); throw error }
+        }
+        var outgoing = socket.outgoing.stream.makeAsyncIterator()
+        let frame = try #require(await outgoing.next())
+        #expect(frame["params"]["text"].text == "")
+        #expect(frame["params"]["audioUpload"]["sha256"].text == sha)
+        #expect(frame["params"]["audioUpload"]["model"].text == "voice")
+        #expect(frame["params"]["imageUploadIds"] == .null)
+        #expect(try JSONEncoder().encode(frame).count < 1024)
+        socket.push(["type": .string("receipt"), "commandId": .string("request_voice"),
+                     "status": .string("accepted"), "messageId": .string("client:accepted")])
+        #expect(try await sending.value.messageId == "client:accepted")
+        await handle.close()
+        await client.shutdown()
+    }
+
     @Test func subscriptionFailureKeepsCommandReceiptAlive() async throws {
         let socket = TestSessionSocket()
         let client = SessionSyncClient(connect: { socket }, history: { _, _ in throw CancellationError() })

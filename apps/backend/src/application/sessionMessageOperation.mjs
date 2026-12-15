@@ -1,3 +1,4 @@
+import { unsupportedAudio } from "./voiceClip.mjs";
 import { assertDispatchAuditScope } from "../store/dispatchMemoryAudit.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
@@ -85,6 +86,9 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const slashCommand = parseSlashCommand(value);
   if (!directAdmission || slashCommand || isClearCommand(value)) store.assertOrdinarySendAllowed?.(reference);
   if (!directAdmission && !activeAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
+  if (message.audio && !agentProviderRegistry.supports(reference.providerId, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_AUDIO)) {
+    throw unsupportedAudio();
+  }
   if (message.images.length > 0 && !agentProviderRegistry.supports(
     reference.providerId,
     AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE
@@ -399,7 +403,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 }
 
 async function resolveConfirmation(reference, message, source) {
-  if (message.images.length) return null;
+  if (message.audio || message.images.length) return null;
   const reply = collaborationConfirmationReply(message.text);
   if (!reply) return null;
   const sessionId = reference.logicalSessionId ?? reference.sessionId;
@@ -474,6 +478,7 @@ async function admitResolvedMessage(reference, message, source, latencyTrace, on
     return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference, logical, onScheduled);
   }
   for (const capability of [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
+    ...(message.audio ? [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_AUDIO] : []),
     ...(message.images.length ? [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE] : [])]) {
     if (!agentProviderRegistry.supports(reference.providerId, capability)) {
       throw Object.assign(new Error("Provider capability unavailable"), { code: "CAPABILITY_UNSUPPORTED", statusCode: 409 });
@@ -510,6 +515,10 @@ function collaborationConfirmationReply(value) {
 async function resolvedConversationMessage(reference, input, latencyTrace) {
   const message = normalizeConversationMessage(input);
   const startedAt = Date.now();
+  if (message.audio) {
+    const audio = await chatResourceService.resolveAudio(reference, message.audio);
+    return { ...message, audio };
+  }
   if (!message.images.length) return message;
   logSessionMessageLatency(latencyTrace, "attachments_started", { count: message.images.length });
   const images = new Array(message.images.length);
@@ -544,7 +553,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     ? await beforeMessageDispatch(() => chatResourceService.bindMessageImages(reference, normalized))
     : normalized;
   const activeRun = sessionHasActiveRun(session);
-  const active = !pinned && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
+  const active = !pinned && !normalized.audio && (!sessionApplicationService.publishedContexts || sessionApplicationService.publishedContexts.current(reference))
     && admitActiveUserMessage && (source.clientReceipt || ["desktop", "feishu"].includes(source.type)) && (!activeRun || freshIntent && reference?.ordinaryDispatch) && !parseParentChildStop(message)
     && reference && reference === sessionBindingReadinessProbe.activeReference?.(session.id);
   const agent = active && session.agentId ? { agentId: session.agentId }

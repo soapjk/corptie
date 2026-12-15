@@ -266,7 +266,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (!row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || !row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -365,7 +365,7 @@ struct MacSharedMessageTextCard: View {
                         heldTableWidth: layout.heldTableWidth,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
-                        source: row.scheduledMessageSource, handlers: row.messageHandlers,
+                        source: row.scheduledMessageSource, handlers: row.messageHandlers, voice: row.voice,
                         attachedFailures: row.attachedFailures, canCopy: row.canCopyMessage,
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
                         resend: row.failedSubmissionID.flatMap { messageID in row.sessionID.map { sessionID in
@@ -422,6 +422,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let memoryMarkers: [AppKitChatTimelineRow.MessageMemoryBadge]
     let source: String?
     let handlers: [MessageHandler]?
+    let voice: (itemID: String, attachment: ClientVoiceAttachment)?
     let attachedFailures: [AppKitChatTimelineRow.FailureDetail]
     @State private var showingFailure = false
     let canCopy: Bool
@@ -460,6 +461,13 @@ private struct MacOrdinaryMessageCardRegion: View {
                 MacMessageAttachmentStrip(sessionID: sessionID, images: images, layout: imageLayout, geometryChanged: onImageGeometryChanged)
             }
         } prose: { _ in
+            if let voice, let sessionID {
+                ConversationVoicePlayback(sessionID: sessionID, attachment: voice.attachment) {
+                    let api = ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
+                    return try await api.voice(sessionId: sessionID, itemId: voice.itemID, attachment: voice.attachment)
+                }
+                .id([sessionID, voice.itemID])
+            } else {
                 MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, animatesAppend: isStreamingReply,
                     width: cardWidth - 20, heldTableWidth: heldTableWidth,
                     baseDirectory: baseDirectory, contextMenu: contextMenu)
@@ -467,6 +475,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                     // Configure the overflow scroller inside a tall card. A
                     // probe outside the card can only see the whole timeline.
                     .background { if style == .user { ConsoleOverlayScroller() } }
+            }
         } handlers: {
                 if let handlers, !handlers.isEmpty {
                     MessageHandlerControl(handlers: handlers) { handler in

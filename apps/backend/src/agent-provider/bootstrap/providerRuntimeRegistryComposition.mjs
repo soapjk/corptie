@@ -117,7 +117,7 @@ export function createProviderRuntimeRegistryComposition({
         signal: input.signal,
         executionPolicy: input.executionPolicy,
         outputSchema: input.outputSchema,
-        images: input.images, onText: input.onText,
+        images: input.images, audio: input.audio, onText: input.onText,
         permissionProfile: input.permissionProfile,
         developerInstructions: input.developerInstructions,
         threadSource: input.purpose

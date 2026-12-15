@@ -360,9 +360,6 @@ struct SessionConversationSurface: View {
                 SessionMessageComposerSurface(sessionId: sessionId, draftRepository: composerDraftRepository,
                     modelCatalog: backendClient.modelCatalog, backendClient: backendClient,
                     allowsModelSwitch: allowsModelSwitch, compact: compactComposer,
-                    isReady: selectedSession?.isReady ?? false,
-                    notReadyReason: selectedSession?.notReadyReason,
-                    activityStatus: renderInputs.syncActivity ?? timelineState.syncActivity,
                     onSubmissionStarted: { if acceptsPresentationUpdates { hasSubmittedMessage = true } },
                     onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                     quickMessagePresentation: quickMessagePresentation, renderInputs: renderInputs)
@@ -374,9 +371,6 @@ struct SessionConversationSurface: View {
                 modelCatalog: backendClient.modelCatalog,
                 allowsModelSwitch: allowsModelSwitch,
                 compact: compactComposer,
-                isReady: selectedSession?.isReady ?? false,
-                notReadyReason: selectedSession?.notReadyReason,
-                activityStatus: renderInputs?.syncActivity ?? timelineState.syncActivity,
                 onSubmissionStarted: { hasSubmittedMessage = true },
                 onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                 quickMessagePresentation: quickMessagePresentation
@@ -471,7 +465,8 @@ struct SessionConversationSurface: View {
             restoreCachedProjectionDisplayCacheIfNeeded()
             restoreMissingHistoryAnchorIfNeeded()
         }
-        .onChange(of: sessionId) { _, _ in
+        .onChange(of: sessionId) { previous, _ in
+            ConversationVoicePlayback.stop(in: previous)
             hasSubmittedMessage = false
             navigationEpoch &+= 1
             navigationTask?.cancel(); navigationTask = nil
@@ -509,6 +504,7 @@ struct SessionConversationSurface: View {
                 if let detail = displayedTimelineSnapshot { updateCachedDisplayEntries(for: detail) }
                 restoreMissingHistoryAnchorIfNeeded()
             } else {
+                ConversationVoicePlayback.stop(in: sessionId)
                 displayProjectionTask?.cancel(); displayProjectionTask = nil
                 pendingProjectionSourceSignature = nil
                 historyAnchorRestoreTask?.cancel(); historyAnchorRestoreTask = nil
