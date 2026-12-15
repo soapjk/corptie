@@ -26,12 +26,14 @@ test("shared catalog and common commands work without a Provider-specific comman
   assert.deepEqual(manager.calls, [["rename", "native:claude", "new-title"]]);
 });
 
-test("bootstrap does not advertise command execution without an implementation", () => {
+test("bootstrap does not advertise command execution or service tiers without an implementation", () => {
   const registry = createAgentProviderRuntimeRegistry({
     claudeProvider: createClaudeAcpProvider(recordingManager()),
     codexOperations: recordingCodexOperations()
   });
   assert.equal(registry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.CONVERSATION_COMMAND), false);
+  assert.equal(registry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH), false);
+  assert.equal(registry.supports("claude-sdk", AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH), false);
 });
 
 test("history reconciliation invokes only the registered reader for the bound thread", async () => {

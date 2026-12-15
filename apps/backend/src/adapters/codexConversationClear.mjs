@@ -30,6 +30,7 @@ export function createCodexConversationClear({
       cwd,
       ...permissions,
       model,
+      serviceTier: session.external?.currentServiceTier ?? undefined,
       ...await collaborationThreadOptionsForSession(sessionId)
     });
     await codexRuntime.setThreadName(started.thread.id, title).catch((error) => {
@@ -63,6 +64,7 @@ export function createCodexConversationClear({
           currentModel: model ?? started.model ?? null,
           currentReasoningLevel: reasoningLevel ?? started.reasoningEffort ?? null
         }).external,
+        currentServiceTier: session.external?.currentServiceTier ?? null,
         activeTurnId: null
       }
     }, permissions);

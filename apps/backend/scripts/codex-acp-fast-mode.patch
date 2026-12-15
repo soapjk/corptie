@@ -1,0 +1,13 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -37681,7 +37681,9 @@
+     if (!withReasoningEfforts) return option;
+     const model = availableModels.find((candidate) => candidate.id === option.value);
+     const efforts = model ? modelReasoningEfforts(model) : null;
+-    return efforts ? { ...option, _meta: withAirMeta(void 0, AIR_MODEL_REASONING_EFFORTS_KEY, efforts) } : option;
++    const meta = efforts ? withAirMeta(void 0, AIR_MODEL_REASONING_EFFORTS_KEY, efforts) : void 0;
++    if (modelSupportsFast(model)) return { ...option, _meta: { ...meta, corptie: { supportsFast: true } } };
++    return meta ? { ...option, _meta: meta } : option;
+   });
+   const recommendation = recommendedModelId && options.some((option) => option.value === recommendedModelId) ? recommendedModelId : void 0;
+   return {

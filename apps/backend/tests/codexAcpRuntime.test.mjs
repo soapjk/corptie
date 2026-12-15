@@ -279,6 +279,39 @@ test("service tier switches use the speed option advertised by the pinned ACP ad
   await f.runtime.close();
 });
 
+test("Fast uses the live selector after model switches, including boolean options and removal", async t => {
+  const model = { id: "model", category: "model", currentValue: "ordinary" };
+  const fast = { id: "fast-mode", category: "speed", type: "boolean", currentValue: true };
+  const f = fixture((method, input) => {
+    if (method === "session/new") return { sessionId: "session", configOptions: [model] };
+    if (input.configId === model.id) model.currentValue = input.value;
+    if (input.configId === fast.id) fast.currentValue = input.value;
+    return { configOptions: model.currentValue === "ordinary" ? [model] : [model, fast] };
+  });
+  t.after(() => f.runtime.close());
+  await f.runtime.startThread({ cwd: "/work" });
+  await f.runtime.updateThreadSettings("session", { model: "supported", serviceTier: "default" });
+  await f.runtime.updateThreadSettings("session", { serviceTier: "priority" });
+  await f.runtime.updateThreadSettings("session", { model: "ordinary", serviceTier: "default" });
+  await assert.rejects(f.runtime.updateThreadSettings("session", { serviceTier: "priority" }), { code: "CAPABILITY_UNSUPPORTED" });
+  assert.deepEqual(f.calls.slice(1).map(([, p]) => [p.configId, p.type, p.value]),
+    [["model", undefined, "supported"], ["fast-mode", "boolean", false],
+      ["fast-mode", "boolean", true], ["model", undefined, "ordinary"]]);
+});
+
+test("an unconfirmed Fast change does not start a prompt or change a different speed control", async t => {
+  const configOptions = [{ id: "other", category: "speed", currentValue: "off" },
+    { id: "fast-mode", category: "speed", currentValue: "on" }];
+  const f = fixture(() => ({ sessionId: "session", configOptions }));
+  t.after(() => f.runtime.close());
+  const { thread } = await f.runtime.startThread({ cwd: "/work" });
+  assert.equal(thread.currentServiceTier, "priority");
+  await assert.rejects(f.runtime.startTurn(thread.id, "test", { serviceTier: "default" }),
+    { code: "SERVICE_TIER_CONFIGURATION_UNCONFIRMED" });
+  assert.deepEqual(f.calls.slice(1).map(([method, p]) => [method, p.configId, p.value]),
+    [["session/set_config_option", "fast-mode", "off"]]);
+});
+
 test("background no-tools opens an isolated workspace and never publishes product events", async () => {
   const f = fixture((method, _input, options) => {
     if (method !== "session/prompt") return;

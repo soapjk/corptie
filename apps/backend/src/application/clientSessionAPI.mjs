@@ -549,6 +549,7 @@ export class ClientSessionAPI {
       fork: this.fork ? actions.fork ?? { available: false } : { available: false },
       switchModel: actions.switchModel ?? { available: false },
       switchReasoning: actions.switchReasoning ?? { available: false },
+      switchServiceTier: actions.switchServiceTier ?? { available: false, reason: "CAPABILITY_UNSUPPORTED" },
       cancelQueuedMessage: Boolean(this.cancelQueuedMessageHandler),
       messageQueue: Boolean(this.setMessageQueuePausedHandler && this.cancelQueuedMessageHandler),
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
@@ -568,6 +569,7 @@ export class ClientSessionAPI {
       },
       currentModel: resolved.session.external?.currentModel ?? null,
       currentReasoningLevel: resolved.session.external?.currentReasoningLevel ?? null,
+      currentServiceTier: resolved.session.external?.currentServiceTier ?? null,
       readMessages: true,
       send: { available: actions.send?.available === true, reason: actions.send?.reason ?? null },
       stop: { available: actions.interrupt?.available === true, reason: actions.interrupt?.reason ?? null } };
@@ -665,9 +667,10 @@ export class ClientSessionAPI {
       if (!input || Array.isArray(input) || typeof input !== "object"
           || Object.keys(input).length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
       const key = Object.keys(input)[0];
-      if (!["model", "reasoningLevel"].includes(key) || typeof input[key] !== "string"
+      const fields = { model: "switchModel", reasoningLevel: "switchReasoning", serviceTier: "switchServiceTier" };
+      if (!Object.hasOwn(fields, key) || typeof input[key] !== "string"
           || !input[key].trim() || input[key].length > 256) throw deviceError("INVALID_CONFIGURATION", 400);
-      const action = (await this.actions(session))[key === "model" ? "switchModel" : "switchReasoning"];
+      const action = (await this.actions(session))[fields[key]];
       if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
       await this.composer.update(sessionId, key, input[key]);
     }
@@ -680,10 +683,14 @@ export class ClientSessionAPI {
       defaultModel: catalog.defaultModel ?? null, defaultReasoningLevel: catalog.defaultReasoningLevel ?? null,
       currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
+      currentServiceTier: catalog.currentServiceTier ?? null,
       models: (catalog.models ?? []).map(model => ({ id: model.id, name: model.name,
+        serviceTiers: (model.serviceTiers ?? []).filter(tier => typeof tier?.id === "string" && typeof tier.name === "string")
+          .map(({ id, name }) => ({ id, name })),
         reasoningLevels: model.reasoningLevels ?? [], defaultReasoningLevel: model.defaultReasoningLevel ?? null })),
       switchModel: actions.switchModel ?? { available: false },
-      switchReasoning: actions.switchReasoning ?? { available: false } };
+      switchReasoning: actions.switchReasoning ?? { available: false },
+      switchServiceTier: actions.switchServiceTier ?? { available: false, reason: "CAPABILITY_UNSUPPORTED" } };
   }
 
   async receipt(identity, requestId, syncTarget = false) {

@@ -46,13 +46,30 @@ import CorptieConversation
         case .model, .reasoning:
             let value = configuration.selection(field)
             guard value.canSelect, value.choices.contains(where: { $0.id == id && $0.available }) else { throw ClientDetailConfigurationFailure.unavailable }
-            await workspace.configureComposer(connection, update: [field == .model ? "model" : "reasoningLevel": id])
-            guard store.connected, store.snapshot?.sessionId == sessionID,
-                  store.snapshot?.environment["provider"].text == expectedProvider, workspace.selection == sessionID else {
-                throw ClientDetailConfigurationFailure.unconfirmed("会话绑定已变化，请核对当前配置；未重发操作")
-            }
-            let result = field == .model ? workspace.composerConfiguration?.currentModel : workspace.composerConfiguration?.currentReasoningLevel
-            guard result == id else { throw ClientDetailConfigurationFailure.unconfirmed("配置更新尚未确认，请核对当前值；不要重复提交") }
+            try await update(field == .model ? "model" : "reasoningLevel", id, provider: expectedProvider,
+                             selection: field == .model ? \.currentModel : \.currentReasoningLevel)
+        }
+    }
+
+    func selectServiceTier(_ id: String) async throws {
+        guard workspace.selection == sessionID, connection.connected, store.connected,
+              store.snapshot?.sessionId == sessionID, !locked, !workspace.configuringComposer,
+              workspace.composerConfiguration?.fastMode?.selection(enabled: ComposerServiceTier.isFast(id)) == id else {
+            throw ClientDetailConfigurationFailure.unavailable
+        }
+        try await update("serviceTier", id, provider: store.snapshot?.environment["provider"].text,
+                         selection: \.currentServiceTier)
+    }
+
+    private func update(_ key: String, _ id: String, provider: String?,
+                        selection: KeyPath<ClientComposerConfiguration, String?>) async throws {
+        await workspace.configureComposer(connection, update: [key: id])
+        guard store.connected, store.snapshot?.sessionId == sessionID,
+              store.snapshot?.environment["provider"].text == provider, workspace.selection == sessionID else {
+            throw ClientDetailConfigurationFailure.unconfirmed("会话绑定已变化，请核对当前配置；未重发操作")
+        }
+        guard workspace.composerConfiguration?[keyPath: selection] == id else {
+            throw ClientDetailConfigurationFailure.unconfirmed("配置更新尚未确认，请核对当前值；不要重复提交")
         }
     }
     func reload() async {

@@ -1,6 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { acpModelCatalog, createProviderModelCatalogLoaders } from "../src/adapters/providerModelCatalogLoaders.mjs";
+
+test("the installed Codex ACP adapter advertises Fast per model without opening a thread", async t => {
+  // Use the real pinned adapter and SDK, with a synthetic stdio app-server.
+  const root = await mkdtemp(join(tmpdir(), "corptie-fast-catalog-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = join(root, "codex.cjs");
+  await writeFile(executable, `#!/usr/bin/env node
+const models = ["selected", "alternate", "ordinary"].map(id => ({
+  id, model: id, displayName: id, description: id, isDefault: id === "selected",
+  defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "high", description: "High" }],
+  additionalSpeedTiers: id === "ordinary" ? [] : ["fast"]
+}));
+const replies = {
+  initialize: { codexHome: process.env.CODEX_HOME },
+  "account/read": { account: null, requiresOpenaiAuth: false },
+  "experimentalFeature/list": { data: [] }, "permissionProfile/list": { data: [] },
+  "config/read": { config: { model: "selected" }, layers: [], origins: {} },
+  "model/list": { data: models, nextCursor: null }
+};
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method } = JSON.parse(line);
+  if (id == null) return;
+  const reply = Object.hasOwn(replies, method) ? { result: replies[method] } : { error: { code: -32601, message: method } };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, ...reply }));
+});`, { mode: 0o700 });
+  const loader = createProviderModelCatalogLoaders({
+    defaultWorkspacePath: () => root, codexCommand: () => executable,
+    codexEnvironment: () => ({ PATH: process.env.PATH, HOME: root, CODEX_HOME: root })
+  });
+  const catalog = await loader.loadCodexModels();
+  assert.equal(catalog.currentModel, "selected");
+  const fast = [{ id: "priority", name: "Fast" }];
+  assert.deepEqual(catalog.models.map(row => row.serviceTiers), [fast, fast, []]);
+  assert.deepEqual(catalog.models[1].reasoningLevels, ["high"]);
+});
 
 test("ACP catalog discovery uses the selected account and releases each discovery session", async () => {
   const calls = [];

@@ -17,6 +17,7 @@ test("readiness stamps cover route/options/permissions/catalog but exclude unrel
   }
   for (const patch of [{ routingVersion: 2 }, { sessionId: "other" }, { providerSessionId: "other-native" }, { readinessContractRevision: "tools:2" },
     { metadata: { session: { external: { currentModel: "changed" } } } },
+    { metadata: { session: { external: { currentModel: "model", currentServiceTier: "priority" } } } },
     { metadata: { session: { external: { permissions: { access: "changed" } } } } }]) {
     assert.notEqual(sessionReadinessStamp({ ...reference, ...patch }), stamp);
   }

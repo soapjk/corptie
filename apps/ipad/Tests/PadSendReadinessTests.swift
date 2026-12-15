@@ -7,6 +7,43 @@ import CorptieClientSecurity
 
 @MainActor
 struct PadSendReadinessTests {
+    @Test(arguments: ["priority", "default"])
+    func fastModeReflectsOnlyTheConfirmedSessionTier(reply: String) async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:19302")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions/session/composer")
+            #expect(request.httpMethod == "POST")
+            let body = try #require(request.httpBody)
+            #expect(try JSONDecoder().decode([String: String].self, from: body) == ["serviceTier": "priority"])
+            let data = Data("""
+            {"schemaVersion":1,"sessionId":"session","modelCatalogScope":"scope","currentModel":"m",
+             "currentServiceTier":"\(reply)","models":[{"id":"m","name":"Model","reasoningLevels":[],
+             "serviceTiers":[{"id":"priority","name":"Fast"}]}],"switchModel":{"available":true},
+             "switchReasoning":{"available":false},"switchServiceTier":{"available":true}}
+            """.utf8)
+            return (data, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }, bytes: { _ in throw URLError(.cancelled) })
+        let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
+        let suite = "composer-fast-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = PadWorkspace(defaults: defaults)
+        workspace.selection = "session"
+        workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data("""
+        {"schemaVersion":1,"sessionId":"session","modelCatalogScope":"scope","currentModel":"m",
+         "readMessages":true,"send":{"available":true},"stop":{"available":false},"composer":true,
+         "switchServiceTier":{"available":true},"currentServiceTier":"default"}
+        """.utf8))
+        let key = workspace.presentationReadKey(connection)
+        await workspace.configureComposer(connection, update: ["serviceTier": "priority"])
+        #expect(workspace.capabilities?.currentServiceTier == reply)
+        #expect((workspace.presentationReadKey(connection) != key) == (reply == "priority"))
+        #expect((workspace.composerConfiguration?.fastMode?.isOn == true) == (reply == "priority"))
+        #expect(!workspace.configuringComposer)
+    }
+
     @Test func cancelledComposerReadDoesNotDropReplacementWhileLeaseIsHeld() async throws {
         let probe = ComposerReplacementProbe()
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:19302")!)

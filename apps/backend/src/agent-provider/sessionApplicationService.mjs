@@ -87,6 +87,7 @@ export class SessionApplicationService {
       defaultModel: catalog?.currentModel ?? null,
       defaultReasoningLevel: catalog?.currentReasoningLevel ?? null,
       currentModel,
+      currentServiceTier: session?.external?.currentServiceTier ?? null,
       currentReasoningLevel: session?.external?.currentReasoningLevel ?? modelDefault
         ?? (currentModel === catalog?.currentModel ? catalog?.currentReasoningLevel ?? null : null)
     };
@@ -1140,19 +1141,26 @@ export class SessionApplicationService {
 
   async switchServiceTier(sessionId, tier, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    assertTaskNotArchived(reference);
     if (!providerSupports(this.registry.get(reference.providerId), AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH)) {
       throw new AgentProviderCapabilityError(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH);
     }
     const current = reference.metadata?.session;
+    if (current?.awaitingStartupBinding) {
+      throw Object.assign(new Error("Session is not ready."), { code: "SESSION_NOT_READY", statusCode: 409 });
+    }
     if (["running", "blocked"].includes(current?.status)) {
-      throw Object.assign(new Error("Wait for the current turn before changing service tier."), { code: "SESSION_BUSY" });
+      throw Object.assign(new Error("Wait for the current turn before changing service tier."), { code: "SESSION_BUSY", statusCode: 409 });
     }
     const value = requiredText(tier, "service tier");
-    const catalog = await this.listModels(reference.providerId, context);
-    const modelId = current?.external?.currentModel ?? catalog?.currentModel;
-    const model = catalog?.models?.find((entry) => entry.id === modelId);
-    if (value !== "default" && !model?.serviceTiers?.some((entry) => entry.id === value)) {
-      throw Object.assign(new Error("This model does not advertise the requested service tier."), { code: "SERVICE_TIER_UNSUPPORTED" });
+    // Turning Fast off must still work after an account or catalog change.
+    if (value !== "default") {
+      const catalog = await this.listModels(reference.providerId, context);
+      const modelId = current?.external?.currentModel ?? catalog?.currentModel;
+      const model = catalog?.models?.find((entry) => entry.id === modelId);
+      if (!model?.serviceTiers?.some((entry) => entry.id === value)) {
+        throw Object.assign(new Error("This model does not advertise the requested service tier."), { code: "SERVICE_TIER_UNSUPPORTED", statusCode: 409 });
+      }
     }
     return this.registry.invoke(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH,
       reference, value, context);

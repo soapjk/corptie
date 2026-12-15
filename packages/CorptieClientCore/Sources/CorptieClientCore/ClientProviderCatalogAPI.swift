@@ -34,6 +34,38 @@ public struct ClientModelServiceTier: Decodable, Equatable, Sendable {
     }
 }
 
+/// Only the advertised tier ID is shared across sessions. The current choice
+/// and permission to change it always belong to the active session.
+public struct ComposerServiceTier: Equatable, Sendable {
+    public let isOn: Bool
+    public let available: Bool
+    public let reason: String?
+    private let advertisedID: String?
+
+    public init?(tiers: [ClientModelServiceTier]?, current: String?, available: Bool, reason: String? = nil) {
+        let id = Self.fastID(tiers)
+        let enabled = Self.isFast(current)
+        // If the catalog changes, keep an explicit way back to standard speed.
+        guard reason != "CAPABILITY_UNSUPPORTED", id != nil || enabled else { return nil }
+        self.advertisedID = id
+        self.isOn = enabled
+        self.available = available
+        self.reason = reason
+    }
+
+    public func selection(enabled: Bool) -> String? {
+        guard available, isOn != enabled else { return nil }
+        return enabled ? advertisedID : "default"
+    }
+
+    public static func fastID(_ tiers: [ClientModelServiceTier]?) -> String? {
+        tiers?.first(where: { $0.id == "fast" })?.id
+            ?? tiers?.first(where: { $0.id == "priority" })?.id
+    }
+
+    public static func isFast(_ tier: String?) -> Bool { tier == "fast" || tier == "priority" }
+}
+
 public struct ClientCatalogProvider: Identifiable, Decodable, Equatable, Sendable {
     public var executionEnabled: Bool? = nil
     public var isExecutionEnabled: Bool { executionEnabled != false }

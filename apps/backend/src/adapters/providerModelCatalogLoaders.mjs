@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { connectAcpAgent } from "./acpConnection.mjs";
 import { openAcpSession } from "./acpSession.mjs";
+import { codexFastModeOption } from "../utils/codexRuntimeConfig.mjs";
 
 function choices(option) {
   return (option?.options ?? []).flatMap(entry => entry.options ?? [entry]);
@@ -22,6 +23,9 @@ export function acpModelCatalog(setup) {
   const selector = options.find(option => option.category === "model");
   const effort = options.find(option => option.category === "thought_level");
   const selected = selector?.currentValue ?? setup.models?.currentModelId ?? null;
+  // session/options advertises a live speed selector only for its own model.
+  // Other models carry the same native capability in the pinned adapter's metadata.
+  const selectedSupportsFast = Boolean(codexFastModeOption(options));
   const entries = selector ? choices(selector) : (setup.models?.availableModels ?? [])
     .map(model => ({ ...model, value: model.modelId }));
   return {
@@ -30,8 +34,8 @@ export function acpModelCatalog(setup) {
     models: entries.map(model => ({
       id: model.value, name: model.name, description: model.description ?? "",
       ...reasoningFor(model, selected, effort),
-      serviceTiers: model.value === selected && options.some(option => option.id === "fast-mode"
-        && option.category === "speed") ? [{ id: "priority", name: "Fast" }] : []
+      serviceTiers: (model.value === selected ? selectedSupportsFast : model._meta?.corptie?.supportsFast === true)
+        ? [{ id: "priority", name: "Fast" }] : []
     }))
   };
 }

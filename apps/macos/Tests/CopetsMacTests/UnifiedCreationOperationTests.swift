@@ -51,6 +51,28 @@ final class UnifiedCreationOperationTests: XCTestCase {
         }
     }
 
+    func testUnconfirmedFastModeStopsFirstSendAndCanBeRetried() async throws {
+        let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
+        service.confirmTier = false
+        draft.start(input(), service: service)
+        await draft.operationTask?.value
+        XCTAssertNotNil(draft.error)
+        XCTAssertTrue(service.sent.isEmpty)
+        service.confirmTier = true
+        draft.start(input(), service: service)
+        await draft.operationTask?.value
+        XCTAssertEqual(service.calls, ["create", "permissions", "service-tier", "service-tier", "send"])
+        XCTAssertEqual(draft.createdSession?.external?.currentServiceTier, "priority")
+    }
+
+    func testMatchingInitialTierAvoidsAnExtraConfigurationRequest() async throws {
+        let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
+        service.session.external?.currentServiceTier = "priority"
+        draft.start(input(), service: service)
+        await draft.operationTask?.value
+        XCTAssertEqual(service.calls, ["create", "permissions", "send"])
+    }
+
     func testConfigurationFailuresKeepOriginalPageAndResumeOnlyUnfinishedSteps() async throws {
         for route in ["permissions", "service-tier"] {
             let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
@@ -384,7 +406,8 @@ private final class CreationServiceStub: UnifiedCreationServing {
     var sentImages: [[ChatImageReference]] = []
     var failOnce: String?
     var createDelay: Duration = .zero
-    let session: TaskSession
+    var confirmTier = true
+    var session: TaskSession
     init() throws {
         session = try JSONDecoder().decode(TaskSession.self, from: Data(#"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"provider:fixture","currentModel":"model:one"},"capabilities":{"canSwitchReasoning":true}}"#.utf8))
     }
@@ -411,6 +434,9 @@ private final class CreationServiceStub: UnifiedCreationServing {
         case .serviceTier(let tier):
             try check("service-tier")
             XCTAssertEqual(tier, "priority")
+            var result = session
+            if confirmTier { result.external?.currentServiceTier = tier }
+            return result
         default: XCTFail("Unexpected setting during session creation")
         }
         return session

@@ -356,6 +356,7 @@ export class SessionReadRepository {
         connectionStatus: providerConnectionStatus,
         currentModel: rawStatus.currentModel ?? rawStatus.resume?.currentModel ?? modelFromArgs(args),
         currentReasoningLevel: rawStatus.currentReasoningLevel ?? rawStatus.resume?.currentReasoningLevel ?? reasoningFromArgs(args),
+        currentServiceTier: rawStatus.currentServiceTier ?? rawStatus.resume?.currentServiceTier ?? null,
         cwd: activeCwd,
         source: rawStatus.source ?? row.command,
         args

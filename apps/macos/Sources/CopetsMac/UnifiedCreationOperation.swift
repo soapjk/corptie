@@ -102,10 +102,13 @@ extension UnifiedCreationDraft {
                     reasoningApplied = true
                 }
                 if !serviceTierApplied {
-                    if submission.supportsServiceTier {
+                    if submission.supportsServiceTier, session.external?.currentServiceTier != submission.serviceTier {
                         stage = .serviceTier
                         session = try await service.configure(session, setting: .serviceTier(submission.serviceTier))
                         createdSession = session
+                        guard session.external?.currentServiceTier == submission.serviceTier else {
+                            throw BackendError.message(L10n("Session configuration mismatch."))
+                        }
                     }
                     serviceTierApplied = true
                 }

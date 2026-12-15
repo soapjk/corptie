@@ -48,10 +48,11 @@ export async function openAcpConversation(options, setup, connect = connectAcpAg
     config = session.setup.configOptions ?? [];
     return {
       ...session,
+      get configOptions() { return config; },
       close: connection.close,
       managedProcesses: connection.managedProcesses,
-      async configure(category, value) {
-        const option = config.find(entry => entry.category === category);
+      async configure(category, value, configId) {
+        const option = config.find(entry => entry.category === category && (!configId || entry.id === configId));
         if (!option && category === "model" && session.setup.models?.availableModels?.some(model => model.modelId === value)) {
           if (session.setup.models.currentModelId !== value) await session.setModel(value);
           session.setup.models.currentModelId = value;

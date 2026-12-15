@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
+import CorptieClientCore
 import CorptieConversation
 
 /// Run the same fixture against both builds. Timings measure synchronous AppKit
@@ -129,7 +130,14 @@ final class ClientControlPerformanceTests: XCTestCase {
                     }
                 }
             } options: {
-                Text("Reasoning")
+                HStack(alignment: .bottom, spacing: 8) {
+                    if let mode = ComposerServiceTier(tiers: [.init(id: "priority", name: "Fast")],
+                                                      current: "default", available: true) {
+                        ConversationFastModeToggle(mode: mode, hint: "Fast") { _ in XCTFail("Unexpected Fast change") }
+                    }
+                    ConversationReasoningSlider("Reasoning", levels: ["low", "medium", "high", "max"],
+                        current: "high", label: { $0 ?? "" }) { _ in XCTFail("Unexpected reasoning change") }
+                }
             }
             .frame(width: 363, height: 285)
         }

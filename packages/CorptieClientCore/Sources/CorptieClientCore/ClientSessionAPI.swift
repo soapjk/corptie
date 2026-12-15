@@ -387,6 +387,7 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public let fork: Action?
     public let switchModel: Action?
     public let switchReasoning: Action?
+    public let switchServiceTier: Action?
     public let composer: Bool?
     public let sendImages: Bool?
     public let imageUploads: ImageUploads?
@@ -398,12 +399,14 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
     public let collaborationConfirmation: Action?
     public private(set) var currentModel: String?
     public private(set) var currentReasoningLevel: String?
+    public private(set) var currentServiceTier: String?
 
     /// Shared catalog reads combine this session snapshot with reusable model metadata.
     public mutating func acceptComposerSelection(_ result: ClientComposerConfiguration) {
         guard result.sessionId == sessionId, result.modelCatalogScope == modelCatalogScope else { return }
         currentModel = result.currentModel
         currentReasoningLevel = result.currentReasoningLevel
+        currentServiceTier = result.currentServiceTier
     }
 
     /// Host readiness of the Session ("ready" / "not_ready"); absent on older hosts.
@@ -553,6 +556,7 @@ public struct ClientComposerConfiguration: Decodable, Sendable {
         public let name: String
         public let reasoningLevels: [String]
         public let defaultReasoningLevel: String?
+        public let serviceTiers: [ClientModelServiceTier]?
     }
     public let modelCatalogScope: String?
     public let defaultModel: String?
@@ -561,9 +565,17 @@ public struct ClientComposerConfiguration: Decodable, Sendable {
     public let sessionId: String
     public let currentModel: String?
     public let currentReasoningLevel: String?
+    public let currentServiceTier: String?
     public let models: [Model]
     public let switchModel: ClientSessionCapabilities.Action
     public let switchReasoning: ClientSessionCapabilities.Action
+    public let switchServiceTier: ClientSessionCapabilities.Action?
+
+    public var fastMode: ComposerServiceTier? {
+        guard let action = switchServiceTier else { return nil }
+        return ComposerServiceTier(tiers: models.first { $0.id == currentModel }?.serviceTiers,
+            current: currentServiceTier, available: action.available, reason: action.reason)
+    }
 }
 
 struct UsageReadKey: Hashable, Sendable {
@@ -750,7 +762,9 @@ public struct ClientSessionAPI: Sendable {
             defaultReasoningLevel: catalog.defaultReasoningLevel, schemaVersion: 1, sessionId: capabilities.sessionId,
             currentModel: model,
             currentReasoningLevel: capabilities.currentReasoningLevel ?? fallback,
-            models: catalog.models, switchModel: switchModel, switchReasoning: switchReasoning)
+            currentServiceTier: capabilities.currentServiceTier,
+            models: catalog.models, switchModel: switchModel, switchReasoning: switchReasoning,
+            switchServiceTier: capabilities.switchServiceTier)
     }
 
     public func composer(sessionId: String, update: [String: String]? = nil) async throws -> ClientComposerConfiguration {

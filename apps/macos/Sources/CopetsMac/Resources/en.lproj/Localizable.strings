@@ -2285,7 +2285,9 @@
 
 "Session configuration mismatch." = "Session configuration mismatch.";
 
+"Reasoning" = "Reasoning";
 "Fast mode may use more quota or incur higher charges." = "Fast mode may use more quota or incur higher charges.";
+"Wait for this turn to finish before switching Fast mode." = "Wait for this turn to finish before switching Fast mode.";
 
 "用量加载失败" = "Usage could not be loaded";
 

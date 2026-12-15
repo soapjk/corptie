@@ -4,7 +4,7 @@ import CorptieConversation
 
 enum ComposerModelPickerContext {
     case session(TaskSession)
-    case draft(provider: String, reasoning: Binding<String?>, select: (String, String) -> Void)
+    case draft(provider: String, reasoning: Binding<String?>, serviceTier: Binding<String>, select: (String, String) -> Void)
 
     var session: TaskSession? {
         if case .session(let value) = self { return value }
@@ -14,20 +14,19 @@ enum ComposerModelPickerContext {
     var provider: String? {
         switch self {
         case .session(let session): session.external?.provider
-        case .draft(let provider, _, _): provider
+        case .draft(let provider, _, _, _): provider
         }
     }
 }
 
 /// Browsing is local to the open card. Only choosing a model changes the session.
-struct ComposerProviderModelPicker<Options: View>: View {
+struct ComposerProviderModelPicker: View {
     let context: ComposerModelPickerContext
     let activeModels: [CodexModel]
     let activeModelID: String
     @ObservedObject var catalog: ProviderCatalogStore
     let backend: BackendClient
     let canAct: () -> Bool
-    @ViewBuilder let options: () -> Options
     @State private var browsed: String?
     @State private var search = ""
     @State private var downloaded: CodexModelsResponse?
@@ -69,8 +68,8 @@ struct ComposerProviderModelPicker<Options: View>: View {
     @ViewBuilder private var reasoning: some View {
         let model = list.first { $0.id == selectedID }
         let levels = SessionReasoningSelection.availableLevels(modelID: selectedID, models: list, supportsSwitch: supportsReasoning)
-        let chosen = context.session?.external?.currentReasoningLevel ?? draftLevel
-        let level = chosen ?? model?.defaultReasoningLevel ?? ""
+        let draft = context.session == nil
+        let level = draft ? draftLevel : (context.session?.external?.currentReasoningLevel ?? model?.defaultReasoningLevel)
         if loading {
             Text(L10n("Loading models")).font(.caption)
         } else if loadError == nil {
@@ -81,21 +80,15 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 Button(L10n("No reasoning options") + " · " + L10n("Reload models")) { reload += 1 }
                     .buttonStyle(.corptieLink).font(.caption)
             } else {
-                Menu {
-                    if case .draft(_, let binding, _) = context {
-                        Button(L10n("Default")) { binding.wrappedValue = nil }
-                    }
-                    ForEach(levels, id: \.self) { value in
-                        Button { selectReasoning(value) } label: {
-                            Text(L10n(ComposerModelLabel.reasoningTitle(value)))
-                            if level == value { Image(systemName: "checkmark") }
+                ConversationReasoningSlider(L10n("Reasoning"), levels: levels, current: level, allowsDefault: draft,
+                    label: { value in
+                        if let value { return L10n(ComposerModelLabel.reasoningTitle(value)) }
+                        if let preset = model?.defaultReasoningLevel {
+                            return L10n("Default") + " · " + L10n(ComposerModelLabel.reasoningTitle(preset))
                         }
-                    }
-                } label: {
-                    Text(L10nFormat("Reasoning: %@", level.isEmpty ? L10n("Default") : L10n(ComposerModelLabel.reasoningTitle(level))))
-                }
-                .corptieMenuStyle()
-                .menuIndicator(.visible)
+                        return L10n("Default")
+                    }, select: selectReasoning)
+                    .id(selectedID)
             }
         }
     }
@@ -110,18 +103,18 @@ struct ComposerProviderModelPicker<Options: View>: View {
     }
 
     private var draftLevel: String? {
-        if case .draft(_, let binding, _) = context { return binding.wrappedValue }
+        if case .draft(_, let binding, _, _) = context { return binding.wrappedValue }
         return nil
     }
 
-    private func selectReasoning(_ value: String) {
-        guard canAct(), current, !applying, !loading, supportsReasoning,
-              list.first(where: { $0.id == selectedID })?.reasoningLevels?.contains(value) == true else { return }
-        if case .draft(_, let binding, _) = context {
+    private func selectReasoning(_ value: String?) {
+        guard canAct(), current, !applying, !loading, supportsReasoning else { return }
+        if let value, list.first(where: { $0.id == selectedID })?.reasoningLevels?.contains(value) != true { return }
+        if case .draft(_, let binding, _, _) = context {
             binding.wrappedValue = value
             return
         }
-        guard let session = context.session, session.external?.currentReasoningLevel != value else { return }
+        guard let value, let session = context.session, session.external?.currentReasoningLevel != value else { return }
         applying = true
         note = nil
         Task { @MainActor in
@@ -133,6 +126,38 @@ struct ComposerProviderModelPicker<Options: View>: View {
                     return
                 }
             } catch { note = error.localizedDescription }
+        }
+    }
+
+    private var fastMode: ComposerServiceTier? {
+        let tiers = list.first { $0.id == selectedID }?.serviceTiers
+        switch context {
+        case .draft(_, _, let selection, _):
+            guard providers.first(where: { $0.id == target })?.supports("configuration.serviceTier.switch") == true else { return nil }
+            return ComposerServiceTier(tiers: tiers, current: selection.wrappedValue, available: true)
+        case .session(let session):
+            guard let action = session.actions?.switchServiceTier else { return nil }
+            return ComposerServiceTier(tiers: tiers, current: session.external?.currentServiceTier,
+                available: action.available, reason: action.reason)
+        }
+    }
+
+    private func selectTier(_ tier: String) {
+        guard current, canAct(), !applying, !loading,
+              fastMode?.selection(enabled: ComposerServiceTier.isFast(tier)) == tier else { return }
+        switch context {
+        case .draft(_, _, let selection, _):
+            selection.wrappedValue = tier
+        case .session(let session):
+            applying = true
+            note = nil
+            Task { @MainActor in
+                defer { applying = false }
+                do {
+                    let result = try await backend.configureComposer(session: session, setting: .serviceTier(tier))
+                    if result.external?.currentServiceTier != tier { note = L10n("Session configuration mismatch.") }
+                } catch { note = error.localizedDescription }
+            }
         }
     }
 
@@ -176,7 +201,19 @@ struct ComposerProviderModelPicker<Options: View>: View {
                             else if loadError == nil { Text(L10n("No matching models")).foregroundStyle(.secondary) }
                         }
         } options: {
-                if current { reasoning; options() }
+                if current {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if let mode = fastMode {
+                            ConversationFastModeToggle(mode: mode,
+                                hint: mode.available ? L10n("Fast mode may use more quota or incur higher charges.")
+                                    : L10n(mode.reason == "SESSION_BUSY" ? "Wait for this turn to finish before switching Fast mode."
+                                        : "Session is not ready. Try again shortly."),
+                                select: selectTier)
+                                .disabled(loading)
+                        }
+                        reasoning
+                    }
+                }
                 if current, let session = context.session, session.status == .running || session.status == .blocked {
                     Text(L10n("Model and reasoning changes apply next turn."))
                         .font(.caption).foregroundStyle(.secondary)
@@ -217,7 +254,7 @@ struct ComposerProviderModelPicker<Options: View>: View {
     private func apply(_ model: CodexModel?) {
         guard canAct(), !applying else { return }
         let provider = target
-        if case .draft(_, _, let select) = context {
+        if case .draft(_, _, _, let select) = context {
             if loadedID == provider, let downloaded { catalog.acceptModels(downloaded, for: provider) }
             select(provider, model?.id ?? "")
             return

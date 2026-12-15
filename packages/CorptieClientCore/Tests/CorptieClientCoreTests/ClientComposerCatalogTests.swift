@@ -13,7 +13,8 @@ struct ClientComposerCatalogTests {
                 "schemaVersion": 1, "sessionId": session, "modelCatalogScope": "scope",
                 "defaultModel": "shared", "defaultReasoningLevel": "medium",
                 "models": [["id": "shared", "name": "Shared", "reasoningLevels": []],
-                           ["id": "session-1", "name": "Other", "reasoningLevels": ["high"], "defaultReasoningLevel": "high"]],
+                           ["id": "session-1", "name": "Other", "reasoningLevels": ["high"], "defaultReasoningLevel": "high",
+                            "serviceTiers": [["id": "priority", "name": "Fast"]]]],
                 "switchModel": ["available": true], "switchReasoning": ["available": true]
             ])
             return (data, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
@@ -34,7 +35,9 @@ struct ClientComposerCatalogTests {
                         "sessionId": session, "schemaVersion": 1, "readMessages": true, "composer": true,
                         "send": ["available": true], "stop": ["available": false],
                         "modelCatalogScope": "scope", "currentModel": session,
-                        "switchModel": ["available": i.isMultiple(of: 2)], "switchReasoning": ["available": false]
+                        "switchModel": ["available": i.isMultiple(of: 2)], "switchReasoning": ["available": false],
+                        "currentServiceTier": i == 1 ? "priority" : "default",
+                        "switchServiceTier": ["available": i == 1]
                     ])
                     let caps = try JSONDecoder().decode(ClientSessionCapabilities.self, from: data)
                     let result = try await api.presentationComposer(caps)
@@ -42,6 +45,9 @@ struct ClientComposerCatalogTests {
                     #expect(result.switchModel.available == i.isMultiple(of: 2))
                     #expect(result.models.map(\.id) == ["shared", "session-1"])
                     #expect(result.currentReasoningLevel == (i == 1 ? "high" : nil))
+                    #expect(result.currentServiceTier == (i == 1 ? "priority" : "default"))
+                    #expect(result.fastMode?.isOn == (i == 1 ? true : nil))
+                    #expect(result.switchServiceTier?.available == (i == 1))
                 }
             }
             try await group.waitForAll()
@@ -51,6 +57,20 @@ struct ClientComposerCatalogTests {
 }
 
 extension ClientComposerCatalogTests {
+    @Test func fastModeOnlyRequestsSupportedTransitionsAndCanAlwaysReturnToDefaultWhenIdle() throws {
+        let tiers = [ClientModelServiceTier(id: "priority", name: "Fast")]
+        let available = try #require(ComposerServiceTier(tiers: tiers, current: nil, available: true))
+        #expect(available.selection(enabled: true) == "priority")
+        #expect(available.selection(enabled: false) == nil)
+        #expect(ComposerServiceTier(tiers: [], current: "default", available: true) == nil)
+        #expect(ComposerServiceTier(tiers: tiers, current: nil, available: false, reason: "CAPABILITY_UNSUPPORTED") == nil)
+        let busy = try #require(ComposerServiceTier(tiers: tiers, current: "priority", available: false, reason: "SESSION_BUSY"))
+        #expect(busy.isOn && busy.selection(enabled: false) == nil)
+        let lostCapability = try #require(ComposerServiceTier(tiers: [], current: "fast", available: true))
+        #expect(lostCapability.selection(enabled: false) == "default")
+        #expect(lostCapability.selection(enabled: true) == nil)
+    }
+
     @Test func confirmedReasoningSurvivesSharedCatalogReadAndRejectsForeignSelection() async throws {
         let server = Server()
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4000")!)
@@ -64,19 +84,21 @@ extension ClientComposerCatalogTests {
             "switchModel": ["available": true], "switchReasoning": ["available": true]
         ])
         var caps = try JSONDecoder().decode(ClientSessionCapabilities.self, from: data)
-        func reply(_ id: String, _ scope: String, _ level: String) throws -> ClientComposerConfiguration {
+        func reply(_ id: String, _ scope: String, _ level: String, _ tier: String = "default") throws -> ClientComposerConfiguration {
             let body = try JSONSerialization.data(withJSONObject: [
                 "sessionId": id, "schemaVersion": 1, "modelCatalogScope": scope,
-                "currentModel": "model", "currentReasoningLevel": level, "models": [],
+                "currentModel": "model", "currentReasoningLevel": level, "currentServiceTier": tier, "models": [],
                 "switchModel": ["available": true], "switchReasoning": ["available": true]
             ])
             return try JSONDecoder().decode(ClientComposerConfiguration.self, from: body)
         }
-        caps.acceptComposerSelection(try reply("s", "scope", "high"))
+        caps.acceptComposerSelection(try reply("s", "scope", "high", "priority"))
         caps.acceptComposerSelection(try reply("other", "scope", "low"))
         caps.acceptComposerSelection(try reply("s", "other", "medium"))
         let result = try await api.presentationComposer(caps)
         #expect(result.currentReasoningLevel == "high")
+        #expect(result.currentServiceTier == "priority")
+        #expect(result.fastMode == nil, "Older hosts without a switch action stay read-only")
         #expect(result.sessionId == "s")
         #expect(await server.reads == 1)
     }

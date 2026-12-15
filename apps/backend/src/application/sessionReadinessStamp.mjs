@@ -19,6 +19,7 @@ export function sessionReadinessStamp(reference) {
       cwd: session.external?.cwd ?? session.cwd ?? null,
       model: session.external?.currentModel ?? session.currentModel ?? null,
       reasoning: session.external?.currentReasoningLevel ?? session.currentReasoningLevel ?? null,
+      serviceTier: session.external?.currentServiceTier ?? session.currentServiceTier ?? null,
       approval: session.external?.approvalPolicy ?? session.approvalPolicy ?? null,
       sandbox: session.external?.sandbox ?? session.sandbox ?? null,
       permissions: session.external?.permissions ?? session.permissions ?? null

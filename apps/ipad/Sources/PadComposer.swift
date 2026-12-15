@@ -579,6 +579,7 @@ private struct PadModelMenu: View {
 
     private var configuration: ClientComposerConfiguration? { workspace.composerConfiguration }
     private var currentModelID: String { configuration?.currentModel ?? "" }
+    private var isFast: Bool { ComposerServiceTier.isFast(configuration?.currentServiceTier) }
     private var currentModel: ClientComposerConfiguration.Model? {
         configuration?.models.first { $0.id == currentModelID }
     }
@@ -606,11 +607,12 @@ private struct PadModelMenu: View {
                     : ComposerModelLabel.reasoningShort(currentReasoningLevel),
                 isBusy: workspace.configuringComposer,
                 maxWidth: maxWidth,
-                showsSurface: false
+                showsSurface: false, isFast: isFast
             )
         }
         .buttonStyle(CorptieInlineButtonStyle(selected: isPresented))
         .accessibilityLabel(currentModelLabel)
+        .accessibilityValue(isFast ? "Fast" : "")
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
         .conversationCard(isPresented: $isPresented) {
@@ -653,35 +655,18 @@ private struct PadModelMenu: View {
                     } else { ProgressView() }
                 }
             } options: {
-                if current && reasoningLevels.isEmpty {
-                    if workspace.configuringComposer {
-                        Text("正在加载模型").font(.caption)
-                    } else if configuration?.switchReasoning.available == false {
-                        switch configuration?.switchReasoning.reason {
-                        case "SESSION_NOT_READY": Text("会话尚未就绪，请稍后重试。").font(.caption)
-                        case "SESSION_CONFIGURATION_LOCKED": Text("会话配置已锁定，暂时无法切换推理强度。").font(.caption)
-                        case "CAPABILITY_UNSUPPORTED": Text("当前 Provider 不支持切换推理强度。").font(.caption)
-                        default: Text("此会话不支持切换推理强度。").font(.caption)
-                        }
-                    } else {
-                        Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
-                            failure = nil
-                            refreshRevision += 1
-                        }.buttonStyle(.corptieAction).font(.caption)
-                    }
-                }
-                if current && !reasoningLevels.isEmpty {
-                    Divider()
-                    Menu("推理强度 · " + (currentReasoningLevel.isEmpty ? "默认" : ComposerModelLabel.reasoningTitle(currentReasoningLevel))) {
-                        ForEach(reasoningLevels, id: \.self) { level in
-                            option(ComposerModelLabel.reasoningTitle(level), icon: "brain", selected: level == currentReasoningLevel) {
-                                failure = nil
-                                do { try await adapter.select(.reasoning, level) }
-                                catch { failure = error.localizedDescription }
+                if current {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if let mode = configuration?.fastMode {
+                            ConversationFastModeToggle(mode: mode,
+                                hint: mode.available ? "可能消耗更多额度或产生更高费用。"
+                                    : (mode.reason == "SESSION_BUSY" ? "本轮结束后可切换 Fast 模式。" : "会话尚未就绪，请稍后重试。")) { tier in
+                                configure { try await adapter.selectServiceTier(tier) }
                             }
+                            .disabled(!canConfigure)
                         }
+                        reasoning
                     }
-                    .corptieMenuStyle()
                 }
                 if let note = failure ?? store.error { Text(note).font(.caption) }
             }
@@ -735,23 +720,46 @@ private struct PadModelMenu: View {
         }
     }
 
-    private func option(_ title: String, icon: String, selected: Bool,
-                        action: @escaping @MainActor () async -> Void) -> some View {
-        Button {
-            guard !selected else { return }
-            Task { await action() }
-        } label: {
-            HStack {
-                Label(title, systemImage: icon)
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                }
+    private var canConfigure: Bool {
+        connection.connected && store.connected && store.pending == nil
+            && store.snapshot?.sessionId == sessionID && workspace.selection == sessionID
+    }
+
+    @ViewBuilder private var reasoning: some View {
+        if !reasoningLevels.isEmpty {
+            ConversationReasoningSlider("推理强度", levels: reasoningLevels, current: currentReasoningLevel,
+                label: { $0.map(ComposerModelLabel.reasoningTitle) ?? "默认" }) { level in
+                guard let level else { return }
+                configure { try await adapter.select(.reasoning, level) }
             }
-            .contentShape(Rectangle())
+            .id(currentModelID)
+            .disabled(!canConfigure)
+        } else if workspace.configuringComposer {
+            Text("正在加载模型").font(.caption)
+        } else if configuration?.switchReasoning.available == false {
+            switch configuration?.switchReasoning.reason {
+            case "SESSION_NOT_READY": Text("会话尚未就绪，请稍后重试。").font(.caption)
+            case "SESSION_CONFIGURATION_LOCKED": Text("会话配置已锁定，暂时无法切换推理强度。").font(.caption)
+            case "CAPABILITY_UNSUPPORTED": Text("当前 Provider 不支持切换推理强度。").font(.caption)
+            default: Text("此会话不支持切换推理强度。").font(.caption)
+            }
+        } else {
+            Button(configuration == nil ? "模型目录不可用 · 重试" : "没有可用的推理选项 · 刷新模型") {
+                failure = nil
+                refreshRevision += 1
+            }.buttonStyle(.corptieAction).font(.caption)
         }
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func configure(_ action: @escaping @MainActor () async throws -> Void) {
+        guard canConfigure, !applying, !workspace.configuringComposer, !store.busy else { return }
+        applying = true
+        failure = nil
+        Task { @MainActor in
+            defer { applying = false }
+            do { try await action() }
+            catch { failure = error.localizedDescription }
+        }
     }
 }
 

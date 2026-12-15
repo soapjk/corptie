@@ -95,6 +95,18 @@ test("committed switch finalization passes exact binding and routing guards", as
   }]);
 });
 
+test("Fast selection is scoped to the resumed Codex binding", async () => {
+  const f = fixture({ codexRuntime: { ensureThreadResumed: async () => {} } });
+  f.session.external.currentServiceTier = "priority";
+  for (const nativeSettings of [undefined, { currentServiceTier: "default" }, { currentServiceTier: "priority" }]) {
+    const result = await f.coordinator.resumeTargetSession({
+      providerId: "codex-app-server", providerSessionId: "native", providerThreadId: "native",
+      logicalSessionId: "logical", reusedBinding: { bindingId: "previous", boundCwd: "/workspace", providerMetadata: { nativeSettings } }
+    });
+    assert.equal(result.sessionProjection.external.currentServiceTier, nativeSettings?.currentServiceTier ?? null);
+  }
+});
+
 test("returning to Codex uses cached native resume and the previous thread's Tool receipt", async () => {
   const resumed = [];
   const f = fixture({ codexRuntime: { ensureThreadResumed: (...args) => resumed.push(args) } });

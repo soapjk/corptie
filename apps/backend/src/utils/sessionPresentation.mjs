@@ -33,7 +33,9 @@ export function mergeStoredSessionPresentation(session, stored) {
         : (session.external?.currentModel || null),
       currentReasoningLevel: runtimeConfigurationMatches
         ? (nonEmptyText(session.external?.currentReasoningLevel) || stored.external?.currentReasoningLevel || null)
-        : (session.external?.currentReasoningLevel || null)
+        : (session.external?.currentReasoningLevel || null),
+      currentServiceTier: session.external?.currentServiceTier
+        ?? (runtimeConfigurationMatches ? stored.external?.currentServiceTier : null) ?? null
     }
   };
 }

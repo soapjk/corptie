@@ -216,6 +216,20 @@ test("user input response preserves durable status while forwarding answers", as
   assert.deepEqual(f.calls, [["input", "native", input]]);
 });
 
+test("a late Fast confirmation cannot write to another model or provider binding", async () => {
+  const external = { provider: "codex-app-server", sessionId: "native", currentModel: "m" };
+  const commands = createCodexSessionCommands({
+    store: { getSession: () => ({ external }) },
+    upsertManagedCodexSession: () => assert.fail("must not overwrite new session configuration")
+  });
+  const reference = { sessionId: "session", providerSessionId: "native", metadata: { session: { external: { ...external } } } };
+  for (const change of [{ currentModel: "other" }, { currentModel: "m", sessionId: "replacement" }]) {
+    Object.assign(external, change);
+    await assert.rejects(commands.updateCodexProviderConfiguration(reference, { currentServiceTier: "priority" }),
+      { code: "SESSION_BINDING_CHANGED" });
+  }
+});
+
 test("configuration updates preserve unrelated session state", async () => {
   const f = fixture();
   const updated = await f.commands.updateCodexProviderConfiguration(f.reference, { currentModel: "new" });

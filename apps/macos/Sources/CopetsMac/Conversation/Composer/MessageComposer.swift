@@ -257,7 +257,7 @@ struct SessionMessageComposerSurface: View {
             if let session, capacityPickerSessionID == session.id {
                 ComposerProviderModelPicker(context: .session(session), activeModels: modelCatalog.models(for: session.external?.provider),
                     activeModelID: session.external?.currentModel ?? "", catalog: modelCatalog, backend: backendClient,
-                    canAct: { allowsActions && backendClient.selectedSession?.id == session.id }) { EmptyView() }
+                    canAct: { allowsActions && backendClient.selectedSession?.id == session.id })
                     .disabled(session.executionTaskStatus == .running)
             }
         }
@@ -378,7 +378,8 @@ struct SessionMessageComposerSurface: View {
                 SessionComposerPermissionControl(session: session, backend: backendClient,
                     enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
             }
-            ComposerActionSurface(showsModel: allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true || session?.canSwitchReasoningNow == true),
+            ComposerActionSurface(showsModel: allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true
+                                      || session?.canSwitchReasoningNow == true || session?.actions?.switchServiceTier?.available == true),
                                   showsStop: showsStopControl) {
                 ComposerModelSelectionSurface(modelCatalog: modelCatalog, backendClient: backendClient,
                     renderInputs: renderInputs, maximumWidth: modelMenuMaxWidth, session: session,
