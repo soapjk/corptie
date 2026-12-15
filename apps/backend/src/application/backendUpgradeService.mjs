@@ -1,0 +1,281 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { compareBackendRelease, currentBuild, isRelease, releaseSource } from "./backendBuildInfo.mjs";
+import { archiveName, verifyManifest } from "../runtime/backendUpgradeRunner.mjs";
+
+const id = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const phases = new Set(["draining", "backing_up", "switching", "migrating", "starting"]);
+const failures = new Set(["requires_adoption", "unsupported_platform", "unsafe_installation", "launcher_unsupported",
+  "not_installed", "service_mismatch", "supervisor_unsupported", "gateway_unavailable", "busy", "in_progress",
+  "invalid_signature", "invalid_archive", "release_conflict", "insufficient_space", "inspection_changed",
+  "release_exists", "schema_conflict", "backup_failed", "stop_timeout", "startup_timeout", "installation_failed",
+  "recovery_required", "ssh_unavailable", "release_unavailable", "cancelled", "failed"]);
+const failure = code => failures.has(code) ? code : "failed";
+const fail = code => { throw Object.assign(new Error(code), { upgradeCode: code }); };
+const match = (a, b) => a.connectionId === b.connectionId && a.expectedHostIdentity === b.expectedHostIdentity;
+const version = value => isRelease(value) ? { version: value.version, buildId: value.buildId,
+  commit: value.commit, schemaVersion: value.schemaVersion }
+  : /^\d{1,9}\.\d{1,9}\.\d{1,9}$/u.test(value?.version) ? { version: value.version } : null;
+
+let bootstrap;
+async function program() {
+  // No user command, URL, launcher path or SSH flag is accepted from the client.
+  bootstrap ??= readFile(new URL("../runtime/backendUpgradeRunner.mjs", import.meta.url), "utf8");
+  return await bootstrap + '\nconst report = value => process.stdout.write(JSON.stringify(value) + "\\n");\n' +
+    'try { report(await remoteBackendTask(JSON.parse(Buffer.from(process.argv[1], "base64url")), report)); }' +
+    'catch (error) { report({ state: error.upgradeCode || "failed" }); }';
+}
+
+async function signedRelease(fetcher, source, build, arch) {
+  if (!source || !isRelease(build)) fail("release_unavailable");
+  const base = new URL(source.baseURL);
+  if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) fail("release_unavailable");
+  const url = base.href.replace(/\/$/u, "") + "/" + archiveName(build.buildId, arch);
+  let envelope;
+  try {
+    const response = await fetcher(url + ".json", { redirect: "error", signal: AbortSignal.timeout(12000) });
+    if (response.status !== 200) fail("release_unavailable");
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      if ((size += chunk.length) > 24576) fail("invalid_signature");
+      chunks.push(chunk);
+    }
+    const { payload, signature } = JSON.parse(Buffer.concat(chunks));
+    envelope = { payload, signature };
+  } catch (error) { fail(error.upgradeCode ?? "release_unavailable"); }
+  return { url, envelope, metadata: verifyManifest(envelope, source.publicKey, build, arch) };
+}
+
+async function* transfer(response, metadata, report) {
+  let bytes = 0, last = 0;
+  const hash = createHash("sha256");
+  for await (const chunk of response.body) {
+    bytes += chunk.byteLength;
+    if (bytes > metadata.size) fail("invalid_archive");
+    hash.update(chunk);
+    yield chunk;
+    if (Date.now() - last >= 250) {
+      report({ state: "transferring", progress: Math.floor(bytes * 100 / metadata.size) });
+      last = Date.now();
+    }
+  }
+  if (bytes !== metadata.size || hash.digest("hex") !== metadata.sha256) fail("invalid_archive");
+  report({ state: "verifying" });
+}
+
+export class BackendUpgradeService {
+  #inspections = new Map();
+  #jobs = new Map();
+
+  constructor(transport, { build = currentBuild, source = releaseSource, fetcher = fetch } = {}) {
+    this.transport = transport;
+    this.build = build;
+    this.source = source;
+    this.fetcher = fetcher;
+  }
+
+  async #remote(host, input, { signal, stream, report } = {}) {
+    const activate = input.action === "activate";
+    const args = ["node", "--input-type=module", "-e", await program(),
+      Buffer.from(JSON.stringify(input)).toString("base64url")];
+    let pending = "";
+    const options = { connectionRef: host.connectionId, expectedHostIdentity: host.expectedHostIdentity,
+      cwd: "/", argv: args, fresh: true, timeoutMs: activate || stream ? 600000 : 30000, signal,
+      onOutput: activate ? ({ data }) => {
+        pending += data.toString();
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        if (pending.length > 8192) throw new Error("Response limit");
+        for (const line of lines) {
+          const { state } = JSON.parse(line);
+          if (phases.has(state)) report({ state });
+        }
+      } : undefined };
+    try {
+      const result = stream ? await this.transport.executeTransfer({ ...options, inputStream: stream })
+        : await this.transport.execute(options);
+      if (result.state !== "completed" || result.exitCode !== 0 || result.stdout.length > 65536) {
+        if (activate && result.state !== "not_started") return { state: "reconciling" };
+        fail("ssh_unavailable");
+      }
+      const reply = JSON.parse(result.stdout.trim().split("\n").at(-1));
+      if (typeof reply?.state !== "string") fail("ssh_unavailable");
+      return reply;
+    } catch (error) {
+      if (error.code === "SSH_HOST_IDENTITY_CHANGED") fail("service_mismatch");
+      if (error.code === "SSH_WORKSPACE_BUSY") fail("busy");
+      if (error.code === "SSH_CONNECTION_UNAVAILABLE") fail("ssh_unavailable");
+      if (activate && !error.upgradeCode) return { state: "reconciling" };
+      fail(error.upgradeCode ?? "ssh_unavailable");
+    }
+  }
+
+  async inspect(host, expectedServerId) {
+    const key = host.expectedHostIdentity;
+    this.#inspections.delete(key);
+    const job = this.#jobs.get(key);
+    if (job && !job.finished) return { state: "in_progress" };
+    const view = { target: version(this.build) };
+    try {
+      const info = await this.#remote(host, { action: "inspect" });
+      view.current = version(info.current);
+      if (info.state === "requires_adoption") {
+        // Never ask the user to stop a legacy instance before the matching
+        // signed installer is actually available for this architecture.
+        const release = await signedRelease(this.fetcher, this.source, this.build, info.arch);
+        if (!release.metadata.supersedes.includes(info.release)) fail("release_conflict");
+        return { ...view, state: "requires_adoption" };
+      }
+      if (info.state !== "inspected") return { ...view, state: failure(info.state) };
+      if ((info.serverId && !id.test(info.serverId)) ||
+          (info.serverId && expectedServerId && info.serverId !== expectedServerId)) fail("service_mismatch");
+      if (info.lastOperation && id.test(info.lastOperation)) {
+        view.lastOperation = info.lastOperation;
+        view.lastState = ["completed", "rolled_back"].includes(info.lastState) ? info.lastState : failure(info.lastState);
+      }
+      if (!isRelease(this.build)) fail("release_unavailable");
+      const first = compareBackendRelease(info.current, this.build);
+      const adoption = first === "requires_adoption";
+      if (adoption && (info.pid || info.current?.buildId)) fail("release_conflict");
+      if (!adoption && info.pid && !id.test(info.serverId)) fail("service_mismatch");
+      if (!adoption && !info.pid) return { ...view, state: "service_offline" };
+      if (!adoption && !["available", "release_conflict"].includes(first)) {
+        return { ...view, state: first, serverId: info.serverId };
+      }
+      const release = await signedRelease(this.fetcher, this.source, this.build, info.arch);
+      if (adoption) {
+        if (!release.metadata.supersedes.includes(info.release)) fail("release_conflict");
+      } else {
+        const state = compareBackendRelease(info.current, this.build, release.metadata.supersedes);
+        if (state !== "available") return { ...view, state };
+        // Only eligible releases need a workload query. An idle result is advisory;
+        // a second gate is taken under the installation lock right before stopping.
+        const checked = await this.#remote(host, { action: "inspect", checkIdle: true });
+        if (checked.state !== "inspected") return { ...view, state: failure(checked.state) };
+        if (info.ownershipId !== checked.ownershipId || checked.serverId !== info.serverId ||
+            checked.current.buildId !== info.current.buildId) fail("inspection_changed");
+      }
+      const inspectionId = randomUUID();
+      const plan = { host, inspectionId, info, release, expectedServerId, expires: Date.now() + 300000 };
+      this.#inspections.set(key, plan);
+      setTimeout(() => {
+        if (this.#inspections.get(key) === plan) this.#inspections.delete(key);
+      }, 300000).unref();
+      return { ...view, state: "available", inspectionId, adoption };
+    } catch (error) { return { ...view, state: failure(error.upgradeCode) }; }
+  }
+
+  cancel(host, operationId) {
+    const job = this.#jobs.get(host.expectedHostIdentity);
+    if (!job || job.operationId !== operationId || !match(job.host, host) || !job.cancellable) {
+      return { state: "cancel_unavailable" };
+    }
+    job.abort.abort();
+    return { state: "cancelling" };
+  }
+
+  async run(host, expectedServerId, inspectionId, operationId, report) {
+    const key = host.expectedHostIdentity;
+    const active = this.#jobs.get(key);
+    if (active?.operationId === operationId && match(active.host, host)) {
+      if (active.inspectionId !== inspectionId) return { state: "inspection_changed" };
+      return active.result;
+    }
+    if (active && !active.finished) return { state: "in_progress" };
+    const plan = this.#inspections.get(key);
+    if (!id.test(operationId) || !plan || plan.inspectionId !== inspectionId || !match(plan.host, host)
+        || plan.info.lastOperation === operationId
+        || plan.expectedServerId !== expectedServerId || plan.expires <= Date.now()) return { state: "inspection_changed" };
+    this.#inspections.delete(key);
+    const job = { host, inspectionId, operationId, cancellable: true, abort: new AbortController() };
+    this.#jobs.set(key, job);
+    job.result = this.#install(job, plan, report).finally(() => {
+      job.finished = true;
+      job.cancellable = false;
+      setTimeout(() => { if (this.#jobs.get(key) === job) this.#jobs.delete(key); }, 600000).unref();
+    });
+    return job.result;
+  }
+
+  async #install(job, plan, report) {
+    const { info, release, host, expectedServerId } = plan;
+    const input = { operationId: job.operationId, manifest: release.envelope, key: this.source.publicKey,
+      current: info, target: this.build, expectedServerId };
+    const { signal } = job.abort;
+    let supplied = false, transferError, response;
+    try {
+      report({ state: "transferring", progress: 0 });
+      response = await this.fetcher(release.url, {
+        redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(600000)]),
+        headers: { "accept-encoding": "identity" }
+      }).catch(() => fail("release_unavailable"));
+      if (response.status !== 200 || !response.body) fail("release_unavailable");
+      const length = response.headers.get("content-length");
+      if (length !== null && Number(length) !== release.metadata.size) fail("invalid_archive");
+      const stream = (async function* () {
+        try { yield* transfer(response, release.metadata, report); supplied = true; }
+        catch (error) { transferError = error.upgradeCode ?? "release_unavailable"; throw error; }
+      })();
+      const staged = await this.#remote(host, { ...input, action: "stage" }, { signal, stream });
+      if (staged.state !== "staged") fail(staged.state);
+      if (!supplied) fail("invalid_archive");
+      signal.throwIfAborted();
+      // After this point closing a view or losing a transport must never
+      // interrupt the supervisor or cause automatic resubmission.
+      job.cancellable = false;
+      report({ state: "activating" });
+      const result = await this.#remote(host, { ...input, action: "activate" }, { report });
+      if (result.state === "completed") {
+        if (!id.test(result.serverId) || (expectedServerId && expectedServerId !== result.serverId) ||
+            (info.serverId && result.serverId !== info.serverId)) return { state: "recovery_required" };
+        return { state: "completed", serverId: result.serverId, current: version(this.build) };
+      }
+      const state = ["rolled_back", "reconciling"].includes(result.state) ? result.state : failure(result.state);
+      return { state, reason: result.reason ? failure(result.reason) : undefined };
+    } catch (error) {
+      if (job.cancellable && supplied) {
+        await this.#remote(host, { ...input, action: "discard" }).catch(() => {});
+      }
+      return { state: signal.aborted ? "cancelled" : failure(transferError ?? error.upgradeCode) };
+    } finally {
+      if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
+    }
+  }
+}
+
+export async function handleBackendUpgrade(path, input, response, relay, localServerId, reply) {
+  const check = path === "/internal/client-devices/backend-check";
+  const start = path === "/internal/client-devices/backend-upgrade";
+  const cancel = path === "/internal/client-devices/backend-upgrade-cancel";
+  const { connectionId, expectedHostIdentity, inspectionId, operationId } = input ?? {};
+  const fields = ["connectionId", "expectedHostIdentity", ...(check ? [] : ["operationId"]), ...(start ? ["inspectionId"] : [])];
+  if (!(check || start || cancel) || !input || Object.keys(input).length !== fields.length ||
+      !fields.every(k => typeof input[k] === "string") ||
+      !connectionId.startsWith("ssh-connection:") || !id.test(connectionId.slice("ssh-connection:".length)) ||
+      !/^ssh-host:[a-f0-9]{64}$/u.test(expectedHostIdentity) ||
+      (!check && !id.test(operationId)) || (start && !id.test(inspectionId))) {
+    return reply(response, 400, { code: "INVALID_BACKEND_UPGRADE" });
+  }
+  const host = { connectionId, expectedHostIdentity };
+  const service = relay.ssh().upgrades;
+  if (cancel) return reply(response, 200, service.cancel(host, operationId));
+  // An expired desktop grant is not permission to silently change hosts.
+  // Use its pinned identity without renewing or exercising the grant.
+  const binding = relay.authority.state.hostShares?.find(h => h.deviceId === localServerId && h.connectionId === connectionId);
+  if (binding && binding.hostIdentity !== expectedHostIdentity) return reply(response, 409, { code: "SSH_HOST_IDENTITY_CHANGED" });
+  const serverId = binding?.hostId ?? null;
+  if (check) return reply(response, 200, await service.inspect(host, serverId));
+  response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store",
+    "x-content-type-options": "nosniff" });
+  const write = text => { if (!response.destroyed && !response.writableEnded) response.write(text + "\n"); };
+  const notify = packet => write(JSON.stringify({ ...packet, operationId }));
+  const keepAlive = setInterval(() => write(""), 15000);
+  response.once("close", () => clearInterval(keepAlive));
+  try { notify(await service.run(host, serverId, inspectionId, operationId, notify)); }
+  catch { notify({ state: "reconciling" }); }
+  finally {
+    clearInterval(keepAlive);
+    if (!response.destroyed) response.end();
+  }
+}

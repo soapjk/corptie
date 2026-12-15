@@ -2,11 +2,12 @@ import Foundation
 import Observation
 
 public enum OperationNotificationCategory: String, Codable, CaseIterable, Sendable {
-    case worktree, developmentService, dataMigration, gitPush, environment, mcp, verification
+    case worktree, developmentService, dataMigration, gitPush, environment, mcp, verification, backendUpgrade
 
     public var title: String {
         switch self {
         case .verification: "Verification budgets"
+        case .backendUpgrade: "Backend upgrades"
         case .worktree: "Worktree operations"
         case .developmentService: "Development services"
         case .dataMigration: "Data migration"

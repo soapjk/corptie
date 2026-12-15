@@ -18,6 +18,27 @@ async function fixture() {
   return { directory, sourcePath, targetPath, artifactsDirectory: directory };
 }
 
+test("offline upgrade reads the real schema, rejects active work and checks the migration backup", async () => {
+  const f = await fixture();
+  try {
+    const db = new DatabaseSync(f.sourcePath);
+    db.exec(`PRAGMA user_version = 43;
+      CREATE TABLE session_turns(execution_status TEXT);
+      CREATE TABLE agent_operations(status TEXT);
+      CREATE TABLE scheduled_session_runs(status TEXT);
+      CREATE TABLE worktree_integration_jobs(status TEXT);
+      CREATE TABLE artifact_content_operations(status TEXT);
+      INSERT INTO agent_operations VALUES ('queued');`);
+    db.close();
+    const check = await dataRootDatabaseOperation("upgradeCheck", { sourcePath: f.sourcePath, checkIdle: true });
+    assert.equal(check.schemaVersion, 43);
+    assert.deepEqual(check.blockers, [{ kind: "agent_work_queue", count: 1 }]);
+    await dataRootDatabaseOperation("backup", f);
+    const backup = await dataRootDatabaseOperation("upgradeCheck", { sourcePath: f.targetPath, verifyBackup: true });
+    assert.equal(backup.schemaVersion, 43);
+  } finally { await closeDataRootDatabaseWorkers(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
 test("data-root SQL rejects the main thread and validates named operations", async () => {
   await assert.rejects(executeDataRootDatabaseOperation("backup", {}), { code: "DATABASE_THREAD_BOUNDARY" });
   await assert.rejects(dataRootDatabaseOperation("exec", { sourcePath: "/unused" }), { code: "DATA_ROOT_OPERATION_INVALID" });

@@ -2,6 +2,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { stat } from "node:fs/promises";
 import { safeDescendant, migrationError } from "./dataRootMigrationPaths.mjs";
+import { readDataRootMigrationBlockers } from "../store/dataRootMigrationBlockers.mjs";
 
 export async function executeDataRootDatabaseOperation(method, input) {
   if (isMainThread) throw migrationError("DATABASE_THREAD_BOUNDARY", "Data-root database work requires a Worker.");
@@ -9,6 +10,14 @@ export async function executeDataRootDatabaseOperation(method, input) {
   let target;
   try {
     source.exec("PRAGMA busy_timeout=1000");
+    if (method === "upgradeCheck") {
+      if (input.verifyBackup) assertDatabaseIntegrity(source, "backup");
+      const schemaVersion = source.prepare("PRAGMA user_version").get().user_version;
+      const blockers = input.checkIdle ? readDataRootMigrationBlockers({
+        selectOne: sql => source.prepare(sql).get()
+      }) : [];
+      return { schemaVersion, blockers };
+    }
     if (method === "backup") {
       await backup(source, input.targetPath);
       return { backedUp: true };

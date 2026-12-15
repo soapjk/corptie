@@ -6,7 +6,7 @@ import { deviceError } from "./clientDeviceAuthority.mjs";
 
 // Only the OS account that owns the Corptie service can enter this private
 // directory. The SSH operation never handles the target's admin credential.
-export async function ownerEndpoint({ enroll, incoming, revoke }) {
+export async function ownerEndpoint({ enroll, incoming, revoke, maintainBackend }) {
   const directory = await mkdtemp("/tmp/corptie-enroll-");
   const socketPath = join(directory, "owner.sock");
   const server = http.createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (req, res) => {
@@ -15,14 +15,15 @@ export async function ownerEndpoint({ enroll, incoming, revoke }) {
         res.end(JSON.stringify(incoming()));
         return;
       }
-      if (req.method !== "POST" || !["/grant", "/revoke"].includes(req.url) || req.headers.origin) throw deviceError("HOST_ACCESS_DENIED", 403);
+      const action = req.url === "/grant" ? enroll : req.url === "/revoke" ? revoke
+        : req.url === "/backend-maintenance" ? maintainBackend : null;
+      if (req.method !== "POST" || !action || req.headers.origin) throw deviceError("HOST_ACCESS_DENIED", 403);
       const chunks = [];
       let length = 0;
       for await (const chunk of req) {
         if ((length += chunk.length) > 4096) throw deviceError("HOST_GRANT_INVALID", 400);
         chunks.push(chunk);
       }
-      const action = req.url === "/grant" ? enroll : revoke;
       const result = await action(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       res.writeHead(200); res.end(JSON.stringify(result));
     } catch (error) { res.writeHead(error.status ?? 400); res.end(JSON.stringify({ code: error.code ?? "HOST_GRANT_INVALID" })); }

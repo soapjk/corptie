@@ -1,3 +1,5 @@
+import { currentBuild } from "./backendBuildInfo.mjs";
+
 export function handleBackendRestartHttpRequest({
   request, response, url, dataRootMigrationCoordinator, shutdown, sendJson, scheduleShutdown = setTimeout
 }) {
@@ -28,6 +30,7 @@ export function handleBackendRestartHttpRequest({
 export function handleBackendHealthHttpRequest({
   request, response, url, developmentPreview, now, backendStoreReady, historyReadable, stateReadable, store,
   schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
+  deviceGatewayReady = false, upgradeMaintenance = false,
   projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
 }) {
   if (request.method === "GET" && url.pathname === "/health") {
@@ -35,12 +38,13 @@ export function handleBackendHealthHttpRequest({
       ok: true,
       service: "corptie-backend",
       developmentPreview,
-      version: "0.5.4",
+      ...currentBuild,
+      deviceGatewayReady,
       time: now(),
       storeReady: backendStoreReady,
       historyReadable: historyReadable ?? backendStoreReady,
       stateReadable: stateReadable ?? backendStoreReady,
-      maintenance: store.migrationInProgress,
+      maintenance: Boolean(store.migrationInProgress || upgradeMaintenance),
       schemaMigration: schemaMigration ?? null,
       dataRootMigration: dataRootMigrationCoordinator.status(),
       projectCode: (() => {

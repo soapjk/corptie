@@ -83,6 +83,13 @@ enum LocalDeviceAdminClient {
 
     static func request(dataRoot: String, action: String? = nil, body: [String: Any]? = nil,
                         approved: Bool? = nil) async throws -> Data {
+        let (transport, request) = try await preparedRequest(dataRoot: dataRoot, action: action, body: body, approved: approved)
+        let (data, _) = try await transport.data(for: request)
+        return data
+    }
+
+    static func preparedRequest(dataRoot: String, action: String?, body: [String: Any]?,
+                                approved: Bool? = nil) async throws -> (BackendTransport, URLRequest) {
         let endpoint = await CorptieAppEnvironment.backendEndpoint
         guard endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         let secret: String?
@@ -96,13 +103,16 @@ enum LocalDeviceAdminClient {
         var request = try endpoint.request(path: ["internal", "client-devices"] + (action.map { [$0] } ?? []))
         if action != nil {
             request.httpMethod = "POST"
+            if action?.hasPrefix("backend-") == true {
+                request.setValue("desktop", forHTTPHeaderField: "X-Corptie-Local-Client")
+                request.timeoutInterval = 90
+            }
             var value: [String: Any] = body ?? [:]
             if let approved { value["approved"] = approved }
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: value)
         }
-        let (data, _) = try await transport.data(for: request)
-        return data
+        return (transport, request)
     }
 }
 
@@ -183,6 +193,7 @@ struct ClientDevicesSettingsView: View {
                         selectedSSHConnection = host.connectionId
                         showHostSetup = true
                     }
+                    .id(host.hostIdentity)
                 }
                 if let inventory, hosts.isEmpty, inventory.devices.allSatisfy(\.revoked) {
                     Text("暂无已配对设备").foregroundStyle(.secondary)
@@ -593,40 +604,43 @@ private struct SavedSSHDeviceRow: View {
     let manage: () -> Void
     @State private var operation: Task<Void, Never>?
     @State private var status = L10n("已保存 · 未测试")
-    @State private var state = DeviceConnectionState.unknown
+    @State private var state: DeviceConnectionState?
 
     var body: some View {
-        HStack {
-            ConnectedDeviceRow(host.label, status: status, route: .ssh, state: state) {
-                Button("管理 SSH 连接…", action: manage)
-            }
-            Button("测试连接") {
-                guard operation == nil else { return }
-                state = .connecting
-                status = L10n("正在连接")
-                operation = Task { @MainActor in
-                    do {
-                        let result = try await SSHWorkspaceHTTPClient().checkHost(host.id)
-                        guard !Task.isCancelled else { return }
-                        status = L10n("上次测试") + " · " + result
-                        state = .online
-                    } catch {
-                        guard !Task.isCancelled else { return }
-                        status = error.localizedDescription
-                        state = .offline
-                    }
-                    operation = nil
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                ConnectedDeviceRow(host.label, status: status, route: .ssh, state: state) {
+                    Button("管理 SSH 连接…", action: manage)
                 }
+                Button("测试连接") {
+                    guard operation == nil else { return }
+                    state = .connecting
+                    status = L10n("正在连接")
+                    operation = Task { @MainActor in
+                        do {
+                            let result = try await SSHWorkspaceHTTPClient().checkHost(host.id)
+                            guard !Task.isCancelled else { return }
+                            status = L10n("上次测试") + " · " + result
+                            state = .online
+                        } catch {
+                            guard !Task.isCancelled else { return }
+                            status = error.localizedDescription
+                            state = .offline
+                        }
+                        operation = nil
+                    }
+                }
+                .buttonStyle(.corptieAction)
+                .disabled(operation != nil)
+                .accessibilityLabel("测试与 \(host.label) 的连接")
             }
-            .buttonStyle(.corptieAction)
-            .disabled(operation != nil)
-            .accessibilityLabel("测试与 \(host.label) 的连接")
+            BackendUpgradeControls(host: host)
         }
         .onDisappear {
             if operation != nil {
                 operation?.cancel()
                 operation = nil
-                state = .unknown
+                state = nil
                 status = L10n("已保存 · 未测试")
             }
         }

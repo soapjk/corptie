@@ -212,6 +212,8 @@ import { createDshLivePublisher } from "./dsh-adapter/dshLivePublisher.mjs";
 import { rebaseCodexStoragePaths } from "./runtime/codexStorageRelocation.mjs";
 import { migrateDataRoot } from "./runtime/dataRootLayout.mjs";
 import { DataRootMigrationCoordinator } from "./runtime/dataRootMigrationCoordinator.mjs";
+import { BackendRuntimeMaintenance } from "./application/backendRuntimeMaintenance.mjs";
+import { BackendUpgradeService } from "./application/backendUpgradeService.mjs";
 import { BackendDataRootOwnership } from "./runtime/backendDataRootOwnership.mjs";
 import { AsyncProviderEventIngestionService } from "./application/asyncProviderEventIngestionService.mjs";
 import { ProviderTurnResponseWatchdog } from "./application/providerTurnResponseWatchdog.mjs";
@@ -422,6 +424,7 @@ const firstScreenMaintenance = createFirstScreenMaintenanceGate({
   }))
 });
 let clientDeviceGateway = null;
+const maintenance = new BackendRuntimeMaintenance();
 let detailActionService = null;
 const sessionStateDiagnostics = new SessionStateDiagnostics();
 let taskExecutionOrchestrator = null;
@@ -477,7 +480,7 @@ let sshWorkspaceServices;
 function getSshWorkspaceServices() {
   if (sshWorkspaceServices?.dataRoot !== dataLocation.dataRoot) {
     const repository = {
-      connection: (...args) => domainStore.sshWorkspaceConnection(...args),
+      connection: (id, options) => domainStore.query("sshWorkspaceConnection", [id], options),
       listConnections: (...args) => domainStore.sshWorkspaceListConnections(...args),
       location: (...args) => domainStore.sshWorkspaceLocation(...args),
       observation: (...args) => domainStore.sshWorkspaceObservation(...args),
@@ -488,8 +491,9 @@ function getSshWorkspaceServices() {
       recordConnectionState: (...args) => domainStore.sshWorkspaceRecordConnectionState(...args)
     };
     const connections = new SshConnectionService({ repository, referenceDirectory: join(dataLocation.dataRoot, "ssh", "references") });
-    const transport = new SshWorkspaceTransport({ resolveConnection: (id) => connections.resolve(id) });
+    const transport = new SshWorkspaceTransport({ resolveConnection: (id, options) => connections.resolve(id, options) });
     sshWorkspaceServices = { dataRoot: dataLocation.dataRoot, repository, connections, transport,
+      upgrades: new BackendUpgradeService(transport),
       probes: new SshWorkspaceProbeService({ repository, transport }) };
   }
   return sshWorkspaceServices;
@@ -835,6 +839,7 @@ const {
   runtimeQueuePosition: (...args) => runtimeQueuePosition(...args)
 });
 const scheduledSessionTaskService = new ScheduledSessionTaskService({
+  maintenance,
   store: domainStore,
   environment: environmentName,
   observeListPerformance: (measurement) => {
@@ -1315,7 +1320,10 @@ const codexAccounts = new CodexAccountManager({
 });
 agentProviderRegistry.executionPolicy = {
   isEnabled: (providerId) => firstRunSetup.isEnabled(providerId),
-  assertAllowed: (providerId) => firstRunSetup.assertExecutionAllowed(providerId),
+  assertAllowed: (providerId) => {
+    maintenance.assertCanExecute();
+    return firstRunSetup.assertExecutionAllowed(providerId);
+  },
   prepare: (providerId, _capability, args) => firstRunSetup.provider(providerId).accounts
     ? undefined : providerRuntimeSettings.prepareExecution(providerId, args)
 };
@@ -2184,6 +2192,7 @@ const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork, contextPublished,
   admitActiveUserMessage, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
+  maintenance,
   hasDispatchContext: ref => {
     const context = publishedContexts.current(ref);
     return Boolean(context) && domainStore.ordinaryDispatchEpoch(context) !== null;
@@ -2539,6 +2548,7 @@ function manageCodexTurnChanges(reference, turnId, action) {
 
 
 const sessionMessageOperation = createSessionMessageOperation({
+  maintenance,
   store: domainStore, requireSessionReference: id => requireAsyncSessionReference(id, {includeLogicalRoute: true}), agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, publishSessionItem, now,
@@ -2749,6 +2759,7 @@ const backendHttpPorts = Object.freeze({
   get detailWritesAllowed() { return detailMigration.detailWritesAllowed; },
   get detailActionService() { return detailActionService; },
   get clientDeviceGateway() { return clientDeviceGateway; },
+  get maintenance() { return maintenance; },
   get sendJson() { return sendJson; },
   get developmentPreview() { return developmentPreview; },
   get clientCapabilities() { return clientCapabilities; },
@@ -3252,7 +3263,21 @@ function startBackendRuntime() {
     readSessionUsage, getGatewayUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
     taskDeletionService, clearProjectAvatarFile, createTaskAndSession,
     getClientDeviceGateway: () => clientDeviceGateway,
-    onReady: gateway => { clientDeviceGateway = gateway; }
+    onReady: gateway => {
+      if (gateway) {
+        gateway.maintenance = maintenance;
+        gateway.inspectUpgradeBlockers = async () => {
+          const blockers = await inspectDataRootMigrationBlockers();
+          if (!backendStoreReady || dataRootMigrationCoordinator.isMaintaining() || !domainStore.writerIdle) {
+            blockers.push({ kind: "store_busy", count: 1 });
+          }
+          const active = [...agentProviderRegistry.activeExecutions.values()].reduce((n, count) => n + count, 0);
+          if (active) blockers.push({ kind: "provider_executions", count: active });
+          return blockers;
+        };
+      }
+      clientDeviceGateway = gateway;
+    }
   });
   firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({
     taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
@@ -3374,6 +3399,7 @@ const shutdownBackend = createBackendShutdown({
 });
 
 function shutdown() {
+  maintenance.stopping();
   worktreeAutoFollowService?.stop();
   return codexQuotaMonitor.stop().finally(() => skillMcpGateway.close()).finally(() => codexAccounts.close()).finally(() => shutdownBackend());
 }

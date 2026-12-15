@@ -4,6 +4,7 @@ set -euo pipefail
 # Only the release caller may request a Sparkle archive. Do not pass its
 # signing seed path to SwiftPM, npm, bundled helpers or ordinary builds.
 export -n CORPTIE_UPDATE_PRIVATE_KEY_FILE
+export -n CORPTIE_BACKEND_UPDATE_PRIVATE_KEY_FILE
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 node "${ROOT}/scripts/macos-update.mjs" preflight "$@"
 SIGN_UPDATE=false
@@ -283,6 +284,7 @@ BACKEND_DEST="${APP_DIR}/Contents/Resources/backend"
 )
 mkdir -p "${BACKEND_DEST}"
 cp -R "${BACKEND_SOURCE}/package.json" "${BACKEND_SOURCE}/package-lock.json" "${BACKEND_SOURCE}/src" "${BACKEND_SOURCE}/scripts" "${BACKEND_SOURCE}/resources" "${BACKEND_DEST}/"
+node "${ROOT}/scripts/package-backend-release.mjs" stamp "${APP_VERSION}" "${BACKEND_DEST}"
 mkdir -p "${BACKEND_DEST}/native"
 cp "${BACKEND_SOURCE}/native/corptie_native.node" "${BACKEND_DEST}/native/"
 # Cargo embeds the build directory as LC_ID_DYLIB. Give the packaged copy a

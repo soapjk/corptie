@@ -101,7 +101,7 @@ export class HostReadRelay {
 
   async ownerInfo() {
     if (this.closed) throw deviceError("HOST_UNAVAILABLE", 503);
-    this.enrollment ??= ownerEndpoint({ enroll: input => this.enroll(input),
+    this.enrollment ??= ownerEndpoint({ enroll: input => this.enroll(input), maintainBackend: this.maintainBackend,
       incoming: () => this.incoming(), revoke: input => this.revokeIncoming(input) }).catch(error => {
       this.enrollment = null;
       throw error;

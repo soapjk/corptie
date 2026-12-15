@@ -10,6 +10,7 @@ import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from ".
 // Runtime membership is local. Ownership, policy, dispatch intent and outcomes
 // are fixed transactional commands in the database Worker.
 export function createRuntimeAgentWorkQueue({
+  maintenance,
   store, hasDispatchContext, sessionChannelService, publishLiveTerminal = () => {},
   inspectCollaborationSession,
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
@@ -789,5 +790,7 @@ export function createRuntimeAgentWorkQueue({
     await Promise.all(sessions().map(drainAgentWork));
   }
   return { contextPublished, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
-    runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue };
+    runtimeQueuePosition,
+    drainAgentWork: maintenance ? maintenance.guard(drainAgentWork, { skip: true }) : drainAgentWork,
+    tickAgentWorkQueue: maintenance ? maintenance.guard(tickAgentWorkQueue, { skip: true }) : tickAgentWorkQueue };
 }
