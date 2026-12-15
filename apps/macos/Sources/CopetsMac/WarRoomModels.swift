@@ -170,6 +170,28 @@ struct CorptieTask: Identifiable, Codable, Hashable {
 }
 
 extension CorptieTask {
+    init(hierarchyTask item: ClientTask, existing: CorptieTask?) {
+        self = existing ?? CorptieTask(id: item.id, projectId: item.projectId, title: item.title,
+            priority: item.priority ?? "medium", lifecycleState: item.lifecycleState,
+            createdAt: item.createdAt ?? item.updatedAt, updatedAt: item.updatedAt)
+        logicalSessionId = item.logicalSessionId
+        parentLogicalSessionId = item.parentLogicalSessionId
+        currentSessionId = item.currentSessionId
+        parentTaskId = item.parentTaskId
+        hierarchy = item.hierarchy
+        title = item.title
+        priority = item.priority ?? priority
+        lifecycleState = item.lifecycleState
+        executionStatus = item.executionStatus
+        mainRoleId = item.mainAgentId
+        archived = item.archived
+        autoTitleEnabled = item.autoTitleEnabled
+        coordinationEnabled = item.coordinationEnabled
+        resourceVersion = item.resourceVersion ?? resourceVersion
+        revision = item.revision ?? revision
+        updatedAt = item.updatedAt
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)

@@ -770,6 +770,14 @@ struct PadProjectOutline: View {
     }
 
     @ViewBuilder private func childrenFooter(_ parent: ClientTask) -> some View {
+        let pending = showingArchived ? [] : (parent.hierarchy?.pendingChildren ?? [])
+        ForEach(pending) { child in
+            HStack {
+                Text(child.title).lineLimit(1)
+                Spacer()
+                Text(child.activity.title).font(.caption).foregroundStyle(.secondary)
+            }.frame(minHeight: 44)
+        }
         if workspace.taskChildrenLoading.contains(parent.id) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -796,7 +804,7 @@ struct PadProjectOutline: View {
                     .contentShape(Rectangle())
             }.buttonStyle(.corptieInline)
                 .accessibilityIdentifier("task-children-more-\(parent.id)")
-        } else if workspace.loadedTaskChildrenVersions[parent.id] != nil,
+        } else if pending.isEmpty, workspace.loadedTaskChildrenVersions[parent.id] != nil,
                   (hierarchyProjection.childCountByParent[parent.id] ?? 0) == 0 {
             Text(showingArchived ? "没有归档子任务" : "没有可显示的子任务")
                 .font(.caption).foregroundStyle(.secondary).frame(minHeight: 44)

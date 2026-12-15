@@ -137,6 +137,27 @@ struct TaskHierarchyTests {
         #expect(index.invalidNodeIDs.isEmpty)
     }
 
+    @Test func rebindingRejectsLateErrorsAndIsolatesParents() throws {
+        var state = TaskChildrenState()
+        func start(_ id: String, _ logical: String) throws -> TaskChildrenState.Request {
+            try #require(state.begin(id: id, project: "p", logicalID: logical, version: 1,
+                                     more: false, force: false, contains: { _ in true }))
+        }
+        let old = try start("a", "logical:old")
+        let next = try start("a", "logical:new")
+        let other = try start("b", "logical:b")
+        let failure = ClientServiceFailure(statusCode: 404, code: "SESSION_PARENT_UNAVAILABLE")
+        state.fail(old, error: failure, fallback: "old")
+        state.finish(old)
+        #expect(state.isCurrent(next))
+        #expect(state.errors.isEmpty)
+        state.fail(other, error: failure, fallback: "")
+        #expect(state.errors["b"]?.contains("父任务") == true)
+        #expect(state.errors["a"] == nil)
+        state.fail(next, error: ClientServiceFailure(statusCode: 409, code: failure.code), fallback: "")
+        #expect(state.errors["a"]?.contains("层级") == true)
+    }
+
     @Test func pageUsesExplicitSurfaceAndScope() async throws {
         for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
             let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
@@ -145,11 +166,12 @@ struct TaskHierarchyTests {
                 #expect(url.path == (surface == .local ? "/projects/project:w/session-hierarchy" : "/client/v1/projects/project:w/session-hierarchy"))
                 let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
                 #expect(query.first(where: { $0.name == "parentLogicalSessionId" })?.value == "logical:p")
+                #expect(query.first(where: { $0.name == "limit" })?.value == (surface == .local ? "100" : "50"))
                 #expect(query.first(where: { $0.name == "q" })?.value == "中 文&x")
                 let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentLogicalSessionId":"logical:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
                 return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentLogicalSessionID: "logical:p", query: "中 文&x")
+            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentLogicalSessionID: "logical:p", query: "中 文&x", pageSize: surface == .local ? 100 : 50)
             #expect(page.scope.mode == "search")
             #expect(page.taskHierarchyCapabilities == nil)
         }

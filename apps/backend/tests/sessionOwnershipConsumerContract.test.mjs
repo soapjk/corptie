@@ -75,5 +75,26 @@ test('hierarchy derives the parent resource from the logical edge even with stal
     assert.equal(page.tasks[0].parentTaskId, 'task:real');
     assert.equal(page.ancestors[0].parentTaskId, null);
     assert.deepEqual(repo.readOwnedSessionHierarchyPage('p').tasks.map(row => row.id), ['task:real']);
+
+    db.exec(`UPDATE logical_sessions SET project_id=NULL,session_kind=NULL,lifecycle_state=NULL
+      WHERE logical_session_id='logical:parent'`);
+    const children = () => repo.readOwnedSessionHierarchyPage('p', [['parentLogicalSessionId','logical:parent']]);
+    const resolved = children();
+    assert.equal(resolved.ancestors[0].projectId, 'p');
+    assert.equal(resolved.ancestors[0].lifecycleState, 'in_progress');
+    assert.equal(resolved.ancestors[0].sessionKind, 'worker');
+    assert.equal(resolved.tasks[0].id, 'task:child');
+    assert.throws(() => repo.readOwnedSessionHierarchyPage('other', [['parentLogicalSessionId','logical:parent']]),
+      {code:'SESSION_PARENT_UNAVAILABLE',statusCode:404});
+    for (const change of ["sessions SET session_kind='shadow' WHERE id='s1'",
+      "tasks SET current_session_id='retired' WHERE id='task:real'",
+      "tasks SET parent_task_id='missing' WHERE id='task:real'",
+      "logical_sessions SET project_id='other' WHERE logical_session_id='logical:parent'",
+      "logical_sessions SET deleted_at='now' WHERE logical_session_id='logical:parent'"]) {
+      db.exec('SAVEPOINT invalid');
+      db.exec('UPDATE ' + change);
+      assert.throws(children, {code:'SESSION_PARENT_UNAVAILABLE',statusCode:404});
+      db.exec('ROLLBACK TO invalid; RELEASE invalid');
+    }
   } finally { db.close(); }
 });

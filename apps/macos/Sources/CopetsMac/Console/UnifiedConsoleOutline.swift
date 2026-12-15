@@ -58,7 +58,7 @@ extension UnifiedConsoleView {
             language: AppLanguageController.shared.languageCode, search: searchText,
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedTaskIDs: expandedParentTaskIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
-            showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList)) { entry in
+            showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList, childPresentationRevision: entityClient.childPresentationRevision)) { entry in
             if entry.sessionRowHeight != nil {
                 let selected = isSessionCardSelected(entry)
                 outlineEntryContent(entry)
@@ -121,6 +121,8 @@ extension UnifiedConsoleView {
         case .task(let task):
             hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.displayName : nil)
                 .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
+        case .childPage(let parent):
+            childPageControl(parent)
         case .pendingChild(let child, let parent):
             pendingChildRow(child, parent: parent)
                 .consoleOutlineRowSurface(isSelected: false, leadingInset: ConsoleSessionItemLayout.compactLeadingInset)
@@ -145,7 +147,7 @@ extension UnifiedConsoleView {
             switch entry {
             case .session(let row): return projectGroups.first { $0.id == row.session.projectId }
             case .task(let task): return projectGroups.first { $0.id == task.projectId }
-            case .pendingChild(_, let parent): return projectGroups.first { $0.id == parent.projectId }
+            case .pendingChild(_, let parent), .childPage(let parent): return projectGroups.first { $0.id == parent.projectId }
             default: return owners[entry.id]
             }
         }
@@ -209,9 +211,24 @@ extension UnifiedConsoleView {
                     children[owner.id, default: []].append(contentsOf: shadows)
                 }
             }
+            var extraRows: [String: [ConsoleNativeOutlineEntry]] = [:]
+            if !isShowingWorkerArchive && !queryIsActive {
+                for row in workers {
+                    guard let id = row.session.taskId, let parent = entityClient.task(id) else { continue }
+                    if let pending = parent.hierarchy?.pendingChildren, !pending.isEmpty {
+                        extraRows[row.id] = pending.map { .pendingChild($0, parent) }
+                    }
+                    if entityClient.childState.errors[id] != nil || entityClient.taskChildrenCursors[id] != nil
+                        || entityClient.childState.isLoading(id) {
+                        extraRows[row.id, default: []].append(.childPage(parent))
+                    }
+                }
+            }
             func hasChildren(_ entry: ConsoleNativeOutlineEntry) -> Bool {
                 guard case .session(let row) = entry else { return false }
-                return children[row.id] != nil
+                if children[row.id] != nil || extraRows[row.id] != nil { return true }
+                guard !queryIsActive, !isShowingWorkerArchive, let id = row.session.taskId else { return false }
+                return (entityClient.task(id)?.hierarchy?.childCount ?? 0) > 0
             }
             let rootRows = children[nil] ?? []
             let visibleCount = ProjectOutlineTaskDisclosurePolicy.visibleCount(totalCount: rootRows.count,
@@ -232,12 +249,13 @@ extension UnifiedConsoleView {
                 showsDisclosureIndicator: false, showsRowDisclosureIndicator: true,
                 rowTrailingDisclosureIndicator: hasChildren,
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
-                structureRevision: children.filter { $0.key != nil }.mapValues { $0.map(\.id) }.hashValue,
+                structureRevision: children.filter { $0.key != nil }.mapValues { $0.map(\.id) }.hashValue
+                    &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision),
                 dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
                 rowHeight: { $0.cardRowHeight ?? 30 },
                 childRows: { entry in
                     guard case .session(let row) = entry else { return [] }
-                    return (children[row.id] ?? []).map { .session($0) }
+                    return (children[row.id] ?? []).map { ConsoleNativeOutlineEntry.session($0) } + (extraRows[row.id] ?? [])
                 }, rowIsExpanded: { entry in
                     guard case .session(let row) = entry, !row.session.isCoordinationShadow else { return false }
                     return queryIsActive || expandedParentTaskIDs.contains(row.session.taskId ?? row.id)
@@ -512,6 +530,7 @@ extension UnifiedConsoleView {
 enum ConsoleNativeOutlineEntry: Identifiable {
     case session(SessionRowModel)
     case task(CorptieTask)
+    case childPage(CorptieTask)
     case pendingChild(PendingOutlineChild, CorptieTask)
     case projectChat(Project)
     case empty(String, String)
@@ -562,13 +581,14 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         case .session(let row): ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: false).height
         case .task: ConsoleSessionItemLayout.groupedTask.height
         case .projectChat: ConsoleSessionItemLayout.compact.height
-        case .pendingChild, .empty, .more, .moreChats: nil
+        case .childPage, .pendingChild, .empty, .more, .moreChats: nil
         }
     }
 
     var id: String {
         switch self {
         case .session(let row): "session:" + row.id
+        case .childPage(let parent): "child-page:" + parent.id
         case .pendingChild(let child, _): "pending:" + child.id
         case .task(let task): "task:" + task.id
         case .projectChat(let project): "project-chat:" + project.id

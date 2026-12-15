@@ -72,6 +72,22 @@ extension UnifiedConsoleView {
         .contentMargins(.top, 40, for: .scrollContent)
     }
 
+    @ViewBuilder func childPageControl(_ parent: CorptieTask) -> some View {
+        if entityClient.childState.isLoading(parent.id) {
+            ProgressView().controlSize(.small)
+        } else {
+            let error = entityClient.childState.errors[parent.id]
+            let more = entityClient.taskChildrenCursors[parent.id] != nil
+            Button {
+                Task { await entityClient.loadTaskChildren(parent, more: more, force: true) }
+            } label: {
+                Label(error ?? L10n("加载更多子任务"), systemImage: error == nil ? "ellipsis" : "arrow.clockwise")
+                    .font(.caption).lineLimit(1)
+            }.buttonStyle(.corptieContainer).consoleHoverFeedback()
+                .help(error ?? L10n("加载更多子任务"))
+        }
+    }
+
     func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieTask) -> some View {
         Button {
             if let sessionId = child.activity.sessionId {
@@ -116,11 +132,9 @@ extension UnifiedConsoleView {
                 .accessibilityIdentifier("task.subtasks.toggle.\(task.id)")
                 .disabled(nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            if expandedParentTaskIDs.contains(task.id), entityClient.taskChildrenCursors[task.id] != nil {
-                Button { Task { await entityClient.loadTaskChildren(task, more: true) } } label: {
-                    Image(systemName: "ellipsis")
-                }
-                .buttonStyle(.corptieContainer).consoleHoverFeedback().accessibilityLabel(L10n("加载更多子任务"))
+            if expandedParentTaskIDs.contains(task.id),
+               entityClient.childState.errors[task.id] != nil || entityClient.taskChildrenCursors[task.id] != nil {
+                childPageControl(task)
             }
         }
     }

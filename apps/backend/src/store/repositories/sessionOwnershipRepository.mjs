@@ -286,9 +286,9 @@ export class SessionOwnershipRepository {
     const fields = `COALESCE(l.resource_id,s.task_id,s.id) AS id,s.task_id AS taskId,
       CASE WHEN s.task_id IS NULL THEN 'session' ELSE 'task' END AS resourceKind,
       l.logical_session_id AS logicalSessionId,l.legacy_session_id AS currentSessionId,
-      l.project_id AS projectId,${title} AS title,${state} AS lifecycleState,
+      s.project_id AS projectId,${title} AS title,${state} AS lifecycleState,
       l.parent_logical_session_id AS parentLogicalSessionId,${parentResourceSQL} AS parentTaskId,
-      l.session_kind AS sessionKind,l.routing_version AS routingVersion,
+      s.session_kind AS sessionKind,l.routing_version AS routingVersion,
       COALESCE(l.role_id,s.agent_id) AS mainAgentId,
       CASE WHEN l.resource_id IS NULL THEN COALESCE(t.priority,l.priority) ELSE l.priority END AS priority,
       CASE WHEN l.resource_id IS NULL THEN COALESCE(t.auto_title_enabled,l.auto_title_enabled) ELSE l.auto_title_enabled END AS autoTitleEnabled,
@@ -297,10 +297,18 @@ export class SessionOwnershipRepository {
       COALESCE(t.revision,l.ownership_revision) AS revision,
       CASE WHEN l.resource_id IS NULL THEN COALESCE(t.resource_version,l.ownership_revision) ELSE l.ownership_revision END AS resourceVersion,
       (l.archived OR s.archived OR COALESCE(t.archived,0)) AS archived,COALESCE(s.status,'idle') AS executionStatus`;
-    const source = `FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id AND s.project_id=l.project_id
-      LEFT JOIN tasks t ON t.id=s.task_id AND t.project_id=l.project_id AND t.current_session_id=s.id
-      WHERE l.project_id=? AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND l.lifecycle_state IS NOT NULL
-      AND l.session_kind='worker' AND s.session_kind='worker'
+    // A pre-allocation root may have only its logical ID and exact worker
+    // binding. Resolve it only through its current Task in the requested
+    // project. Never infer a child edge, override a conflict or route a shadow.
+    const boundRoot = `l.project_id IS NULL AND l.resource_id IS NULL
+      AND l.session_kind IS NULL AND l.lifecycle_state IS NULL
+      AND l.parent_logical_session_id IS NULL AND t.parent_task_id IS NULL
+      AND t.lifecycle_state IS NOT NULL`;
+    const source = `FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+      LEFT JOIN tasks t ON t.id=s.task_id AND t.project_id=s.project_id AND t.current_session_id=s.id
+      WHERE s.project_id=? AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND s.session_kind='worker'
+      AND ((l.project_id=s.project_id AND l.lifecycle_state IS NOT NULL AND l.session_kind='worker')
+        OR (${boundRoot}))
       AND (l.historical_task_id IS NULL OR l.historical_task_id=s.task_id)
       AND ((s.task_id IS NULL AND l.resource_id IS NOT NULL)
         OR (t.creation_state='ready' AND t.deletion_status IS NOT 'deleted' AND t.processing_source IS NULL
