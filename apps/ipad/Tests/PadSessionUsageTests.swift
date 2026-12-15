@@ -8,6 +8,12 @@ import CorptieClientCore
 @MainActor
 @Suite(.serialized)
 struct PadSessionUsageTests {
+    @Test func quotaDestinationCarriesHostAndCanonicalProvider() {
+        let destination = ProviderQuotaDestination(hostID: "A-B", providerID: "codex")
+        #expect(destination.hostID == "a-b")
+        #expect(destination.providerID == "codex-app-server")
+    }
+
     private func fixture() throws -> (PadWorkspace, ClientSessionAPI) {
         UsageProtocol.reset()
         let config = URLSessionConfiguration.ephemeral

@@ -332,10 +332,11 @@ public struct SessionQuotaResetDetails: View {
     private let refreshedText: String?
     private let fixedWidth: CGFloat?
     private let rowHeight: CGFloat?
-
+    private let onOpenOverview: (() -> Void)?
     public init(verification: Verification, loadingText: String, failureText: String,
                 resetText: String, bankedText: String?, expiryText: String?, expiryHelp: String? = nil,
-                refreshedText: String? = nil, fixedWidth: CGFloat? = nil, rowHeight: CGFloat? = nil) {
+                refreshedText: String? = nil, fixedWidth: CGFloat? = nil, rowHeight: CGFloat? = nil,
+                onOpenOverview: (() -> Void)? = nil) {
         self.verification = verification
         self.loadingText = loadingText
         self.failureText = failureText
@@ -346,6 +347,7 @@ public struct SessionQuotaResetDetails: View {
         self.refreshedText = refreshedText
         self.fixedWidth = fixedWidth
         self.rowHeight = rowHeight
+        self.onOpenOverview = onOpenOverview
     }
 
     public var body: some View {
@@ -376,6 +378,10 @@ public struct SessionQuotaResetDetails: View {
                     .lineLimit(1)
                     .help(expiryHelp ?? expiryText)
                     .frame(height: rowHeight, alignment: .leading)
+            }
+            if let onOpenOverview {
+                Button("查看全部额度", action: onOpenOverview).buttonStyle(.corptieAction)
+                    .accessibilityIdentifier("provider.quota.open")
             }
         }
         .font(.system(size: 11, weight: .medium))

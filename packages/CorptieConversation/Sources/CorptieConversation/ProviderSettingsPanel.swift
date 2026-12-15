@@ -1,0 +1,201 @@
+import SwiftUI
+import CorptieClientCore
+
+public struct ProviderSettingsPanel<Brand: View, Common: View>: View {
+    @Bindable private var model: ProviderSettingsState
+    private let active: Bool
+    private let brand: (String, String) -> Brand
+    private let addPath: ((ProviderEngine) -> Void)?
+    private let manage: ((ProviderEngine) -> Void)?
+    private let common: () -> Common
+    @State private var deviceMenu = false
+    @State private var filterMenu = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    public init(model: ProviderSettingsState, active: Bool = true,
+                addPath: ((ProviderEngine) -> Void)? = nil, manage: ((ProviderEngine) -> Void)? = nil,
+                @ViewBuilder brand: @escaping (String, String) -> Brand,
+                @ViewBuilder common: @escaping () -> Common) {
+        self.model = model
+        self.active = active
+        self.addPath = addPath
+        self.manage = manage
+        self.brand = brand
+        self.common = common
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    segments.fixedSize()
+                    Spacer(minLength: 6)
+                    devices.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack { Text("执行引擎").font(.headline); Spacer(); devices }
+                    segments
+                }
+            }
+            if model.section == .quotas {
+                HStack {
+                    filter
+                    Spacer()
+                    if model.loading { ProgressView().controlSize(.small) }
+                    Button { model.reload(refresh: true) } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                        .buttonStyle(.corptieAction).disabled(model.host == nil || model.loading || model.saving)
+                }
+            }
+            if let message = model.message {
+                HStack {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                    if model.offline || model.needsReview || model.uncertainSave {
+                        Button("重新载入") { model.show(model.needsReview || model.uncertainSave ? .engines : model.section) }
+                            .buttonStyle(.corptieAction).disabled(model.loading)
+                    }
+                }
+            }
+            if model.pendingHost != nil { pendingSwitch }
+            Divider()
+            GeometryReader { geometry in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            if model.section == .engines {
+                                engines
+                                if let host = model.host, host.id == model.hosts.first?.id {
+                                    common().padding(.top, 14)
+                                }
+                            } else if active {
+                                TimelineView(.periodic(from: .now, by: 60)) { context in
+                                    LazyVStack(alignment: .leading, spacing: 4) {
+                                        ProviderQuotaList(model: model, brand: brand, now: context.date,
+                                                          wide: geometry.size.width >= 584 && !typeSize.isAccessibilitySize)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 12)
+                    }
+                    .onChange(of: model.catalog?.serverId) { _, _ in
+                        if let focus = model.focusEngine { proxy.scrollTo(focus, anchor: .top) }
+                    }
+                    .onChange(of: model.focusEngine) { _, focus in
+                        if let focus { proxy.scrollTo(focus, anchor: .top) }
+                    }
+                }
+            }
+            if !model.drafts.isEmpty && model.pendingHost == nil { saveBar }
+        }
+        .task(id: active ? model.requestID : -1) {
+            if active { await model.load() }
+        }
+    }
+
+    private var segments: some View {
+        Picker("执行引擎", selection: Binding(get: { model.section }, set: { model.show($0) })) {
+            Text("引擎配置").tag(ProviderSettingsState.Section.engines)
+            Text("用量与额度").tag(ProviderSettingsState.Section.quotas)
+        }
+        .labelsHidden().pickerStyle(.segmented).fixedSize().disabled(model.saving)
+    }
+
+    private var devices: some View {
+        ProviderSelectionDropdown(title: "目标设备", value: model.host?.name ?? "选择设备",
+                                  compact: true, isPresented: $deviceMenu, showTitle: false, icon: "desktopcomputer",
+                                  longList: model.hosts.count > 6) {
+            ForEach(model.hosts) { host in
+                ProviderMenuItem(label: host.name, selected: model.host?.id == host.id,
+                                 detail: host.isLocal ? "本机" : nil) {
+                    deviceMenu = false
+                    model.select(host)
+                }
+            }
+        }.disabled(model.saving)
+    }
+
+    private var filter: some View {
+        ProviderSelectionDropdown(title: "筛选引擎",
+            value: model.groups.first { $0.id == model.filter }?.source.name ?? "全部引擎",
+            compact: true, isPresented: $filterMenu, showTitle: false, icon: "line.3.horizontal.decrease") {
+                ProviderMenuItem(label: "全部引擎", selected: model.filter == nil) {
+                    filterMenu = false
+                    model.filter = nil
+                }
+                ForEach(model.groups) { group in
+                    ProviderMenuItem(label: group.source.name, selected: model.filter == group.id) {
+                        filterMenu = false
+                        model.filter = group.id
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder private var engines: some View {
+        if let catalog = model.catalog {
+            if catalog.engines.isEmpty { Text("这台设备还没有已接入的 Provider").foregroundStyle(.secondary) }
+            ForEach(catalog.engines) { engine in
+                ProviderEngineRow(model: model, engine: engine, brand: brand(engine.id, engine.name),
+                    addPath: model.host?.isLocal == true ? addPath.map { action in { action(engine) } } : nil,
+                    manage: model.host?.isLocal == true ? manage.map { action in { action(engine) } } : nil)
+                    .id(engine.id)
+                Divider()
+            }
+        } else if model.loading {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("正在读取 " + (model.host?.name ?? "设备")).foregroundStyle(.secondary)
+            }.padding(.vertical, 12)
+        }
+    }
+
+    private var target: String { model.host?.name ?? "目标设备" }
+
+    private var differences: String {
+        (model.catalog?.engines ?? []).compactMap { engine -> String? in
+            guard let value = model.drafts[engine.id] else { return nil }
+            var fields: [String] = []
+            if engine.programId != value.programId {
+                let version = engine.programs.first { $0.id == value.programId }?.title
+                fields.append("执行程序 " + (version ?? "请重新选择"))
+            }
+            if engine.accountId != value.accountId {
+                let before = engine.accounts.first { $0.current }?.name ?? "未选择"
+                let after = engine.accounts.first { $0.id == value.accountId }?.name ?? "请重新选择"
+                fields.append("账号 " + before + " → " + after)
+            }
+            if engine.sourceId != value.sourceId { fields.append("模型来源") }
+            if engine.enabled != value.enabled { fields.append(value.enabled == true ? "启用" : "停用") }
+            return engine.name + " " + fields.joined(separator: "、")
+        }.joined(separator: " · ")
+    }
+
+    private var pendingSwitch: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(target + " 有未保存的更改").font(.callout.weight(.medium))
+            Text(differences).font(.caption).foregroundStyle(.secondary)
+            Button("保存到 " + target + " 并切换") { Task { await model.save() } }
+                .buttonStyle(.corptiePrimary).disabled(cannotSave)
+            HStack {
+                Button("放弃更改并切换") { model.discard() }.buttonStyle(.corptieAction)
+                Button("继续编辑") { model.cancelSwitch() }.buttonStyle(.corptieInline)
+            }.disabled(model.saving)
+        }
+    }
+
+    private var cannotSave: Bool { model.loading || model.offline || model.needsReview || model.uncertainSave || model.saving }
+
+    private var saveBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text(differences).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("放弃更改") { model.discard() }.buttonStyle(.corptieAction).disabled(model.saving)
+                Button(model.saving ? "正在保存…" : "保存到 " + target) { Task { await model.save() } }
+                    .buttonStyle(.corptiePrimary).disabled(cannotSave)
+            }
+        }
+    }
+}

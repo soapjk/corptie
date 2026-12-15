@@ -410,6 +410,7 @@ private struct PadNavigationRail: View {
 /// hosting root on message delivery. Business stores remain owned by PadAppShell.
 @MainActor @Observable
 private final class PadMobileNavigation {
+    var quotaDestination: ProviderQuotaDestination?
     var selection = PadTab.workspace
     var secondaryTab: PadTab?
     var resourceFocus: ClientResourceFocus?
@@ -447,6 +448,10 @@ private struct PadResidentTabPage: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.padKeyboardViewport, navigation.keyboardViewport)
+            .environment(\.openProviderQuota, { destination in
+                navigation.quotaDestination = destination
+                open(.settings)
+            })
             .environment(\.scenePhase, navigation.scenePhase)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if navigation.secondaryTab == page {
@@ -483,7 +488,8 @@ private struct PadResidentTabPage: View {
                 .id(connection.connectedCloudMacID?.uuidString ?? connection.serverID)
         case .settings:
             PadSettingsView(connection: connection, workspace: workspace,
-                            tabPreferences: preferences, showsDoneButton: false)
+                            tabPreferences: preferences, navigation: navigation, active: active && navigation.scenePhase == .active,
+                            showsDoneButton: false)
         }
     }
 
@@ -648,6 +654,10 @@ private struct PadSettingsView: View {
     let connection: PadConnection
     let workspace: PadWorkspace
     let tabPreferences: PadTabPreferences
+    let navigation: PadMobileNavigation
+    let active: Bool
+    @State private var settingsPath: [PadSettingsTab] = []
+    @State private var providerPage = ProviderSettingsState()
     var showsDoneButton = true
     @State private var selectedTab = PadSettingsTab.general
 
@@ -659,10 +669,35 @@ private struct PadSettingsView: View {
                 regularSettings
             }
         }
+        .onChange(of: navigation.quotaDestination, initial: true) { _, destination in
+            guard let destination else { return }
+            installProviderDevices()
+            selectedTab = .provider
+            settingsPath = [.provider]
+            providerPage.open(destination)
+            navigation.quotaDestination = nil
+        }
+    }
+
+    private func installProviderDevices() {
+        let local = ProviderSettingsHost(id: connection.serverID, name: connection.connectedCloudMacName ?? connection.address,
+                                         expectedServer: connection.serverID) {
+            try await connection.transport()
+        }
+        let alternatives = PadProjectHost.alternatives(to: connection).map { host in
+            ProviderSettingsHost(id: host.id, name: host.name, expectedServer: host.id) {
+                let target = host.resolve()
+                await target.connectIfNeeded()
+                try Task.checkCancellation()
+                guard target.connected else { throw ClientConnectionError.invalidResponse }
+                return try await target.transport()
+            }
+        }
+        providerPage.install([local] + alternatives)
     }
 
     private var compactSettings: some View {
-        NavigationStack {
+        NavigationStack(path: $settingsPath) {
             List(PadSettingsTab.allCases) { tab in
                 NavigationLink(value: tab) {
                     Label(tab.title, systemImage: tab.symbol)
@@ -715,13 +750,15 @@ private struct PadSettingsView: View {
         case .general:
             PadGeneralSettingsView(connection: connection, workspace: workspace, tabPreferences: tabPreferences)
         case .provider:
-            Form {
-                Section {
+            ProviderSettingsPanel(model: providerPage, active: active, brand: { _, name in
+                Text(verbatim: name).font(.callout.weight(.semibold))
+            }) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("共用配置").font(.headline)
                     VerificationBudgetSettingsView {
                         ClientVerificationBudgetAPI(transport: try await connection.transport(), paired: true)
                     }
-                }
-                Section {
+                    Divider()
                     TaskCreationDefaultsSettingsView(load: { providerId in
                         let api = ClientSessionAPI(transport: try await connection.transport())
                         return try await api.taskCreationSettings(providerId: providerId)
@@ -731,6 +768,12 @@ private struct PadSettingsView: View {
                     })
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .onAppear { installProviderDevices() }
+            .onChange(of: connection.sharedHosts) { _, _ in installProviderDevices() }
+            .onChange(of: connection.serverID) { _, _ in installProviderDevices() }
+            .onChange(of: PadPairedHosts.shared.addresses) { _, _ in installProviderDevices() }
         case .appearance:
             LocalWallpaperSettingsView()
         case .notifications:

@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
+import CorptieConversation
 import Testing
 @testable import CorptieMac
 
@@ -48,7 +49,7 @@ struct FirstRunSetupTests {
     func multiVersionSelectionDecodesAndRendersWithoutImplicitTesting() throws {
         let provider = try JSONDecoder().decode(FirstRunProvider.self, from: Data("""
         {"id":"codex-app-server","name":"Codex","path":"/tmp/new codex","executable":true,
-         "enabled":false,"checkState":"unknown","program":{"mode":"auto","recommendedPath":"/tmp/new codex",
+         "enabled":false,"checkState":"unchecked","program":{"mode":"auto","recommendedPath":"/tmp/new codex",
           "adoptedPath":"/tmp/old codex","model":"example-model","effectiveModel":"example-model",
           "running":[{"profileId":"native","path":"/tmp/old codex","pid":123,"initialized":true}],
           "candidates":[{"id":"new","path":"/tmp/new codex","resolvedPath":"/tmp/new codex","sources":["ChatGPT"],
@@ -58,8 +59,11 @@ struct FirstRunSetupTests {
         #expect(provider.program?.candidates.first?.prerelease == true)
         #expect(provider.program?.running.first?.path != provider.path)
         let draft = draft(for: [provider])
-        let view = NSHostingView(rootView: FirstRunProviderCard(provider: provider, busy: false,
-            scanGeneration: 0, isDefault: false, updated: { _ in }, settingsDraft: draft).frame(width: 480))
+        let card = FirstRunProviderCard(provider: provider, busy: false, scanGeneration: 0,
+            isDefault: false, updated: { _ in }, settingsDraft: draft)
+        #expect(card.settingsDraft === draft)
+        #expect(!card.automaticallyChecksChanges)
+        let view = NSHostingView(rootView: card.frame(width: 480))
         view.frame = NSRect(x: 0, y: 0, width: 480, height: 600)
         view.layoutSubtreeIfNeeded()
         #expect(view.fittingSize.width <= 480)
@@ -67,9 +71,8 @@ struct FirstRunSetupTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/FirstRunSetupView.swift"), encoding: .utf8)
         #expect(source.contains(".task(id: autoCheckTrigger)"))
-        // Both settings and onboarding stage edits without a model probe.
-        #expect(source.contains("automaticallyChecksChanges: Bool = false"))
-        #expect(source.contains("settingsDraft: draft, automaticallyChecksChanges: false)"))
+        // The compact onboarding card must also stage edits without a model probe.
+        #expect(source.contains("settingsDraft: draft, automaticallyChecksChanges: false"))
         #expect(!source.contains("Button(L10n(\"检测连接\")"))
         #expect(source.contains("private func commitAndCheck()"))
         #expect(source.contains("autoCheckGeneration"))
@@ -77,7 +80,9 @@ struct FirstRunSetupTests {
         #expect(source.contains("FirstRunAccountImport.importAll"))
         #expect(source.contains("automaticallyChecksChanges: false"))
         #expect(source.contains("guard automaticallyChecksChanges else { return }"))
-        #expect(source.contains("FirstRunSetupAPI.request(.complete)"))
+        let save = try #require(source.range(of: "try await providerDraft.save()"))
+        let enter = try #require(source.range(of: "FirstRunSetupAPI.request(.completeWithAssistant("))
+        #expect(save.lowerBound < enter.lowerBound)
         #expect(source.contains("进入客户端"))
         #expect(source.contains("请指定账号"))
         #expect(source.contains("添加指定二进制文件路径"))
@@ -91,14 +96,12 @@ struct FirstRunSetupTests {
         #expect(source.contains("if !automaticallyChecksChanges {"))
         #expect(!source.contains("配置待检测 · 点击底部按钮统一检测"))
         #expect(source.contains("automaticallyChecksChanges && resultMatchesSelection ? result.message : nil"))
-        // Onboarding and Settings must not diverge into an immediate-submit
-        // path again: one draft, one save action, no onboarding-only branches.
+        // Onboarding edits must go through the draft before explicit entry.
         #expect(!source.contains("settingsDraft?"))
         #expect(!source.contains("if let settingsDraft"))
         #expect(!source.contains("pathChanged"))
         #expect(!source.contains("adoptProgram"))
         #expect(source.contains("@State private var providerDraft = ProviderSettingsDraft()"))
-        #expect(source.contains("try await providerDraft.save()"))
         let accounts = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/Settings/ProviderAccountsView.swift"), encoding: .utf8)
@@ -174,7 +177,7 @@ struct FirstRunSetupTests {
     @Test @MainActor
     func explicitEntryRequiresOneReadyEngineWithoutPriorReplyProof() {
         let codex = FirstRunProvider(id: "codex", name: "Codex", path: "/fixture/codex",
-            executable: true, enabled: true, checkState: "unknown", message: nil)
+            executable: true, enabled: true, checkState: "unchecked", message: nil)
         let missing = FirstRunProvider(id: "other", name: "Other", path: "",
             executable: false, enabled: false, checkState: "missing", message: nil)
         let form = draft(for: [codex, missing])
@@ -192,7 +195,7 @@ struct FirstRunSetupTests {
     func firstRunStagesASelectableDefaultAccountAndReportsWhenNoneExists() throws {
         let json = """
         {"id":"codex-app-server","name":"Codex","path":"/tmp/codex","executable":true,
-         "enabled":true,"checkState":"unknown","accounts":{"selectedAccountId":null,
+         "enabled":true,"checkState":"unchecked","accounts":{"selectedAccountId":null,
           "accounts":[{"id":"isolated","name":"本机账号","accountLabel":"","state":"ready",
             "origin":"imported","runtimeDirectory":"/tmp/isolated","credentialPath":"/tmp/isolated/auth.json",
             "sessionCount":0,"canSelect":CAN_SELECT,"canDelete":false,"canReauthorize":true}],
@@ -224,7 +227,7 @@ struct FirstRunSetupTests {
         func provider(_ id: String, executable: Bool, accountReady: Bool) throws -> FirstRunProvider {
             try JSONDecoder().decode(FirstRunProvider.self, from: Data("""
             {"id":"\(id)","name":"Engine","path":"/fixture/engine","executable":\(executable),
-             "enabled":false,"checkState":"unknown","accounts":{"selectedAccountId":null,
+             "enabled":false,"checkState":"unchecked","accounts":{"selectedAccountId":null,
              "accounts":[{"id":"account","name":"Account","accountLabel":"","state":"ready",
               "runtimeDirectory":"/fixture","credentialPath":"/fixture/auth.json",
               "sessionCount":0,"canSelect":\(accountReady),"canDelete":false,"canReauthorize":true}],
@@ -252,7 +255,7 @@ struct FirstRunSetupTests {
     func providerEnvironmentProjectionDecodesWithoutCredentials() throws {
         let provider = try JSONDecoder().decode(FirstRunProvider.self, from: Data("""
         {"id":"codex-app-server","name":"Codex","path":"/tmp/codex","executable":true,
-         "enabled":false,"checkState":"unknown",
+         "enabled":false,"checkState":"unchecked",
          "environment":{"profileId":"native","mode":"native","home":"/tmp/native","revision":1,
            "canImportAuthentication":false,"options":[
              {"mode":"native","title":"使用现有 Codex 环境（推荐）","home":"/tmp/native"},
@@ -271,7 +274,7 @@ struct FirstRunSetupTests {
                 .init(mode: "isolated", title: "使用独立 Corptie 环境", home: "/tmp/isolated")
             ], canImportAuthentication: false)
         let provider = FirstRunProvider(id: "codex-app-server", name: "Codex", path: "/tmp/codex",
-            executable: true, enabled: false, checkState: "unknown", message: nil, environment: environment)
+            executable: true, enabled: false, checkState: "unchecked", message: nil, environment: environment)
         let draft = draft(for: [provider])
         let view = NSHostingView(rootView: FirstRunProviderCard(provider: provider, busy: false,
             scanGeneration: 0, isDefault: false, updated: { _ in }, settingsDraft: draft).frame(width: 480))
@@ -361,7 +364,7 @@ struct FirstRunSetupTests {
     func firstRunKeepsActionsAndCardsInsideStandardWindowWithoutPageScrolling() async throws {
         let providers = ["Codex", "Claude Code", "OpenClacky"].map { name in
             FirstRunProvider(id: name, name: name, path: "/fixture/engine",
-                executable: true, enabled: true, checkState: "unknown", message: nil)
+                executable: true, enabled: true, checkState: "unchecked", message: nil)
         }
         let status = FirstRunStatus(providers: providers, completed: false, hasProjects: false,
             defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil)
@@ -391,7 +394,7 @@ struct FirstRunSetupTests {
     func providerSummariesFollowDraftVersionAccountAndLocalReadiness() throws {
         let provider = try JSONDecoder().decode(FirstRunProvider.self, from: Data("""
         {"id":"fixture","name":"Engine","path":"/old/engine","executable":true,
-         "enabled":true,"checkState":"unknown","program":{"mode":"auto",
+         "enabled":true,"checkState":"unchecked","program":{"mode":"auto",
           "recommendedPath":"/new/engine","adoptedPath":"/old/engine","model":"","running":[],
           "candidates":[
            {"id":"old","path":"/old/engine","resolvedPath":"/old/engine","sources":["cli"],

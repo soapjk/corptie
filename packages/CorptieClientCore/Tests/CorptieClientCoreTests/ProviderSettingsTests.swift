@@ -1,0 +1,166 @@
+import Foundation
+import Testing
+@testable import CorptieClientCore
+
+private func engineTransport(_ host: String, delay: Duration? = nil) throws -> BackendTransport {
+    let endpoint = try BackendEndpoint(URL(string: "https://host.example")!)
+    return BackendTransport(endpoint: endpoint, data: { request in
+        let url = try #require(request.url)
+        if let delay { try await Task.sleep(for: delay) }
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let changed = request.httpMethod == "PUT"
+        if changed {
+            let input = try #require(request.httpBody)
+            let body = try #require(try JSONSerialization.jsonObject(with: input) as? [String: Any])
+            #expect(body["serverId"] as? String == host)
+            let changes = try #require(body["changes"] as? [[String: Any]])
+            #expect(changes.count == 1)
+            let values = try #require(changes.first?["values"] as? [String: Any])
+            #expect(values.count == 1)
+            #expect(values["enabled"] as? Bool == false)
+        }
+        if url.path.hasSuffix("/quotas") {
+            return (Data(#"{"serverId":"\#(host)","groups":[]}"#.utf8), response)
+        }
+        #expect(url.path.hasSuffix("/provider-settings/engines"))
+        let json = #"{"serverId":"\#(host)","engines":[{"id":"codex-app-server","name":"Codex","enabled":\#(!changed),"controlled":false,"programs":[],"accounts":[],"sources":[]}]}"#
+        return (Data(json.utf8), response)
+    }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+}
+
+struct ProviderSettingsTests {
+    @Test func singleWeeklyWindowDoesNotCreateAShortQuotaOrDoubleCountDefault() throws {
+        let json = #"""
+        {"id":"pro","name":"Work","current":true,"state":"ready","plan":"pro","usage":{
+          "rateLimits":{"limitId":"shared","primary":{"usedPercent":82,"windowDurationMins":10080}},
+          "rateLimitsByLimitId":{"shared":{"limitId":"shared","primary":{"usedPercent":82,"windowDurationMins":10080}}}
+        }}
+        """#
+        let account = try JSONDecoder().decode(ProviderQuotaOverview.Account.self, from: Data(json.utf8))
+        let windows = ProviderQuotaWindow.windows(account)
+        #expect(windows.count == 1)
+        #expect(windows.first?.remaining == 18)
+        #expect(windows.first?.isWeekly == true)
+        #expect(windows.first?.timeRemaining(at: .now) == nil)
+    }
+
+    @Test func shortAndWeeklyWindowsHaveIndependentValuesAndResetDates() throws {
+        let json = #"""
+        {"id":"plus","name":"Personal","current":false,"state":"ready","usage":{"rateLimits":{
+          "primary":{"usedPercent":55,"windowDurationMins":300,"resetsAt":11800},
+          "secondary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":302800}
+        }}}
+        """#
+        let account = try JSONDecoder().decode(ProviderQuotaOverview.Account.self, from: Data(json.utf8))
+        let rows = ProviderQuotaWindow.windows(account)
+        try #require(rows.count == 2)
+        let now = Date(timeIntervalSince1970: 1000)
+        #expect(rows.map(\.remaining) == [0, 45])
+        #expect(rows[0].notice(at: now) == "周限额已用完")
+        #expect(rows[1].timeRemaining(at: now) == 60)
+        #expect(rows[1].notice(at: now)?.contains("15 个百分点") == true)
+        #expect(rows[1].notice(at: Date(timeIntervalSince1970: 11800)) == nil)
+    }
+
+    @Test func missingUsageNeverMeansExhaustion() throws {
+        let json = #"{"id":"c","name":"C","current":false,"state":"failed","usage":{"rateLimits":{"primary":{"windowDurationMins":300}}}}"#
+        let account = try JSONDecoder().decode(ProviderQuotaOverview.Account.self, from: Data(json.utf8))
+        let window = try #require(ProviderQuotaWindow.windows(account).first)
+        #expect(window.remaining == nil)
+        #expect(window.notice(at: .now) == nil)
+    }
+
+    @Test func mismatchedHostCannotSupplyReadOrReceiveEdits() async throws {
+        let api = ClientProviderSettingsAPI(transport: try engineTransport("host-b"), expectedHost: "host-a")
+        await #expect(throws: ClientConnectionError.self) { try await api.readEngines() }
+        await #expect(throws: ClientConnectionError.self) { try await api.saveChanges(serverId: "host-b", changes: []) }
+    }
+
+    @MainActor @Test func onlyEditedFieldsGoToOriginalDeviceBeforeSwitch() async throws {
+        let a = ProviderSettingsHost(id: "a", name: "Mac", expectedServer: "a") { try engineTransport("a") }
+        let b = ProviderSettingsHost(id: "b", name: "Mac", expectedServer: "b") { try engineTransport("b") }
+        let model = ProviderSettingsState()
+        model.install([a, a, b])
+        #expect(model.hosts.count == 2)
+        await model.load()
+        let engine = try #require(model.catalog?.engines.first)
+        model.stage(engine) { $0.enabled = false }
+        model.show(.quotas)
+        await model.load()
+        #expect(model.drafts.count == 1)
+        model.select(b)
+        #expect(model.host?.id == "a")
+        #expect(model.pendingHost?.id == "b")
+        model.cancelSwitch()
+        #expect(model.pendingHost == nil)
+        model.select(b)
+        await model.save()
+        #expect(model.host?.id == "b")
+        #expect(model.drafts.isEmpty)
+        #expect(model.catalog == nil)
+        #expect(model.section == .quotas)
+    }
+
+    @MainActor @Test func lostDeviceClearsPendingDraftAndNeverRedirectsToLocal() async throws {
+        let local = ProviderSettingsHost(id: "local", name: "Mac", isLocal: true) { try engineTransport("local") }
+        let remote = ProviderSettingsHost(id: "remote", name: "Mac", expectedServer: "remote") { try engineTransport("remote") }
+        let model = ProviderSettingsState()
+        model.install([local, remote])
+        model.select(remote)
+        await model.load()
+        let engine = try #require(model.catalog?.engines.first)
+        model.stage(engine) { $0.enabled = false }
+        model.select(local)
+        model.install([local])
+        model.install([local])
+        #expect(model.pendingHost == nil)
+        #expect(model.host == nil)
+        #expect(model.catalog == nil)
+        #expect(model.drafts.isEmpty)
+        #expect(model.message != nil)
+        model.select(remote)
+        #expect(model.host == nil)
+        model.select(local)
+        await model.load()
+        #expect(model.catalog?.serverId == "local")
+    }
+
+    @Test func workspaceRelayCarriesSameTargetAndPUTWithoutASecondGrant() async throws {
+        let id = UUID()
+        let server = id.uuidString.lowercased()
+        let host = ClientSharedHost(hostId: id, name: "Mac mini", scope: "workspace", principalId: UUID())
+        let endpoint = try BackendEndpoint(URL(string: "https://gateway.example")!)
+        let gateway = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/hosts/\(server)/api/client/v1/provider-settings/engines")
+            #expect(request.httpMethod == "PUT")
+            let body = try #require(request.httpBody)
+            let input = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(input["serverId"] as? String == server)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"serverId":"\#(server)","engines":[]}"#.utf8), response)
+        }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let api = try ClientProviderSettingsAPI(transport: gateway.workspaceTransport(to: host), expectedHost: id.uuidString)
+        let row = try await ClientProviderSettingsAPI(transport: engineTransport(server)).readEngines().engines.first
+        let engine = try #require(row)
+        var edited = engine.selection
+        edited.enabled = false
+        let result = try await api.saveChanges(serverId: server, changes: [.init(engine: engine, selection: edited)])
+        #expect(result.serverId == server)
+    }
+
+    @MainActor @Test func lateEngineResponseCannotReplaceAnotherDevice() async throws {
+        let a = ProviderSettingsHost(id: "a", name: "First") { try engineTransport("a", delay: .milliseconds(40)) }
+        let b = ProviderSettingsHost(id: "b", name: "Second") { try engineTransport("b") }
+        let model = ProviderSettingsState()
+        model.install([a, b])
+        let first = Task { await model.load() }
+        await Task.yield()
+        model.select(b)
+        await model.load()
+        await first.value
+        #expect(model.catalog?.serverId == "b")
+        #expect(model.host?.id == "b")
+        #expect(!model.loading)
+    }
+}

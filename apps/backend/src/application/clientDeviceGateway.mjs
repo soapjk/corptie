@@ -510,6 +510,37 @@ export class ClientDeviceGateway {
           () => this.authenticateRequest(request));
         return reply(response, request.method === "POST" && !attempt ? 202 : 200, result);
       }
+      const engineSettings = this.sessionAPI?.engineSettings;
+      if (engineSettings && path.startsWith("/client/v1/provider-settings/") && !url.search) {
+        const serverId = this.authority.state.serverId;
+        const revalidate = () => {
+          const current = this.authenticateRequest(request);
+          if (serverId !== this.authority.state.serverId || current.deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_REQUIRED", 401);
+        };
+        let result;
+        if (path === "/client/v1/provider-settings/engines" && request.method === "GET") {
+          result = await engineSettings.readEngines(serverId);
+        } else if (path === "/client/v1/provider-settings/engines" && request.method === "PUT") {
+          const input = await body(request, 16384);
+          revalidate();
+          result = await engineSettings.saveChanges(serverId, input, revalidate);
+        } else if (path === "/client/v1/provider-settings/engines/programs" && request.method === "POST") {
+          const input = await body(request, 8192);
+          revalidate();
+          result = await engineSettings.addProgram(serverId, input, revalidate);
+        } else if (path === "/client/v1/provider-settings/quotas" && request.method === "GET") {
+          result = await engineSettings.quotas(serverId);
+        } else if (path === "/client/v1/provider-settings/quotas/refresh" && request.method === "POST") {
+          const input = await body(request, 4096);
+          revalidate();
+          if (input?.serverId !== serverId) throw deviceError("ENGINE_CHANGED", 409);
+          result = await engineSettings.quotas(serverId, true, input);
+        }
+        if (result) {
+          revalidate();
+          return reply(response, 200, result);
+        }
+      }
       if (path === "/client/v1/provider-settings/task-creation" && this.sessionAPI?.providerSettings) {
         if ([...url.searchParams.keys()].some(key => key !== "providerId")
             || url.searchParams.getAll("providerId").length > 1) throw deviceError("INVALID_QUERY", 400);

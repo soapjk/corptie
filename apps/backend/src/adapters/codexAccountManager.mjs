@@ -136,6 +136,23 @@ export class CodexAccountManager {
     } catch { return { state: "needs_auth", label: null }; }
   }
 
+  settingsAccounts() {
+    const current = this.registry.current.profileId;
+    const visible = Object.values(this.state.accounts)
+      .filter(record => !record.deletedAt && !record.removedFromListAt && record.state !== "signing_in" && this.profile(record))
+      .map(record => ({
+        id: record.id, name: maskEmail(record.name) ?? record.name ?? "Codex",
+        current: record.profileId === current,
+        selectable: this.profile(record).mode === "isolated" && !["interrupted_update", "needs_auth"].includes(record.state)
+      }));
+    const counts = new Map();
+    for (const account of visible) counts.set(account.name, (counts.get(account.name) ?? 0) + 1);
+    for (const account of visible) {
+      if (counts.get(account.name) > 1) account.name += " · " + account.id.slice(-6);
+    }
+    return visible;
+  }
+
   async list() {
     const current = this.registry.current.profileId;
     const accounts = [];

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { measureCurrentStartup as measure } from "../../utils/startupTiming.mjs";
-import { CodexProviderRuntime } from "./codexProviderRuntime.mjs";
+import { CodexProviderRuntime, readRateLimitsWithEnvironment } from "./codexProviderRuntime.mjs";
 import { createReadinessRuntimeEpoch } from "../readinessRuntimeEpoch.mjs";
 
 const threadMethods = new Set([
@@ -316,6 +316,14 @@ export function createCodexEnvironmentRuntime({ registry, environment, prepare, 
       const id = registry.current.profileId;
       if (!quotaScopes.has(id)) quotaScopes.set(id, randomUUID());
       return quotaScopes.get(id);
+    },
+    async readAccountRateLimitsForProfile(profile) {
+      if (profile.mode !== "isolated" || registry.current.profileId === profile.profileId) {
+        throw new Error("Account scope changed");
+      }
+      await assertProfileReady(profile);
+      const command = typeof options.command === "function" ? await options.command() : options.command;
+      return readRateLimitsWithEnvironment(await environment(profile, command), command);
     },
     async readAccountRateLimits() {
       const profile = registry.current;

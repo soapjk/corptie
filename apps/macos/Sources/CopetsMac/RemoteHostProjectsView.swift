@@ -20,10 +20,13 @@ enum ProjectDevice: Identifiable {
         }
     }
 
-    @MainActor static func available() async throws -> [Self] {
+    @MainActor static func available(enrolledOnly: Bool = false) async throws -> [Self] {
         if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
         let base = try await DesktopSessionSync.authenticatedTransport()
         let shared = try await base.sharedHosts().filter(\.canOperate)
+        if enrolledOnly {
+            return shared.map(Self.shared).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+        }
         let connections = try await SSHWorkspaceHTTPClient().listConnections().connections
         let registered = Set(connections.map(\.id))
         // Prefer the saved route for enrolled devices so an expired grant can be renewed.

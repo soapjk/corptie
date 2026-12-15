@@ -1225,7 +1225,7 @@ struct ConversationView: View {
             PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
                               capabilities: workspace.capabilities, usage: workspace.selectedSessionUsage,
                               refreshAccount: { await workspace.refreshFreshAccountUsage(connection, sessionID: sessionID) },
-                              compactUsage: UIDevice.current.userInterfaceIdiom == .phone)
+                              compactUsage: UIDevice.current.userInterfaceIdiom == .phone, hostID: connection.serverID)
             Spacer(minLength: 0)
 
         }

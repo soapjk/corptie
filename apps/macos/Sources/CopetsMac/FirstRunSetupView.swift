@@ -842,7 +842,7 @@ struct FirstRunProviderCard: View {
     private var programList: some View {
         let version = result.program?.candidates.first { $0.path == path }?.version
         ProviderSelectionDropdown(title: L10n("执行程序"),
-            value: version ?? (path.isEmpty ? L10n("未选择") : path),
+            value: version ?? (path.isEmpty ? L10n("未选择") : L10n("未提供版本")),
             compact: compact, isPresented: $showsPrograms) {
             programRows
         }
@@ -871,7 +871,7 @@ struct FirstRunProviderCard: View {
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: compact ? 2 : 4) {
                             HStack(spacing: 6) {
-                                Text(choice.version ?? L10n("版本未知"))
+                                Text(choice.version ?? L10n("未提供版本"))
                                     .font(.callout.weight(.medium)).lineLimit(1)
                                 if choice.prerelease { Text(L10n("预发布")).font(.caption).foregroundStyle(.secondary) }
                                 if choice.recommended { Text(L10n(choice.version == nil ? "推荐" : "推荐 · 最新版本")).font(.caption).foregroundStyle(Color.accentColor).lineLimit(1) }
@@ -986,31 +986,37 @@ struct FirstRunProviderCard: View {
     }
 }
 
-// Settings and onboarding deliberately share the exact same provider card.
+/// The local editor keeps login, import and model connection operations on the owning Mac.
 struct ProviderEnvironmentSettingsView: View {
-    var defaultProviderId: String? = nil
+    let providerID: String
     let draft: ProviderSettingsDraft
+    let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n("Provider 专属配置")).font(WorkbenchTypography.font(for: .sectionTitle))
-            Text(L10n("执行程序、凭证来源和启用状态统一通过页面底部“保存设置”提交。"))
-                .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-            if draft.isLoaded {
-                ForEach(draft.providers) { provider in
-                    FirstRunProviderCard(provider: provider, busy: draft.isSaving, scanGeneration: 0,
-                        isDefault: defaultProviderId == provider.id,
-                        updated: { _ in Task { await draft.load() } },
-                        settingsDraft: draft, automaticallyChecksChanges: false)
-                        .id("\(provider.id)|\(draft.refreshGeneration)")
-                }
-            } else if let error = draft.loadError {
-                Text(error).font(.callout).foregroundStyle(.red)
-                Button(L10n("重试")) { Task { await draft.load() } }.buttonStyle(.corptieAction)
-            } else {
-                ProgressView(L10n("正在加载运行环境…"))
-            }
-        }
-        .task { if !draft.isLoaded { await draft.load() } }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Button { close() } label: { Label("返回执行引擎", systemImage: "chevron.left") }
+                    .buttonStyle(.corptieAction).disabled(draft.isDirty || draft.isSaving)
+                if let provider = draft.providers.first(where: { $0.id == providerID }) {
+                    Text(provider.name + " · 账号与模型来源").font(.headline)
+                    if let accounts = provider.accounts {
+                        ProviderAccountsView(provider: provider, projection: accounts, draft: draft,
+                            disabled: draft.isSaving, accountChanged: {}, updated: { _ in
+                                Task { await draft.load() }
+                            }, compact: true)
+                    } else if let runtime = provider.runtime {
+                        ProviderRuntimeSettingsView(providerId: provider.id, runtime: runtime, busy: draft.isSaving,
+                            sourceDraft: draft.values[provider.id]?.source,
+                            sourceEdited: { source in draft.edit(provider.id, source: source) },
+                            connectionDraft: draft.values[provider.id]?.connection,
+                            connectionEdited: { draft.editConnection(provider.id, connection: $0) },
+                            updated: { _ in Task { await draft.load() } })
+                    }
+                } else if let error = draft.loadError {
+                    Text(error).foregroundStyle(.red)
+                    Button("重试") { Task { await draft.load() } }.buttonStyle(.corptieAction)
+                } else { ProgressView().controlSize(.small) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.task { await draft.load() }
     }
 }

@@ -27,6 +27,20 @@ const require = createRequire(import.meta.url);
 const resolveOption = value => typeof value === "function" ? value() : value;
 const unsupported = operation => Object.assign(new Error(`ACP does not expose ${operation}.`), { code: "CAPABILITY_UNSUPPORTED" });
 const localCommand = Symbol("ACP local command");
+
+export async function readRateLimitsWithEnvironment(environment, command) {
+  const env = { ...environment, CODEX_PATH: command };
+  delete env.CORPTIE_ACP_ACCOUNT_AUTH;
+  delete env.APP_SERVER_LOGS;
+  const { stdout } = await runFile(process.execPath, [require.resolve("@agentclientprotocol/codex-acp"), "corptie-read-quota"],
+    { env, timeout: 25_000, maxBuffer: 1024 * 1024 });
+  const quota = JSON.parse(stdout);
+  if (!quota?.rateLimits && !Object.keys(quota?.rateLimitsByLimitId ?? {}).length) {
+    throw new Error("Codex returned no rate limit windows");
+  }
+  return { ...quota, available: true };
+}
+
 function protectLiteralPrompt(content, command) {
   if (!command && content[0]?.type === "text" && content[0].text.trimStart().startsWith("/")) {
     content.unshift({ type: "text", text: "User message follows." });
@@ -685,16 +699,7 @@ export class CodexProviderRuntime {
     return turn;
   }
   async readAccountRateLimits() {
-    const env = { ...await resolveOption(this.options.env), CODEX_PATH: await resolveOption(this.options.command) };
-    delete env.CORPTIE_ACP_ACCOUNT_AUTH;
-    delete env.APP_SERVER_LOGS;
-    const { stdout } = await runFile(process.execPath, [require.resolve("@agentclientprotocol/codex-acp"), "corptie-read-quota"],
-      { env, timeout: 25_000, maxBuffer: 1024 * 1024 });
-    const quota = JSON.parse(stdout);
-    if (!quota?.rateLimits && !Object.keys(quota?.rateLimitsByLimitId ?? {}).length) {
-      throw new Error("Codex returned no rate limit windows");
-    }
-    return { ...quota, available: true };
+    return readRateLimitsWithEnvironment(await resolveOption(this.options.env), await resolveOption(this.options.command));
   }
   bindThreadToolContext(id, input) { return this.ensureThreadResumed(id, input); }
   confirmThreadToolPlan() { throw unsupported("dynamic tool confirmation"); }

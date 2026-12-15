@@ -250,6 +250,15 @@ test("real TLS route boundary and authenticated local approval", async () => {
     jobAction: async (jobId, action, input) => ({ job: { id: jobId, action, input } })
   }, sessionAPI: {
     store: { getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; } },
+    engineSettings: {
+      readEngines: async serverId => ({ serverId, engines: [] }),
+      quotas: async (serverId, refresh) => ({ serverId, refresh: !!refresh, groups: [] }),
+      saveChanges: async (serverId, input, revalidate) => {
+        revalidate();
+        assert.equal(input.serverId, serverId);
+        return { serverId, engines: [], outcomes: [] };
+      }
+    },
     providerSettings: {
       read: async providerId => ({ schemaVersion: 1, selectedProviderId: providerId ?? "provider:default" }),
       save: async (input, revalidate) => {
@@ -413,6 +422,18 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call("/client/v1/pairing/exchange", { method: "POST", value: claim })).status, 403);
     await call("/internal/client-devices/approve", { local: true, token, method: "POST", value: { pairingId: invitation.pairingId, approved: true } });
     const creds = (await call("/client/v1/pairing/exchange", { method: "POST", value: claim })).body;
+    const engineRoute = "/client/v1/provider-settings/engines";
+    const quotaRoute = "/client/v1/provider-settings/quotas";
+    assert.equal((await call(engineRoute)).status, 401);
+    const paired = { token: creds.accessToken };
+    const engines = await call(engineRoute, paired);
+    assert.equal(engines.status, 200);
+    assert.equal(engines.body.serverId, f.authority.state.serverId);
+    const target = { serverId: engines.body.serverId };
+    assert.equal((await call(engineRoute, { ...paired, method: "PUT", value: target })).status, 200);
+    assert.equal((await call(quotaRoute, paired)).status, 200);
+    assert.equal((await call(quotaRoute + "/refresh", { ...paired, method: "POST", value: target })).body.refresh, true);
+    assert.equal((await call(quotaRoute + "/refresh", { ...paired, method: "POST", value: { serverId: "other" } })).status, 409);
     const providerRoute = "/client/v1/provider-settings/task-creation";
     assert.equal((await call(providerRoute)).status, 401);
     assert.equal((await call(providerRoute, { method: "PUT", value: {} })).status, 401);

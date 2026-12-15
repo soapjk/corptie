@@ -5,10 +5,16 @@ export function createAccountQuotaMonitor({ store, providerId, currentScope, fet
   let timer, pending, lastScope, nextAttemptAt = 0;
   const key = scope => "account-quota/v1/" + JSON.stringify([providerId, scope]);
 
-  async function read(model) {
+  async function readSnapshot(waitForRefresh = false) {
     const scope = currentScope();
+    if (waitForRefresh && pending) await pending;
     const record = scope && await store.getRuntimeState(key(scope));
     if (scope !== currentScope()) throw Object.assign(new Error("Account changed during quota read"), { status: 409 });
+    return record;
+  }
+
+  async function read(model) {
+    const record = await readSnapshot();
     return {
       account: { ...(record?.account ?? { available: false }), provider: providerId, model },
       accountFresh: Boolean(record?.account && !record.failed && now() - record.observedAt <= intervalMs * 2),
@@ -46,7 +52,7 @@ export function createAccountQuotaMonitor({ store, providerId, currentScope, fet
     void refresh().catch(error => logError("account-quota.store", error, { providerId }));
   }
   return {
-    providerId, read, refresh,
+    providerId, read, readSnapshot, refresh,
     start() {
       if (timer) return;
       tick();

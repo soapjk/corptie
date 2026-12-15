@@ -115,6 +115,8 @@ import { createProviderWorkspaceSwitches } from "./application/providerWorkspace
 import { resolveWorkspaceTransitionRuntime } from "./application/workspaceTransitionRuntimeRouting.mjs";
 import { archiveStoredSession } from "./application/sessionArchiveOperation.mjs";
 import { handleSessionOrganizationHttpRequest } from "./application/sessionOrganizationHttpApi.mjs";
+import { ProviderSettingsService } from "./application/providerSettingsService.mjs";
+import { createCodexQuotaOverview } from "./adapters/codexQuotaOverview.mjs";
 import { createAccountQuotaMonitor } from "./application/accountQuotaMonitor.mjs";
 import { createSessionUsageReader } from "./application/sessionUsageReader.mjs";
 import { createTaskExecutionComposition } from "./application/taskExecutionComposition.mjs";
@@ -1252,6 +1254,7 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   respondCodexProviderApproval, respondCodexProviderUserInput,
   manageCodexTurnChanges, updateCodexProviderConfiguration,
   updateCodexProviderPermissions, readCodexProviderAccountUsage,
+  readCodexQuotaOverview: input => codexOverview(input),
   readCodexProviderSessionUsage, switchCodexProviderWorkspace,
   codexToolHostAttachment, withProjectChatCodexContext,
   collaborationProviderRuntimeOptionsWithAgentContext
@@ -1274,8 +1277,8 @@ providerRuntimeSettings = new ProviderRuntimeSettings({
   adapters: createProviderCredentialAdapters({ antigravityHome, codexPaths: corptieCodexRuntimePaths,
     claudePaths: corptieClaudeRuntimePaths, openClackyPaths: corptieOpenClackyRuntimePaths,
     nativeCodexHome: codexEnvironmentRegistry.nativeHome }),
-  isBusy: providerId => domainStore.hasProviderActiveThread(providerId)
-    || (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0,
+  isBusy: async providerId => (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0
+    || await domainStore.hasProviderActiveThread(providerId),
   onChanged: (providerId) => {
     invalidateProviderModels(providerId);
     // Notification must not wait for the setup queue held by session preparation.
@@ -1857,6 +1860,8 @@ const codexQuotaMonitor = createAccountQuotaMonitor({
     ?? codexRuntime.accountUsageScope(),
   fetchQuota: () => codexRuntime.readAccountRateLimits()
 });
+const codexOverview = createCodexQuotaOverview({ accounts: codexAccounts, monitor: codexQuotaMonitor, runtime: codexRuntime });
+const engineSettings = new ProviderSettingsService({ setup: firstRunSetup, registry: agentProviderRegistry, readOnly: developmentPreview });
 const { readSessionUsage, getGatewayUsage } = createSessionUsageReader({
   store: domainStore, sessionApplicationService, quotaMonitor: codexQuotaMonitor, readOnly: developmentPreview,
   publishTimeline: (sessionId) => clientDeviceGateway?.events.publishTimeline(sessionId),
@@ -3220,7 +3225,7 @@ function startBackendRuntime() {
   firstScreenMaintenance.run(() => trackStartupMaintenance(taskSummaryService.start()));
   firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
   startClientDeviceGateway({
-    getSshWorkspaceServices,
+    engineSettings, getSshWorkspaceServices,
     modelCatalogScope, reserveSessionTitle,
     verificationBudgetService,executionChecklistService,sessionForkService,
     sessionAbilityPreferences,

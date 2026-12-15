@@ -13,7 +13,7 @@ import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
 export function startClientDeviceGateway({
-  getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
+  engineSettings, getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
@@ -48,6 +48,7 @@ export function startClientDeviceGateway({
     sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore, warmMessageSession, liveToolItems,
       fork: developmentPreview ? null : sessionForkService,
       preparations: sessionPreparations,
+      engineSettings,
       providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,
         sessions: sessionApplicationService, readOnly: developmentPreview }),
       searchPage: query => getTimelineReadPool().readUnifiedSearch({ query: query.toString() }), readWindow: readSessionTimelineWindow,
