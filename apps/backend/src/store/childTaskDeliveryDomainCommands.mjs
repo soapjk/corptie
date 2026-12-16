@@ -1,3 +1,4 @@
+import { isSelfDelivery } from "../domain/childDeliveryActor.mjs";
 import { reversibleReclamation, reworkVersion } from "./childRework.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { matchesReviewedResult } from "./storedDispatchRequest.mjs";
@@ -15,6 +16,20 @@ export function recordChildDeliveryApproval(store, approval, snapshot, actor) {
   return operation;
 }
 
+function messageBlocker(store,operation) {
+  if (operation.state!=="waiting" || operation.errorCode!=="TASK_HIERARCHY_BUSY" || operation.progress.gitJobId) return;
+  const wait = store.selectOne(`SELECT subject FROM coordination_waits WHERE owner=? AND condition='session_idle'
+    AND resource='UNSETTLED_DELIVERY'`,[operation.operationId]);
+  if (!wait || store.getSession(wait.subject)?.taskId!==operation.taskId) return;
+  const block = store.getSessionRuntimeBlocker(wait.subject,{includeCount:false,includeDeliveryId:true,
+    deferChildInstructions:isSelfDelivery(operation) && store.getLogicalSession(operation.actor.id)?.legacySessionId===wait.subject});
+  if (!block?.deliveryId) return;
+  const receipt = store.getMessageDelivery(block.deliveryId);
+  if (!receipt) return;
+  return {messageId:receipt.messageId,status:receipt.status,attempts:receipt.attemptCount,
+    receiptPending:Boolean(receipt.pendingProviderTurnId || receipt.providerTurnId || receipt.providerAcknowledgedAt)};
+}
+
 export function presentChildDelivery(store, operation) {
   if (!operation) return null;
   const cleanupPending = operation.progress.purpose !== "deliver_only" && operation.state === "completed" && Boolean(store.selectOne(`
@@ -24,7 +39,8 @@ export function presentChildDelivery(store, operation) {
     UNION ALL SELECT 1 FROM child_reclamation_receipts WHERE task_id=? AND completed_at IS NULL
     UNION ALL SELECT 1 FROM coordination_shadow_reclamation WHERE task_id=? AND ?='shadow_session' LIMIT 1`,
   [operation.taskId, operation.taskId, operation.taskId, operation.taskId, operation.actor?.type ?? ""]));
-  return { operationId: operation.operationId, revision: operation.revision,
+  const blocker = messageBlocker(store,operation);
+  return { ...(blocker && {messageBlocker:blocker}), operationId: operation.operationId, revision: operation.revision,
     withdrawalVersion: reversibleReclamation(store,operation) ? reworkVersion(operation) : null, taskId: operation.taskId, parentTaskId: operation.parentTaskId,
     purpose: operation.progress.purpose ?? "deliver_and_reclaim", title: operation.snapshot.title, state: operation.state, phase: operation.phase,
     errorCode: operation.errorCode, errorMessage: operation.errorMessage,

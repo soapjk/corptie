@@ -1,6 +1,36 @@
 import SwiftUI
 import CorptieClientCore
 
+/// Both the child and a dispatch waiting on it use the same delivery details.
+public struct OutlineDeliveryButton<Label: View>: View {
+    let target: ChildOutlineActivity.DeliveryTarget
+    let api: @MainActor () async throws -> ClientTaskHierarchyAPI
+    let label: Label
+    @State private var presented = false
+
+    public init(target: ChildOutlineActivity.DeliveryTarget,
+                api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
+                @ViewBuilder label: () -> Label) {
+        self.target = target
+        self.api = api
+        self.label = label()
+    }
+    public var body: some View {
+        Button { presented = true } label: { label }
+            .accessibilityHint("查看前置任务或当前任务的交付进度")
+            .popover(isPresented: $presented) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(target.title).font(.headline)
+                        ConversationChildDelivery(taskID: target.taskId, logicalSessionID: target.logicalSessionId,
+                                                  refreshID: target.logicalSessionId, api: api)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .frame(idealWidth: 360, idealHeight: 320)
+            }
+    }
+}
+
 /// A bounded, event-refreshed view. No timer, Provider call or history copy.
 public struct ConversationChildDelivery: View {
     let taskID: String
@@ -16,6 +46,7 @@ public struct ConversationChildDelivery: View {
     @State private var intent: ClientChildCompletionIntent?
     @State private var history: ClientReclamationHistory?
     @State private var historyOpen = false
+    @State private var cancelling: ClientReclamationHistory.Item?
     @State private var previewOpen = false
     @State private var preview: ClientChildArtifactPreview?
     @State private var previewError: String?
@@ -102,10 +133,18 @@ public struct ConversationChildDelivery: View {
                             HStack {
                                 Text(item.title)
                                 Text(historyLabel(item.disposition)).foregroundStyle(.secondary)
-                                if ["request_only","no_reclamation_request","purge_pending"].contains(item.disposition) {
+                                if let id = item.createId, let version = item.createUpdatedAt {
+                                    Button("重试创建") {
+                                        Task { await resolve(.retryCreation, id, version) }
+                                    }.buttonStyle(.corptieAction)
+                                } else if item.logicalSessionId != nil, ["request_only","no_reclamation_request","purge_pending"].contains(item.disposition) {
                                     Button("请求回收") { Task { await loadHistory(reclaim:item) } }
                                         .buttonStyle(.corptieAction)
                                 }
+                            }
+                            if item.amendmentId != nil, item.amendmentUpdatedAt != nil {
+                                Text(item.amendmentPreview ?? "").lineLimit(3).textSelection(.enabled)
+                                Button("取消未发送的追加指令") { cancelling = item }.buttonStyle(.corptieAction)
                             }
                             if let id = item.gitJobId ?? item.operationId ?? item.mailboxId { Text(verbatim:id).textSelection(.enabled) }
                             if let reason = item.reason { Text(reason).textSelection(.enabled) }
@@ -127,11 +166,19 @@ public struct ConversationChildDelivery: View {
                 }
             }
         }
+        .confirmationDialog("取消这条尚未发送的指令？", isPresented: Binding(
+            get: { cancelling != nil }, set: { if !$0 { cancelling = nil } }), presenting: cancelling) { item in
+            if let id = item.amendmentId, let version = item.amendmentUpdatedAt {
+                Button("取消追加指令", role: .destructive) { Task { await resolve(.cancelAmendment, id, version) } }
+            }
+            Button("保留指令", role: .cancel) { }
+        } message: { item in Text(verbatim: item.title + " · " + (item.amendmentPreview ?? "")) }
         .disabled(busy)
         .task(id:"\(taskID):\(refreshID)") { await load() }
     }
     private func historyLabel(_ state: String) -> String {
         switch state {
+        case "not_started": return "创建失败，未启动"
         case "reclaimed": return "已回收"
         case "purge_pending": return "删除已记录，待清理回执"
         case "blocked": return "原作业受阻"
@@ -140,6 +187,18 @@ public struct ConversationChildDelivery: View {
         default: return "无正式回收请求"
         }
     }
+    @MainActor private func resolve(_ action: ClientTaskHierarchyAPI.PendingChildAction, _ id: String, _ version: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await api().resolvePendingChildRequest(logicalSessionID: logicalSessionID, action: action,
+                                                       dispatchID: id, updatedAt: version)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+        await loadHistory()
+    }
+
     @MainActor private func reconcile(_ ids: [String]) async {
         guard !busy else { return }
         busy = true
@@ -170,7 +229,12 @@ public struct ConversationChildDelivery: View {
                         .textSelection(.enabled)
                 }.font(.caption)
             }
-            if let message=value.errorMessage { Text(message).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
+            if let blocker = value.messageBlocker {
+                Text("消息 \(blocker.messageId)").font(.caption).textSelection(.enabled)
+                Text(blocker.receiptPending || blocker.attempts > 0 || blocker.status != "queued"
+                     ? "投递结果待确认，请先核对原消息，避免重复发送。" : "消息仍在排队，暂无发送记录。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let message=value.errorMessage { Text(message).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
             if !value.artifacts.isEmpty {
                 DeliveryArtifactLinks(files: value.artifacts, openArtifact: openArtifact)
             }
@@ -181,6 +245,9 @@ public struct ConversationChildDelivery: View {
         }
     }
     private func label(_ value: ClientChildDelivery) -> String {
+        if value.messageBlocker != nil { return "交付等待消息核对" }
+        if value.errorCode == "CHILD_NOT_STARTED" { return "未启动，无需回收" }
+        if value.state == "completed" && value.purpose == "deliver_only" { return "已交付" }
         switch value.state {
         case "completed": return value.cleanupPending == true ? "已交付，正在回收" : value.cleanupPending == false ? "已交付并回收" : "已交付"
         case "blocked": return "已暂停，资源保留"

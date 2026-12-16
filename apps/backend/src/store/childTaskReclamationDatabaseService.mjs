@@ -50,7 +50,7 @@ export class ChildTaskReclamationDatabaseService {
       this.store.db.run(`UPDATE task_coordination_dispatches SET
         request_json=CASE WHEN target_task_id=? AND json_extract(request_json,'$.action')='request_reclamation'
           THEN '{"action":"request_reclamation"}' ELSE '{}' END,
-        runtime_json='{}',error_message=NULL WHERE target_task_id=? OR parent_task_id=?`, [taskId, taskId, taskId]);
+        runtime_json='{}',error_message=NULL WHERE (target_task_id=? AND error_code IS NOT 'CHILD_INSTRUCTION_NOT_SENT') OR parent_task_id=?`, [taskId, taskId, taskId]);
       // Delivery operations contain pinned inputs and temporary recovery state;
       // the user-facing result has already been copied to the main timeline.
 

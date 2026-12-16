@@ -1,4 +1,5 @@
 import { requireAccess, isDescendant } from "../domain/sessionAuthorization.mjs";
+import { unstartedChildFailure } from "./unstartedChildCreation.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { isMainThread } from "node:worker_threads";
 import { manualChildHold } from "../application/manualChildStop.mjs";
@@ -57,6 +58,7 @@ export class CoordinationReadDatabaseService {
       result=page(this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state,execution_status AS executionStatus,
         creation_state AS creationState,current_session_id AS sessionId,archived,created_at AS createdAt
         FROM task_presentation AS tasks WHERE parent_task_id=? AND project_id=? AND COALESCE(deletion_status,'')<>'deleted'
+        AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=tasks.id AND ${unstartedChildFailure})
         ${query?"AND title LIKE ? ESCAPE '\\'":""}
         ${before?"AND (created_at < ? OR (created_at=? AND id<?))":""}
         ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,task.project_id,...(query?[`%${query}%`]:[]),
@@ -64,7 +66,7 @@ export class CoordinationReadDatabaseService {
     }else if(input.tool==="read_task"){
       result={task:{createdBySessionId:this.store.selectOne(`SELECT ${childCreationSource} AS source FROM tasks WHERE id=?`,[task.id])?.source ?? null,id:task.id,parentTaskId:task.parent_task_id??null,title:task.title,
 
-        state:task.lifecycle_state,executionStatus:task.execution_status,creationState:task.creation_state,
+        state:task.lifecycle_state,executionStatus:task.execution_status,creationState:task.creation_state,delivery:this.delivery(task),
         archived:Boolean(task.archived),deletionStatus:task.deletion_status,sessionId:task.current_session_id},
         truncated:false};
     }else if(input.tool==="read_execution"){
@@ -199,8 +201,16 @@ export class CoordinationReadDatabaseService {
       return JSON.stringify([session.status,session.updatedAt,latest,this.store.sessionTimelineRevision(session.id),mailbox,verification,
         input.tool==="read_execution"?manualChildHold(this.store,task.id):null]);
     }
-    if(input.tool==="read_task")return JSON.stringify([task.id,task.revision,task.resource_version,task.lifecycle_state,task.execution_status,task.creation_state,task.current_session_id,task.archived,task.deletion_status]);
+    if(input.tool==="read_task")return JSON.stringify([task.id,task.revision,task.resource_version,task.lifecycle_state,task.execution_status,task.creation_state,task.current_session_id,task.archived,task.deletion_status,this.delivery(task)]);
     return String(this.store.stateRevision());
+  }
+  delivery(task) {
+    if (!task.parent_task_id) return null;
+    return this.store.selectOne(`SELECT op.operation_id AS operationId,op.phase,op.state,op.error_code AS errorCode,
+      w.resource AS waitReason,json_extract(op.progress_json,'$.gitJobId') AS gitJobId
+      FROM child_task_delivery_operations op LEFT JOIN coordination_waits w ON w.owner=op.operation_id AND w.condition='session_idle'
+      WHERE op.child_task_id=? AND op.parent_task_id=? AND op.state<>'superseded'
+      ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1`,[task.id,task.parent_task_id]) ?? null;
   }
   task(root,id) {
     if (id==null || id===root.id) return root;

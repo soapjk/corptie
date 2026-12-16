@@ -47,7 +47,7 @@ export class CoordinationProgressService {
       reclamationRequested:Boolean(row.reclaimed_dispatch && row.reclaimed_dispatch===row.dispatch_id)||row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
       reviewStatus:row.review_mode==='model_review' && row.report_purpose==='shadow_report'
         ? row.report_disposition==='pending' ? 'queued' : row.review_status==='running' ? 'reviewing' : null : null,
-      reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
+      reclaimed:Boolean(row.reclaimed_at),
       dispatchId:row.dispatch_id,operationId:row.operation_id,dispatchedAt:row.dispatched_at,verificationAt:row.verification_at,verificationStatus:row.verification_status,mailboxFailed:row.mailbox_project_status==='failed',
       mailboxWorkStatus:row.mailbox_project_status,
       notice:row.notice_id ? {notice_id:row.notice_id,session_id:row.notice_session,state:row.notice_state,reason:row.notice_reason} : null,
@@ -62,7 +62,7 @@ export class CoordinationProgressService {
       deliveryOperationId:row.delivery_id,deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
       dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
       executionState:row.adopted_status??row.session_status,operationStatus:row.adopted_status??row.operation_status,waitingInput:Boolean(row.pending_input),
-      continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
+      continuationState:row.error_code==='WAITING_CHILD_DELIVERY'?'waiting_dependency':row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.adopted_status??row.session_status),
       deliveryVerified:Boolean(row.reclaimed_at)||row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
       summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id

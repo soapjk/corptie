@@ -14,6 +14,14 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
         public let headOid: String
         public let targetBranch: String?
     }
+    public struct MessageBlocker: Decodable, Sendable {
+        public let messageId: String
+        public let status: String
+        public let attempts: Int
+        public let receiptPending: Bool
+    }
+    public var messageBlocker: MessageBlocker? = nil
+    public var purpose: String? = nil
     public var deliveredGit: GitReceipt? = nil
     public let operationId: String
     public var logicalSessionId: String? = nil
@@ -64,7 +72,12 @@ public struct ClientChildCompletionIntent: Codable, Sendable {
 public struct ClientReclamationHistory: Decodable, Sendable {
     public struct Item: Decodable, Sendable, Identifiable {
         public var logicalSessionId: String? = nil
-    public let taskId: String
+        public let taskId: String
+        public var createId: String? = nil
+        public var createUpdatedAt: String? = nil
+        public var amendmentId: String? = nil
+        public var amendmentUpdatedAt: String? = nil
+        public var amendmentPreview: String? = nil
         public let title: String
         public let disposition: String
         public let operationId: String?
@@ -84,6 +97,20 @@ extension ClientTaskHierarchyAPI {
         if let cursor { query.append(.init(name:"cursor",value:cursor)) }
         return try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-deliveries", paired:false),query:query)
     }
+    public enum PendingChildAction: String, Sendable {
+        case retryCreation = "retry_creation"
+        case cancelAmendment = "cancel_amendment"
+    }
+
+    public func resolvePendingChildRequest(logicalSessionID: String?, action: PendingChildAction,
+                                           dispatchID: String, updatedAt: String) async throws {
+        struct Receipt: Decodable { let dispatchId: String }
+        let result: Receipt = try await deliveryRequest(path: ClientSessionOwnershipContract.path(logicalSessionID,
+            operation: "child-deliveries", paired: false), body: JSONEncoder().encode([
+                "action": action.rawValue, "dispatchId": dispatchID, "updatedAt": updatedAt]))
+        guard result.dispatchId == dispatchID else { throw ClientConnectionError.invalidResponse }
+    }
+
     public func reconcileHistory(logicalSessionID:String?,requestIDs:[String]) async throws -> [String] {
         struct Request: Encodable { let action: String; let requestIds:[String] }
         struct Response: Decodable {

@@ -3,6 +3,24 @@ import Testing
 @testable import CorptieClientCore
 
 struct TaskHierarchyTests {
+    @Test func waitingDeliveryKeepsThePrerequisiteAndCountsOutstandingChildren() throws {
+        let data = Data(#"""
+        {"version":1,"rootTaskId":"root","depth":0,"revision":3,"childCount":1,"completedChildCount":0,
+         "activeChildCount":1,"reclamationBatch":{"completed":1,"total":3},
+         "actions":{"createChild":{"available":true}},"acceptance":{"state":"not_recorded"},
+         "pendingChildren":[{"id":"dispatch:next","title":"Migration","activity":{"phase":"delivery_dependency",
+           "state":"waiting_dependency","reason":"wait","deliveryTarget":{"taskId":"child","logicalSessionId":"logical:child","title":"Login"}}}]}
+        """#.utf8)
+        let summary = try JSONDecoder().decode(TaskHierarchySummary.self, from: data)
+        #expect(summary.disclosureSummary() == "2 项回收未完成")
+        let waiting = try #require(summary.pendingChildren?.first?.activity)
+        #expect(waiting.title == "等待前置交付")
+        #expect(waiting.deliveryTarget?.logicalSessionId == "logical:child")
+        #expect(waiting.sessionId == nil)
+        #expect(ChildOutlineActivity(phase: "message_delivery", state: "waiting_dependency", reason: "").title == "交付等待消息核对")
+        #expect(ChildOutlineActivity(phase: "startup_inspection", state: "blocked", reason: "").title == "工作区待核查")
+    }
+
     @Test func outlineSeparatesQueuedReviewFromActiveReclamation() {
         let queued = ChildOutlineActivity(phase: "reclamation_request", state: "queued", reason: "")
         let active = ChildOutlineActivity(phase: "reclamation", state: "needs_review", reason: "")

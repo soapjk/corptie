@@ -1,7 +1,7 @@
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
 import { randomUUID } from "node:crypto";
-import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
+import { dispatchReady, dispatchBlocked, dispatchPhase } from "../utils/dispatchDecision.mjs";
 import { isDirectUserOperation, manualChildHold, MANUAL_CHILD_STOP } from "./manualChildStop.mjs";
 import { formatTrustedChannelMessage } from "../collaboration/trustedCollaborationEvent.mjs";
 
@@ -343,9 +343,11 @@ export class SessionMailboxService {
   hasUnsentReceipt(work) {
     const deliveryId = work?.source?.deliveryId;
     const receipt = deliveryId && this.store.getMessageDelivery(deliveryId);
+    if (work?.source?.type==="mailbox_event" && (!receipt || deliveryId!==work.source.mailboxMessageId
+        || dispatchPhase(work.source,work.targetTurnId,work.executionEvidence)!=="claimed")) return false;
     return !receipt || (receipt.messageId === work.taskId && receipt.sessionId === work.sessionId
       && ["queued","failed"].includes(receipt.status) && !receipt.attemptCount
-      && !receipt.lastAttemptAt && !receipt.providerTurnId && !receipt.providerAcknowledgedAt);
+      && !receipt.lastAttemptAt && !receipt.providerTurnId && !receipt.pendingProviderTurnId && !receipt.providerAcknowledgedAt);
   }
 
   resumeUnsentReceipt(work) {

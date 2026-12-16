@@ -24,6 +24,12 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     public let state: String
     public let reason: String
 
+    public struct DeliveryTarget: Codable, Sendable, Hashable {
+        public let taskId: String
+        public let logicalSessionId: String
+        public let title: String
+    }
+    public var deliveryTarget: DeliveryTarget? = nil
     public var verificationAt: String? = nil
     public var jobId: String? = nil
     public var sessionId: String? = nil
@@ -43,6 +49,9 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         case ("verification", "blocked"): return "验证受阻"
         case ("startup_cleanup", "waiting_dependency"): return "等待启动结束"
         case ("startup_cleanup", _): return needsAttention ? "启动清理需处理" : "正在清理失败子任务"
+        case ("delivery_dependency", _): return "等待前置交付"
+        case ("message_delivery", _): return "交付等待消息核对"
+        case ("startup_inspection", _): return "工作区待核查"
         case ("preparation", "waiting_dependency"): return "等待工作区"
         case ("preparation", _): return needsAttention ? "创建受阻" : "创建中"
         case ("reclamation_request", "queued"), ("reclamation_request", "preparing"): return "回收已排队"
@@ -137,7 +146,10 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
     public var runningChildCount: Int? = nil
     public var decisionChildCount: Int? = nil
     public func disclosureSummary(fallbackRunning: Int = 0) -> String {
-        let progress = "\(reclamationBatch?.completed ?? completedChildCount)/\(reclamationBatch?.total ?? childCount)"
+        if let batch = reclamationBatch, batch.total > batch.completed {
+            return "\(batch.total - batch.completed) 项回收未完成"
+        }
+        let progress = "\(completedChildCount)/\(childCount)"
         let running = runningChildCount ?? fallbackRunning
         if let decisions = decisionChildCount, decisions > 0 { return "\(decisions) 待决定 · " + progress }
         if running > 0 { return "\(running) 运行中 · " + progress }

@@ -2507,6 +2507,9 @@
 "已回收" = "Reclaimed";
 "正在解决合并冲突" = "Resolving merge conflicts";
 "等待代码合入" = "Waiting for integration";
+"等待前置交付" = "Waiting for prerequisite delivery";
+"交付等待消息核对" = "Waiting for message confirmation";
+"工作区待核查" = "Workspace inspection needed";
 "代码合入受阻" = "Integration blocked";
 "合入代码" = "Integrating code";
 "文件交付受阻" = "File delivery blocked";

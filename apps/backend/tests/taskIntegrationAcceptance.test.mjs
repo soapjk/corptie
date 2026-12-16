@@ -17,6 +17,7 @@ import { WorktreeIntegrationJobService } from "../src/application/worktreeIntegr
 import { WorktreeIntegrationGraph } from "../src/application/worktreeIntegrationGraph.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
+import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTaskDeliveryRepository.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 
 const exec = promisify(execFile);
@@ -186,7 +187,11 @@ async function waitForTerminal(jobs, id, timeout = 30000) {
   while (Date.now() < deadline) {
     const job = jobs.observed.get(id);
     if (["completed", "paused", "canceled"].includes(job?.status)
-      && !jobs.activeJobs.has(id) && !jobs.dispatchSafetyChecks.has(id)) return job;
+      && !jobs.activeJobs.has(id) && !jobs.dispatchSafetyChecks.has(id)) {
+      // The completed event precedes the final retirement write. Keep the
+      // fixture's database port open until that write has committed.
+      if (job.status !== "completed" || !await jobs.store.getWorktreeIntegrationJob(id)) return job;
+    }
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   assert.fail(`Integration job ${id} did not settle`);
@@ -222,6 +227,51 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
   assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),f.baseHead);
   assert.equal(await git(f.trees.get(f.children[1].id).path,["rev-parse","HEAD"]),siblingHead);
   assert.equal(await git(tree.path,["rev-parse","HEAD"]),childHead);
+});
+
+test("self delivery commits a dirty child and merges into its parent ahead of a follow-up", {timeout:60000}, async t => {
+  const f = await fixture(t), child = f.children[0], tree = f.trees.get(child.id);
+  const store = projectWorkspaceTestStore(f.store), jobs = integrationJobs(f);
+  const service = new ChildTaskDeliveryService({store,jobs,gitWorkspaces:new GitWorkspaceManager({store}),
+    readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),
+    artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
+  jobs.authorizeShadowDelivery = async id => Boolean(await service.assertAuthority(id));
+  jobs.onEvent = (type,payload)=>service.onRuntimeEvent(type,payload);
+  const sessionId = "session:worker", logicalSessionId = "logical:worker";
+  const agent = f.store.createAgent({name:"Followup",role:"independentContributor"});
+  f.store.upsertSession({id:sessionId,title:"Worker",status:"complete",provider:"provider:test",
+    sessionKind:"worker",projectId:child.project_id,taskId:child.id,agentId:agent.agentId});
+  const route = f.store.createLogicalSessionRoute({logicalSessionId,legacySessionId:sessionId,sessionKind:"worker",
+    providerId:"provider:test",providerThreadId:"thread:worker",bindingId:"binding:worker",projectId:child.project_id,
+    boundCwd:tree.path,worktreeId:tree.worktreeId,repositoryId:f.repositoryId,sessionName:"Worker"});
+  const deliveryId = "mailbox:followup";
+  f.store.createUserMessageDelivery({sessionId,binding:route.activeBinding,agentId:agent.agentId,
+    messageId:"followup",deliveryId,text:"Continue later",source:{type:"mailbox_event",
+      mailboxMessageId:deliveryId,sourceId:"next",coordinationPurpose:"child_instruction"}});
+  const now = new Date().toISOString();
+  f.store.records.sessionMailbox.insertMessage({messageId:deliveryId,recipientSessionId:logicalSessionId,sourceType:"background",
+    sourceId:"next",body:"Continue",priority:50,intent:"action_required",createdAt:now,updatedAt:now,
+    authorizationJson:JSON.stringify({ownerLogicalSessionId:logicalSessionId,sourceId:"next",purpose:"child_instruction"})});
+  f.store.records.sessionMailbox.setOperation("followup",deliveryId);
+  await writeFile(join(tree.path,"base.txt"),"updated\n");
+  await writeFile(join(tree.path,"recovery.js"),"export const recovery = true;\n");
+  const {operationId} = new ChildTaskDeliveryRepository(f.store).createFromApproval({operationId:"self:deliver"},
+    {version:2,taskId:child.id,parentTaskId:f.parent.id,projectId:child.project_id,sessionIds:[],git:null,artifacts:[]},
+    {type:"child_session",id:logicalSessionId},"deliver_only");
+  await service.wake(operationId);
+  let op;
+  for (let i=0;i<100;i++) {
+    await drainChildEffects(service);
+    op = await service.getOperation(operationId);
+    if (["completed","blocked"].includes(op.state) || op.errorCode==="TASK_HIERARCHY_BUSY") break;
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert.equal(op.state,"completed",op.errorMessage ?? JSON.stringify(op.progress));
+  assert.equal(await readFile(join(f.parentTree.path,"base.txt"),"utf8"),"updated\n");
+  assert.equal(await readFile(join(f.parentTree.path,"recovery.js"),"utf8"),"export const recovery = true;\n");
+  assert.equal(await git(tree.path,["status","--porcelain"]),"");
+  assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),f.baseHead);
+  assert.equal(f.store.getMessageDelivery(deliveryId).status,"queued");
 });
 
 test("native delivery preparation commits only child code, and refuses unapproved documents",{timeout:60000},async t=>{
@@ -526,9 +576,13 @@ test("old reviewed versions refresh automatically before execution and Task hier
 
 test("canceling a real conflict preserves earlier merged child code and does not publish main",async t=>{
   const f=await fixture(t);await f.commit(f.parent,"shared.js","parent\n");
-  const first=await f.commit(f.children[0],"first-child.js");await f.commit(f.children[1],"shared.js","child\n");
+  // The integration graph orders siblings by Worktree ID, which depends on
+  // the temp directory. Put the conflict second so a prior merge really exists.
+  const [clean,conflict]=[...f.children].sort((a,b)=>f.trees.get(a.id).worktreeId.localeCompare(f.trees.get(b.id).worktreeId));
+  const first=await f.commit(clean,"first-child.js");await f.commit(conflict,"shared.js","child\n");
   const jobs=integrationJobs(f),{job}=await startGraph(f,jobs,f.children.map(child=>f.trees.get(child.id).worktreeId));
   const paused=await waitForTerminal(jobs,job.id);assert.equal(paused.phase,"conflict",paused.error);
+  await git(f.parentTree.path,["merge-base","--is-ancestor",first,"HEAD"]);
   await jobs.cancel(job.id);await waitForTerminal(jobs,job.id);
   await git(f.parentTree.path,["merge-base","--is-ancestor",first,"HEAD"]);
   assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),f.baseHead);

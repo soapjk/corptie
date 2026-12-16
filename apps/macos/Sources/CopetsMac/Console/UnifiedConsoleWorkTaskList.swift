@@ -88,21 +88,27 @@ extension UnifiedConsoleView {
         }
     }
 
+    @ViewBuilder
     func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieTask) -> some View {
-        Button {
-            if let sessionId = child.activity.sessionId {
-                AppDelegate.shared?.openProcessing(session: sessionId, message: child.activity.messageId, title: child.activity.title, reason: child.activity.reason, jobID: child.activity.jobId)
-            } else if child.activity.phase == "preparation", !child.id.hasPrefix("dispatch:") {
-                taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, projectId: parent.projectId)
-            } else {
-                openTask(parent, session: workerSession(for: parent))
-            }
-        } label: {
-            HStack {
+        let label = HStack {
             Text(child.title).lineLimit(1)
             Spacer(minLength: 4)
-                OutlineActivityLabel(activity: child.activity)
-            }.contentShape(Rectangle())
+            OutlineActivityLabel(activity: child.activity)
+        }.contentShape(Rectangle())
+        Group {
+            if let target = child.activity.deliveryTarget {
+                OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) { label }
+            } else {
+                Button {
+                    if let sessionId = child.activity.sessionId {
+                        AppDelegate.shared?.openProcessing(session: sessionId, message: child.activity.messageId, title: child.activity.title, reason: child.activity.reason, jobID: child.activity.jobId)
+                    } else if ["preparation", "startup_inspection"].contains(child.activity.phase), !child.id.hasPrefix("dispatch:") {
+                        taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, projectId: parent.projectId)
+                    } else {
+                        openTask(parent, session: workerSession(for: parent))
+                    }
+                } label: { label }
+            }
         }
         .buttonStyle(.corptieRow)
         .accessibilityHint(child.activity.reason)

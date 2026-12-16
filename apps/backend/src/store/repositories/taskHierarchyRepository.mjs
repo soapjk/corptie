@@ -234,12 +234,14 @@ export class TaskHierarchyRepository {
       const participation = this.readTaskDeliveryParticipation({parentTaskIds:batch});
       const outline = readChildOutlineActivity((sql,args) => this.selectAll(sql,args), batch, participation.byTaskId);
       const reclaimBatches = new Map();
-      for (const progress of this.selectAll(`SELECT r.parent_task_id, d.progress_batch_id,
-          count(*) total, count(r.completed_at) completed
-        FROM child_reclamation_receipts r JOIN task_coordination_dispatches d ON d.dispatch_id=r.dispatch_id
-        WHERE r.parent_task_id IN (${placeholders}) AND d.progress_batch_id IS NOT NULL
-        GROUP BY r.parent_task_id,d.progress_batch_id HAVING count(r.completed_at)<count(*)
-        ORDER BY max(d.created_at),d.progress_batch_id`,batch)) {
+      // Each task owns one receipt. Sum active batches only. Native requests
+      // without a batch are independent and must not absorb historical totals.
+      for (const progress of this.selectAll(`SELECT parent_task_id,sum(total) total,sum(completed) completed FROM (
+        SELECT r.parent_task_id,count(*) total,count(r.completed_at) completed
+        FROM child_reclamation_receipts r LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=r.dispatch_id
+        WHERE r.parent_task_id IN (${placeholders})
+        GROUP BY r.parent_task_id,COALESCE(d.progress_batch_id,r.task_id) HAVING count(r.completed_at)<count(*)
+      ) GROUP BY parent_task_id`,batch)) {
         reclaimBatches.set(progress.parent_task_id, {completed:progress.completed,total:progress.total});
       }
       const receipts=new Map(this.selectAll(`SELECT a.*,s.payload_json,d.binding_revision AS current_binding_revision
