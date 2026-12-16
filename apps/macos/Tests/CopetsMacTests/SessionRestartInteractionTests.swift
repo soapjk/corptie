@@ -58,15 +58,19 @@ struct SessionRestartInteractionTests {
         let header = source[headerStart.lowerBound...]
 
         #expect(header.contains("let session: TaskSession?"))
-        #expect(header.contains("Self.displayTitle(session: session, projectName: projectName)"))
-        #expect(header.contains("return session.title"))
+        #expect(header.contains("Self.displayTitle(session: session)"))
+        #expect(header.contains("session.title"))
+        #expect(header.contains("guard let session else { return initialTitle }"))
+        #expect(try contents(of: "UnifiedConversationCreateView.swift")
+            .contains("initialTitle: draftState.submission?.initialTitle"))
         #expect(!header.contains("backendClient.selectedSession?.title"))
         #expect(try contents(of: "Conversation/SessionConversationContent.swift")
             .contains("DetailHeaderView(session: selectedSession, historicalWorkspacePath: displayedTimelineSnapshot?.cwd)"))
         #expect(header.contains("Text(selectedTitle)"))
         #expect(header.contains("copySessionTitle(selectedTitle)"))
         #expect(header.contains("copyConfirmation(visible: didCopySessionTitle)"))
-        #expect(header.contains("copyConfirmation(visible: didCopyWorkspacePath)"))
+        #expect(header.contains("if didCopyWorkspacePath {"))
+        #expect(header.contains("copyConfirmation(visible: true)"))
         #expect(!header.contains("Label(L10n(\"Copied\"), systemImage: \"checkmark\")"))
         #expect(!header.contains(".transition(.opacity.combined(with: .scale"))
     }
@@ -83,7 +87,7 @@ struct SessionRestartInteractionTests {
     }
 
     @Test
-    func sessionHeaderKeepsProviderPathAndServiceDotBelowTheTitle() throws {
+    func sessionHeaderKeepsStatusPathAndServiceDotWithoutProviderBranding() throws {
         let source = try contents(of: "Conversation/ConversationHeader.swift")
         let rowStart = try #require(source.range(of: "private var headerControlRow: some View"))
         let rowEnd = try #require(source.range(of: "private var selectedTitle:", range: rowStart.upperBound..<source.endIndex))
@@ -102,7 +106,9 @@ struct SessionRestartInteractionTests {
         #expect(row.contains(".frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)"))
         #expect(MainWindowPageLayoutMetrics.headerPrimaryRowHeight == 28)
         #expect(row.contains(".multilineTextAlignment(.leading)"))
-        #expect(row.contains("SessionHeaderProviderIdentity(session: selectedSession, providers: providers)"))
+        #expect(row.contains("ComposerStatusSurface(sessionID: selectedSession.id"))
+        #expect(!row.contains("SessionHeaderProviderIdentity("))
+        #expect(!row.contains("ProviderBrandLabel("))
         #expect(row.contains(".foregroundStyle(.primary)"))
         #expect(row.contains("if let cwd = workspacePath"))
         #expect(!row.contains("gitHeadState.stampText"))
@@ -128,7 +134,8 @@ struct SessionRestartInteractionTests {
     @Test
     func conversationHeaderCallSitesGiveBackTheBottomPadding() throws {
         let host = try contents(of: "Console/SessionPageHostSwitcher.swift")
-        #expect(host.contains("showsHeader: false, renderInputs: inputs"))
+        #expect(host.contains("showsHeader: false"))
+        #expect(host.contains("renderInputs: inputs"))
         #expect(host.contains("} header: {\n            SessionConversationHeaderSurface(inputs: inputs"))
         let surface = try contents(of: "Conversation/SessionConversationContent.swift")
         #expect(surface.contains("if showsHeader { conversationHeader }"))

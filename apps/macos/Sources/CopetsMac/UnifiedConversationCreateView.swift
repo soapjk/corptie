@@ -281,7 +281,7 @@ struct UnifiedConversationCreateView: View {
                 } detail: { EmptyView() } header: {
                     SessionConversationHeaderSurface(session: createdSession, backendClient: backend,
                         repositoryStatus: nil, showsHistoricalThread: false, hasPendingScheduledWake: false,
-                        providers: catalog?.agentProviders ?? [], creation: draftState.submission)
+                        initialTitle: draftState.submission?.initialTitle)
                         .disabled(true)
                 }
                 .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)

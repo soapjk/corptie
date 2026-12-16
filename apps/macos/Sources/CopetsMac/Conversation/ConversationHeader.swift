@@ -33,15 +33,13 @@ struct DetailHeaderView: View {
     @EnvironmentObject private var backendClient: BackendClient
     @ObservedObject private var entityClient = EntityAPIClient.shared
     @ObservedObject private var supplementaryData = BackendClient.shared.supplementaryDataController
-    @ObservedObject private var modelCatalog = BackendClient.shared.modelCatalog
     @ObservedObject private var commandState = BackendClient.shared.sessionCommandController
     var body: some View {
         SessionConversationHeaderSurface(session: session, historicalWorkspacePath: historicalWorkspacePath,
             activity: activity, backendClient: backendClient,
             repositoryStatus: supplementaryData.selectedSessionID == session?.id ? supplementaryData.selectedRepositoryWorktreeStatus : nil,
             showsHistoricalThread: backendClient.sessionSelectionController.selectedSessionID == session?.id && backendClient.viewingHistoricalThreadId != nil,
-            hasPendingScheduledWake: session?.showsScheduledWake(in: entityClient.tasks) == true,
-            providers: modelCatalog.agentProviders)
+            hasPendingScheduledWake: session?.showsScheduledWake(in: entityClient.tasks) == true)
     }
 }
 
@@ -81,28 +79,27 @@ struct SessionConversationHeaderSurface: View {
     }
     private let showsHistoricalThread: Bool
     private let hasPendingScheduledWake: Bool
-    private let providers: [AgentProviderDescriptor]
     private let renderInputs: SessionPageRenderInputs?
-    private let creation: UnifiedCreationSubmission?
+    private let initialTitle: String?
 
     init(inputs: SessionPageRenderInputs, backendClient: BackendClient) {
         self.init(session: inputs.session, historicalWorkspacePath: inputs.timelineSnapshot?.cwd,
             backendClient: backendClient, repositoryStatus: inputs.repositoryStatus,
             showsHistoricalThread: inputs.historicalThreadID != nil,
             hasPendingScheduledWake: inputs.session.showsScheduledWake(in: inputs.tasks),
-            providers: inputs.providers, renderInputs: inputs)
+            renderInputs: inputs)
     }
 
     init(session: TaskSession?, historicalWorkspacePath: String? = nil,
          activity: ConversationDetailPresentationActivity? = nil, backendClient: BackendClient,
          repositoryStatus: RepositoryWorktreeStatusResponse?, showsHistoricalThread: Bool,
-         hasPendingScheduledWake: Bool, providers: [AgentProviderDescriptor],
-         renderInputs: SessionPageRenderInputs? = nil, creation: UnifiedCreationSubmission? = nil) {
-        self.creation = creation
+         hasPendingScheduledWake: Bool, renderInputs: SessionPageRenderInputs? = nil,
+         initialTitle: String? = nil) {
+        self.initialTitle = initialTitle
         self.session = session; self.historicalWorkspacePath = historicalWorkspacePath
         self.activity = renderInputs?.activity ?? activity; self.backendClient = backendClient
         self.incomingRepositoryStatus = repositoryStatus; self.showsHistoricalThread = showsHistoricalThread
-        self.hasPendingScheduledWake = hasPendingScheduledWake; self.providers = providers
+        self.hasPendingScheduledWake = hasPendingScheduledWake
         self.renderInputs = renderInputs
     }
 
@@ -297,13 +294,6 @@ struct SessionConversationHeaderSurface: View {
                         status: selectedSession.executionTaskStatus, isReady: selectedSession.isReady,
                         notReadyReason: selectedSession.notReadyReason, renderInputs: renderInputs)
                         .layoutPriority(1)
-                    SessionHeaderProviderIdentity(session: selectedSession, providers: providers)
-                        .font(WorkbenchTypography.font(for: .conversationMetadata))
-                }
-                if session == nil, let provider = creation?.providerID {
-                    ProviderBrandLabel(iconAsset: ProviderBrandIcon.assetName(for: provider, providers: providers),
-                        label: sessionProviderIdentityLabel(providerIdentity: provider, legacyAgentLabel: provider, providers: providers), foreground: Color.primary)
-                        .font(WorkbenchTypography.font(for: .conversationMetadata))
                 }
                 if let cwd = workspacePath, !cwd.isEmpty {
                     Button(action: copyWorkspacePath) {
@@ -346,7 +336,7 @@ struct SessionConversationHeaderSurface: View {
     }
 
     private var selectedTitle: String? {
-        guard let session else { return creation?.initialTitle }
+        guard let session else { return initialTitle }
         return Self.displayTitle(session: session)
     }
 
@@ -598,20 +588,5 @@ struct SessionConversationHeaderSurface: View {
         if let url = components.url {
             NSWorkspace.shared.open(url)
         }
-    }
-}
-
-/// Provider branding rendered from the page's captured catalog, with no global observation.
-private struct SessionHeaderProviderIdentity: View {
-    let session: TaskSession
-    let providers: [AgentProviderDescriptor]
-    var body: some View {
-        ProviderBrandLabel(
-            iconAsset: ProviderBrandIcon.assetName(
-                for: session.external?.provider ?? session.agent, providers: providers),
-            label: sessionProviderIdentityLabel(providerIdentity: session.external?.provider,
-                legacyAgentLabel: session.agent, providers: providers),
-            foreground: Color.primary
-        )
     }
 }

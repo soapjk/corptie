@@ -1751,10 +1751,7 @@ import class TGUIKit.TableView
         let client: BackendClient
         var body: some View {
             VStack {
-                SessionConversationHeaderSurface(session: inputs.session,
-                    backendClient: client, repositoryStatus: inputs.repositoryStatus,
-                    showsHistoricalThread: false, hasPendingScheduledWake: false,
-                    providers: inputs.providers, renderInputs: inputs)
+                SessionConversationHeaderSurface(inputs: inputs, backendClient: client)
                 SessionModelMenuSurface(models: inputs.models, defaultModelID: inputs.defaultModel,
                     defaultReasoningLevel: inputs.defaultReasoning, loadingModels: inputs.loadingModels,
                     switchingModel: inputs.switchingModel, switchingReasoning: inputs.switchingReasoning,
