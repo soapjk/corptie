@@ -11,7 +11,6 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     let childProgress: ConversationChildProgress?
     let plan: ConversationExecutionPlan?
     let hasDeliveries: Bool
-    let showsQuickMessages: Bool
     let delivery: AnyView?
     @ViewBuilder let quickMessages: (ConversationQuickPanel) -> QuickMessages
     @ObservedObject private var appLanguage = AppLanguageController.shared
@@ -30,7 +29,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
         let notices = (inbox.noticesBySession[sessionID] ?? [])
         ConversationShortcutBar(checklistBadge: plan.flatMap { $0.closed == true ? nil : "\($0.completedCount ?? 0)/\($0.steps.count)" } ?? (hasDeliveries ? "" : nil),
             childCount: count, runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
-            noticeCount: notices.count, showsQuickMessages: showsQuickMessages,
+            noticeCount: notices.count, showsQuickMessages: true,
             scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: messageQueue) {
                 ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
