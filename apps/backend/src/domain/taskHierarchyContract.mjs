@@ -25,6 +25,8 @@ worktreeHierarchySchema.properties.changeState = nullable(text);
 worktreeHierarchySchema.properties.integrationRequirement = nullable(text);
 
 const childActivity = object({phase:text,state:text,reason:text});
+childActivity.properties.deliveryTarget = object({taskId:text,logicalSessionId:text,title:text});
+for (const field of ["verificationAt","jobId","sessionId","messageId"]) childActivity.properties[field] = nullable(text);
 taskHierarchySummarySchema.properties.runningChildCount = count;
 taskHierarchySummarySchema.properties.logicalSessionId = text;
 taskHierarchySummarySchema.properties.rootLogicalSessionId = text;

@@ -41,6 +41,12 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     sendJson(response,202,receipt);
   } else if(request.method==="POST" && page) {
     const input=await readJson(request);
+    if (["retry_creation","cancel_amendment"].includes(input?.action) && typeof input.dispatchId==="string"
+        && typeof input.updatedAt==="string" && Object.keys(input).length===3) {
+      await revalidate();
+      sendJson(response,202,await service.store.command("resolvePendingChildRequest",[decodeURIComponent(page[1]),input,actor]));
+      return true;
+    }
     if(input?.action!=="reconcile_history" || Object.keys(input).length!==2)throw error("INVALID_INPUT","需要明确选中的历史回收请求。",400);
     await revalidate();
     sendJson(response,200,await service.store.command("reconcileChildReclamationHistory",[decodeURIComponent(page[1]),input.requestIds,actor]));

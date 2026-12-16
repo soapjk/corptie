@@ -15,6 +15,7 @@ import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTask
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { worktreeDispatchBlocker } from "../src/application/worktreeExecutionBarrier.mjs";
 import { handleChildTaskDeliveryHttp } from "../src/application/childTaskDeliveryHttp.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 
@@ -121,6 +122,41 @@ test("self delivery resumes after the child turn finishes and preserves its sess
   assert.equal(final.state,"completed",final.errorMessage);
   assert.ok(f.store.getSession(session.id));
   assert.ok(f.store.getTask(f.child.id));
+});
+
+test("self delivery finishes before a queued child instruction without consuming it", async t => {
+  const f = await fixture(t);
+  const sessionId = "session:child", messageId = "mailbox-event:next", deliveryId = "mailbox:" + messageId;
+  const session = f.store.getSession(sessionId);
+  const op = new ChildTaskDeliveryRepository(f.store).createFromApproval({operationId:"self-with-followup"},
+    await f.service.captureVersion(f.child.id), {type:"child_session",id:"logical:child"}, "deliver_only");
+  const binding = {bindingId:"b",providerId:"test",providerSessionId:"child",routingVersion:1};
+  f.store.createUserMessageDelivery({messageId,deliveryId,sessionId,binding,agentId:f.agent.agentId,text:"Next step",
+    source:{type:"mailbox_event",sourceId:"next",coordinationPurpose:"child_instruction",mailboxMessageId:deliveryId,
+      dispatchBlock:{kind:"waiting",code:"CHILD_DELIVERY_IN_PROGRESS"}}});
+  f.store.createLogicalSessionRoute({logicalSessionId:"logical:child",legacySessionId:sessionId,providerId:"test",
+    providerThreadId:"thread:child",bindingId:"b",boundCwd:"/repo",sessionName:"Child"});
+  const now = new Date().toISOString();
+  f.store.records.sessionMailbox.insertMessage({messageId:deliveryId,recipientSessionId:"logical:child",sourceType:"background",
+    sourceId:"next",body:"Continue",priority:50,intent:"action_required",createdAt:now,updatedAt:now,
+    authorizationJson:JSON.stringify({ownerLogicalSessionId:"logical:child",sourceId:"next",purpose:"child_instruction"})});
+  f.store.records.sessionMailbox.setOperation(messageId,deliveryId);
+  const before = f.store.getMessageDelivery(deliveryId);
+  assert.equal(worktreeDispatchBlocker(f.store,{sessionId})?.reason,"CHILD_DELIVERY_IN_PROGRESS");
+  // Queue exclusion is local to self delivery. Approval and cleanup must still wait.
+  await assert.rejects(f.service.assertChildIdle(f.child.id), {code:"TASK_HIERARCHY_BUSY"});
+  await assert.rejects(f.service.assertDeliveryIdle({...op,actor:{type:"parent_session"}}), {code:"TASK_HIERARCHY_BUSY"});
+  f.store.upsertSession({...session,status:"running"});
+  await f.service.wake(op.operationId);
+  assert.equal((await settled(f,op.operationId)).state,"waiting");
+  f.store.upsertSession({...session,status:"idle"});
+  const final = await settled(f,op.operationId);
+  assert.equal(final.state,"completed",final.errorMessage);
+  assert.equal(final.progress.codeDelivered,true);
+  assert.equal(f.store.getAgentTask(messageId).status,"queued");
+  assert.deepEqual(f.store.getMessageDelivery(deliveryId),before);
+  assert.equal(worktreeDispatchBlocker(f.store,{sessionId}),null);
+  assert.equal(f.store.selectOne("SELECT 1 FROM coordination_waits WHERE owner=?",[op.operationId]),null);
 });
 
 test("recovering independent deliveries pins successive Artifact versions and retains the child", async t => {

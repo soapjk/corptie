@@ -1,5 +1,7 @@
 import { scheduledRunRejection } from "./scheduledSessionEventDomain.mjs";
 import { recoverRejectedInstruction } from "./coordinationReassignment.mjs";
+import { isUnstartedChild, unstartedChildFailure } from "./unstartedChildCreation.mjs";
+import { isSelfDelivery } from "../domain/childDeliveryActor.mjs";
 import { withdrawReclamation } from "./childRework.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
@@ -152,13 +154,18 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         AND error_code IN ('REPOSITORY_BUSY','REPOSITORY_COMMIT_IN_PROGRESS')`))
       dispatch.resumeWorkspace(row,{repositoryId,worktreeId});
   };
-  childDelivery.onDelivered = operation => {
+  childDelivery.onDelivered = (operation,reclaimPending) => {
+    if (isSelfDelivery(operation)) dispatch.finishSelfDelivery(operation,reclaimPending);
     dispatch.resumeAfterDelivery(operation.parentTaskId, operation.taskId);
     // Reclamation records its receipt before purge. A retained child has no
     // purge callback, so queue the dependent work with its completion commit.
     if (operation.progress.purpose === "deliver_only") continuations.scheduleDeliveredChild(operation);
   };
-  childReclamation.onPurged = taskId => progress.scheduleTask(taskId);
+  childReclamation.onPurged = taskId => {
+    progress.scheduleTask(taskId);
+    const receipt=store.selectOne("SELECT parent_task_id FROM child_reclamation_receipts WHERE task_id=? AND completed_at IS NOT NULL",[taskId]);
+    if (receipt) dispatch.resumeAfterDelivery(receipt.parent_task_id,taskId);
+  };
   mailbox.onDispatchFailure = operation => {
     const id = operation.source?.coordinationDispatchId;
     if (!id || operation.status !== "failed" || operation.targetTurnId) return;
@@ -299,6 +306,8 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       const parent=child?.parent_task_id && store.getTask(child.parent_task_id);
       if(!parent || expectedParentId && parent.id!==expectedParentId)fail('CHILD_DELIVERY_SCOPE_INVALID');
       const receipt=childDelivery.admitReclamation({taskId,parentId:parent.id,actor});
+      if (receipt.skipped && !preserve) return {operationId:null,batchId:null,taskId,skipped:true,
+        errorCode:receipt.error_code,errorMessage:receipt.error_message};
       if (preserve) {
         const op=childDelivery.getOperation(receipt.operation_id);
         if (op?.operationId !== preserve.operationId || unboundStartupId(store,store.getTask(taskId)) !== preserve.startupId)
@@ -355,20 +364,57 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     }
     return {results};
   };
+  // The parent owns both actions, including before a child session exists.
+  // Never infer that an amendment is a status check from its text.
+  handlers.resolvePendingChildRequest=(parentId,{action,dispatchId,updatedAt},actor)=>{
+    if (actor?.type!=="user" || !(actor.id==="user:local-macos" || /^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))
+      fail("TASK_DELETE_FORBIDDEN",403);
+    return store.runInTransaction(()=>{
+      const row=dispatch.get(dispatchId);
+      if (!row || row.parent_task_id!==parentId) fail("TASK_PARENT_OUTSIDE_SCOPE",403);
+      const {metadata,scope}=dispatch.sourceContext(row);
+      if (scope.logicalSessionId!==row.source_session_id || row.updated_at!==updatedAt) fail("CHILD_REQUEST_CHANGED");
+      const request=JSON.parse(row.request_json);
+      if (action==="retry_creation" && request.action==="create" && row.status==="failed") {
+        const child=store.selectOne("SELECT id FROM tasks WHERE parent_task_id=? AND created_by_session_id=? AND idempotency_key=?",
+          [parentId,row.source_session_id,"coordination:"+row.dispatch_id]);
+        if (!child || !isUnstartedChild(store,child.id)) fail("CHILD_REQUEST_CHANGED");
+        dispatch.retryDispatch(metadata,dispatchId);
+      } else if (action==="cancel_amendment" && request.action==="send" && request.taskId===row.target_task_id
+          && !request.reassignment && !row.operation_id && !row.mailbox_message_id && !row.report_message_id
+          && row.status==="waiting_dispatch" && row.error_code==="CHILD_RECLAMATION_IN_PROGRESS"
+          && !store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE source_id=? LIMIT 1",[dispatchId])) {
+        dispatch.update(dispatchId,{status:"cancelled",error_code:"CHILD_AMENDMENT_CANCELLED",error_message:"已取消未发送的追加指令。"});
+      } else fail("CHILD_REQUEST_CHANGED");
+      return {dispatchId,status:dispatch.get(dispatchId).status};
+    });
+  };
   handlers.previewChildReclamationHistory=(parentId,after="")=>{
     if(!store.getTask(parentId))fail("TASK_NOT_FOUND",404);
     const rows=store.selectAll(`SELECT t.id taskId,t.title,t.deletion_status,r.phase,r.completed_at completedAt,
+      l.logical_session_id logicalSessionId,
+      retry.dispatch_id createId,retry.updated_at createUpdatedAt,
+      amendment.dispatch_id amendmentId,amendment.updated_at amendmentUpdatedAt,
+      substr(json_extract(amendment.request_json,'$.text'),1,300) amendmentPreview,
       d.operation_id operationId,d.state,COALESCE(r.error_message,d.error_message) reason,json_extract(d.progress_json,'$.gitJobId') gitJobId,
       (SELECT x.mailbox_message_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id AND x.parent_task_id=t.parent_task_id ORDER BY x.rowid DESC LIMIT 1) mailboxId,
       (SELECT x.dispatch_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id
         AND x.parent_task_id=t.parent_task_id AND x.status<>'cancelled' AND json_extract(x.request_json,'$.action')='request_reclamation'
         ORDER BY x.rowid DESC LIMIT 1) requestId
       FROM task_presentation t LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
+      LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id AND l.deleted_at IS NULL
+      LEFT JOIN task_coordination_dispatches retry ON retry.dispatch_id=substr(t.idempotency_key,length('coordination:')+1)
+        AND ${unstartedChildFailure}
+      LEFT JOIN task_coordination_dispatches amendment ON amendment.rowid=(SELECT a.rowid FROM task_coordination_dispatches a
+        WHERE a.parent_task_id=t.parent_task_id AND a.target_task_id=t.id AND a.status='waiting_dispatch'
+        AND a.error_code='CHILD_RECLAMATION_IN_PROGRESS' AND a.operation_id IS NULL AND a.mailbox_message_id IS NULL
+        AND a.report_message_id IS NULL AND json_extract(a.request_json,'$.action')='send'
+        AND json_extract(a.request_json,'$.reassignment') IS NULL ORDER BY a.rowid DESC LIMIT 1)
       LEFT JOIN child_task_delivery_operations d ON d.rowid=(SELECT o.rowid FROM child_task_delivery_operations o
         WHERE o.child_task_id=t.id AND o.state<>'superseded' ORDER BY o.rowid DESC LIMIT 1)
       WHERE t.parent_task_id=? AND t.id>? ORDER BY t.id LIMIT 51`,[parentId,after]);
     return {items:rows.slice(0,50).map(row=>({...row,title:row.title||row.taskId,
-      disposition:row.completedAt?'reclaimed':row.deletion_status==='deleted'?'purge_pending':
+      disposition:row.createId?'not_started':row.completedAt?'reclaimed':row.deletion_status==='deleted'?'purge_pending':
         row.state==='blocked'?'blocked':row.operationId?'existing_operation':row.requestId?'request_only':'no_reclamation_request'})),
       nextCursor:rows.length>50?rows[49].taskId:null};
   };

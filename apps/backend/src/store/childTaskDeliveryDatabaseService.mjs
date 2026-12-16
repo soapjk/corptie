@@ -9,7 +9,8 @@ import { parkCoordinationEffect } from "./coordinationWaits.mjs";
 import { unresolvedMergeTarget } from "../application/worktreeExecutionBarrier.mjs";
 import { readTaskActiveStartup } from "./projectWorkspaceDataQueries.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
-import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
+import { isUnstartedChild, unstartedChildFailure, skippedReclamation } from "./unstartedChildCreation.mjs";
+import { isSelfDelivery, isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {isMainThread} from 'node:worker_threads';
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
@@ -41,7 +42,7 @@ export class ChildTaskDeliveryDatabaseService {
     if (current.progress.purpose === "deliver_only") return this.repository.claimOperation(current);
     const children = this.store.selectAll(`SELECT t.id,r.completed_at FROM tasks t
       LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
-      WHERE t.parent_task_id=? AND (t.deletion_status IS NOT 'deleted' OR (r.task_id IS NOT NULL AND r.completed_at IS NULL))`,[current.taskId]);
+      WHERE t.parent_task_id=? AND NOT (${unstartedChildFailure}) AND (t.deletion_status IS NOT 'deleted' OR (r.task_id IS NOT NULL AND r.completed_at IS NULL))`,[current.taskId]);
     if (children.length) {
       return this.store.runInTransaction(() => {
         const running = this.repository.claimOperation(current);
@@ -143,6 +144,8 @@ export class ChildTaskDeliveryDatabaseService {
       if (paused?.state === 'waiting' && (dispatchId || actor.type === 'user')) this.wake(paused.operationId);
       return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
     }
+    if (child.creation_state==="failed" && isUnstartedChild(this.store,child.id,dispatchId))
+      return {skipped:true,operation_id:null,...skippedReclamation};
     const prior = this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
       WHERE child_task_id=? AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1`,[child.id]);
     let op = prior && this.getOperation(prior.operation_id);
@@ -260,9 +263,11 @@ export class ChildTaskDeliveryDatabaseService {
   assertAuthority(id){return assertChildDeliveryAuthority(this.store,id);}
   hold(taskId){return manualChildHold(this.store,taskId);}
   automationAllowed(taskId){assertChildAutomationAllowed(this.store,taskId);return true;}
-  assertChildIdle(taskId, includeQueued = true) {
+  assertChildIdle(taskId, {includeQueued = true, deferChildInstructions = false} = {}) {
+    const owner = deferChildInstructions && this.store.getLogicalSession(deferChildInstructions)?.legacySessionId;
     for(const session of this.store.listSessionsByTask(taskId)) {
-      if(sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id,{includeQueued})) {
+      const options = {includeQueued, deferChildInstructions:owner===session.id, includeCount:false};
+      if(sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id,options)) {
         throw failure("TASK_HIERARCHY_BUSY","子会话尚未结束；结束后会自动继续交付。");
       }
     }
@@ -272,7 +277,8 @@ export class ChildTaskDeliveryDatabaseService {
       ? this.jobs.get(operation.progress.gitJobId) : null;
     // A queued message can be waiting on this very Git job. It still blocks
     // Artifact transfer and cleanup once the original merge has finished.
-    this.assertChildIdle(operation.taskId, !waitingForDeliveryResource(job, operation.snapshot.git));
+    this.assertChildIdle(operation.taskId, {includeQueued: isSelfDelivery(operation) || !waitingForDeliveryResource(job, operation.snapshot.git),
+      deferChildInstructions: isSelfDelivery(operation) && operation.actor.id});
   }
   resumeChangedSource(operation, deletionId) {
     return this.store.runInTransaction(() => {
@@ -358,10 +364,11 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
-    if (next.state === "completed") this.onDelivered?.(next);
+    let reclaimPending = false;
     if (next.state === "completed" && next.progress.purpose === "deliver_only") {
       const request = this.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[next.operationId]);
       if (request) {
+        reclaimPending = true;
         const actor = request.native_user_id ? {type:"user",id:request.native_user_id} : {type:"parent_session",id:request.session_id};
         const reclaim = this.repository.createFromApproval({operationId:this.reclamationApproval(next.taskId,request.dispatch_id)},next.snapshot,actor);
         this.store.db.run("UPDATE child_reclamation_receipts SET operation_id=? WHERE operation_id=?",[reclaim.operationId,next.operationId]);
@@ -371,6 +378,7 @@ export class ChildTaskDeliveryDatabaseService {
       this.store.db.run("UPDATE child_reclamation_receipts SET phase='purge' WHERE task_id=? AND completed_at IS NULL",[next.taskId]);
       if(this.store.db.getRowsModified() || next.actor?.type==='shadow_session') this.reclaimChild(next.taskId);
     }
+    if (next.state === "completed") this.onDelivered?.(next,reclaimPending);
     this.onEvent("TaskChanged",{action:"child-delivery-state",entity:this.store.getTask(operation.taskId)
       ?? {id:operation.taskId,parentTaskId:operation.parentTaskId,projectId:operation.projectId},delivery:this.present(next)});
     return next;
@@ -534,14 +542,16 @@ export class ChildTaskDeliveryDatabaseService {
     return finish(rows,'task_id',null);
   }
   cleanupBlocker(op) {
+    const owner = isSelfDelivery(op) && this.store.getLogicalSession(op.actor.id)?.legacySessionId;
+    const options = id => owner && id===owner ? {includeCount:false,deferChildInstructions:true} : undefined;
     const sessions = this.store.listSessionsByTask(op.taskId);
     for (const session of sessions) {
-      const reason = cleanupSessionBlocker(this.store,session);
+      const reason = cleanupSessionBlocker(this.store,session,options(session.id));
       if (reason) return {id:session.id,reason};
     }
     const routes = op.snapshot.git && this.store.listLogicalSessionsByWorkspaceId(op.snapshot.git.worktreeId);
     for (const route of routes || []) {
-      const reason = cleanupSessionBlocker(this.store,route.legacySessionId && this.store.getSession(route.legacySessionId));
+      const reason = cleanupSessionBlocker(this.store,route.legacySessionId && this.store.getSession(route.legacySessionId),options(route.legacySessionId));
       if (reason) return {id:route.legacySessionId || route.logicalSessionId,reason};
     }
     return null;

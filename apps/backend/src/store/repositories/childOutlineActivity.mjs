@@ -13,6 +13,7 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
       CASE WHEN t.creation_state='failed' THEN ${failedChildDispatch} END AS failed_dispatch,
       t.deletion_status,t.deletion_error,s.status session_status,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
       CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
+      wait.resource wait_resource,route.logical_session_id delivery_session_id,json_extract(op.progress_json,'$.gitJobId') git_job_id,
       j.id job_id,j.status job_status,j.phase job_phase,j.error job_error,
       json_extract(j.details_json,'$.conflictResolution.sessionId') conflict_session,
       json_extract(j.details_json,'$.conflictResolution.status') conflict_status,
@@ -30,6 +31,8 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
     FROM task_presentation t LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
     LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
       WHERE child_task_id=t.id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
+    LEFT JOIN coordination_waits wait ON wait.owner=op.operation_id AND wait.condition='session_idle'
+    LEFT JOIN logical_sessions route ON route.legacy_session_id=t.current_session_id AND route.deleted_at IS NULL
     LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
       WHERE task_id=t.id AND state_json IS NOT NULL
@@ -51,6 +54,9 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
       phase = row.recovery_phase === "purge" || row.deletion_status || row.delivery_phase === "cleanup" ? "reclamation" : "delivery";
       if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
       if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
+      if (!row.git_job_id && row.delivery_error_code==="TASK_HIERARCHY_BUSY" && row.delivery_state==="waiting")
+        phase = row.wait_resource==="UNSETTLED_DELIVERY" ? "message_delivery" : "delivery";
+      if (row.delivery_error_code==="STARTUP_ALLOCATION_REQUIRES_INSPECTION") phase = "startup_inspection";
       if (row.retained_startup || ["STARTUP_ALLOCATION_PATH_MISSING","STARTUP_CLEANUP_SCOPE_CHANGED","START_IN_PROGRESS"].includes(row.delivery_error_code)) phase = "startup_cleanup";
       reason = row.deletion_error || row.delivery_error || (row.delivery_state ? null : row.last_error);
       if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_CONFLICT_DECISION") {
@@ -98,6 +104,10 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
       phase = "execution"; state = "running";
     } else continue;
     const activity = {phase:phase || "execution",state,reason:String(reason || "").slice(0,512)};
+    if (phase === "message_delivery") {
+      activity.reason = "消息投递结果尚未确认，核对后继续交付。";
+      if (row.delivery_session_id) activity.deliveryTarget = {taskId:row.id,logicalSessionId:row.delivery_session_id,title:row.title};
+    }
     if (phase === "verification") activity.verificationAt = state === "passed" ? row.verification_at : row.assignment_verification_at;
     if (phase === "code_delivery" || phase === "conflict_resolution") {
       if (row.conflict_session) {
@@ -129,12 +139,23 @@ export function readChildOutlineActivity(selectAll, ids, participation) {
     }
   }
   const unbound = selectAll(`SELECT d.parent_task_id,d.dispatch_id,d.status,d.error_code,d.error_message,
-      json_extract(d.request_json,'$.creation.title') AS title FROM task_coordination_dispatches d
+      json_extract(d.request_json,'$.creation.title') AS title,dep.id dependency_id,dep.title dependency_title,
+      route.logical_session_id dependency_session FROM task_coordination_dispatches d
+    LEFT JOIN task_presentation dep ON d.error_code='WAITING_CHILD_DELIVERY' AND dep.parent_task_id=d.parent_task_id
+      AND dep.id=json_extract(d.request_json,'$.afterDeliveryOf') AND dep.deletion_status IS NOT 'deleted'
+    LEFT JOIN logical_sessions route ON route.legacy_session_id=dep.current_session_id AND route.deleted_at IS NULL
     WHERE d.parent_task_id IN (${params}) AND d.target_task_id IS NULL AND json_extract(d.request_json,'$.action')='create'
       AND d.status NOT IN ('completed','cancelled','failed')
       AND NOT EXISTS (SELECT 1 FROM task_presentation t WHERE t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
     ORDER BY d.created_at,d.rowid`,ids);
   for (const row of unbound) {
+    if (row.status==="waiting_dispatch" && row.error_code==="WAITING_CHILD_DELIVERY") {
+      const activity = {phase:"delivery_dependency",state:"waiting_dependency",
+        reason:row.dependency_title ? ("等待「"+row.dependency_title+"」交付后创建。").slice(0,512) : "等待前置任务交付后创建。"};
+      if (row.dependency_session) activity.deliveryTarget = {taskId:row.dependency_id,logicalSessionId:row.dependency_session,title:row.dependency_title};
+      placeholder(row.parent_task_id,row.dispatch_id,row.title || "子任务",activity);
+      continue;
+    }
     const state = ["blocked","failed","unknown"].includes(row.status) ? "blocked" : row.status === "waiting_workspace" ? "waiting_dependency" : "preparing";
     placeholder(row.parent_task_id,row.dispatch_id,row.title || "子任务",
       {phase:"preparation",state,reason:String(row.error_message || row.error_code || "").slice(0,512)});

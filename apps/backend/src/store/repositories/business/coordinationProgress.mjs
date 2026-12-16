@@ -89,11 +89,11 @@ export function createCoordinationProgressRecords(store) {
         AND review_turn.binding_id=report.adopted_binding_id AND review_turn.turn_id=report.adopted_turn_id
       LEFT JOIN agent_operations op ON op.task_id=mm.operation_id
       LEFT JOIN child_task_delivery_operations delivery ON delivery.rowid=(SELECT recent.rowid FROM child_task_delivery_operations recent
-        WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation'
+        WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND recent.state<>'superseded' AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation'
           OR recent.operation_id=cr.operation_id)
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
       LEFT JOIN child_progress_attention attention ON attention.owner_id=COALESCE(delivery.operation_id,a.dispatch_id,a.assignment_id)
-      WHERE a.batch_id=? AND (a.dispatch_id IS NULL OR a.dispatch_id NOT IN (SELECT value FROM json_each(?)))
+      WHERE a.batch_id=? AND d.error_code IS NOT 'CHILD_NOT_STARTED' AND (a.dispatch_id IS NULL OR a.dispatch_id NOT IN (SELECT value FROM json_each(?)))
         AND (cr.completed_at IS NOT NULL OR json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`, [batchId, excludedDispatches, limit, offset]);
     },
 

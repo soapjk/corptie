@@ -428,6 +428,69 @@ test("dependent creation survives recovery and starts once only on matching pare
   await assert.rejects(f.coordinator.acceptDispatch(f.source,{items:[{...f.item("bad"),afterDeliveryOf:f.parent.id}]}),{code:"TASK_PARENT_OUTSIDE_SCOPE"});
 });
 
+test("a pending amendment blocks an existing delivery until explicitly cancelled, then wakes one successor",async t=>{
+  const f=await fixture(t),port=projectWorkspaceTestStore(f.store);
+  const child=f.child("Login"), worker=f.open("login",child.id);
+  const {operationId}=await f.coordinator.deliverChild(worker,{taskId:child.id,requestKey:"base"});
+  const claimed=await port.command("childDeliveryClaimOperation",[await port.query("childDeliveryGetOperation",[operationId])]);
+  await f.coordinator.acceptDispatch(f.source,{items:[{action:"request_reclamation",taskId:child.id,text:"close",idempotencyKey:"close"}]});
+  const [send]=(await f.coordinator.acceptDispatch(f.source,{items:[
+    {action:"send",taskId:child.id,text:"amend",idempotencyKey:"amend"}
+  ]})).dispatches;
+  const row=await f.coordinator.get(send.dispatchId);
+  assert.equal(row.error_code,"CHILD_RECLAMATION_IN_PROGRESS");
+  f.store.db.run("UPDATE child_task_delivery_operations SET created_at='2001-01-01' WHERE operation_id=?",[operationId]);
+  const [wait]=(await f.coordinator.acceptDispatch(f.source,{items:[{...f.item("next"),afterDeliveryOf:child.id}]})).dispatches;
+  const pending=f.store.hierarchySummaries([f.parent.id]).get(f.parent.id).pendingChildren.find(item=>item.id===wait.dispatchId);
+  assert.equal(pending.activity.phase,"delivery_dependency");
+  assert.equal(pending.activity.deliveryTarget.logicalSessionId,"logical:login");
+  await port.command("childDeliveryAdvance",[claimed,{state:"completed",phase:"completed"}]);
+  assert.equal((await f.coordinator.get(wait.dispatchId)).status,"waiting_dispatch");
+  const preview=await port.query("previewChildReclamationHistory",[f.parent.id,""]);
+  assert.equal(preview.items[0].amendmentId,send.dispatchId);
+  const cancel=updatedAt=>port.command("resolvePendingChildRequest",[f.parent.id,{action:"cancel_amendment",
+    dispatchId:send.dispatchId,updatedAt},{type:"user",id:"user:local-macos"}]);
+  await assert.rejects(cancel("stale"),{code:"CHILD_REQUEST_CHANGED"});
+  assert.equal((await cancel(row.updated_at)).status,"cancelled");
+  await assert.rejects(cancel(row.updated_at),{code:"CHILD_REQUEST_CHANGED"});
+  assert.equal((await f.coordinator.get(wait.dispatchId)).status,"accepted");
+  await f.coordinator.runDispatch(wait.dispatchId);
+  await f.coordinator.recover();
+  assert.equal(f.starts.length,1);
+});
+
+test("child status reads show original delivery evidence without sending a new instruction",async t=>{
+  const f=await restrictedFixture(t), port=projectWorkspaceTestStore(f.store);
+  const read=new CoordinationReadService({store:port,mailbox:f.mailbox});
+  const execute=query=>read.execute(f.reference(),f.parent.id,query);
+  const child=f.child("Status"),worker=f.open("status",child.id);
+  const {operationId}=await f.coordinator.deliverChild(worker,{taskId:child.id,requestKey:"status"});
+  const before=f.store.selectOne("SELECT count(*) n FROM task_coordination_dispatches").n;
+  const result=await execute(readQuery("read_task",{taskId:child.id}));
+  assert.equal(result.task.delivery.operationId,operationId);
+  assert.equal(result.task.delivery.phase,"code");
+  assert.equal(result.task.delivery.gitJobId,null);
+  assert.equal(f.store.selectOne("SELECT count(*) n FROM task_coordination_dispatches").n,before);
+  f.fail("ERR_SQLITE_ERROR");
+  const {dispatches:[create]}=await f.coordinator.acceptDispatch(f.source,{items:[f.item("empty_read")]});
+  await f.coordinator.runDispatch(create.dispatchId);
+  const children=await execute(readQuery("list_children"));
+  assert.deepEqual(children.items.map(item=>item.id),[child.id]);
+});
+
+test("parent summary combines live batches and native receipts and ignores finished history",async t=>{
+  const f=await fixture(t),port=projectWorkspaceTestStore(f.store);
+  const summary=()=>f.store.hierarchySummaries([f.parent.id]).get(f.parent.id).reclamationBatch;
+  for (const key of ["past","one","two"]) {
+    const child=f.child("Child_"+key);
+    await f.coordinator.acceptDispatch(f.source,{items:[{action:"request_reclamation",taskId:child.id,text:"close",idempotencyKey:key}]});
+    if (key==="past") f.store.db.run("UPDATE child_reclamation_receipts SET phase='completed',completed_at='done' WHERE task_id=?",[child.id]);
+  }
+  assert.deepEqual(summary(),{completed:0,total:2});
+  await port.command("requestNativeChildReclamation",[f.child("Native").id,{type:"user",id:"user:local-macos"}]);
+  assert.deepEqual(summary(),{completed:0,total:3});
+});
+
 test("blocked child checklist prevents automatic reclamation on a final reply", async t => {
   const f = await fixture(t);
   const [first] = (await f.coordinator.acceptDispatch(f.source,{items:[{...f.item("waiting"),closeoutMode:"host_on_result"}]})).dispatches;
@@ -464,6 +527,122 @@ test("self delivery rejects a stale binding and ignores caller-supplied parent i
   assert.equal(op.progress.purpose,"deliver_only");
   assert.equal(await port.query("childDeliveryAuthorizesCleanup",[child.id,op.operationId]),false);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_task_delivery_operations").n,1);
+});
+
+test("startup settles only the queued receipt of a proven failed and unsent child instruction", async t => {
+  const f = await fixture(t);
+  const child = f.child("Unsent");
+  f.open("unsent",child.id);
+  const {dispatches:[item]} = await f.coordinator.acceptDispatch(f.source,{items:[
+    {action:"send",taskId:child.id,text:"Follow up",idempotencyKey:"unsent"}
+  ]});
+  const row = await f.coordinator.get(item.dispatchId);
+  const op = f.store.getAgentTask(row.operation_id);
+  f.store.db.run(`UPDATE agent_operations SET status='failed',last_error='not sent',execution_evidence_json=?
+    WHERE task_id=?`,[JSON.stringify({restartRecovery:{state:"not_sent",code:"PROCESS_RESTART_NOT_DISPATCHED"}}),op.taskId]);
+  const recover = () => reconcileStartupQueue(f.store,()=>assert.fail("must not replay failed work"));
+  f.store.db.run("UPDATE message_deliveries SET pending_provider_turn_id='tentative' WHERE message_id=?",[op.taskId]);
+  await recover();
+  assert.equal(f.store.getMessageDelivery(op.source.deliveryId).status,"queued");
+  f.store.db.run("UPDATE message_deliveries SET pending_provider_turn_id=NULL WHERE message_id=?",[op.taskId]);
+  await recover();
+  const receipt = f.store.getMessageDelivery(op.source.deliveryId);
+  assert.equal(receipt.status,"failed");
+  assert.equal(f.store.getSessionRuntimeBlocker(op.sessionId),null);
+  assert.equal(f.store.getAgentTask(op.taskId).status,"failed");
+  await recover();
+  assert.deepEqual(f.store.getMessageDelivery(op.source.deliveryId),receipt);
+});
+
+for (const reclaim of [true,false]) test(`completion routes the queued instruction once (reclaim=${reclaim})`,async t=>{
+  const f = await fixture(t), port = projectWorkspaceTestStore(f.store);
+  const child = f.child("Saved");
+  const worker = f.open("saved",child.id);
+  const {dispatches:[item]} = await f.coordinator.acceptDispatch(f.source,{items:[
+    {action:"send",taskId:child.id,text:"Keep this request",idempotencyKey:"keep"}
+  ]});
+  const row = await f.coordinator.get(item.dispatchId);
+  const {operationId} = await f.coordinator.deliverChild(worker,{taskId:child.id,requestKey:"saved"});
+  if (reclaim) await f.coordinator.acceptDispatch(f.source,{items:[
+    {action:"request_reclamation",taskId:child.id,text:"close",idempotencyKey:"close"}
+  ]});
+  const claimed = await port.command("childDeliveryClaimOperation",[await port.query("childDeliveryGetOperation",[operationId])]);
+  const wakes=()=>f.store.selectOne(`SELECT count(*) n FROM coordination_effect_queue WHERE event_type='queue.wake'
+    AND json_extract(payload_json,'$.input.operationId')=?`,[row.operation_id]).n;
+  const before=wakes();
+  for (let i=0;i<2;i++) await port.command("childDeliveryAdvance",[claimed,{state:"completed",phase:"completed"}]);
+  assert.equal(wakes()-before,reclaim?0:1);
+  assert.equal(f.store.getAgentTask(row.operation_id).status,reclaim?"cancelled":"queued");
+  const receipt=f.store.selectOne("SELECT * FROM child_reclamation_receipts WHERE task_id=?",[child.id]);
+  if (reclaim) {
+    assert.notEqual(receipt.operation_id,operationId);
+    assert.equal(receipt.completed_at,null);
+    const saved=await f.coordinator.get(item.dispatchId);
+    assert.equal(saved.error_code,"CHILD_INSTRUCTION_NOT_SENT");
+    assert.equal(JSON.parse(saved.request_json).text,"Keep this request");
+  } else assert.ok(!receipt);
+});
+
+test("a child instruction held by delivery survives consecutive restarts under its original IDs", async t => {
+  const f = await fixture(t);
+  const child = f.child("Followup"), worker = f.open("followup", child.id);
+  const [next] = (await f.coordinator.acceptDispatch(f.source,{items:[
+    {action:"send",taskId:child.id,text:"Next step",idempotencyKey:"followup"}
+  ]})).dispatches;
+  await f.coordinator.runDispatch(next.dispatchId);
+  const row = await f.coordinator.get(next.dispatchId);
+  const op = f.store.getAgentTask(row.operation_id);
+  f.store.updateAgentTask(op.taskId,{source:{...op.source,dispatchBlock:{code:"CHILD_DELIVERY_IN_PROGRESS",kind:"waiting"}}});
+  const delivery = await f.coordinator.deliverChild(worker,{taskId:child.id,requestKey:"first"});
+  const port = projectWorkspaceTestStore(f.store);
+  const checkIdle = async () => port.query("childDeliveryAssertDeliveryIdle",[
+    await port.query("childDeliveryGetOperation",[delivery.operationId])
+  ]);
+  for (let boot=0;boot<2;boot++) {
+    const ids = [];
+    await reconcileStartupQueue(f.store, (_,id)=>ids.push(id));
+    assert.deepEqual(ids,[op.taskId]);
+    assert.equal(f.store.getAgentTask(op.taskId).status,"queued");
+    assert.equal(f.store.getMessageDelivery(op.source.deliveryId).status,"queued");
+    assert.equal(f.store.records.sessionMailbox.byId(row.mailbox_message_id).disposition,"pending");
+    await checkIdle();
+  }
+  // Even without a confirmed Provider turn, a tentative receipt forbids both
+  // automatic replay and delivery past this instruction.
+  f.store.db.run("UPDATE message_deliveries SET pending_provider_turn_id='pending' WHERE delivery_id=?",[op.source.deliveryId]);
+  await reconcileStartupQueue(f.store, () => assert.fail("a tentative receipt cannot be replayed"));
+  assert.equal(f.store.getAgentTask(op.taskId).executionEvidence.restartRecovery.state,"awaiting_provider_receipt");
+  assert.equal(f.store.records.sessionMailbox.byId(row.mailbox_message_id).disposition,"pending");
+  await assert.rejects(checkIdle(),{code:"TASK_HIERARCHY_BUSY"});
+  const current=await port.query("childDeliveryGetOperation",[delivery.operationId]);
+  const claimed=await port.command("childDeliveryClaimOperation",[current]);
+  await port.command("childDeliveryPark",[claimed,{errorCode:"TASK_HIERARCHY_BUSY"},{condition:"session_idle"}]);
+  const status=await port.query("readChildDeliveryTaskStatus",[child.id]);
+  assert.equal(status.operation.messageBlocker.messageId,op.taskId);
+  const activity=f.store.hierarchySummaries([child.id]).get(child.id).activity;
+  assert.equal(activity.phase,"message_delivery");
+  assert.equal(activity.deliveryTarget.logicalSessionId,"logical:followup");
+});
+
+for (const claimed of [false,true]) test(`retiring unsent mailbox work settles the delivery and mailbox atomically (claimed=${claimed})`, async t => {
+  const f = await fixture(t);
+  const [first] = (await f.coordinator.acceptDispatch(f.source,{items:[f.item("retired")]})).dispatches;
+  await f.coordinator.runDispatch(first.dispatchId);
+  const row = await f.coordinator.get(first.dispatchId);
+  if (claimed) assert.ok(f.store.claimAgentTask(row.operation_id));
+  const op = f.store.getAgentTask(row.operation_id);
+  f.store.updateAgentTask(op.taskId,{source:{...op.source,dispatchBlock:{kind:"rejected",code:"RECIPIENT_SESSION_NOT_FOUND"}}});
+  const state = () => [f.store.getAgentTask(op.taskId).status, f.store.getMessageDelivery(op.source.deliveryId).status,
+    f.store.records.sessionMailbox.byId(row.mailbox_message_id).disposition];
+  f.store.db.run(`CREATE TEMP TRIGGER abort_retirement BEFORE UPDATE OF disposition ON session_mailbox_messages
+    BEGIN SELECT RAISE(ABORT,'test retirement failure'); END`);
+  assert.throws(()=>f.store.reconcileInterruptedSessionExecutionAtStartup(), /test retirement failure/);
+  assert.deepEqual(state(),[claimed ? "running" : "queued","queued","pending"]);
+  f.store.db.run("DROP TRIGGER abort_retirement");
+  assert.equal(f.store.reconcileInterruptedSessionExecutionAtStartup().deliveries,1);
+  assert.deepEqual(state(),["failed","failed","withdrawn"]);
+  assert.equal(f.store.getSessionRuntimeBlocker(op.sessionId),null);
+  assert.equal(f.store.reconcileInterruptedSessionExecutionAtStartup().deliveries,0);
 });
 
 test("self delivery cannot target a root, sibling, or ancestor", async t => {
@@ -798,6 +977,93 @@ test("preparation failure retries with the same identity; unknown accepted deliv
   const retry=(await f.coordinator.retryDispatch(f.source,id));
   assert.equal(retry.status,"blocked");assert.equal(retry.errorCode,"DISPATCH_RECEIPT_NOT_FOUND");
   assert.equal(f.starts.length, 2);
+});
+
+test("recursive reclamation skips an empty failed descendant without waiting on a phantom receipt",async t=>{
+  const f=await fixture(t), port=projectWorkspaceTestStore(f.store);
+  // Current child sessions cannot dispatch grandchildren. Seed the older
+  // persisted hierarchy without bypassing the live management policy.
+  const worker=f.child("Worker");
+  const empty=f.store.createTask({projectId:f.project.id,title:"Empty",parentTaskId:worker.id,
+    mainAgentId:f.role.agentId},{},{expectedParentResourceVersion:worker.resource_version}).id;
+  f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
+    idempotency_key,request_json,runtime_json,mode_at_admission,status,error_code,created_at,updated_at)
+    VALUES ('dispatch:nested','logical:nested',?,?,'nested','{"action":"create"}','{}',1,'failed','ERR_SQLITE_ERROR','01','01')`,
+    [worker.id,f.role.agentId]);
+  f.store.db.run(`UPDATE tasks SET created_by_session_id='logical:nested',idempotency_key='coordination:dispatch:nested',
+    creation_intent_fingerprint='nested' WHERE id=?`,[empty]);
+  f.store.setTaskCreationState(empty,"failed","ERR_SQLITE_ERROR");
+  assert.equal(f.store.getTask(empty).creation_state,"failed");
+  const {operationId}=await port.command("requestNativeChildReclamation",[worker.id,{type:"user",id:"user:local-macos"}]);
+  const op=await port.query("childDeliveryGetOperation",[operationId]);
+  assert.equal((await port.command("childDeliveryClaimOperation",[op])).state,"running");
+  assert.equal(f.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE task_id=?",[empty]),null);
+  assert.equal(f.store.selectOne("SELECT 1 FROM coordination_waits WHERE subject=?",[empty]),null);
+});
+
+test("single, mixed, native and repeated reclamation skip the exact empty failure without capturing its retry",async t=>{
+  const f=await fixture(t), port=projectWorkspaceTestStore(f.store);
+  f.fail("ERR_SQLITE_ERROR");
+  const {dispatches:[create]}=await f.coordinator.acceptDispatch(f.source,{items:[f.item("empty")]});
+  await f.coordinator.runDispatch(create.dispatchId);
+  const taskId=f.starts[0].taskId;
+  const item={action:"request_reclamation",taskId,text:"close",idempotencyKey:"skip"};
+  const [first]=(await f.coordinator.acceptDispatch(f.source,{items:[item]})).dispatches;
+  assert.equal(first.reclamation.state,"skipped");
+  assert.equal((await port.command("requestNativeChildReclamation",[taskId,{type:"user",id:"user:local-macos"}])).skipped,true);
+  const other=f.child("Other");
+  const mixed=await f.coordinator.acceptDispatch(f.source,{items:[{...item,idempotencyKey:"skip2"},{...item,taskId:other.id,idempotencyKey:"real"}]});
+  assert.equal(mixed.dispatches[0].reclamation.state,"skipped");
+  assert.ok(mixed.dispatches[1].reclamation.operationId);
+  assert.deepEqual(f.store.hierarchySummaries([f.parent.id]).get(f.parent.id).reclamationBatch,{completed:0,total:1});
+  f.fail(null);
+  await f.coordinator.retryDispatch(f.source,create.dispatchId);
+  await f.coordinator.runDispatch(create.dispatchId);
+  assert.equal(f.store.getTask(taskId).creation_state,"ready");
+  assert.equal((await f.coordinator.acceptDispatch(f.source,{items:[item]})).dispatches[0].dispatchId,first.dispatchId);
+  await f.coordinator.recover();
+  assert.equal(f.store.selectOne("SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=?",[taskId]),null);
+  assert.equal(f.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE task_id=?",[taskId]),null);
+});
+
+test("recovery withdraws only an untouched empty reclamation and allows the original create to retry",async t=>{
+  const f=await fixture(t);
+  f.fail("ERR_SQLITE_ERROR");
+  const {dispatches:[create]}=await f.coordinator.acceptDispatch(f.source,{items:[f.item("legacy")]});
+  await f.coordinator.runDispatch(create.dispatchId);
+  const taskId=f.starts[0].taskId;
+  f.store.setTaskCreationState(taskId,"pending");
+  const item={action:"request_reclamation",taskId,text:"close",idempotencyKey:"old"};
+  const [wrong]=(await f.coordinator.acceptDispatch(f.source,{items:[item]})).dispatches;
+  const id=wrong.reclamation.operationId;
+  f.store.setTaskCreationState(taskId,"failed","ERR_SQLITE_ERROR");
+  f.store.db.run(`UPDATE child_task_delivery_operations SET state='blocked',error_code='STARTUP_ALLOCATION_REQUIRES_INSPECTION',
+    progress_json=json_set(progress_json,'$.gitJobId','unknown') WHERE operation_id=?`,[id]);
+  const read=()=>f.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?",[id]);
+  await f.coordinator.recover();
+  assert.equal(read().state,"blocked");
+  f.store.db.run("UPDATE child_task_delivery_operations SET progress_json=json_remove(progress_json,'$.gitJobId') WHERE operation_id=?",[id]);
+  await f.coordinator.recover();
+  assert.equal(read().state,"superseded");
+  assert.equal(JSON.parse(read().progress_json).withdrawal.receipt.operation_id,id);
+  assert.equal(f.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE task_id=?",[taskId]),null);
+  assert.equal((await f.coordinator.get(wrong.dispatchId)).status,"cancelled");
+  await f.coordinator.recover();
+  assert.equal((await f.coordinator.acceptDispatch(f.source,{items:[item]})).dispatches[0].reclamation.state,"skipped");
+  f.fail(null);
+  const port=projectWorkspaceTestStore(f.store);
+  const [entry]=(await port.query("previewChildReclamationHistory",[f.parent.id,""])).items;
+  assert.equal(entry.disposition,"not_started");
+  assert.equal(entry.createId,create.dispatchId);
+  const retry=()=>port.command("resolvePendingChildRequest",[f.parent.id,{action:"retry_creation",
+    dispatchId:entry.createId,updatedAt:entry.createUpdatedAt},{type:"user",id:"user:local-macos"}]);
+  await assert.rejects(port.command("resolvePendingChildRequest",[f.parent.id,{action:"retry_creation",
+    dispatchId:entry.createId,updatedAt:entry.createUpdatedAt},{type:"agent",id:"user:local-macos"}]),{code:"TASK_DELETE_FORBIDDEN"});
+  assert.equal((await retry()).status,"accepted");
+  await assert.rejects(retry(),{code:"CHILD_REQUEST_CHANGED"});
+  assert.equal(f.store.getTask(taskId).creation_state,"pending");
+  await f.coordinator.runDispatch(create.dispatchId);
+  assert.equal(f.store.getTask(taskId).creation_state,"ready");
 });
 
 test("recovery retires two failed child creations without starting or deleting either Task", async t => {
@@ -2459,6 +2725,43 @@ test("startup releases a cancelled coordination receipt and restores only the or
     assert.deepEqual(ids,[taskId]);
     assert.equal(f.store.getMessageDelivery(source.deliveryId).status,"queued");
     assert.equal(f.store.getAgentTask(taskId).startedAt,null);
+  }
+});
+
+test("a legacy shadow checklist receipt is closed only for its original plan generation",async t=>{
+  const f=await shadowReviewTimeoutFixture(t);
+  const op=f.root, id=op.source.deliveryId;
+  const token={planId:"plan:shadow",generation:5};
+  f.store.db.run(`UPDATE session_mailbox_messages SET authorization_json=json_set(authorization_json,
+    '$.purpose','checklist_continuation','$.planId',?,'$.generation',4) WHERE message_id=?`,[token.planId,id]);
+  f.store.db.run(`UPDATE agent_operations SET status='failed',source_json=json_set(source_json,
+    '$.coordinationPurpose','checklist_continuation','$.checklistContinuation',json(?)),execution_evidence_json=? WHERE task_id=?`,
+    [JSON.stringify(token),JSON.stringify({restartRecovery:{state:"not_sent",code:"PROCESS_RESTART_NOT_DISPATCHED"}}),op.taskId]);
+  f.store.db.run(`UPDATE message_deliveries SET source_json=json_set(json_remove(source_json,'$.coordinationPurpose'),
+    '$.checklistContinuation',json(?)) WHERE delivery_id=?`,[JSON.stringify(token),id]);
+  const recover=()=>reconcileStartupQueue(f.store,(_,queued)=>assert.notEqual(queued,op.taskId));
+  await recover();
+  assert.equal(f.store.getMessageDelivery(id).status,"queued");
+  f.store.db.run("UPDATE session_mailbox_messages SET authorization_json=json_set(authorization_json,'$.generation',5) WHERE message_id=?",[id]);
+  await recover();
+  assert.equal(f.store.getMessageDelivery(id).status,"failed");
+  assert.equal(f.store.getAgentTask(op.taskId).status,"failed");
+});
+
+test("a shadow report claimed before dispatch never waits for a nonexistent receipt", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const {taskId,source} = f.root;
+  f.store.claimAgentTask(taskId);
+  assert.equal(f.store.getAgentTask(taskId).status,"running");
+  for (let boot=0;boot<2;boot++) {
+    const queued = [];
+    await reconcileStartupQueue(f.store, (_,id)=>queued.push(id));
+    assert.deepEqual(queued,[taskId]);
+    const work = f.store.getAgentTask(taskId);
+    assert.equal(work.status,"queued");
+    assert.equal(work.startedAt,null);
+    assert.equal(work.executionEvidence?.restartRecovery,undefined);
+    assert.equal(f.store.getMessageDelivery(source.deliveryId).attemptCount,0);
   }
 });
 

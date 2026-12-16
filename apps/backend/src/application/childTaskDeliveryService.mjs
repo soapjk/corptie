@@ -1,4 +1,5 @@
 import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
+import { isSelfDelivery } from "../domain/childDeliveryActor.mjs";
 import { lstat } from "node:fs/promises";
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
@@ -43,14 +44,14 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     return processed;
   }
-  async prepareVersion(taskId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{}}={}) {
+  async prepareVersion(taskId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{},deferChildInstructions=false}={}) {
     await revalidate();
     if (preserveStartup) return this.captureVersion(taskId,policyVersion,preserveStartup);
     const binding=(await this.store.getTaskDeliveryBinding(taskId));
     if(binding) {
       const tree=(await this.store.getGitWorktree(binding.worktree_id, binding.repository_id)),path=tree?.canonicalPath || tree?.path;
       if(path && (await this.gitWorkspaces.gitOutput(path,["status","--porcelain=v1"])).trim()) {
-        if (policyVersion !== 3) await this.assertChildIdle(taskId);
+        if (policyVersion !== 3) await this.assertChildIdle(taskId,{deferChildInstructions});
         if(!this.prepareProtection) throw failure("CHILD_DELIVERY_NEEDS_COMMIT","请先在 Worktree 卡片提交修改，再验收交付。");
         const task=(await this.store.getTask(taskId));
         if(!task?.parent_task_id) throw failure("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以准备交付版本。");
@@ -180,7 +181,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       return this.refreshInputs(operation, snapshot);
     }
     await this.assertDeliveryIdle(operation);
-    const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,preserveStartup:operation.progress.preserveStartup,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
+    const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,
+      preserveStartup:operation.progress.preserveStartup, deferChildInstructions:isSelfDelivery(operation) && operation.actor.id,
+      revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version});
     if (operation.progress.purpose === "deliver_only") {
       // Pin the delivered versions for the parent; the active child owns future revisions.
       current.artifacts = current.artifacts.filter(pin => pin.disposition === "deliver")
@@ -449,7 +452,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
           : await this.advance(operation,{phase:"artifacts",progress});
       }
       if(operation.phase==="artifacts") {
-        if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId);
+        if (operation.snapshot.version !== 3) await this.assertChildIdle(operation.taskId,{deferChildInstructions:isSelfDelivery(operation) && operation.actor.id});
         operation=await this.ensureArtifactsDelivered(operation);
         operation=await this.assertVersion(operation);
         if(operation.phase==="code" || operation.snapshot.artifacts.some(pin=>!operation.progress.artifacts?.some(receipt=>receipt.artifactId===pin.artifactId))) {
@@ -495,8 +498,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       }
       const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";
       if (errorCode === "SESSION_BUSY" && operation.phase === "cleanup") error.wait ??= {condition:"session_idle"};
-      if (errorCode === "TASK_HIERARCHY_BUSY" && operation.actor.type === "child_session"
-          && operation.progress.purpose === "deliver_only") error.wait ??= {condition:"session_idle"};
+      if (errorCode === "TASK_HIERARCHY_BUSY" && isSelfDelivery(operation)) error.wait ??= {condition:"session_idle"};
       if (error.wait) return this.park(operation,{errorCode,errorMessage:String(error.message).slice(0,1000),
         ...(error.retryProgress && {progress:error.retryProgress})},error.wait,claim);
       const failed = (await this.advance(operation,{state:deliveryWaits.has(errorCode) ? "waiting" : "blocked",

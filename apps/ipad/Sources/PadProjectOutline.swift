@@ -724,12 +724,18 @@ struct PadProjectOutline: View {
 
     private func hierarchyTaskRow(_ task: ClientTask, session: ClientSession) -> some View {
         let count = max(task.hierarchy?.childCount ?? 0, hierarchyProjection.childCountByParent[task.id] ?? 0)
-        let parent = count > 0
+        let parent = count > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
         let expanded = hasSearch || expandedParentIDs.contains(task.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 taskRow(task, session: session)
-                if !showingArchived, let activity = task.hierarchy?.activity,
+                if !showingArchived, let activity = task.hierarchy?.activity, let target = activity.deliveryTarget {
+                    OutlineDeliveryButton(target: target, api: {
+                        ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
+                    }) {
+                        Label(activity.title, systemImage: activity.symbol).font(.caption).frame(minHeight: 44)
+                    }.buttonStyle(.corptieInline)
+                } else if !showingArchived, let activity = task.hierarchy?.activity,
                    activity.phase == "conflict_resolution", let target = activity.sessionId {
                     Button {
                         processingTarget = .init(sessionID: target, messageID: activity.messageId,
@@ -775,11 +781,18 @@ struct PadProjectOutline: View {
     @ViewBuilder private func childrenFooter(_ parent: ClientTask) -> some View {
         let pending = showingArchived ? [] : (parent.hierarchy?.pendingChildren ?? [])
         ForEach(pending) { child in
-            HStack {
+            let label = HStack {
                 Text(child.title).lineLimit(1)
                 Spacer()
                 Text(child.activity.title).font(.caption).foregroundStyle(.secondary)
-            }.frame(minHeight: 44)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+            if let target = child.activity.deliveryTarget {
+                OutlineDeliveryButton(target: target, api: {
+                    ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
+                }) { label }.buttonStyle(.corptieInline)
+            } else {
+                label.accessibilityHint(child.activity.reason)
+            }
         }
         if workspace.taskChildrenLoading.contains(parent.id) {
             HStack(spacing: 8) {

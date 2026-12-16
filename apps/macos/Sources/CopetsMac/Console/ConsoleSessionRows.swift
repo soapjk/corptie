@@ -134,6 +134,11 @@ struct ConsoleProjectChatRowContent: View {
     }
 }
 
+@MainActor
+func outlineDeliveryAPI() throws -> ClientTaskHierarchyAPI {
+    ClientTaskHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
+}
+
 struct OutlineActivityLabel: View {
     let activity: ChildOutlineActivity
     var body: some View {
@@ -324,7 +329,7 @@ struct ConsoleSessionListItem: View {
         if task?.deletionStatus == "deleting" {
             TaskReclaimingLabel()
         } else if let outlineActivity {
-            if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
+            if outlineActivity.sessionId == nil && outlineActivity.deliveryTarget == nil { OutlineActivityLabel(activity: outlineActivity) }
         }
         if let count = session?.runningRequestShadowCount, count > 0 {
             activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
@@ -350,7 +355,7 @@ struct ConsoleSessionListItem: View {
 
     private var trailingAction: ChildOutlineActivity? {
         guard task?.deletionStatus != "deleting", let activity = outlineActivity,
-              activity.sessionId != nil else { return nil }
+              activity.sessionId != nil || activity.deliveryTarget != nil else { return nil }
         return activity
     }
 
@@ -386,7 +391,12 @@ struct ConsoleSessionListItem: View {
                 .frame(height: inProjectOutline ? layout.height : nil)
                 .contentShape(Rectangle())
             }
-            if let task, let activity = trailingAction, let sessionId = activity.sessionId {
+            if let activity = trailingAction, let target = activity.deliveryTarget {
+                OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
+                    OutlineActivityLabel(activity: activity).padding(.vertical, 4).padding(.trailing, 9)
+                }
+                .accessibilityIdentifier("task.deliveryStatus." + target.taskId)
+            } else if let task, let activity = trailingAction, let sessionId = activity.sessionId {
                 Button {
                     AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
                 } label: {

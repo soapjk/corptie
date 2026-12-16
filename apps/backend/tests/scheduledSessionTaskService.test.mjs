@@ -810,6 +810,9 @@ test("concurrent dispatch after a lease expires commits one delivery and records
       .filter((item) => item.source.scheduledTaskId === task.taskId);
     assert.equal(work.length, 1);
     assert.equal(new Set(work.map((item) => item.source.deliveryId)).size, 1);
+    // tick() queues audit writes. Both schedulers must drain their own writes
+    // before reading the persisted events from the separate fixture connection.
+    await Promise.all([f.service.stop(), second.stop()]);
     const events = f.store.listScheduledSessionEvents(task.taskId);
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryCommitted").length, 1);
     assert.equal(events.filter((event) => event.type === "ScheduledSessionDeliveryDeduplicated").length, 1);

@@ -3,6 +3,29 @@ import Testing
 @testable import CorptieClientCore
 
 struct ChildDeliveryTests {
+    @Test func parentRequestActionsSendOnlyTheReviewedDispatchAndVersion() async throws {
+        for paired in [false, true] {
+            let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), data: { request in
+                let url = try #require(request.url)
+                #expect(url.path == (paired ? "/client/v1" : "") + "/sessions/logical:main/child-deliveries")
+                #expect(request.httpMethod == "POST")
+                let data = try #require(request.httpBody)
+                let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+                #expect(body.count == 3)
+                #expect(body["dispatchId"] == "dispatch:original")
+                #expect(body["updatedAt"] == "v1")
+                #expect(["retry_creation", "cancel_amendment"].contains(body["action"] ?? ""))
+                return (Data(#"{"dispatchId":"dispatch:original"}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 202, httpVersion: nil, headerFields: nil)!)
+            }, bytes: { _ in throw URLError(.unsupportedURL) })
+            let api = ClientTaskHierarchyAPI(transport: transport, surface: paired ? .pairedDevice : .local)
+            for action in [ClientTaskHierarchyAPI.PendingChildAction.retryCreation, .cancelAmendment] {
+                try await api.resolvePendingChildRequest(logicalSessionID: "logical:main", action: action,
+                                                         dispatchID: "dispatch:original", updatedAt: "v1")
+            }
+        }
+    }
+
     @Test func resourceLinksSelectDeliveredVersionsAndDecodeOlderReceipts() throws {
         let hash = String(repeating: "a", count: 64)
         let fixed = Data(#"{"artifactId":"artifact:child","title":"Report","referenceId":"artifact_reference:child","version":3,"contentHash":"HASH"}"#.replacingOccurrences(of: "HASH", with: hash).utf8)

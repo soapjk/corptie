@@ -1,5 +1,6 @@
 import { scheduledRunRejection } from "./scheduledSessionEventDomain.mjs";
 import { refreshMessageContribution } from "./quickMessageIndex.mjs";
+import { unsentMailbox } from "./mailboxDeliveryEvidence.mjs";
 import { awaitingDispatchReceipt, dispatchPhase } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { parseJson } from "./storedJson.mjs";
@@ -52,6 +53,39 @@ function settleOrphanedCoordinationDeliveries(store) {
   return rows.length;
 }
 
+// Older recovery marked the operation not_sent but left its receipt live.
+// Start from the queued index. Re-read each exact pair inside its own write
+// transaction. A failure is never an instruction to re-send on startup.
+function settleFailedMailboxDeliveries(store) {
+  const candidates = `FROM message_deliveries d CROSS JOIN agent_operations o
+    WHERE ${unsentMailbox} AND o.status='failed'
+      AND json_extract(o.execution_evidence_json,'$.restartRecovery.state')='not_sent'
+      AND json_extract(o.execution_evidence_json,'$.restartRecovery.code')='PROCESS_RESTART_NOT_DISPATCHED'
+      AND EXISTS (SELECT 1 FROM session_mailbox_messages mail WHERE mail.message_id=d.delivery_id
+        AND (json_extract(mail.authorization_json,'$.purpose')='child_instruction'
+          OR EXISTS (SELECT 1 FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=mail.recipient_session_id))
+        AND CASE json_extract(mail.authorization_json,'$.purpose')
+          -- The mailbox acquired the purpose before older checklist receipts.
+          WHEN 'checklist_continuation' THEN
+            json_extract(mail.authorization_json,'$.planId')=json_extract(o.source_json,'$.checklistContinuation.planId')
+            AND json_extract(mail.authorization_json,'$.generation')=json_extract(o.source_json,'$.checklistContinuation.generation')
+            AND json_extract(o.source_json,'$.checklistContinuation')=json_extract(d.source_json,'$.checklistContinuation')
+          ELSE json_extract(mail.authorization_json,'$.purpose') IN ('child_instruction','shadow_report','shadow_delivery_blocked')
+            AND json_extract(mail.authorization_json,'$.purpose')=json_extract(o.source_json,'$.coordinationPurpose')
+            AND json_extract(mail.authorization_json,'$.purpose')=json_extract(d.source_json,'$.coordinationPurpose')
+            AND json_extract(o.source_json,'$.sourceId')=mail.source_id END)`;
+  const rows = store.selectAll(`SELECT d.delivery_id,o.task_id ${candidates}`);
+  let changed = 0;
+  for (const row of rows) store.runInTransaction(() => {
+    const match = store.selectOne(`SELECT o.last_error ${candidates} AND d.delivery_id=? AND o.task_id=?`,
+      [row.delivery_id,row.task_id]);
+    if (!match) return;
+    store.updateMessageDelivery(row.delivery_id, {status:"failed", lastError:match.last_error ?? RESTART_INTERRUPTION});
+    changed++;
+  });
+  return changed;
+}
+
 function restoreBusyShadowMail(store, turns, continuations, queued) {
   const rows = store.selectAll(`SELECT m.message_id FROM coordination_shadow_sessions sh
     CROSS JOIN session_mailbox_messages m ON m.recipient_session_id=sh.shadow_session_id
@@ -68,11 +102,12 @@ function restoreBusyShadowMail(store, turns, continuations, queued) {
         || awaitingDispatchReceipt(op) || source?.dispatchBlock?.code !== "SESSION_BUSY"
         || source.type !== "mailbox_event" || source.mailboxMessageId !== mail.message_id
         || source.deleted || source.withdrawnMessage || source.runtimeDispatchAttempted
-        || source.mailboxDispatchAttempted || source.liveDispatchReserved || !source.deliveryId) return;
+        || source.mailboxDispatchAttempted || source.liveDispatchReserved || source.batchId || !source.deliveryId
+        || op.status === "failed" && op.executionEvidence?.restartRecovery?.state === "not_sent") return;
     const delivery = store.getMessageDelivery(source.deliveryId);
     if (!delivery || delivery.status !== op.status || delivery.sessionId !== op.sessionId
         || delivery.messageId !== op.taskId || delivery.attemptCount || delivery.lastAttemptAt
-        || delivery.providerTurnId || delivery.providerAcknowledgedAt) return;
+        || delivery.providerTurnId || delivery.pendingProviderTurnId || delivery.providerAcknowledgedAt) return;
     const logical = store.getLogicalSessionByLegacySessionId(op.sessionId);
     if (logical?.logicalSessionId !== mail.recipient_session_id || logical.archived
         || logical.activeBinding?.state !== "active" || logical.activeBinding.bindingId !== delivery.bindingId) return;
@@ -160,7 +195,7 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   // failed by an older sweep), which is exactly the case the live set cannot
   // see. Its own operations probe now uses the live partial index, so an idle
   // database pays one empty index scan, not a table scan.
-  const repaired = settleOrphanedCoordinationDeliveries(store);
+  const repaired = settleOrphanedCoordinationDeliveries(store) + settleFailedMailboxDeliveries(store);
   coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
   restoreBusyShadowMail(store, coordinationTurns, continuations, queued);
 
@@ -230,6 +265,19 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
   // transaction this replaces: a no-op sweep publishes nothing.
   const totalRows = () => counts.tasks + counts.deliveries + counts.collaborationDeliveries
     + counts.sessionCollaborationDeliveries + counts.turns;
+
+  // Failed work cannot keep a queued receipt. A pending notice may still
+  // belong to an explicit recovery flow (for example, a Git conflict).
+  function settleUnsentMail(operation, source, delivery, message, withdraw) {
+    if (delivery) {
+      db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
+        [message, timestamp, delivery.delivery_id]);
+      counts.deliveries += db.getRowsModified();
+    }
+    if (withdraw) db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
+      WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
+      [timestamp, source.mailboxMessageId, operation.task_id]);
+  }
 
   function settleAbandonedTurns(turns) {
     if (turns.length === 0) return;
@@ -353,16 +401,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
             JSON.stringify({ ...source, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
               state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.task_id]);
           counts.tasks += db.getRowsModified();
-          if (delivery) {
-            db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
-              [reason.message, timestamp, delivery.delivery_id]);
-            counts.deliveries += db.getRowsModified();
-          }
-          if (unsentAutomation) {
-            db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
-              WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
-              [timestamp, source.mailboxMessageId, operation.task_id]);
-          }
+          settleUnsentMail(operation, source, delivery, reason.message, true);
           projectRecoveryState(operation, source, "failed", reason.message, reason);
           continue;
         }
@@ -372,7 +411,22 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       const externallyAttempted = !claimOnly || awaitingReceipt;
       const ordinaryMessage = !source.mailboxMessageId && (isDirectUserMessageSource(source.type)
         || source.type == null && !source.coordinationContinuation);
-      const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
+      const unsentMail = source.type === "mailbox_event" && operation.kind === "user" && !externallyAttempted && !source.coordinationContinuation
+        && source.mailboxMessageId && delivery?.status === "queued" && delivery.delivery_id === source.mailboxMessageId
+        && delivery.message_id === operation.task_id;
+      const retiredMail = unsentMail && (source.dispatchBlock?.kind === "rejected" || source.dispatchBlock?.kind === "settled"
+        || evidence.cancellation || source.deleted || source.withdrawnMessage);
+      // Resume the original work through normal mailbox authorization. Busy shadow
+      // reviews are registered separately after checking their review target.
+      const resumeMail = unsentMail && !retiredMail && source.deliveryId === delivery.delivery_id
+        && (!source.dispatchBlock || source.dispatchBlock.kind === "waiting")
+        && (source.coordinationPurpose === "child_instruction" || source.dispatchBlock?.code !== "SESSION_BUSY"
+          && (source.coordinationPurpose === "shadow_report" || source.checklistContinuation))
+        && selectOne(`SELECT 1 FROM session_mailbox_messages m JOIN logical_sessions l
+          ON l.logical_session_id=m.recipient_session_id WHERE m.message_id=? AND m.operation_id=?
+          AND l.legacy_session_id=? AND m.disposition='pending' AND m.adopted_turn_id IS NULL`,
+          [source.mailboxMessageId,operation.task_id,operation.session_id]);
+      const provenUnsent = resumeMail || operation.kind === "user" && ordinaryMessage && !externallyAttempted
         && (!delivery || delivery.message_id === (source.messageId ?? operation.task_id))
         && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
           || operation.status === "running" && operation.started_at && delivery?.status === "queued");
@@ -392,12 +446,12 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         }
         // Register only operations whose durable state proves that Provider
         // dispatch never started; the original ids preserve deduplication.
-        if (operation.kind === "user" && ordinaryMessage && !externallyAttempted) {
+        if (provenUnsent) {
           onQueued?.(operation.task_id, operation.session_id);
         }
         continue;
       }
-      if (externallyAttempted || operation.status === "running") {
+      if (externallyAttempted || operation.status === "running" && !retiredMail) {
         const recovery = awaitingReceipt ? evidence.restartRecovery : {
           state: "awaiting_provider_receipt", code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", observedAt: timestamp,
           deliveryId: delivery?.delivery_id ?? null, message: RESTART_RECEIPT_MESSAGE
@@ -433,6 +487,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         state: "not_sent", code: "PROCESS_RESTART_NOT_DISPATCHED", observedAt: timestamp
       } }), timestamp, operation.task_id]);
       counts.tasks += db.getRowsModified();
+      if (unsentMail) settleUnsentMail(operation, source, delivery, interruption, retiredMail);
       projectRecoveryState(operation, source, "failed", interruption, null);
     }
   };
