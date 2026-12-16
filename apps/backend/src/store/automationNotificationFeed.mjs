@@ -22,8 +22,15 @@ export function recordAutomationNotification(store, event, task) {
     [new Date(Date.parse(event.createdAt) - 30 * 86400000).toISOString()]);
 }
 
+// Bootstrap the epoch once, including databases upgraded from lazy initialization.
+// Polling runs on a query-only connection and must never compete with event writers.
+export function ensureAutomationNotificationClock(store) {
+  if (!store.selectOne("SELECT 1 FROM automation_notification_clock WHERE id=1")) {
+    store.db.run("INSERT OR IGNORE INTO automation_notification_clock (id, epoch) VALUES (1, ?)", [randomUUID()]);
+  }
+}
+
 export function readAutomationNotifications(store, environment, cursor, now = new Date()) {
-  store.db.run("INSERT OR IGNORE INTO automation_notification_clock (id, epoch) VALUES (1, ?)", [randomUUID()]);
   const epoch = store.selectOne("SELECT epoch FROM automation_notification_clock WHERE id = 1").epoch;
   // sqlite_sequence survives retention/deletion, unlike MAX(rowid).
   const head = Number(store.selectOne("SELECT seq FROM sqlite_sequence WHERE name = 'automation_notification_feed'")?.seq ?? 0);

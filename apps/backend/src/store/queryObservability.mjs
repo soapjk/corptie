@@ -10,6 +10,9 @@ export class SqliteQueryObservability {
     this.slowQueryMilliseconds = slowQueryMilliseconds;
     this.logger = logger;
     this.metrics = new Map();
+    this.slowQueries = [];
+    // Bound this connection-local cache. Never retain user literals in keys.
+    this.statementInfo = new Map();
     this.eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
     this.eventLoopDelay.enable();
   }
@@ -18,8 +21,16 @@ export class SqliteQueryObservability {
     const startedAt = performance.now();
     let rowCount = 0;
     let estimatedResultBytes = 0;
-    const normalizedSql = normalizeSql(sql);
-    const fingerprint = createHash("sha256").update(normalizedSql).digest("hex").slice(0, 16);
+    let info = this.statementInfo.get(sql);
+    if (!info) {
+      const normalizedSql = normalizeSql(sql);
+      info = { normalizedSql, fingerprint: createHash("sha256").update(normalizedSql).digest("hex").slice(0, 16) };
+      if (typeof sql === "string" && sql.length <= 2048 && !/[\d'"`]|--|\/\*/.test(sql)) {
+        if (this.statementInfo.size >= 256) this.statementInfo.delete(this.statementInfo.keys().next().value);
+        this.statementInfo.set(sql, info);
+      }
+    }
+    const { normalizedSql, fingerprint } = info;
     const statement = workerData?.databaseStatement;
     const previous = statement && Atomics.exchange(statement, 0, BigInt("0x" + fingerprint));
     try {
@@ -78,7 +89,7 @@ export class SqliteQueryObservability {
     if (durationMilliseconds >= this.slowQueryMilliseconds) {
       // Deliberately log only a one-way fingerprint and structural metadata.
       // Parameters, SQL literals, message text and payloads never enter this log.
-      this.logger.warn?.(`[sqlite-slow] ${JSON.stringify({
+      const slow = {
         timestamp: new Date().toISOString(), threadId, isMainThread,
         fingerprint,
         operation,
@@ -86,8 +97,23 @@ export class SqliteQueryObservability {
         durationMilliseconds: round(durationMilliseconds),
         rowCount,
         estimatedResultBytes
-      })}`);
+      };
+      // Logging can block on stderr. Preserve the observation time and
+      // fingerprint, then format and emit after commit/rollback.
+      if (this.deferSlowQueries) this.slowQueries.push(slow);
+      else this.emitSlowQuery(slow);
     }
+  }
+
+  emitSlowQuery(slow) {
+    try { this.logger.warn?.(`[sqlite-slow] ${JSON.stringify(slow)}`); }
+    catch { /* Logging must not affect transaction outcome. */ }
+  }
+
+  flushSlowQueries() {
+    this.deferSlowQueries = false;
+    for (const slow of this.slowQueries) this.emitSlowQuery(slow);
+    this.slowQueries.length = 0;
   }
 
   snapshot({ limit = 100 } = {}) {

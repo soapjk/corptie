@@ -22,6 +22,7 @@ export function createRuntimeAgentWorkQueue({
   // observable until a durable outcome releases it. This is recovery interest,
   // never permission to dispatch the operation again.
   const waitingForContext = new Set();
+  const nextReceiptPolicyCheck = new Map();
   function contextPublished(sessionId) {
     if (waitingForContext.delete(sessionId)) scheduleAgentWorkDrain(sessionId);
   }
@@ -38,6 +39,7 @@ export function createRuntimeAgentWorkQueue({
     ids.add(taskId); queuedBySession.set(sessionId, ids);
   }
   function forgetRuntimeQueuedWork(sessionId, taskId) {
+    nextReceiptPolicyCheck.delete(taskId);
     selectedModes.delete(taskId);
     const held = parked.get(sessionId);
     if (held?.delete(taskId) && !held.size) parked.delete(sessionId);
@@ -94,6 +96,17 @@ export function createRuntimeAgentWorkQueue({
   }
   async function wait(state, reason) {
     for (const task of state.queued) {
+      // The snapshot includes the predecessor and its receipt. A later tick
+      // still reads that snapshot, so a receipt, cancellation or new successor
+      // wakes the lane without re-running the same routing checks every tick.
+      if (reason.code === "PREVIOUS_MESSAGE_RECEIPT_PENDING") {
+        // Re-evaluate even a stable wait periodically for changed permissions
+        // or a mailbox handoff while the prior receipt remains outstanding.
+        const now = performance.now();
+        if (task.source?.dispatchBlock?.code === reason.code && task.source.dispatchBlock.kind === reason.kind
+            && nextReceiptPolicyCheck.get(task.taskId) > now) continue;
+        nextReceiptPolicyCheck.set(task.taskId, now + 30000);
+      } else nextReceiptPolicyCheck.delete(task.taskId);
       const host = await hostDecision(task, state);
       const checked = host.allowed ? await store.decideRuntimeQueueOperation(task, host.supportsNoTools === true) : { task, decision: host };
       if (checked.task) await block(checked.task, checked.decision.allowed ? reason : checked.decision);

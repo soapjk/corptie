@@ -23,6 +23,7 @@ import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 // and accept/return data only. Authorization is owned by the calling Session;
 // commands must also revalidate mutable database preconditions in that transaction.
 const reads = [
+  "pollAutomationNotifications",
   "readStoreWriteReceipt",
   "listSessionRecoveryAttempts",
   "readPlatformAdminSession", "authorizePlatformTaskCreation", "resolvePlatformSession", "readPlatformStoredSession", "readPlatformStoredUsage",
@@ -90,7 +91,7 @@ const writes = [
   "sshWorkspaceRemoveConnection", "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
   "taskSummaryRequest", "taskSummaryCancel", "taskSummaryBlock", "taskSummaryComplete", "taskSummaryFail", "taskSummaryClaim",
-  "putProjectCodeReceipt", "changeClientInspectorMemory", "pollAutomationNotifications", "upsertProviderModelUsage", "ensureFirstRunAssistantGreeting",
+  "putProjectCodeReceipt", "changeClientInspectorMemory", "upsertProviderModelUsage", "ensureFirstRunAssistantGreeting",
   "createSession", "upsertSession", "closeSession", "archiveSession", "pinSession",
   "reorderSessions", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt",
   "createTask", "setTaskArchived", "createProject", "updateProject", "createWorkspace",

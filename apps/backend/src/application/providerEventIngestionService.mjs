@@ -29,6 +29,21 @@ export const PROVIDER_EVENT_TYPES = new Set([
   "provider.connection.changed"
 ]);
 
+// Only the database worker can attach this non-serializable preparation to
+// its local RPC input. The binding, sequence and projections stay transactional.
+const normalizedInput = Symbol("normalized provider input");
+const preparedFingerprint = Symbol("prepared provider fingerprint");
+export function probeProviderReplay(store, input, resolveBinding) {
+  const event = normalizeProviderEvent(input);
+  Object.defineProperty(event, preparedFingerprint, { value: providerEventFingerprint(event) });
+  Object.defineProperty(input, normalizedInput, { value: event });
+  const existing = store.providerInboxEvent(event.providerId, event.providerSessionId, event.providerEventId);
+  if (!existing) return;
+  const binding = resolveBinding(event);
+  if (!binding || validateBinding(event, binding)) return;
+  return duplicateResult(store, event, existing);
+}
+
 export class ProviderEventIngestionService {
   constructor({ store, resolveBinding, project, onCommitted = () => {}, observe = () => null }) {
     if (!store?.runInTransaction || !store?.insertProviderInboxEvent) {
@@ -49,7 +64,7 @@ export class ProviderEventIngestionService {
 
   ingest(input) {
     const projectionStartedAtMs = performance.timeOrigin + performance.now();
-    const event = normalizeProviderEvent(input);
+    const event = input?.[normalizedInput] ?? normalizeProviderEvent(input);
     const binding = this.resolveBinding(event);
     if (!binding) {
       return this.quarantine(event, "PROVIDER_BINDING_NOT_FOUND", "Provider event Binding is not registered.");
@@ -93,7 +108,7 @@ export class ProviderEventIngestionService {
       const inserted = this.store.insertProviderInboxEvent(
         event,
         binding.sessionId,
-        providerEventFingerprint(event)
+        event[preparedFingerprint] ?? providerEventFingerprint(event)
       );
       if (!inserted) return duplicateResult(this.store, event);
 
@@ -175,7 +190,7 @@ export class ProviderEventIngestionService {
       const inserted = this.store.insertProviderInboxEvent(
         event,
         sessionId,
-        providerEventFingerprint(event)
+        event[preparedFingerprint] ?? providerEventFingerprint(event)
       );
       if (!inserted) return duplicateResult(this.store, event);
       this.store.markProviderInboxEvent(event.providerId, event.providerSessionId, event.providerEventId, {
@@ -192,7 +207,7 @@ export class ProviderEventIngestionService {
       const inserted = this.store.insertProviderInboxEvent(
         event,
         binding.sessionId,
-        providerEventFingerprint(event)
+        event[preparedFingerprint] ?? providerEventFingerprint(event)
       );
       if (!inserted) return duplicateResult(this.store, event);
       this.store.markProviderInboxEvent(event.providerId, event.providerSessionId, event.providerEventId, {
@@ -403,7 +418,7 @@ function providerSequenceDecision(cursor, incoming) {
 function duplicateResult(store, event, knownExisting = null) {
   const existing = knownExisting
     ?? store.providerInboxEvent(event.providerId, event.providerSessionId, event.providerEventId);
-  const fingerprint = providerEventFingerprint(event);
+  const fingerprint = event[preparedFingerprint] ?? providerEventFingerprint(event);
   if (existing?.event_fingerprint) {
     if (existing.event_fingerprint !== fingerprint) {
       throw providerEventError(

@@ -229,6 +229,10 @@ export class FeishuRepository {
       }
       this.scheduleSave();
     }
+    return this.visibleDeliveredItems(assignmentId, visibleIds);
+  }
+
+  visibleDeliveredItems(assignmentId, visibleIds) {
     if (!visibleIds.length) return new Set();
     return new Set(this.selectAll(
       `SELECT item_id FROM feishu_delivered_items WHERE assignment_id = ? AND item_id IN (${visibleIds.map(() => "?").join(",")})`,

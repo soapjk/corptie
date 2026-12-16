@@ -12,8 +12,8 @@ export const coordinationDomainServices = Object.freeze({
   }),
   channelMailbox: Object.freeze({
     prefix: "ChannelMailbox",
-    read: Object.freeze(['listWakeDeliveries', 'queueCreatedAt', 'findQueuedHead', 'getBatchForDelivery', 'getItems', 'mixedReports']),
-    write: Object.freeze(['recoverInterruptedBatches', 'reconcileUncertainBatches', 'shouldWake', 'candidates', 'waitMs', 'prepareBatch', 'prepareMixedReports', 'mark'])
+    read: Object.freeze(['listWakeDeliveries', 'queueCreatedAt', 'findQueuedHead', 'getBatchForDelivery', 'getItems', 'mixedReports', 'shouldWake']),
+    write: Object.freeze(['recoverInterruptedBatches', 'reconcileUncertainBatches', 'candidates', 'waitMs', 'prepareBatch', 'prepareMixedReports', 'mark'])
   }),
   mailbox: Object.freeze({
     prefix: "SessionMailbox",
@@ -42,13 +42,13 @@ export const coordinationDomainServices = Object.freeze({
   }),
   shadow: Object.freeze({
     prefix: "CoordinationShadow",
-    read: Object.freeze(['forMain', 'forShadow', 'needsManagement', 'inspect', 'resolveRecipient', 'validateRequest', 'assertRecipient', 'summary', 'owner', 'automationOwner', 'assertDelegate', 'deliveryEvidence', 'validateDecision', 'deliveryBlockContext', 'validateDeliveryEvent', 'pendingRequests']),
-    write: Object.freeze(['reserve', 'retryAfterLifecycleChange', 'channelRecipient', 'captureAutomationOwner', 'revise', 'recordDelivery', 'admitReadyChildren', 'restoreUnstartedDeliveryNotice', 'publish', 'admit', 'deliverRequest', 'reconcileMailbox', 'recover', 'answer', 'deliveryBlocked'])
+    read: Object.freeze(['forMain', 'forShadow', 'needsManagement', 'inspect', 'resolveRecipient', 'validateRequest', 'assertRecipient', 'summary', 'owner', 'automationOwner', 'captureAutomationOwner', 'assertDelegate', 'deliveryEvidence', 'validateDecision', 'deliveryBlockContext', 'validateDeliveryEvent', 'pendingRequests']),
+    write: Object.freeze(['reserve', 'retryAfterLifecycleChange', 'channelRecipient', 'revise', 'recordDelivery', 'admitReadyChildren', 'restoreUnstartedDeliveryNotice', 'publish', 'admit', 'deliverRequest', 'reconcileMailbox', 'recover', 'answer', 'deliveryBlocked'])
   }),
   dispatch: Object.freeze({
     prefix: "TaskCoordination",
-    read: Object.freeze(['get', 'listForParent', 'receipt', 'pendingCreation', 'reuseNotice', 'reportOwner', 'sourceContext', 'pendingShadowReview', 'pendingShadowReviewTargets', 'deliveryNeedsRevisionReview', 'adoptedExecution']),
-    write: Object.freeze(['update', 'retireDuplicateCreation', 'acceptDispatch', 'deliverChild', 'setAutoReclaim', 'reclaimAll', 'validateMailbox', 'retryDispatch', 'onRuntimeEvent', 'scheduleReports', 'observeChildOperation', 'activateShadow', 'handleModeChanged', 'flushReports', 'recordResultReceipt', 'reconcileReportedResult', 'resumeManagement', 'recover'])
+    read: Object.freeze(['get', 'listForParent', 'receipt', 'pendingCreation', 'reuseNotice', 'reportOwner', 'sourceContext', 'pendingShadowReview', 'pendingShadowReviewTargets', 'deliveryNeedsRevisionReview', 'adoptedExecution', 'validateMailbox']),
+    write: Object.freeze(['update', 'retireDuplicateCreation', 'acceptDispatch', 'deliverChild', 'setAutoReclaim', 'reclaimAll', 'retryDispatch', 'onRuntimeEvent', 'scheduleReports', 'observeChildOperation', 'activateShadow', 'handleModeChanged', 'flushReports', 'recordResultReceipt', 'reconcileReportedResult', 'resumeManagement', 'recover'])
   }),
   decisions: Object.freeze({
     prefix: "CoordinationDecision",

@@ -3,6 +3,8 @@ import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { recordAutomationNotification } from "../automationNotificationFeed.mjs";
 
+const processPollFields = new Set(["processState", "nextRunAt", "leaseOwner", "leaseExpiresAt", "lastErrorCode", "lastErrorMessage"]);
+
 // Repositories share the Store connection and transaction/notification owner.
 export class AutomationRepository {
   constructor({ getDatabase, selectAll, selectOne, runInTransaction, scheduleSave, environmentName }) {
@@ -177,6 +179,19 @@ export class AutomationRepository {
     }
     const value = (key, fallback) => Object.hasOwn(patch, key) ? patch[key] : fallback;
     const timestamp = new Date().toISOString();
+    // A running-process observation must release its lease and move the next
+    // poll, but it need not re-encode the message, trigger, policy and actions.
+    if (task.scheduleType === "process" && patch.processState && patch.nextRunAt
+        && Object.keys(patch).every(key => processPollFields.has(key))) {
+      this.db.run(`UPDATE scheduled_session_tasks SET process_state_json=?, next_run_at=?,
+        lease_owner=?, lease_expires_at=?, last_error_code=?, last_error_message=?,
+        resource_version=resource_version+1, updated_at=? WHERE task_id=?`,
+      [JSON.stringify(patch.processState), patch.nextRunAt, value("leaseOwner", task.leaseOwner),
+        value("leaseExpiresAt", task.leaseExpiresAt), value("lastErrorCode", task.lastErrorCode),
+        value("lastErrorMessage", task.lastErrorMessage), timestamp, taskId]);
+      this.scheduleSave();
+      return this.getScheduledSessionTask(taskId);
+    }
     this.db.run(
       `UPDATE scheduled_session_tasks SET
          source_type = ?, source_id = ?, name = ?, message_json = ?, trigger_spec_json = ?, condition_specs_json = ?, actions_json = ?,
@@ -233,20 +248,23 @@ export class AutomationRepository {
     return this.getScheduledSessionTask(taskId);
   }
 
+  dueScheduledSessionTasks(input = {}) {
+    const limit = Math.max(1, Math.min(100, Number(input.limit) || 25));
+    return this.selectAll(
+      `SELECT task_id FROM scheduled_session_tasks
+       WHERE environment = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND next_run_at IS NOT NULL
+         AND next_run_at <= ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
+       ORDER BY next_run_at ASC, task_id ASC LIMIT ?`,
+      [input.environment, input.now, input.now, input.now, limit]
+    );
+  }
+
   claimDueScheduledSessionTasks(input = {}) {
     const now = input.now;
     const leaseUntil = input.leaseUntil;
     const owner = input.leaseOwner;
-    const environment = input.environment;
-    const limit = Math.max(1, Math.min(100, Number(input.limit) || 25));
     return this.runInTransaction(() => {
-      const rows = this.selectAll(
-        `SELECT task_id FROM scheduled_session_tasks
-         WHERE environment = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND next_run_at IS NOT NULL
-           AND next_run_at <= ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
-         ORDER BY next_run_at ASC, task_id ASC LIMIT ?`,
-        [environment, now, now, now, limit]
-      );
+      const rows = this.dueScheduledSessionTasks(input);
       const claimed = [];
       for (const row of rows) {
         this.db.run(

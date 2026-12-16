@@ -1,6 +1,6 @@
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
-import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings } from "./sessionErasure.mjs";
+import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, logicalSessionCleanupStage } from "./sessionErasure.mjs";
 import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -347,6 +347,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (independentOnly) {
         // The delivery runner resumes its own saved checkpoint. Running the
         // generic sweeper first could erase the evidence needed on startup.
+        // Also leave blocked jobs visible to explicit task reads. The background
+        // sweep resumes once the last RESTRICT reference is actually gone.
         return store.selectAll(`SELECT j.session_id FROM session_erasure_jobs j
           WHERE NOT EXISTS (SELECT 1 FROM child_task_delivery_operations d
             JOIN task_deletion_operations o ON o.operation_id=json_extract(d.progress_json,'$.deletionOperationId')
@@ -354,7 +356,11 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
               AND (d.state IN ('running','waiting','queued') OR (d.state='blocked' AND d.error_code='CHILD_DELIVERY_RECEIPT_MISSING')) AND o.state IN ('running','queued','failed')
               AND json_extract(o.input_json,'$.actor.type')='child_delivery'
               AND json_extract(o.input_json,'$.actor.id')=d.operation_id)
-          ORDER BY j.session_id`);
+          AND NOT EXISTS (
+            SELECT 1 FROM artifact_session_publish_operations p
+            WHERE json_extract(j.targets_json,'$.cleanupStage')=?
+              AND p.logical_session_id IN (j.logical_id,j.session_id))
+          ORDER BY j.session_id`, [logicalSessionCleanupStage]);
       }
       return taskId ? store.selectAll("SELECT session_id FROM session_erasure_jobs WHERE task_id=?", [taskId])
         : store.selectAll("SELECT session_id FROM session_erasure_jobs ORDER BY session_id");
@@ -400,9 +406,9 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           finished = rows < 128;
         }
         const executionMs = Math.round(performance.now() - startedAt);
-        if (executionMs >= 100) console.warn("[session-erasure.page]", JSON.stringify({
+        if (executionMs >= 100) store.afterCommit(() => console.warn("[session-erasure.page]", JSON.stringify({
           sessionId, stage: ["logical_session", "binding", "session"][stage], rows, executionMs
-        }));
+        })));
         if (finished) { delete job.inboxScanAfter; job.historyPage++; }
       } else {
         if (eraseSessionRowsPage(store,job)) delete job.historyPage;

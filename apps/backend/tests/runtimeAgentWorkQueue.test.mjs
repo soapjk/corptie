@@ -915,3 +915,21 @@ test("memory queued successor dispatches once after prior work clears with its a
   gate.resolve({task});
   await queue.flushLiveWrites();
 });
+
+test("a stable pending receipt does not re-evaluate each successor, and a completed predecessor releases it", async () => {
+  const f = fixture();
+  let checks = 0;
+  f.state.decision = () => { checks++; return { allowed: true }; };
+  f.add("previous", { status: "running", executionEvidence: { restartRecovery: { state: "awaiting_provider_receipt" } } }, false);
+  f.add("following");
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.tasks.get("following").source.dispatchBlock.code, "PREVIOUS_MESSAGE_RECEIPT_PENDING");
+  const before = checks;
+  for (let tick = 0; tick < 5; tick++) await f.queue.drainAgentWork("session");
+  assert.equal(checks, before);
+  assert.equal(f.sends.length, 0);
+  f.writeTask("previous", { status: "completed" });
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0][1], "following");
+});

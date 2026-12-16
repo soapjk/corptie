@@ -1,7 +1,7 @@
 import { McpRegistryReadRepository } from "./mcpRegistryReadRepository.mjs";
 import { BUILTIN_COMPUTER_USE_PROFILE, BUILTIN_COMPUTER_USE_SERVER_ID, COMPUTER_USE_BRIDGE_PROFILE } from "../application/computerUseProfiles.mjs";
 
-export function ensureBuiltinComputerUse(store, config) {
+export function ensureBuiltinComputerUse(store, config, probe = false) {
   const repository = new McpRegistryReadRepository(store);
   const rows = repository.list();
   const existing = rows.find(s => s.builtin)
@@ -12,6 +12,7 @@ export function ensureBuiltinComputerUse(store, config) {
   const args = JSON.stringify(config.args);
   if (existing?.builtin && existing.command === config.command && existing.cwd === config.cwd
     && JSON.stringify(existing.args) === args) return existing;
+  if (probe) return;
   const now = new Date().toISOString();
   if (existing) {
     store.db.run(`UPDATE mcp_server_registry SET command = ?, args_json = ?, cwd = ?,

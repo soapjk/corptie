@@ -4,6 +4,7 @@ import test from "node:test";
 import { createProductEventPublisher } from "../src/application/productEventPublisher.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -497,4 +498,26 @@ test("committed queue and terminal events advance the parent dispatch and retry 
   await waitFor(async () => await status() === "completed" && !(await store.readPendingProductEvent(completion.outboxId)));
   assert.equal(broadcasts.filter(event => event.eventId === completion.eventId).length, 1);
   assert.equal((await store.getAgentTask(work.taskId)).targetTurnId, "turn:one");
+});
+
+test("duplicate Provider events and stale observations need no writer, changed content still conflicts", async t => {
+  const { store, paths, binding } = await fixture(t);
+  const input = event("turn.started");
+  assert.equal((await store.ingestProviderEvent(input)).status, "applied");
+  const db = new DatabaseSync(paths.dbPath);
+  const count = () => db.prepare("SELECT count(*) n FROM store_write_receipts").get().n;
+  const before = count();
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    assert.equal((await store.ingestProviderEvent(input)).status, "duplicate");
+    await assert.rejects(store.ingestProviderEvent({ ...input, payload: { different: true } }), { code: "PROVIDER_EVENT_ID_CONFLICT" });
+    const entry = { ...binding, turnId: "turn:one" };
+    assert.equal((await store.ingestProviderObservation({ entry, event: input })).status, "duplicate");
+    const stale = { ...entry, bindingId: "old" };
+    assert.equal((await store.ingestProviderObservation({ entry: stale, event: input })).status, "stale");
+    const item = { id: "probe-tool:1", type: "mcpToolCall", turnId: stale.turnId, status: "completed", text: "content" };
+    assert.equal((await store.saveProviderToolResults(stale, [item])).status, "stale");
+    db.exec("ROLLBACK");
+    assert.equal(count(), before);
+  } finally { db.close(); }
 });

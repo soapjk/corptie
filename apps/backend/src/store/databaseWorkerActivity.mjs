@@ -7,7 +7,7 @@ export class DatabaseWorkerActivity {
     this.dbPath = dbPath;
     this.pool = pool;
     this.slot = slot;
-    this.statement = new BigUint64Array(new SharedArrayBuffer(16));
+    this.statement = new BigUint64Array(new SharedArrayBuffer(24));
     this.start("initialize", null);
   }
 
@@ -32,10 +32,12 @@ export function databaseActivity(dbPath) {
     if (worker.dbPath !== dbPath || worker.phase === "idle") continue;
     const fingerprint = Atomics.load(worker.statement, 0);
     const transaction = Atomics.load(worker.statement, 1);
+    const acquiredMicros = Number(Atomics.load(worker.statement, 2));
     active.push({ pool: worker.pool, slot: worker.slot, threadId: worker.threadId, phase: worker.phase,
       method: worker.method, requestId: worker.requestId, elapsedMs: Math.round(performance.now() - worker.startedAt),
       ...(transaction === 1n && { writeTransaction: "begin_immediate" }),
-      ...(transaction === 2n && { writeTransaction: "acquired" }),
+      ...(transaction === 2n && { writeTransaction: "acquired",
+        ...(acquiredMicros > 0 && { transactionElapsedMs: Math.max(0, Math.round(performance.now() - acquiredMicros / 1000)) }) }),
       ...(fingerprint && { sqlFingerprint: fingerprint.toString(16).padStart(16, "0") }) });
   }
   return active;

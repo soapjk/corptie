@@ -179,3 +179,27 @@ test('legacy page four resumes indexed inbox cleanup through all three ownership
  await f.application().deleteSessionForTaskDeletion(job.sessionId);
  assert.deepEqual(f.seed.selectAll('SELECT provider_event_id FROM provider_event_inbox').map(r=>r.provider_event_id),['unrelated']);
 });
+
+test('the background sweep defers only the RESTRICT stage and resumes after the reference is removed', async t => {
+  const { store, seed, input, agent } = await fixture(t);
+  const { logicalSessionCleanupStage } = await import('../src/store/sessionErasure.mjs');
+  const project = seed.createProject({ name: 'Deletion_project', contributorAgentIds: [agent.agentId] });
+  const logical = 'logical:delete';
+  seed.db.run(`INSERT INTO artifacts(artifact_id,project_id,title,visibility,created_by_actor_id,created_at,updated_at)
+    VALUES ('a',?,'sample','project_private','user','ts','ts')`, [project.id]);
+  seed.db.run("INSERT INTO artifact_versions(artifact_id,version,byte_length,created_by_actor_id,created_at) VALUES ('a',1,0,'user','ts')");
+  seed.db.run(`INSERT INTO artifact_references(reference_id,artifact_id,project_id,relation,version_policy,pinned_version,authorized_by_actor_id,authorized_at)
+    VALUES ('r','a',?,'handoff','fixed',1,'user','ts')`, [project.id]);
+  seed.db.run(`INSERT INTO artifact_session_publish_operations
+    VALUES ('scope',?,?,'hash','key','fingerprint','a','r',1,'completed','ts')`, [project.id, logical]);
+  const job = { sessionId: input.id, logicalSessionId: logical, historyPage: 99, cleanupStage: logicalSessionCleanupStage - 1 };
+  seed.db.run("INSERT INTO session_erasure_jobs VALUES (?,?,?,?)", [input.id, logical, null, JSON.stringify(job)]);
+  const available = () => store.listSessionErasures(null, { independentOnly: true });
+  assert.deepEqual(await available(), [{ session_id: input.id }]);
+  assert.equal((await store.drainSessionErasurePage(input.id)).cleanupStage, logicalSessionCleanupStage);
+  assert.deepEqual(await available(), []);
+  assert.deepEqual(await store.listSessionErasures(), [{ session_id: input.id }]);
+  assert.equal(seed.selectOne("SELECT COUNT(*) n FROM artifact_session_publish_operations").n, 1);
+  seed.db.run("DELETE FROM artifact_session_publish_operations WHERE actor_scope_id='scope'");
+  assert.deepEqual(await available(), [{ session_id: input.id }]);
+});

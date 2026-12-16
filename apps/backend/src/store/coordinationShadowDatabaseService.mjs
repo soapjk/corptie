@@ -88,20 +88,25 @@ export class CoordinationShadowDatabaseService {
     const target = this.resolveRecipient(mainId);
     if (target.status !== "ready" || target.sessionId !== row.recipient_session_id) fail("SHADOW_RECIPIENT_CHANGED");
   }
-  reconcileMailbox(mailbox, mainId) {
+  reconcileMailbox(mailbox, mainId, probe = false) {
     const { task } = this.owner(mainId);
     const target = this.resolveRecipient(mainId);
-    const rows = this.store.selectAll(`SELECT mm.* FROM session_mailbox_messages mm
-      JOIN logical_sessions l ON l.logical_session_id=mm.recipient_session_id
-      JOIN sessions s ON s.id=l.legacy_session_id
-      JOIN agent_operations op ON op.task_id=mm.operation_id
+    // Start with the task's recipients. The global channel_delivery_id IS NULL
+    // index otherwise visits every unrelated mailbox before filtering by task.
+    // Include deleted recipients: unstarted mail can still be redirected.
+    const rows = this.store.selectAll(`SELECT ${probe ? "1" : "mm.*"} FROM sessions s
+      CROSS JOIN logical_sessions l ON l.legacy_session_id=s.id
+      CROSS JOIN session_mailbox_messages mm INDEXED BY idx_session_mailbox_pending
+        ON mm.recipient_session_id=l.logical_session_id
+      CROSS JOIN agent_operations op ON op.task_id=mm.operation_id
       WHERE s.task_id=? AND mm.disposition='pending' AND mm.channel_delivery_id IS NULL
       AND mm.adopted_turn_id IS NULL AND op.target_turn_id IS NULL AND op.started_at IS NULL
       AND COALESCE(json_extract(op.source_json,'$.mailboxDispatchAttempted'),0)=0
       AND (op.status='queued' OR (op.status='cancelled' AND s.deleted_at IS NOT NULL AND json_extract(op.execution_evidence_json,'$.cancellation') IS NULL))
       AND json_extract(mm.authorization_json,'$.purpose') IN
         ('shadow_request','shadow_requirement','shadow_report','parent_report','shadow_decision','shadow_delivery_blocked','checklist_continuation','checklist_decision_answer','verification_continuation')
-      AND mm.recipient_session_id<>? ORDER BY mm.sequence LIMIT 100`, [task.id, target.sessionId ?? ""]);
+      AND mm.recipient_session_id<>? ${probe ? "LIMIT 1" : "ORDER BY mm.sequence LIMIT 100"}`, [task.id, target.sessionId ?? ""]);
+    if (probe) return rows.length > 0;
     if (!rows.length) return;
     if (target.status !== "ready") { if (target.status === "recovering") void this.requestRecovery(mainId); return; }
     let moved = 0;

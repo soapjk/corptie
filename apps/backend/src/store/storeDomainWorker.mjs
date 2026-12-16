@@ -48,6 +48,7 @@ import { providerSessionLifecycleDomainHandlers } from "./providerSessionLifecyc
 import { getSessionReferenceData, getHistoricalSessionReferenceData, getCoordinationRequestForUserOperation } from "./sessionReferenceDomain.mjs";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { trackOrdinaryAuthorityChanges } from "./ordinaryAuthorityChanges.mjs";
+import { probeStoreWrite, writeProbes } from "./storeWriteAdmission.mjs";
 import { CorptieStore } from "./corptieStore.mjs";
 import { requireStoreDomainOperation, storeDomainOperations, storeDomainError,
   validateStoreDomainArguments } from "./storeDomainContract.mjs";
@@ -402,6 +403,10 @@ if (initialized) parentPort.on("message", message => {
     validateStoreDomainArguments(message.runtimeConfiguration == null ? message.args : [message.args, message.runtimeConfiguration]);
     if (message.runtimeConfiguration != null) refreshRuntimeConfiguration(message.runtimeConfiguration);
     if (operation.kind === "write") {
+      // A stable, allowlisted source avoids building and formatting a JS
+      // stack for every SQL statement while this connection owns the writer.
+      store.db.commandSource = operation.method;
+      store.db.observability.deferSlowQueries = true;
       if (operation.method === "appendClientImageUpload") prepareClientImageChunk(message.args[0]);
       else if (Object.hasOwn(knowledgeDomainBundleOperations, operation.method) || Object.hasOwn(memoryUserDomainOperations, operation.method)) {
         prepareKnowledgeWrite(operation.method, message.args[0]);
@@ -427,29 +432,27 @@ if (initialized) parentPort.on("message", message => {
     const started = performance.now();
     let serializationMs = 0;
     let encoded = null;
-    // Already-acknowledged positions have no mutation to recover. Validate the
-    // observed position in one read snapshot before opening a writer transaction.
-    let unchangedReceipt;
-    if (operation.method === "markSessionMessagesRead") {
-      const [sessionId, through, reportChange] = message.args;
-      const position = store.sessionEventRepository.sessionReadPosition(sessionId, through, true);
-      if (position) {
-        unchangedReceipt = {lastAgentMessageSequence: position.latest, lastReadMessageSequence: position.alreadyRead,
-          ...(reportChange ? {changed: false} : {})};
-      }
+    let answer;
+    if (operation.kind === "write" && Object.hasOwn(writeProbes, operation.method)) {
+      const probeStart = performance.now();
+      answer = probeStoreWrite(store, operation.method, message.args, handlers, readSnapshot);
+      timings.probeMs = Math.round(performance.now() - probeStart);
+      timings.readOnlyResult = Boolean(answer);
     }
-    const result = unchangedReceipt ?? (operation.kind === "write"
+    const result = answer ? answer.value : operation.kind === "write"
       ? store.runInTransaction(() => {
           const value = execute();
           notifications.authorityChanges = collectAuthorityChanges(store.db.dependencies("write"));
           const beforeEncode = performance.now();
           try { encoded = JSON.stringify({ value }); } catch { encoded = null; }
           serializationMs = performance.now() - beforeEncode;
+          const receiptStart = performance.now();
           recordStoreWriteReceipt(store, message.requestId, operation.method, encoded);
+          timings.receiptMs = Math.round(performance.now() - receiptStart);
           return value;
         }, { statement: workerData.databaseStatement, timings })
-      : readSnapshot(execute));
-    committed = operation.kind === "write" && !unchangedReceipt;
+      : readSnapshot(execute);
+    committed = operation.kind === "write" && !answer;
     const databaseMs = Math.round(performance.now() - started - serializationMs);
     const beforePayload = performance.now();
     if (!committed) encoded = JSON.stringify({ value: result });
@@ -481,7 +484,12 @@ if (initialized) parentPort.on("message", message => {
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed, timings,
       notifications: committed ? committedNotifications(message.method) : undefined,
       error: serializeError(error) });
-  } finally { notifications = null; store.db.namedCommandActive = false; }
+  } finally {
+    notifications = null;
+    store.db.namedCommandActive = false;
+    store.db.commandSource = undefined;
+    store.db.observability.flushSlowQueries();
+  }
 });
 
 function readSnapshot(execute) {
