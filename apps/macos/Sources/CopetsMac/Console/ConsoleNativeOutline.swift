@@ -7,6 +7,70 @@ import CorptieConversation
 /// paths in AppKit; Project headers supply their own folder toggle instead.
 final class ConsoleNativeOutlineView: NSOutlineView {
     var showsDisclosure: (Any) -> Bool = { _ in true }
+
+    // Coalesce SwiftUI presentations, never the underlying session updates.
+    // Keep the coordinator and its row callbacks on the same revision until
+    // the window finishes resizing. Observe only while a refresh is pending.
+    private var pendingRefresh: (() -> Void)?
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    var immediateResizeUpdates = false
+    #endif
+
+    func refresh(_ apply: @escaping () -> Void) {
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        if immediateResizeUpdates { apply(); return }
+        #endif
+        guard let window = window as? MainWindow, window.inLiveResize else {
+            discardPendingRefresh()
+            apply()
+            return
+        }
+        if pendingRefresh == nil {
+            NotificationCenter.default.addObserver(self, selector: #selector(finishRefresh(_:)),
+                name: NSWindow.didEndLiveResizeNotification, object: window)
+        }
+        pendingRefresh = apply
+    }
+
+    private func discardPendingRefresh() {
+        guard pendingRefresh != nil else { return }
+        pendingRefresh = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didEndLiveResizeNotification, object: nil)
+    }
+
+    @objc private func finishRefresh(_ notification: Notification) {
+        let apply = pendingRefresh
+        discardPendingRefresh()
+        apply?()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window, pendingRefresh != nil {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didEndLiveResizeNotification, object: nil)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, let apply = pendingRefresh {
+            discardPendingRefresh()
+            refresh(apply)
+        }
+    }
+
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    private(set) var mountedRows = 0
+    private(set) var removedRows = 0
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview is NSTableRowView { mountedRows += 1 }
+    }
+    override func willRemoveSubview(_ subview: NSView) {
+        if subview is NSTableRowView { removedRows += 1 }
+        super.willRemoveSubview(subview)
+    }
+    #endif
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
         var frame = super.frameOfCell(atColumn: column, row: row)
         guard column == 0, row >= 0, row < numberOfRows else { return frame }
@@ -178,16 +242,22 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 for node in changedChildren where outline.isItemExpanded(node) {
                     let before = previousChildren[node.id] ?? []
                     let after = node.children.map(\.id)
+                // A flat chat section can apply membership changes without
+                    // detaching surviving hosting views. Nested groups can also
+                    // change descendants and still need their subtree refresh.
+                    guard node.id == "assistant" else {
+                        outline.reloadItem(node, reloadChildren: true)
+                        continue
+                    }
                     let oldIDs = Set(before), newIDs = Set(after)
-                    if animatesChatRows, node.id == "assistant",
-                       before.filter({ newIDs.contains($0) }) == after.filter({ oldIDs.contains($0) }) {
-                        NSAnimationContext.runAnimationGroup { context in
-                            context.duration = 0.18
+                    if before.filter({ newIDs.contains($0) }) == after.filter({ oldIDs.contains($0) }) {
+                            NSAnimationContext.runAnimationGroup { context in
+                            context.duration = animatesChatRows ? 0.18 : 0
                             outline.beginUpdates()
                             outline.removeItems(at: IndexSet(before.indices.filter { !newIDs.contains(before[$0]) }),
-                                inParent: node, withAnimation: .slideUp)
+                                inParent: node, withAnimation: animatesChatRows ? .slideUp : [])
                             outline.insertItems(at: IndexSet(after.indices.filter { !oldIDs.contains(after[$0]) }),
-                                inParent: node, withAnimation: .slideDown)
+                                inParent: node, withAnimation: animatesChatRows ? .slideDown : [])
                             outline.endUpdates()
                         }
                     } else {
@@ -368,6 +438,9 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             let host = ConsoleOutlineHostingView(rootView: content)
             host.identifier = identifier
             host.sizingOptions = []
+            // The outline owns the cell rectangle, including the top inset.
+            // Row content has no dependency on the window's safe area.
+            host.safeAreaRegions = []
             return host
         }
 
@@ -420,9 +493,12 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let outline = nsView.documentView as? NSOutlineView else { return }
-        context.coordinator.update(outline)
+        guard let outline = nsView.documentView as? ConsoleNativeOutlineView else { return }
+        outline.refresh { [weak outline, weak coordinator = context.coordinator] in
+            guard let outline, let coordinator else { return }
+            coordinator.parent = self
+            coordinator.update(outline)
+        }
     }
 }
 

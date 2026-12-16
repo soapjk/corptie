@@ -2364,6 +2364,133 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
     }
 }
 
+#if DEBUG || CORPTIE_RESIZE_PROFILE
+extension ConversationResizeBenchmarkTests {
+    private final class ProbeWindow: MainWindow {
+        var dragging = false
+        override var inLiveResize: Bool { dragging }
+    }
+
+    private enum Probe: String, CaseIterable {
+        case full, widthOnly, heightOnly, deferWidths, skipHeightUpdates, hiddenSidebar, pausedLayers, empty
+    }
+
+    // Run alone, offline. This measures CPU and layout, never screen presentation.
+    func testMainWindowResizeIsolation() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CORPTIE_MAIN_RESIZE_PROBE"] == "1")
+        _ = NSApplication.shared
+        let flags = ChatTimelineFeatureFlags.current
+        guard CorptieAppEnvironment.isDevelopment, CorptieAppEnvironment.backendPort == 1,
+              flags.fixtureMode == .standard, !flags.replaysStreamingUpdates else {
+            return XCTFail("Use the offline, non-streaming standard fixture")
+        }
+        let client = BackendClient.shared
+        client.start()
+        defer { client.stop() }
+        let id = try XCTUnwrap(client.selectedSession?.id)
+        for probe in Probe.allCases + [.full] {
+            try autoreleasepool { try measureMainWindow(probe, sessionID: id) }
+        }
+    }
+
+    private func measureMainWindow(_ probe: Probe, sessionID: String) throws {
+        let initial = NSRect(x: 30, y: 60, width: 1140, height: 760)
+        let window = ProbeWindow(contentRect: initial, styleMask: [.titled, .resizable, .fullSizeContentView],
+                                 backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.preservesContentDuringLiveResize = true
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        if probe != .empty {
+            AppTabRouter.shared.pendingSessionId = sessionID
+            let state = MainWindowResizeState()
+            let surface = MainWindowSurfaceContainer(rootView: MainWindowContentView().environmentObject(state),
+                                                     resizeState: state)
+            surface.frame = try XCTUnwrap(window.contentView).bounds
+            window.contentView = surface
+        }
+        let host = try XCTUnwrap(window.contentView)
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        let deadline = Date(timeIntervalSinceNow: 5)
+        var timeline: TelegramTimelineTableView?
+        var table: NSTableView?
+        if probe != .empty {
+            repeat {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                window.layoutIfNeeded()
+                timeline = descendants(host).compactMap { $0 as? TelegramTimelineTableView }
+                    .first { !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 }
+                table = timeline?.documentView as? NSTableView
+            } while (table?.numberOfRows ?? 0) < 1 && Date() < deadline
+            let list = try XCTUnwrap(table, "Missing timeline for \(probe)")
+            XCTAssertGreaterThan(list.numberOfRows, 0)
+            XCTAssertEqual(BackendClient.shared.selectedSession?.id, sessionID)
+            if probe == .hiddenSidebar {
+                let sidebar = try XCTUnwrap(descendants(host).first { $0.identifier?.rawValue == "console.sidebar.content" })
+                sidebar.isHidden = true
+            }
+            if probe == .pausedLayers { try XCTUnwrap(host.layer).speed = 0 }
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+        var restore: (() -> Void)?
+        window.dragging = true
+        if let table, !table.inLiveResize { restore = try simulateTableDrag(table) }
+        host.viewWillStartLiveResize()
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        if probe == .deferWidths { timeline?.resizeIsolation = .deferWidths }
+        if probe == .skipHeightUpdates { timeline?.resizeIsolation = .skipHeightUpdates }
+        let startCommits = timeline?.resizeCommits ?? 0
+        let startHeights = timeline?.heightInvalidations ?? 0
+        let sidebar = descendants(host).first { $0.identifier?.rawValue == "console.sidebar.content" }
+        let held = sidebar?.bounds.size
+        var cpu = [Double](), sync = [Double](), rowChanges = 0, sidebarChanges = 0
+        var lastRows = table?.rows(in: table?.visibleRect ?? .zero)
+        let process = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        for step in 1...72 {
+            let wave = sin(Double(step) * .pi / 18)
+            let width = initial.width + (probe == .heightOnly ? 0 : (170 * wave).rounded())
+            let height = initial.height + (probe == .widthOnly ? 0 : (90 * wave).rounded())
+            let next = Date(timeIntervalSinceNow: 1.0 / 60)
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            window.setFrame(NSRect(x: initial.minX, y: initial.maxY - height, width: width, height: height), display: false)
+            window.layoutIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+            sync.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            RunLoop.main.run(until: next)
+            cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            let rows = table?.rows(in: table?.visibleRect ?? .zero)
+            if lastRows != rows { rowChanges += 1; lastRows = rows }
+            if sidebar?.bounds.size != held { sidebarChanges += 1 }
+        }
+        let total = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - process) / 1e6
+        let commits = (timeline?.resizeCommits ?? 0) - startCommits
+        let heights = (timeline?.heightInvalidations ?? 0) - startHeights
+        timeline?.resizeIsolation = .normal
+        restore?()
+        window.dragging = false
+        host.viewDidEndLiveResize()
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        if probe == .deferWidths { XCTAssertEqual(commits, 0) }
+        if probe == .skipHeightUpdates { XCTAssertEqual(heights, 0) }
+        if probe == .full { XCTAssertGreaterThan(commits, 0) }
+        func stats(_ samples: [Double]) -> String {
+            let sorted = samples.sorted()
+            return [0.5, 0.95].map { String(format: "%.2f", sorted[Int(ceil(Double(sorted.count) * $0)) - 1]) }
+                .joined(separator: "/")
+        }
+        print("MAIN-RESIZE \(probe.rawValue) rows=\(table?.numberOfRows ?? 0) rangeChanges=\(rowChanges) "
+            + "sidebarChanges=\(sidebarChanges) commits=\(commits) heights=\(heights) "
+            + "sync=\(stats(sync)) main=\(stats(cpu)) processMs=\(Int(total))")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    }
+}
+#endif
+
 #if CORPTIE_RESIZE_PROFILE
 extension ConversationResizeBenchmarkTests.TestWindow: TimelineResizeProfiling {
     func recordResize(_ phase: TimelineResizeTimer.Phase, cpuMS: Double) {

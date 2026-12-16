@@ -15,12 +15,14 @@ struct MainWindowNavigationRail: View {
             ForEach(AppTab.allCases) { tab in
                 navigationButton(tab)
             }
-            Spacer(minLength: 16)
         }
+        // The top controls have a fixed intrinsic height. Only the empty
+        // navigation background stretches when the window changes height.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 5)
         .padding(.top, MainWindowLayoutMetrics.titlebarHeight + 12)
         .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(WorkbenchStyle.navigationColor)
         .overlay(alignment: .topLeading) {
             CompactWindowControls()

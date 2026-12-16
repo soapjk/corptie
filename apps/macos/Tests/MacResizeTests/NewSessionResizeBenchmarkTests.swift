@@ -51,7 +51,17 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         }
     }
 
-    private func sidebar(_ scenario: Scenario) -> some View {
+    private final class Updates: ObservableObject {
+        @Published var revision = 0
+    }
+
+    private struct UpdatingSidebar<Content: View>: View {
+        @ObservedObject var updates: Updates
+        let content: (Int) -> Content
+        var body: some View { content(updates.revision) }
+    }
+
+    private func sidebar(_ scenario: Scenario, revision: Int = 0) -> some View {
         let rows = (0..<120).map { index in
             SessionRowModel(session: TaskSession(
                 id: "test-\(index)", title: "Synthetic session \(index)", agent: "Fixture",
@@ -64,7 +74,8 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         }
         let header = AnyView(ConsoleProjectTitle(title: "Chat", isWorking: scenario == .flowingTitle))
         let group = ConsoleNativeOutlineGroup(id: "assistant", header: header,
-            rows: rows, isExpanded: true, rowHeight: { _ in 42 })
+            rows: revision == 0 ? rows : Array(rows.dropLast(revision)), isExpanded: true,
+            structureRevision: revision, rowHeight: { _ in 42 })
         return ConsoleNativeOutline(groups: { [group] }) { row in
             ConsoleSidebarSessionRow(row: row, isActive: scenario != .staticRows, isSelected: false,
                 select: { _ in }, menuContent: { _, _ in EmptyView() })
@@ -73,13 +84,43 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         }
     }
 
-    private func measureResize(_ scenario: Scenario) throws {
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    func testResizeWithClientPublications() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CORPTIE_MAIN_RESIZE_PROBE"] == "1")
+        _ = NSApplication.shared
+        guard CorptieAppEnvironment.isDevelopment, CorptieAppEnvironment.backendPort == 1 else {
+            return XCTFail("Requires isolated offline development mode")
+        }
+        try measureResize(.rings, publishClient: true)
+    }
+
+    func testOutlineResizeUpdates() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CORPTIE_MAIN_RESIZE_PROBE"] == "1")
+        _ = NSApplication.shared
+        guard CorptieAppEnvironment.isDevelopment, CorptieAppEnvironment.backendPort == 1 else {
+            return XCTFail("Requires isolated offline development mode")
+        }
+        for native in [true, false, false, true] {
+            try autoreleasepool { try measureResize(.rings, immediate: native) }
+        }
+    }
+    #endif
+
+    private func measureResize(_ scenario: Scenario, immediate: Bool? = nil, publishClient: Bool = false) throws {
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        var evaluations = 0
+        if publishClient { ConsoleSessionRowProbe.onBody = { evaluations += 1 } }
+        defer { if publishClient { ConsoleSessionRowProbe.onBody = nil } }
+        #endif
         let state = MainWindowResizeState()
         let draft = UnifiedCreationDraft()
+        let updates = Updates()
         let list = sidebar(scenario)
         let page = MainTabPageContainer { _ in
             let split = ConsoleWindowSplitView(mode: .sessionList, isActive: true) {
-                if scenario.hasRows { list } else { Color.clear }
+                if immediate != nil {
+                UpdatingSidebar(updates: updates) { revision in self.sidebar(scenario, revision: revision) }
+            } else if scenario.hasRows { list } else { Color.clear }
             } detail: {
                 if scenario == .emptySplit {
                     Color.clear
@@ -161,22 +202,47 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
             XCTAssertEqual(mounted, 0)
         }
         if scenario == .staticRows { XCTAssertEqual(rotations, 0) }
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        let outline = descendants(sidebar).compactMap { $0 as? ConsoleNativeOutlineView }.first
+        if let immediate {
+            let target = try XCTUnwrap(outline)
+            target.immediateResizeUpdates = immediate
+            XCTAssertEqual(target.numberOfRows, 121)
+            XCTAssertGreaterThan(target.mountedRows, 0)
+        }
+        var mountedAtStart = 0, removedAtStart = 0
+        var added = 0, removed = 0
+        #endif
         window.dragging = true
         window.contentView?.viewWillStartLiveResize()
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         var sync = [Double](), cpu = [Double](), publications = [Double]()
         var widths = Set<Int>()
         for frame in -12..<72 {
+            #if DEBUG || CORPTIE_RESIZE_PROFILE
+            if frame == 0 {
+                if publishClient {
+                    XCTAssertGreaterThan(evaluations, 0)
+                    evaluations = 0
+                }
+                mountedAtStart = outline?.mountedRows ?? 0
+                removedAtStart = outline?.removedRows ?? 0
+            }
+            #endif
             let phase = Double(frame) * .pi / 18
             let size = NSSize(
                 width: initial.width + (scenario == .heightOnly ? 0 : (175 * sin(phase)).rounded()),
                 height: initial.height + (scenario == .widthOnly ? 0 : (90 * sin(phase)).rounded()))
             let rect = NSRect(origin: NSPoint(x: initial.minX, y: initial.maxY - size.height), size: size)
-            let publish = scenario.publishes && frame.isMultiple(of: 4)
+            let publish = (scenario.publishes || publishClient) && frame.isMultiple(of: 4)
             let next = Date(timeIntervalSinceNow: 1.0 / 60)
             let startCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let start = CACurrentMediaTime()
-            if publish { AppStateStore.shared.objectWillChange.send() }
+            if immediate != nil, frame >= 0, frame.isMultiple(of: 6) { updates.revision += 1 }
+            if publish {
+                if publishClient { BackendClient.shared.objectWillChange.send() }
+                else { AppStateStore.shared.objectWillChange.send() }
+            }
             window.setFrame(rect, display: false)
             window.layoutIfNeeded()
             window.displayIfNeeded()
@@ -195,11 +261,51 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
             XCTAssertEqual(sidebar.bounds.size, held)
             XCTAssertEqual(detail.bounds.height, page.bounds.height, accuracy: 1)
         }
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        if publishClient {
+            print("MAIN-RESIZE publications=\(publications.count) rowBodies=\(evaluations)")
+            XCTAssertEqual(publications.count, 18)
+            XCTAssertEqual(evaluations, 0)
+        }
+        if let outline, immediate != nil {
+            XCTAssertEqual(outline.numberOfRows, immediate == true ? 109 : 121)
+            added = outline.mountedRows - mountedAtStart
+            removed = outline.removedRows - removedAtStart
+        }
+        #endif
+        let releaseStart = CACurrentMediaTime()
         window.dragging = false
         window.contentView?.viewDidEndLiveResize()
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         window.layoutIfNeeded()
         XCTAssertEqual(sidebar.bounds.height, page.bounds.height, accuracy: 1)
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        if let outline, let immediate {
+            XCTAssertEqual(outline.numberOfRows, 109)
+            // Tail-only changes below the viewport must leave mounted rows
+            // intact both during the gesture and at the final commit.
+            XCTAssertEqual(added, 0)
+            XCTAssertEqual(removed, 0)
+            func checkViewport() {
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                let range = outline.rows(in: outline.visibleRect)
+                XCTAssertGreaterThan(range.length, 5)
+                for index in range.location..<NSMaxRange(range) {
+                    XCTAssertNotNil(outline.rowView(atRow: index, makeIfNecessary: false))
+                }
+            }
+            checkViewport()
+            CATransaction.flush()
+            XCTAssertEqual(outline.mountedRows, mountedAtStart)
+            XCTAssertEqual(outline.removedRows, removedAtStart)
+            print("MAIN-RESIZE immediate=\(immediate) releaseThroughFlushMs=\((CACurrentMediaTime() - releaseStart) * 1000)")
+            outline.scrollRowToVisible(100)
+            checkViewport()
+            XCTAssertTrue(NSLocationInRange(100, outline.rows(in: outline.visibleRect)))
+            print("MAIN-RESIZE immediate=\(immediate) added=\(added) removed=\(removed)")
+        }
+        #endif
         if scenario == .heightOnly {
             XCTAssertEqual(widths.count, 1)
         } else {

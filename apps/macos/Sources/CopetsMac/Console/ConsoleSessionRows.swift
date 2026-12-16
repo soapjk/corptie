@@ -82,12 +82,14 @@ struct ConsoleSessionRow<MenuContent: View>: View {
     var showsHoverFeedback = true
     var isActive = true
     @ObservedObject var row: SessionRowModel
-    @EnvironmentObject private var backendClient: BackendClient
     @State private var isRenaming = false
     let selectionRequested: (TaskSession) -> Void
     @ViewBuilder var menuContent: (TaskSession, Binding<Bool>) -> MenuContent
 
     var body: some View {
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        let _ = ConsoleSessionRowProbe.onBody?()
+        #endif
         let session = row.session
         ConsoleObservedSessionItem(row: row,
             title: session.title,
@@ -99,12 +101,19 @@ struct ConsoleSessionRow<MenuContent: View>: View {
                 menuContent(session, $isRenaming)
             }
         .sheet(isPresented: $isRenaming) {
+            // The sheet inherits the injected client. Observing it here would
+            // invalidate every mounted row on unrelated client publications.
             RenameSessionSheet(session: session) { isRenaming = false }
-                .environmentObject(backendClient)
                 .presentationBackground(.clear)
         }
     }
 }
+
+#if DEBUG || CORPTIE_RESIZE_PROFILE
+@MainActor enum ConsoleSessionRowProbe {
+    static var onBody: (() -> Void)?
+}
+#endif
 
 struct ConsoleProjectChatRowContent: View {
     var isActive = true

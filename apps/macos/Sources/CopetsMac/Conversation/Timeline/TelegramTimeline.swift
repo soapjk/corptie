@@ -718,6 +718,11 @@ final class TelegramTimelineTableView: TableView {
     private(set) var resizeCommits = 0
     private(set) var measuredBatches = 0
     private(set) var heightInvalidations = 0
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    // Only used by the isolated window benchmark. Always settle at the final width.
+    enum ResizeIsolation { case normal, deferWidths, skipHeightUpdates }
+    var resizeIsolation: ResizeIsolation = .normal
+    #endif
     #if CORPTIE_RESIZE_PROFILE
     var useMeasuredRowChanges = true
     var limitResizeWork = true
@@ -1031,6 +1036,9 @@ final class TelegramTimelineTableView: TableView {
     private func beginResize() {
         guard resizeActive, resizeTask == nil, window != nil, !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
         let live = isResizing
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        if live && resizeIsolation == .deferWidths { return }
+        #endif
         if live && pendingWidths.isEmpty && !checkEnteringRows { return }
         let measureBatch = live || endingResize
         // Keep one wake-up per timeline. New frames replace pendingWidths
@@ -1278,6 +1286,9 @@ final class TelegramTimelineTableView: TableView {
         #endif
         guard !dirty.isEmpty || !changed.isEmpty || appliedWidthOnly else { return }
         resizeCommits += 1
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        if live && resizeIsolation == .skipHeightUpdates { return }
+        #endif
         // At the latest edge the regular layout pass can display a width-only
         // change. A reader further up may need to pin a rewrapped text line.
         if dirty.isEmpty, changed.isEmpty, isAtBottom { return }
