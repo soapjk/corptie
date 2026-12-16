@@ -69,6 +69,7 @@ const reads=[
   "readRecoverableIntegrationStartup",
   "readIntegrationProjectChatAuthority", "canResumeUnstartedIntegrationTask",
   "readTaskCreationPair",
+  "readDesktopCreationOperation",
   "readTaskDeletionAutomations",
   "readWorktreeIntegrationAncestors",
   "assertChildDeliveryCommitScope",

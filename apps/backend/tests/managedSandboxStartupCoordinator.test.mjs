@@ -6,10 +6,15 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { ManagedSandboxStartupCoordinator } from "../src/application/managedSandboxStartupCoordinator.mjs";
+import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
-for (const dispatchInitialTurn of [true, false]) test(`managed Sandbox persists its execution space before initial dispatch (dispatch=${dispatchInitialTurn})`, {timeout:15000}, async () => {
+for (const { dispatchInitialTurn, refuse } of [
+  { dispatchInitialTurn: true }, { dispatchInitialTurn: false }, { dispatchInitialTurn: false, refuse: true }
+]) test(refuse ? "discard an unbound failed sandbox without changing its source directory"
+  : `managed Sandbox persists its execution space before initial dispatch (dispatch=${dispatchInitialTurn})`, {timeout:15000}, async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-managed-sandbox-"));
   const source = join(directory, "source");
   const dataRoot = join(directory, "data");
@@ -31,7 +36,7 @@ for (const dispatchInitialTurn of [true, false]) test(`managed Sandbox persists 
     }));
     const task = (await projectService.createTask({
       id: "task:plain", projectId: project.id, title: "Write_docs", mainAgentId: agent.agentId
-    }));
+    }, refuse ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "task:plain" } } : {}));
     store.createSession({ id: "session:source", provider: "codex-app-server", title: "Project discussion",
       sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId, cwd: source });
     store.createLogicalSessionRoute({ logicalSessionId: "logical:source", legacySessionId: "session:source",
@@ -55,6 +60,7 @@ for (const dispatchInitialTurn of [true, false]) test(`managed Sandbox persists 
         createdCwd = input.workspace.canonicalWorktreePath;
         assert.equal(await readFile(join(createdCwd, "AGENTS.md"), "utf8"), "test instructions");
         sessionStarted.resolve();
+        if (refuse) throw new Error("provider refused");
         store.createSession({
           id: "codex:sandbox", title: "Write docs", provider: "codex-app-server",
           agentId: agent.agentId, sessionKind: "worker", projectId: project.id,
@@ -99,6 +105,27 @@ for (const dispatchInitialTurn of [true, false]) test(`managed Sandbox persists 
       executionStrategy: "managedSandbox"
     };
 
+    if (refuse) {
+      await assert.rejects(coordinator.start(command, authorization), /provider refused/);
+      const status = await port.readDesktopCreationOperation(task.id);
+      assert.equal(status.canDiscard, true, JSON.stringify(status));
+      const { inspectTaskWorktree } = createTaskWorktreeOperations({ store: port });
+      const deletion = new TaskDeletionService({
+        store: port, inspectWorktree: inspectTaskWorktree,
+        authorize: ({ actor, task }) => port.readTaskDeletionAuthorization(actor, task.id),
+        removeWorktree: async () => assert.fail("no Git access"),
+        deleteSession: async () => assert.fail("no Provider session"),
+        handleArtifacts: async ({ artifacts }) => assert.deepEqual(artifacts, []),
+        cleanupExecutionSpaces: id => coordinator.cleanupForTaskDeletion(id)
+      });
+      const result = await deletion.deleteFailedStartupSession(status.reservedSessionId,
+        { type: "user", id: "user:local-macos" }, status);
+      assert.equal(result.deleted, true);
+      assert.deepEqual(store.listSessionsByTask(task.id), []);
+      await assert.rejects(access(createdCwd), {code: "ENOENT"});
+      assert.equal(await readFile(join(source, "brief.md"), "utf8"), "original");
+      return;
+    }
     const started = await coordinator.start(command, authorization);
 
     assert.equal(started.status, "ready");

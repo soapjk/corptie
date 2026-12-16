@@ -2345,6 +2345,15 @@
 "准备期间可继续起草，完成后发送" = "Draft your next message while preparing";
 
 "重试原操作" = "Retry original operation";
+"删除失败的会话…" = "Delete Failed Session…";
+"正在删除…" = "Deleting…";
+"删除创建失败的会话“%@”？" = "Delete the failed session “%@”?";
+"将删除失败的会话和对应的空任务，保留 Git 工作树和分支。" = "This deletes the failed session and its empty task. Git worktrees and branches will be kept.";
+"将删除失败的会话、对应的空任务和临时工作副本，保留原文件夹。" = "This deletes the failed session, its empty task, and the temporary working copy. The original folder will be kept.";
+"未发送的内容会放回草稿。" = "Your unsent message will return to the editor.";
+"未能确认删除结果，请重试删除。" = "Couldn’t confirm deletion. Try deleting again.";
+"启动状态已变化，请重新检查会话。" = "The startup status changed. Check the session again.";
+"会话创建失败，首条消息尚未发送。" = "Couldn’t create the session. Your first message hasn’t been sent.";
 
 "进入会话" = "Open conversation";
 "Installed globally. Enable with @ or the Session abilities card." = "Installed globally. Enable with @ or the Session abilities card.";

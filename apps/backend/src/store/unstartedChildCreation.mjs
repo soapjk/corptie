@@ -45,6 +45,7 @@ const noResourcesExcept = (dispatch = "NULL", operation = "NULL") => `
       AND (x.dispatch_id IS ${dispatch} OR (x.status='cancelled' AND x.error_code IS 'CHILD_NOT_STARTED'))))
   AND NOT EXISTS (SELECT 1 FROM tasks WHERE parent_task_id=t.id)`;
 const noResources = noResourcesExcept();
+export { noResources as noCreationResources };
 
 // Outline reads already batch resource evidence. Only look up the matching
 // receipt there. Mutations must recheck all resources in the writer transaction.

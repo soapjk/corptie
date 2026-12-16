@@ -44,6 +44,7 @@ export function createEntityHttpRoutes({
     reclaimTaskWorktree,
     inspectTaskDeletion: (taskId, actor) => taskDeletionService.inspect(taskId, actor),
     deleteTaskSafely: (taskId, input, actor) => taskDeletionService.request(taskId, input, actor),
+    deleteFailedStartupSession: (...args) => taskDeletionService.deleteFailedStartupSession(...args),
     getTaskDeletionOperation: (operationId) => taskDeletionService.getOperation(operationId),
     restartTask: restartTaskForEntityRoutes,
     setTaskArchived: setTaskArchivedForEntityRoutes,

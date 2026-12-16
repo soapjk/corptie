@@ -241,7 +241,9 @@ extension UnifiedConsoleView {
     /// One resource menu for Worker entries in both flat and grouped navigation.
     @ViewBuilder
     func sessionContextMenuContent(for session: TaskSession, isRenaming: Binding<Bool>) -> some View {
-        if session.isCoordinationShadow {
+        if session.awaitingStartupBinding && !ClientWorkspaceScope.isScoped(session.id) {
+            failedCreationMenu(session)
+        } else if session.isCoordinationShadow {
             SessionContextMenuContent(session: session, isRenaming: isRenaming, usesExplicitTargetLabels: true)
         } else if session.resolvedSessionKind == .worker,
            let taskID = session.taskId, let task = entityClient.task(taskID) {
@@ -256,10 +258,32 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
+    private func failedCreationMenu(_ session: TaskSession) -> some View {
+        if let taskID = session.taskId, let projectID = session.projectId {
+            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") {
+                taskStartupRecoveryTarget = .init(id: taskID, parentTaskId: nil, projectId: projectID, reservedSessionId: session.id)
+            }
+        }
+        Button(L10n("删除失败的会话…"), systemImage: "trash", role: .destructive) {
+            backendClient.delete(session: session)
+        }
+        .disabled(session.status != .failed)
+    }
+
+    @ViewBuilder
     func taskContextMenuContent(
         for task: CorptieTask,
         session: TaskSession?
     ) -> some View {
+        if let session, session.awaitingStartupBinding && !ClientWorkspaceScope.isScoped(session.id) {
+            failedCreationMenu(session)
+        } else {
+            boundTaskContextMenuContent(for: task, session: session)
+        }
+    }
+
+    @ViewBuilder
+    private func boundTaskContextMenuContent(for task: CorptieTask, session: TaskSession?) -> some View {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
         if !ClientWorkspaceScope.isScoped(task.id) && (session == nil || task.logicalSessionId == nil) && task.deletionStatus == nil {

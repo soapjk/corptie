@@ -313,7 +313,7 @@ async function fixture(overrides = {}) {
     ...(parent ? { parentTaskId: parent.id } : {}),
     id: "task:one", projectId: project.id, title: "Authoritative_startup",
     mainAgentId: agent.agentId
-  }));
+  }, overrides.desktop ? { creationPending: true, creationOrigin: { originType: "direct_user", operationId: "task:one" } } : {}));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
     agentId: agent.agentId, sessionKind: "projectChat", projectId: project.id,
@@ -1277,5 +1277,139 @@ test("failed speculative handshake falls back to exactly one ordinary create", a
     assert.equal((await f.service.start({ ...input(), dispatchInitialTurn: false })).status, "ready");
     assert.equal(f.calls.create, 1);
     assert.equal(f.calls.activate, 0);
+  } finally { await cleanup(f); }
+});
+
+function desktopCreation(f, { supported = true } = {}) {
+  const store = projectWorkspaceTestStore(f.store);
+  const projectService = new ProjectApplicationService({ store });
+  const startup = new ProjectSessionStartApplicationService({
+    store, coordinator: f.service, providerRegistry: { supports: () => supported }
+  });
+  const { deletion } = failedStartupDeletion(store);
+  const call = (path, body, headers = {}) => new Promise(resolve => {
+    handleEntityHttpRequest({
+      request: { method: body ? "POST" : "GET", headers, socket: { remoteAddress: "127.0.0.1" },
+        async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } },
+      url: new URL(path, "http://localhost"),
+      response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
+      projectService, startProjectSession: command => startup.start(command),
+      taskStartupRecovery: (input, retry) => retry ? startup.retryTaskStartup(input) : startup.taskStartup(input),
+      deleteFailedStartupSession: (...args) => deletion.deleteFailedStartupSession(...args)
+    });
+  });
+  return {
+    create: (providerId = "codex-app-server") => call("/desktop/tasks/create", {
+      id: f.task.id, projectId: f.task.project_id, title: f.task.title, idempotencyKey: f.task.id,
+      mainAgentId: f.task.main_agent_id, providerId
+    }),
+    operation: (body, headers) => call("/desktop/creation-operations/" + f.task.id, body, headers),
+    deletion
+  };
+}
+
+test("desktop failure before admission can return to the editor with no deletion", async () => {
+  const f = await fixture({ desktop: true });
+  try {
+    const { create, operation } = desktopCreation(f, { supported: false });
+    const failure = await create();
+    assert.equal(failure.body.creationState, "failed", JSON.stringify(failure));
+    assert.equal(failure.body.code, "PROVIDER_CAPABILITY_UNAVAILABLE");
+    const { body } = await operation();
+    assert.equal(body.unstarted, true, JSON.stringify(body));
+    assert.equal(body.canDiscard, false);
+    assert.deepEqual(f.store.listSessionsByTask(f.task.id), []);
+    assert.equal((await operation({ action: "discard", projectId: f.task.project_id })).status, 409);
+  } finally { await cleanup(f); }
+});
+
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
+  test(provider + ": discard an empty failed desktop creation without a provider or Git delete", async () => {
+    const f = await fixture({ desktop: true });
+    try {
+      const { create, operation } = desktopCreation(f);
+      f.service.prepareWorktree = async () => { throw new Error("private workspace failure"); };
+      const failure = await create(provider);
+      assert.equal(failure.body.creationState, "failed", JSON.stringify(failure.body));
+      assert.equal(failure.body.taskId, f.task.id);
+      const { body: status } = await operation();
+      assert.equal(status.canDiscard, true, JSON.stringify(status));
+      assert.equal(status.status, "failed");
+      assert.equal(status.startupOperationId, failure.body.startupOperationId);
+      const [reserved] = f.store.listSessionsByTask(f.task.id);
+      assert.equal(status.reservedSessionId, reserved.id);
+      assert.equal(reserved.awaitingStartupBinding, true);
+      const discard = { action: "discard", projectId: status.projectId,
+        startupOperationId: status.startupOperationId, reservedSessionId: reserved.id };
+      for (const patch of [{ projectId: "project:other" }, { startupOperationId: "other" }, { reservedSessionId: "session:source" }]) {
+        assert.equal((await operation({ ...discard, ...patch })).status, 409);
+      }
+      assert.equal((await operation(discard, { "x-corptie-session-id": "session:source" })).status, 403);
+      assert.equal((await operation(discard, { origin: "https://example.org" })).status, 403);
+      assert.equal(f.store.listSessionsByTask(f.task.id).length, 1);
+      const deleted = await operation(discard);
+      assert.equal(deleted.body.deleted, true, JSON.stringify(deleted));
+      assert.equal(deleted.body.reservedSessionId, reserved.id);
+      assert.deepEqual(f.store.listSessionsByTask(f.task.id), []);
+      assert.ok(!f.store.getTask(f.task.id));
+      assert.ok(f.store.getSession("provider:source"));
+      assert.deepEqual(await operation(discard), deleted, "lost acknowledgement replays the same deletion");
+      assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM task_deletion_operations").n, 1);
+    } finally { await cleanup(f); }
+  });
+}
+
+test("a retry that binds the reservation during inspection wins over stale discard", async () => {
+  const f = await fixture({ desktop: true });
+  try {
+    const { create, operation, deletion } = desktopCreation(f);
+    const prepare = f.service.prepareWorktree;
+    f.service.prepareWorktree = async () => { throw new Error("workspace refused"); };
+    await create();
+    const { body: status } = await operation();
+    assert.ok(status.canRetry && status.canDiscard, JSON.stringify(status));
+    f.service.prepareWorktree = prepare;
+    const retry = { action: "retry", startupOperationId: status.startupOperationId, projectId: status.projectId };
+    const inspect = deletion.inspect.bind(deletion);
+    deletion.inspect = async (...args) => {
+      const plan = await inspect(...args);
+      const result = await operation(retry);
+      assert.equal(result.body.status, "ready", JSON.stringify(result));
+      return plan;
+    };
+    const result = await operation({ ...retry, action: "discard", reservedSessionId: status.reservedSessionId });
+    assert.equal(result.body.code, "TASK_DELETE_SCOPE_INVALID", JSON.stringify(result));
+    assert.equal((await operation(retry)).body.status, "ready");
+    assert.equal(f.store.getTask(f.task.id).current_session_id, status.reservedSessionId);
+    assert.equal(f.calls.create, 1);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM task_deletion_operations").n, 0);
+  } finally { await cleanup(f); }
+});
+
+for (const other of [true, false]) test("desktop discard preserves a remaining worktree, extra session=" + other, async () => {
+  const f = await fixture({ desktop: true, createSession: async () => { throw new Error("provider refused"); },
+    compensateWorktree: async () => ({ manualRequired: true, dirty: true }) });
+  try {
+    const { create, operation } = desktopCreation(f);
+    await create();
+    const { body: status } = await operation();
+    assert.equal(status.canDiscard, true, JSON.stringify(status));
+    assert.equal(status.canRetry, false);
+    const discard = { action: "discard", projectId: status.projectId,
+      startupOperationId: status.startupOperationId, reservedSessionId: status.reservedSessionId };
+    if (!other) {
+      const retained = f.store.getGitWorktree("worktree:one");
+      assert.ok(retained);
+      const result = await operation(discard);
+      assert.equal(result.body.deleted, true, JSON.stringify(result));
+      assert.deepEqual(f.store.getGitWorktree("worktree:one"), retained);
+      return;
+    }
+    f.store.createSession({ id: "session:other", projectId: f.task.project_id, taskId: f.task.id,
+      sessionKind: "worker", provider: "codex-app-server", title: "Other", agentId: f.task.main_agent_id, deferTaskProjection: true });
+    assert.equal((await operation()).body.canDiscard, false);
+    const result = await operation(discard);
+    assert.equal(result.status, 409);
+    assert.equal(f.store.listSessionsByTask(f.task.id).length, 2);
   } finally { await cleanup(f); }
 });

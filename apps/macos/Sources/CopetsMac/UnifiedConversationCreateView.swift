@@ -55,6 +55,8 @@ final class UnifiedCreationDraft: ObservableObject {
     }
     @Published var busy = false
     @Published var error: String? = nil
+    @Published var failedCreation: ClientDesktopCreation?
+    @Published var discardPending = false
     @Published var editingProject = false
     @Published var choosingImages = false
     @Published var importingLocalImages = false
@@ -315,7 +317,7 @@ struct UnifiedConversationCreateView: View {
                 draft
             }
         }
-        .frame(maxWidth: submissionStarted ? .infinity : 760)
+        .frame(maxWidth: submissionStarted ? .infinity : 760, maxHeight: submissionStarted ? .infinity : nil)
         .padding(submissionStarted ? 0 : 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .task(id: draftState.optionsRevision) { await loadProjectOptions() }
