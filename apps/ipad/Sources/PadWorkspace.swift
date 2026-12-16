@@ -744,6 +744,10 @@ final class PadWorkspace {
         if let owner = assignment.logicalSessionId, let current = session?.logicalSessionId, current != owner { return }
         selection = session?.id ?? id
     }
+    private var timelineErrors: [ConversationErrorRecord] = []
+    var conversationErrors: [ConversationErrorRecord] {
+        [statusError, noticeError].compactMap { $0 } + timelineErrors
+    }
     private(set) var displayEntries: [ConversationEntry<ClientMessage>] = []
     private(set) var displayEntryByID: [String: ConversationEntry<ClientMessage>] = [:]
     private(set) var tailDisplayRevision: UInt64 = 0
@@ -766,7 +770,15 @@ final class PadWorkspace {
     private static let initialDisplayWeight = 20
     private static let historyDisplayWeightIncrement = 100
     private(set) var visibleMessageLimit = 20
-    var outgoingStates: [String: String] = [:]
+    var outgoingStates: [String: String] = [:] {
+        didSet {
+            // Delivery failures can arrive without any accompanying message edit.
+            guard outgoingStates != oldValue,
+                  oldValue.values.contains(where: { $0.hasPrefix("发送失败") })
+                    || outgoingStates.values.contains(where: { $0.hasPrefix("发送失败") }) else { return }
+            updateConversationErrors(from: visibleMessages)
+        }
+    }
     var outgoingRequestIDs: [String: String] = [:]
     @ObservationIgnored var validatedDeliveryIdentityScope: String?
     @ObservationIgnored var restoredAcknowledgementScope: String?
@@ -777,7 +789,10 @@ final class PadWorkspace {
     @ObservationIgnored private var navigationEpoch = UUID()
     var isNavigatingHistory: Bool { navigationMessages != nil }
     var visibleMessages: [ClientMessage] {
-        if let navigationMessages { return navigationMessages }
+        navigationMessages ?? latestMessages
+    }
+
+    private var latestMessages: [ClientMessage] {
         let outgoing = outgoingMessages[selection ?? ""] ?? []
         let timeline = outgoing.isEmpty ? messages : interleaveOutgoing(outgoing)
         guard let deleted = deletedMessageIDs[selection ?? ""], !deleted.isEmpty else { return timeline }
@@ -887,7 +902,7 @@ final class PadWorkspace {
                 status = "消息已不在队列中，可能已经开始处理，未执行取消。"
                 await waitForRealtimeTimelineOrFallback(connection, after: revision)
             } else {
-                status = "取消结果未确认，请刷新消息状态后重试。"
+                reportStatusError("取消结果未确认，请刷新消息状态后重试。")
             }
         }
     }
@@ -927,9 +942,9 @@ final class PadWorkspace {
             } catch {
                 guard selection == sessionID, connection.serverID == server else { return }
                 let code = (error as? ClientServiceFailure)?.code ?? ""
-                status = ["MESSAGE_MAY_HAVE_BEEN_RECEIVED", "MESSAGE_DELIVERY_UNPROVEN"].contains(code)
+                reportStatusError(["MESSAGE_MAY_HAVE_BEEN_RECEIVED", "MESSAGE_DELIVERY_UNPROVEN"].contains(code)
                     ? "无法确认模型未接收这条消息，不能删除。"
-                    : "删除结果未确认，请刷新后重试；重复删除不会重复执行。"
+                    : "删除结果未确认，请刷新后重试；重复删除不会重复执行。")
             }
             return
         }
@@ -967,7 +982,7 @@ final class PadWorkspace {
             outgoingMessages[sessionID]?.removeAll { $0.id == messageID }
             outgoingStates.removeValue(forKey: messageID)
             status = "已删除尚未发出的本机消息。"
-        } catch { status = "删除失败，消息仍保留，请稍后重试。" }
+        } catch { reportStatusError("删除失败，消息仍保留，请稍后重试。") }
     }
 
     func reconcileAuthoritativeOutgoing() {
@@ -1007,6 +1022,14 @@ final class PadWorkspace {
         }
     }
 
+    @discardableResult
+    private func updateConversationErrors(from source: [ClientMessage]) -> ConversationErrorProjection {
+        let errors = ConversationErrorProjection(items: isNavigatingHistory ? source + latestMessages : source,
+                                                 localDeliveryStates: outgoingStates)
+        if timelineErrors != errors.records { timelineErrors = errors.records }
+        return errors
+    }
+
     private func refreshDisplayEntries() {
         let source = visibleMessages
         // A jump to older history replaces the visible window, not the active task.
@@ -1020,6 +1043,7 @@ final class PadWorkspace {
         if latestConversationChecklist != latest { latestConversationChecklist = latest }
         let active = ClientCoordinationProgress.activeBatches(messages.lazy.compactMap(\.coordinationProgress), owner: owner)
         if activeDelegations != active { activeDelegations = active }
+        let errors = updateConversationErrors(from: source)
         guard source != projectedMessages || visibleMessageLimit != projectedMessageLimit
                 || projectedChecklistOwnerID != owner || projectedChecklistTaskID != session?.taskId
                 || projectedSessionID != selection else { return }
@@ -1029,7 +1053,8 @@ final class PadWorkspace {
         projectedChecklistTaskID = session?.taskId
         projectedMessages = source
         projectedMessageLimit = visibleMessageLimit
-        let projection = ConversationReplyProgressProjection.project(ConversationTimeline.makeEntries(from: source))
+        let rows = ConversationTimeline.makeEntries(from: source).filter { !errors.isErrorOnly($0) }
+        let projection = ConversationReplyProgressProjection.project(rows)
         let allEntries = projection.entries.filter { entry in
             guard case .message(let message) = entry.kind, let plan = message.executionPlan,
                   plan.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: session?.taskId) else { return true }
@@ -1644,9 +1669,23 @@ final class PadWorkspace {
         return draft
     }
     var draftMentions: [String: [ClientDraftMention]] = [:]
-    var status = ""
+    private(set) var statusError: ConversationErrorRecord?
+    private(set) var noticeError: ConversationErrorRecord?
+    var status = "" {
+        didSet { statusError = nil }
+    }
     var conversationNotice = "" {
-        didSet { conversationNoticeOperation = nil }
+        didSet { conversationNoticeOperation = nil; noticeError = nil }
+    }
+
+    func reportStatusError(_ message: String) {
+        status = message
+        statusError = ConversationErrorRecord(localMessage: message)
+    }
+
+    func reportNoticeError(_ message: String) {
+        conversationNotice = message
+        noticeError = ConversationErrorRecord(localMessage: message)
     }
     @ObservationIgnored private var conversationNoticeOperation: PadConversationReadOperation?
     private static let noticeLog = Logger(subsystem: "com.corptie.mobile", category: "ConversationNotice")
@@ -1668,7 +1707,7 @@ final class PadWorkspace {
         } else if let failure = error as? ClientConnectionError, case .httpStatus = failure {
             explanation = PadConnection.explain(error)
         } else { explanation = "服务端未返回有效结果，请重试。" }
-        conversationNotice = "\(operation.rawValue)失败：\(explanation)"
+        reportNoticeError("\(operation.rawValue)失败：\(explanation)")
         conversationNoticeOperation = operation
     }
 
@@ -2733,12 +2772,18 @@ final class PadWorkspace {
     }
 
     private func finishRejectedRequest(requestID: String, message: String) {
-        guard pending?.requestID == requestID else { return }
+        guard let pending, pending.requestID == requestID else { return }
+        defer { forgetPending() }
         if let id = outgoingRequestIDs.removeValue(forKey: requestID), outgoingStates[id] != nil {
             outgoingStates[id] = "发送失败：\(message)"
+            // The local message already owns this diagnostic, including its
+            // dismissal identity. Do not add a second, transient status item.
+            if timelineErrors.contains(where: { $0.id == id }) {
+                status = ""
+                return
+            }
         }
-        status = message
-        forgetPending()
+        if selection == (pending.draftSessionID ?? pending.sessionID) { reportStatusError(message) }
     }
 
     func forgetPending() {

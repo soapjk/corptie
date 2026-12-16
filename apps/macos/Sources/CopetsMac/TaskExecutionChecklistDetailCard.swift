@@ -22,15 +22,6 @@ struct ConversationChecklistDockProjection {
     var latestChecklist: ConversationExecutionPlan?
     var timelineIndexByRowID: [String: Int] = [:]
     var disclosureRowIndices: [String: Int] = [:]
-    private var failureLinks: [(owner: Int, notice: Int)] = []
-    private mutating func attachFailures(from rows: [AppKitChatTimelineRow]) {
-        for link in failureLinks {
-            let notice = rows[link.notice]
-            guard let detail = notice.failureDetail else { continue }
-            timelineRows[link.owner].attachedFailures.append(detail)
-            timelineRows[link.owner].contentRevision &+= notice.contentRevision
-        }
-    }
     private var timelineSourceIndices: [Int] = []
     private(set) var changedOnlyStreamingTail = false
 
@@ -47,7 +38,7 @@ struct ConversationChecklistDockProjection {
                     && old.phaseButtonTitle == next.phaseButtonTitle && old.replyIdentity == next.replyIdentity
                     && old.isStreamingReply == next.isStreamingReply && old.showsReplyActions == next.showsReplyActions
             }
-            return old.failureOwnerID == next.failureOwnerID && old.id == next.id && old.coordinationEvent == next.coordinationEvent && old.expandableTurnId == next.expandableTurnId
+            return old.id == next.id && old.coordinationEvent == next.coordinationEvent && old.expandableTurnId == next.expandableTurnId
                 && old.executionPlan?.planId == next.executionPlan?.planId
                 && old.executionPlan?.revision == next.executionPlan?.revision
                 && old.executionPlan?.logicalSessionId == next.executionPlan?.logicalSessionId
@@ -60,30 +51,15 @@ struct ConversationChecklistDockProjection {
         }
         changedOnlyStreamingTail = onlyTail
         timelineRows = timelineSourceIndices.map { rows[$0] }
-        attachFailures(from: rows)
         deliveries = deliverySourceIndices.map { ChecklistDelivery(row: rows[$0]) }
         return false
     }
 
     init(rows: [AppKitChatTimelineRow]) {
         timelineRows.reserveCapacity(rows.count)
-        // Resolve against the stable message ID even if a late failure follows newer requests.
-        var linkedNoticeIndices = IndexSet()
-        if rows.contains(where: { $0.failureOwnerID != nil }) {
-            for (index, row) in rows.enumerated() where row.nativeStyle == .user && row.withdrawnMessageID == nil {
-                timelineIndexByRowID[row.id] = index
-            }
-            for (index, row) in rows.enumerated() {
-                if let id = row.failureOwnerID, let owner = timelineIndexByRowID["message:" + id] {
-                    failureLinks.append((owner, index))
-                    linkedNoticeIndices.insert(index)
-                }
-            }
-            timelineIndexByRowID.removeAll(keepingCapacity: true)
-        }
         var deliveryIDs = Set<String>()
         for (index, row) in rows.enumerated() {
-            if linkedNoticeIndices.contains(index) { continue }
+            if row.coordinationEvent?.kind == "failure" { continue }
             if row.coordinationEvent?.kind == "delivery" {
                 if deliveryIDs.insert(row.id).inserted {
                     deliveries.append(ChecklistDelivery(row: row))
@@ -108,10 +84,6 @@ struct ConversationChecklistDockProjection {
                 timelineSourceIndices.append(index)
             }
         }
-        failureLinks = failureLinks.compactMap { link in
-            timelineIndexByRowID[rows[link.owner].id].map { ($0, link.notice) }
-        }
-        attachFailures(from: rows)
     }
 }
 

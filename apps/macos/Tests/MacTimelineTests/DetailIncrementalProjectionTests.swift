@@ -58,6 +58,41 @@ final class DetailIncrementalProjectionTests: XCTestCase {
         XCTAssertTrue(visible.contains { $0.id == "message:new-user" })
     }
 
+    func testErrorOnlyRowsDisappearAndRecoveryBeforeStreamingTailRefreshesTheShortcut() throws {
+        let local = CodexThreadItem(id: "turn-failure:local:x", turnId: "local", turnStatus: "failed",
+            type: "error", title: "", text: "offline", options: nil, status: "failed", createdAt: nil)
+        var notice = item("notice", "old", "agentMessage")
+        notice.rawMetadataJSON = #"{"coordinationEvent":{"kind":"failure"}}"#
+        let source = [local, notice, item("reply", "latest", "agentMessage")]
+        let cache = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 100)
+        XCTAssertEqual(cache.errors.records.map(\.text), ["notice", "offline"])
+        XCTAssertTrue(cache.hidesErrorRow("message:notice"))
+        XCTAssertTrue(cache.hidesErrorRow("process:local"))
+        XCTAssertFalse(cache.hidesErrorRow("message:reply"))
+        XCTAssertFalse(cache.hidesErrorRow("message:not-loaded"))
+        XCTAssertEqual(cache.displayEntries.map(\.id), ["message:reply"])
+        let fast = DetailIncrementalProjection(cache: cache)
+        let next = source + [item("step", "latest", "reasoning")]
+        let updated = try XCTUnwrap(fast.project(for: detail(next), sessionId: "session", visibleMessageLimit: 100))
+        XCTAssertEqual(updated.errors, cache.errors)
+        var recovered = next
+        recovered[1].rawMetadataJSON = nil
+        XCTAssertNil(fast.project(for: detail(recovered), sessionId: "session", visibleMessageLimit: 100))
+        let refreshed = makeDetailDisplayCache(for: detail(recovered), sessionId: "session", visibleMessageLimit: 100)
+        XCTAssertEqual(refreshed.errors.records.map(\.text), ["offline"])
+        XCTAssertTrue(refreshed.displayEntries.contains { $0.id == "message:notice" })
+    }
+
+    func testEmptyFailureCanBeClearedWhileEmptySuccessMarkersStayHidden() {
+        var notice = item("notice", "old", "agentMessage", text: "  \n")
+        notice.rawMetadataJSON = #"{"coordinationEvent":{"kind":"failure"}}"#
+        let marker = item("empty", "latest", "agentMessage", text: "  \n")
+        let cache = makeDetailDisplayCache(for: detail([notice, marker]), sessionId: "session", visibleMessageLimit: 5)
+        XCTAssertTrue(cache.displayEntries.isEmpty)
+        XCTAssertEqual(cache.errors.records.map(\.id), ["notice"])
+        XCTAssertEqual(cache.errors.records.first?.text, "")
+    }
+
     func testContinuousStreamAndIndependentNewTurnRetainFastPath() throws {
         let initial = [item("user", "turn", "userMessage"), item("step", "turn", "reasoning")]
         try assertEquivalent(previous: initial, next: initial + [item("step2", "turn", "commandExecution")], incremental: true)
@@ -159,6 +194,7 @@ final class DetailIncrementalProjectionTests: XCTestCase {
         XCTAssertEqual(result != nil, incremental, file: file, line: line)
         let entries = result?.visibleEntries ?? full.displayEntries
         XCTAssertEqual(entries.map(\.id), full.displayEntries.map(\.id), file: file, line: line)
+        XCTAssertEqual(result?.errors ?? full.errors, full.errors, file: file, line: line)
         XCTAssertEqual(result?.totalCount ?? full.totalDisplayEntryCount, full.totalDisplayEntryCount, file: file, line: line)
         for (a, b) in zip(entries, full.displayEntries) {
             switch (a.kind, b.kind) {

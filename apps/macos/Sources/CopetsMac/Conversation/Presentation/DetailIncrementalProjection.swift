@@ -1,4 +1,5 @@
 import Foundation
+import CorptieClientCore
 
 /// Value-only input to the production fast path; nil requests full shared projection.
 struct DetailIncrementalProjection {
@@ -10,6 +11,7 @@ struct DetailIncrementalProjection {
     let cachedTotalDisplayEntryCount: Int
     let cachedVisibleMessageLimit: Int
     let cachedItemsSignature: String
+    var cachedErrors = ConversationErrorProjection()
 
     func project(
         for detail: SessionTimelineSnapshot,
@@ -17,14 +19,14 @@ struct DetailIncrementalProjection {
         visibleMessageLimit: Int,
         requestedRestorationAnchorRowID: String? = nil,
         preparedSourceSignature: String? = nil
-    ) -> (displayItems: [CodexThreadItem], visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
+    ) -> (displayItems: [CodexThreadItem], errors: ConversationErrorProjection, visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
         guard let source = projectSource(for: detail, sessionId: sessionId,
             visibleMessageLimit: visibleMessageLimit, requestedRestorationAnchorRowID: requestedRestorationAnchorRowID,
             preparedSourceSignature: preparedSourceSignature) else { return nil }
         let entries = uniquedChatDisplayEntries(ConversationReplyProgressProjection.entries(source.visibleEntries))
         let removedWeight = source.visibleEntries.reduce(0) { $0 + $1.displayWeight }
             - entries.reduce(0) { $0 + $1.displayWeight }
-        return (source.displayItems, entries, max(0, source.totalCount - removedWeight), source.signature, source.sourceSignature)
+        return (source.displayItems, source.errors, entries, max(0, source.totalCount - removedWeight), source.signature, source.sourceSignature)
     }
 
     private func projectSource(
@@ -32,7 +34,7 @@ struct DetailIncrementalProjection {
         sessionId: String,
         visibleMessageLimit: Int,
         requestedRestorationAnchorRowID: String?, preparedSourceSignature: String?
-    ) -> (displayItems: [CodexThreadItem], visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
+    ) -> (displayItems: [CodexThreadItem], errors: ConversationErrorProjection, visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
         guard requestedRestorationAnchorRowID == nil,
               cachedSessionId == sessionId,
               DetailTimelineIncrementalEligibility.canReuseCachedWindow(
@@ -63,6 +65,13 @@ struct DetailIncrementalProjection {
             return nil
         }
 
+        // A failure can replace an earlier reply, or recover away from the
+        // streaming tail. Only reuse rows if all such changes are in this turn.
+        let errors = ConversationErrorProjection(items: nextDisplayItems)
+        if errors != cachedErrors {
+            let tailIDs = Set(nextDisplayItems.reversed().prefix { $0.turnId == tailTurnID }.map(\.id))
+            guard errors.matches(cachedErrors, excluding: tailIDs) else { return nil }
+        }
         let appendedItems = nextDisplayItems.dropFirst(cachedSourceItemCount)
         // Confirmation cards are independent product rows, often before the
         // Provider's current tail. Rebind only these cached rows by stable ID;
@@ -90,14 +99,14 @@ struct DetailIncrementalProjection {
                   firstTailTurnIndex == cachedSourceItemCount,
                   appendedItems.allSatisfy({ $0.turnId == firstAppended.turnId }),
                   nextDisplayItems[cachedSourceItemCount - 1] == cachedLast else { return nil }
-            let appendedEntries = makeChatDisplayEntries(from: Array(appendedItems))
+            let appendedEntries = makeChatDisplayEntries(from: Array(appendedItems)).filter { !errors.isErrorOnly($0) }
             guard canIncrementallyAppendChatDisplayEntries(
                 cached: cachedDisplayEntries,
                 appended: appendedEntries
             ) else { return nil }
             let combined = reboundEntries + appendedEntries
             return (
-                displayItems: nextDisplayItems,
+                displayItems: nextDisplayItems, errors: errors,
                 visibleEntries: visibleDetailEntries(from: combined, limit: visibleMessageLimit),
                 totalCount: cachedTotalDisplayEntryCount
                     + appendedEntries.reduce(0) { $0 + $1.displayWeight },
@@ -125,7 +134,7 @@ struct DetailIncrementalProjection {
         }
         let nextTailEntries = makeChatDisplayEntriesForTurn(
             stableChronologicalChatItems(Array(tailItems))
-        )
+        ).filter { !errors.isErrorOnly($0) }
         guard let oldTailStart = cachedDisplayEntries.firstIndex(where: {
             chatDisplayEntryTurnId($0) == nextLast.turnId
         }) else {
@@ -152,7 +161,7 @@ struct DetailIncrementalProjection {
         let visibleEntries = visibleDetailEntries(from: combined, limit: visibleMessageLimit)
         let totalCount = max(0, cachedTotalDisplayEntryCount - oldTailWeight + nextTailWeight)
         return (
-            displayItems: nextDisplayItems,
+            displayItems: nextDisplayItems, errors: errors,
             visibleEntries: visibleEntries,
             totalCount: totalCount,
             signature: preparedSourceSignature ?? incrementalDisplaySignature(
@@ -187,6 +196,6 @@ extension DetailIncrementalProjection {
                   cachedDisplayEntries: cache.displayEntries,
                   cachedTotalDisplayEntryCount: cache.totalDisplayEntryCount,
                   cachedVisibleMessageLimit: cache.visibleMessageLimit,
-                  cachedItemsSignature: cache.signature)
+                  cachedItemsSignature: cache.signature, cachedErrors: cache.errors)
     }
 }

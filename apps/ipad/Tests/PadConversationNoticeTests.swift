@@ -29,11 +29,13 @@ import CorptieClientSecurity
         workspace.status = "暂时无法确认请求是否已送达，请查询回执。不会自动重发。"
         workspace.reportConversationReadFailure(ClientConnectionError.invalidResponse, operation: .messages)
         #expect(workspace.conversationNotice.hasPrefix("加载消息失败："))
+        #expect(workspace.conversationErrors.map(\.text) == [workspace.conversationNotice])
         workspace.applyRealtimeTimeline(try snapshot(sessionID: "session:other"))
         #expect(!workspace.conversationNotice.isEmpty)
         workspace.applyRealtimeTimeline(try snapshot())
         #expect(workspace.conversationNotice.isEmpty)
         #expect(workspace.status.contains("不会自动重发"))
+        #expect(workspace.conversationErrors.isEmpty)
         #expect(workspace.messages.first?.text == "working reply")
     }
 

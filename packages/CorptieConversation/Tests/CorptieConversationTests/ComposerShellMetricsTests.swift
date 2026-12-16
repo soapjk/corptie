@@ -81,7 +81,8 @@ struct ComposerShellMetricsTests {
             messageQueue: ConversationMessageQueue(state: state) {
                 Issue.record("Collapsed queue performed a request")
                 throw CancellationError()
-            }, quickMessages: { _ in EmptyView() }, panel: { _, _ in
+            }, errors: ConversationErrorList(records: [.init(localMessage: "error")], host: "fixture", sessionID: "s"),
+            quickMessages: { _ in EmptyView() }, panel: { _, _ in
                 ConversationScheduledTasks(logicalSessionID: "logical:s", count: 123, connected: true, api: {
                     Issue.record("Collapsed schedules performed a request")
                     throw CancellationError()

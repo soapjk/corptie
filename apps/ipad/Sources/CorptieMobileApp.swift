@@ -1024,12 +1024,7 @@ struct ConversationView: View {
             VStack(spacing: 0) {
                         switch entry.kind {
                         case .message(let message):
-                            if !entry.coordinationFailures.isEmpty {
-                                CoordinationFailureCard(records: entry.coordinationFailures,
-                                    expanded: expandedProcessEntryIDs.contains(entry.id),
-                                    toggle: { toggleProcess(entry.id) })
-                                    .padding(.vertical, MessageCardMetrics.eventRowInset)
-                            } else if let event = message.coordinationEvent {
+                            if let event = message.coordinationEvent {
                                 CoordinationSummaryCard(event: event, text: message.text, api: {
                                     ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
                                 }, dismiss: { dismissedDeliveryNoticeIDs.insert(entry.id) })
@@ -1254,7 +1249,7 @@ struct ConversationView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !workspace.status.isEmpty { Text(workspace.status).font(.caption).foregroundStyle(.secondary) }
+            if workspace.statusError == nil, !workspace.status.isEmpty { Text(workspace.status).font(.caption).foregroundStyle(.secondary) }
             if let pending = workspace.pending, !connection.busy, !workspace.automaticReconciliationActive {
                 Text("有待核对的\(pending.kind == "send" ? "发送" : pending.kind == "conversation_command" ? "命令" : "停止")请求：\(pending.sessionID)")
                     .font(.caption).textSelection(.enabled)

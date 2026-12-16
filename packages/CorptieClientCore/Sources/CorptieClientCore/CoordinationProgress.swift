@@ -207,6 +207,10 @@ public struct ConversationCoordinationEvent: Codable, Equatable, Sendable {
     public var instructionId: String? = nil
     public var reportId: String? = nil
     public var planId: String? = nil
+
+    /// An unbound diagnostic has no request, owner or retry capability.
+    init() { kind = "failure"; batchId = nil }
+
     public init?(rawMetadataJSON: String?) {
         var encoded = rawMetadataJSON
         var legacy: [String: Any]?

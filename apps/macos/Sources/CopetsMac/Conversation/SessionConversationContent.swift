@@ -71,6 +71,7 @@ struct SessionConversationSurface: View {
         ChatTimelineFeatureFlags.current.initialDisplayWeight
     }
     @State private var visibleMessageLimit: Int
+    @State private var cachedErrors = ConversationErrorProjection()
     @State private var cachedSourceItemCount = 0
     @State private var cachedSourcePenultimateItemId: String?
     @State private var cachedSourceTailItem: CodexThreadItem?
@@ -229,11 +230,14 @@ struct SessionConversationSurface: View {
         let timelineState = SessionTimelineRepository.shared.state(for: sessionId)
         self.timelineState = timelineState
         let initialCache = renderInputs == nil ? presentationState.cache : renderInputs?.displayCache
-        let initialPosition = initialTimelinePosition
+        let initialPosition = initialTimelinePosition.flatMap { position in
+            !position.followsLatest && initialCache?.hidesErrorRow(position.rowID) == true ? nil : position
+        }
         _visibleMessageLimit = State(
             initialValue: initialCache?.visibleMessageLimit
                 ?? ChatTimelineFeatureFlags.current.initialDisplayWeight
         )
+        _cachedErrors = State(initialValue: initialCache?.errors ?? .init())
         _cachedSourceItemCount = State(initialValue: initialCache?.displayItems.count ?? 0)
         _cachedSourcePenultimateItemId = State(initialValue: initialCache?.displayItems.dropLast().last?.id)
         _cachedSourceTailItem = State(initialValue: initialCache?.displayItems.last)
@@ -714,10 +718,11 @@ struct SessionConversationSurface: View {
 
     private var floatingDock: some View {
         let scheduledTaskCount = selectedSession?.activeScheduledTaskCount ?? 0
+        let errors = cachedSessionId == sessionId ? cachedErrors.records : []
         return VStack(spacing: 0) {
-            if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true || scheduledTaskCount > 0 {
+            if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true || scheduledTaskCount > 0 || !errors.isEmpty {
                 ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
-                    scheduledTaskCount: scheduledTaskCount,
+                    scheduledTaskCount: scheduledTaskCount, errors: errors,
                     connected: displayedOnline && acceptsPresentationUpdates,
                     messageQueue: timelineState.messageQueue,
                     childProgress: childProgress,
@@ -1448,6 +1453,7 @@ struct SessionConversationSurface: View {
             commitDisplayCache(DetailDisplayCache(
                 sessionId: sessionId,
                 displayItems: incremental.displayItems,
+                errors: incremental.errors,
                 displayEntries: incremental.visibleEntries,
                 totalDisplayEntryCount: incremental.totalCount,
                 visibleMessageLimit: visibleMessageLimit,
@@ -1525,7 +1531,7 @@ struct SessionConversationSurface: View {
             cachedDetailSourceSignature = preparedDisplay.sourceSignature
             cachedItemsSignature = preparedDisplay.signature
             cachedSessionId = sessionId
-            updateCachedSourceTail(from: preparedDisplay.displayItems)
+            updateCachedSourceTail(from: preparedDisplay)
             cachedTotalDisplayEntryCount = preparedDisplay.totalDisplayEntryCount
             cachedVisibleMessageLimit = preparedDisplay.visibleMessageLimit
             cachedDisplayEntries = preparedDisplay.displayEntries
@@ -1580,7 +1586,7 @@ struct SessionConversationSurface: View {
 
     private func makeIncrementalTailDisplay(
         for detail: SessionTimelineSnapshot
-    ) -> (displayItems: [CodexThreadItem], visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
+    ) -> (displayItems: [CodexThreadItem], errors: ConversationErrorProjection, visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
         DetailIncrementalProjection(
             cachedSessionId: cachedSessionId,
             cachedSourceItemCount: cachedSourceItemCount,
@@ -1589,13 +1595,18 @@ struct SessionConversationSurface: View {
             cachedDisplayEntries: cachedDisplayEntries,
             cachedTotalDisplayEntryCount: cachedTotalDisplayEntryCount,
             cachedVisibleMessageLimit: cachedVisibleMessageLimit,
-            cachedItemsSignature: cachedItemsSignature
+            cachedItemsSignature: cachedItemsSignature, cachedErrors: cachedErrors
         ).project(for: detail, sessionId: sessionId, visibleMessageLimit: visibleMessageLimit,
                   requestedRestorationAnchorRowID: requestedRestorationAnchorRowID,
                   preparedSourceSignature: appKitDetailRevision)
     }
 
-    private func updateCachedSourceTail(from items: [CodexThreadItem]) {
+    private func updateCachedSourceTail(from cache: DetailDisplayCache) {
+        if let anchor = requestedRestorationAnchorRowID, cache.hidesErrorRow(anchor) {
+            timelineRestorationIntent.clearAnchor()
+        }
+        if cachedErrors != cache.errors { cachedErrors = cache.errors }
+        let items = cache.displayItems
         cachedSourceItemCount = items.count
         cachedSourcePenultimateItemId = items.dropLast().last?.id
         cachedSourceTailItem = items.last
@@ -1662,7 +1673,7 @@ struct SessionConversationSurface: View {
         }
         PerfStopwatch.event("会话切换.restoreCachedProjection", value: cachedDisplayProjection.displayEntries.count)
         cachedSessionId = sessionId
-        updateCachedSourceTail(from: cachedDisplayProjection.displayItems)
+        updateCachedSourceTail(from: cachedDisplayProjection)
         cachedDisplayEntries = cachedDisplayProjection.displayEntries
         cachedAppKitRows = PerfStopwatch.measure("会话切换.appKitRow重建") {
             preparedAppKitRows(cachedDisplayProjection.displayEntries, cache: cachedDisplayProjection)
@@ -1681,7 +1692,7 @@ struct SessionConversationSurface: View {
         if let cache = presentationState.cache {
             SessionSwitchTrace.shared.mark(.displayCacheHit, sessionID: sessionId)
             cachedSessionId = sessionId
-            updateCachedSourceTail(from: cache.displayItems)
+            updateCachedSourceTail(from: cache)
             cachedDisplayEntries = cache.displayEntries
             cachedAppKitRows = preparedAppKitRows(cache.displayEntries, cache: cache)
             cachedTotalDisplayEntryCount = cache.totalDisplayEntryCount
@@ -1697,7 +1708,7 @@ struct SessionConversationSurface: View {
            cachedDisplayProjection.sessionId == sessionId,
            !cachedDisplayProjection.displayEntries.isEmpty {
             cachedSessionId = sessionId
-            updateCachedSourceTail(from: cachedDisplayProjection.displayItems)
+            updateCachedSourceTail(from: cachedDisplayProjection)
             cachedDisplayEntries = cachedDisplayProjection.displayEntries
             cachedAppKitRows = preparedAppKitRows(cachedDisplayProjection.displayEntries, cache: cachedDisplayProjection)
             cachedTotalDisplayEntryCount = cachedDisplayProjection.totalDisplayEntryCount
@@ -1710,6 +1721,7 @@ struct SessionConversationSurface: View {
         }
         SessionSwitchTrace.shared.mark(.displayCacheMiss, sessionID: sessionId)
         cachedSessionId = ""
+        cachedErrors = .init()
         cachedSourceItemCount = 0
         cachedSourcePenultimateItemId = nil
         cachedSourceTailItem = nil

@@ -27,51 +27,22 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertNil(removed.voice)
         XCTAssertNotEqual(row.contentRevision, removed.contentRevision)
     }
-    func testCoordinationFailuresUseOneSelfSizingCardAcrossWidthsAndKeepOriginalRecords() throws {
-        _ = NSApplication.shared
+    func testCoordinationFailuresLeaveTheReadingWindowAndRetainEveryError() throws {
         let records = try (0..<8).map { index in
             let turn = "coordination:\(index)"
             return try item(["id": turn + ":failure", "turnId": turn, "type": "system", "turnStatus": "failed",
                 "presentationRole": NSNull(), "status": "failed", "title": "协调执行未完成",
-                "text": index == 6 ? String(repeating: "本轮尚未受理新的派发或清理操作。", count: 8) : "汇总要求已变化。",
-                "createdAt": "2026-12-13T08:00:0\(index)Z"])
+                "text": "汇总要求已变化。", "createdAt": "2026-12-13T08:00:0\(index)Z"])
         }
-        let groups = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: records))
-        XCTAssertEqual(groups.count, 1)
-        let group = try XCTUnwrap(groups.first)
-        let collapsed = builder().nativeAppKitRow(group, expandedTurnIds: [])
-        let expanded = builder().nativeAppKitRow(group, expandedTurnIds: [try XCTUnwrap(collapsed.expandableTurnId)])
-        XCTAssertEqual(ConversationReplyProgressProjection.containingRow(forRowID: "message:" + records[6].id, in: groups)?.id, group.id)
-        XCTAssertEqual(collapsed.coordinationFailures, records)
-        XCTAssertEqual(collapsed.nativeText, records.last?.text)
-        XCTAssertTrue(MacSharedMessageTextCard.supports(collapsed))
-        XCTAssertTrue(expanded.isExpanded)
-        XCTAssertNotEqual(expanded.contentRevision, collapsed.contentRevision)
-        XCTAssertGreaterThanOrEqual(collapsed.bottomRowInset + collapsed.topRowInset, 10)
-        XCTAssertFalse(collapsed.showsHeader)
-        XCTAssertNil(collapsed.failureDetail)
-        let single = try XCTUnwrap(ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: [records[6]])).first)
-        let long = builder().nativeAppKitRow(single, expandedTurnIds: [])
-        XCTAssertNil(long.expandableTurnId)
-        for skin in ConversationSkin.allCases {
-            for width in [240.0, 320.0, 540.0, 1080.0] {
-                func height(_ row: AppKitChatTimelineRow) -> CGFloat {
-                    let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: width, skin: skin)
-                    XCTAssertLessThanOrEqual(layout.cardWidth, min(width, 780))
-                    XCTAssertNil(layout.naturalWidthMetrics)
-                    XCTAssertEqual(layout.attributedText.length, 0)
-                    let host = NSHostingView(rootView: MacSharedMessageTextCard(skin: skin, row: row, layout: layout)
-                        .frame(width: width).fixedSize(horizontal: false, vertical: true))
-                    host.frame = .init(x: 0, y: 0, width: width, height: 1)
-                    host.layoutSubtreeIfNeeded()
-                    return host.fittingSize.height
-                }
-                let shortHeight = height(collapsed), longHeight = height(long)
-                XCTAssertGreaterThan(shortHeight, 60)
-                XCTAssertGreaterThan(longHeight, shortHeight)
-                XCTAssertGreaterThan(height(expanded), longHeight + 7 * 30)
-            }
-        }
+        let reply = try item(["id":"answer", "turnId":"real"])
+        let snapshot = SessionTimelineSnapshot(id: "thread", title: "Session", source: nil, cwd: nil,
+            createdAt: "now", updatedAt: "now", turnCount: 9, items: [reply] + records)
+        let cache = makeDetailDisplayCache(for: snapshot, sessionId: "session", visibleMessageLimit: 1)
+        XCTAssertEqual(cache.displayEntries.map(\.id), ["message:answer"])
+        XCTAssertEqual(cache.totalDisplayEntryCount, 1)
+        XCTAssertEqual(cache.errors.records.map(\.id), records.reversed().map(\.id))
+        XCTAssertEqual(cache.projectingReplyProgress().errors, cache.errors)
+        XCTAssertEqual(cache.displayItems, snapshot.items)
     }
 
     func testNativeEventHeaderKeepsTimestampSeparateFromTitle() throws {
@@ -110,23 +81,20 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertNotEqual(before.contentRevision, after.contentRevision)
     }
 
-    func testLateFailureFollowsOriginalMessageAcrossProjectionUpdates() throws {
+    func testLinkedAndOrphanedFailuresAreNeverMountedOnMessagesOrInTheTimeline() throws {
         let projection = builder()
-        func row(_ fields: [String: Any]) throws -> AppKitChatTimelineRow {
-            projection.nativeAppKitRow(.init(kind: .message(try item(fields))), expandedTurnIds: [])
-        }
-        let owner = try row(["id": "original", "type": "userMessage", "presentationRole": "user"])
-        let newer = try row(["id": "later", "type": "userMessage", "presentationRole": "user"])
-        let notice = try row(["id": "notice", "text": "diagnostic", "rawMetadataJSON":
+        let owner = try item(["id": "original", "type": "userMessage", "presentationRole": "user"])
+        let newer = try item(["id": "later", "type": "userMessage", "presentationRole": "user"])
+        let notice = try item(["id": "notice", "text": "diagnostic", "rawMetadataJSON":
             #"{"replyToMessageId":"original","coordinationEvent":{"kind":"failure"}}"#])
-        let source = [owner, newer, notice]
-        var dock = ConversationChecklistDockProjection(rows: source)
-        XCTAssertEqual(dock.timelineRows.map(\.id), [owner.id, newer.id])
-        XCTAssertEqual(dock.timelineRows.first?.attachedFailures.first?.text, "diagnostic")
-        XCTAssertTrue(dock.timelineRows[1].attachedFailures.isEmpty)
-        XCTAssertFalse(dock.update(rows: source, previousRows: source))
-        XCTAssertEqual(dock.timelineRows.first?.attachedFailures.count, 1)
-        XCTAssertEqual(ConversationChecklistDockProjection(rows: [newer, notice]).timelineRows.last?.failureDetail?.text, "diagnostic")
+        for items in [[owner, newer, notice], [newer, notice], [notice]] {
+            let rows = items.map { projection.nativeAppKitRow(.init(kind: .message($0)), expandedTurnIds: []) }
+            var dock = ConversationChecklistDockProjection(rows: rows)
+            XCTAssertEqual(dock.timelineRows.map(\.id), rows.dropLast().map(\.id))
+            XCTAssertFalse(dock.update(rows: rows, previousRows: rows))
+            XCTAssertEqual(dock.timelineRows.map(\.contentRevision), rows.dropLast().map(\.contentRevision))
+            XCTAssertEqual(ConversationErrorProjection(items: items).records.map(\.text), ["diagnostic"])
+        }
     }
 
     func testHistoricalCoordinationMessagesUseSpecialCardsWithoutReplyIdentityOrActions() throws {

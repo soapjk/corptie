@@ -191,6 +191,8 @@ public struct ConversationUserInput: Codable, Sendable, Hashable {
 }
 
 public protocol ConversationExecutionItem: ConversationTimelineItem {
+    var coordinationEvent: ConversationCoordinationEvent? { get }
+    var timelineReplyToMessageID: String? { get }
     var subagentActivity: ConversationSubagentActivity? { get }
     var executionTitle: String { get }
     var status: String? { get }
@@ -200,6 +202,8 @@ public protocol ConversationExecutionItem: ConversationTimelineItem {
 }
 
 public extension ConversationExecutionItem {
+    var coordinationEvent: ConversationCoordinationEvent? { nil }
+    var timelineReplyToMessageID: String? { nil }
     var subagentActivity: ConversationSubagentActivity? { nil }
     var executionPlan: ConversationExecutionPlan? { nil }
     var toolExecution: ConversationToolExecution? { nil }

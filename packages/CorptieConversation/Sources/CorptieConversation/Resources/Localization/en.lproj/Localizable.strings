@@ -119,6 +119,11 @@
 
 "关闭" = "Close";
 
+"错误" = "Errors";
+"清除" = "Clear";
+"全部清除" = "Clear All";
+"清除这条错误" = "Clear this error";
+"清单执行未完成" = "Checklist incomplete";
 "请求未完成" = "Request incomplete";
 
 "需要你决定" = "Decision needed";

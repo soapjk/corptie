@@ -6,6 +6,7 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     let sessionID: String
     let taskID: String?
     let scheduledTaskCount: Int
+    var errors: [ConversationErrorRecord] = []
     let connected: Bool
     let messageQueue: ClientMessageQueueState
     let childProgress: ConversationChildProgress?
@@ -21,6 +22,17 @@ struct ConversationToolStrip<QuickMessages: View>: View {
     private var parent: CorptieTask? { taskID.flatMap(entities.task) }
     private let inbox = OperationNotificationManager.shared
 
+    private var errorList: ConversationErrorList {
+        ConversationErrorList(records: errors.filter { !$0.resolved(by: plan) }, host: "desktop", sessionID: sessionID,
+                              defaults: CorptieAppEnvironment.userDefaults, connected: connected) { [sessionID] in
+            if ClientWorkspaceScope.isScoped(sessionID) {
+                let route = try DesktopSessionSync.workspace(sessionID)
+                return ClientDetailAPI(transport: route.transport, route: .pairedDevice)
+            }
+            return ClientDetailAPI(transport: try BackendTransport(endpoint: CorptieAppEnvironment.backendEndpoint), route: .desktop)
+        }
+    }
+
     var body: some View {
         let owner = sessions.row(id: sessionID)?.session
         let ownerID = owner?.logicalSessionId ?? owner?.external?.logicalSessionId ?? sessionID
@@ -34,9 +46,9 @@ struct ConversationToolStrip<QuickMessages: View>: View {
             scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: messageQueue) {
                 ClientSessionAPI(transport: try await DesktopSessionSync.authenticatedTransport())
-            }, childProgress: childProgress, quickMessages: quickMessages) { tool, close in
+            }, childProgress: childProgress, errors: errorList, quickMessages: quickMessages) { tool, close in
             switch tool {
-            case .quick, .queue: EmptyView()
+            case .quick, .queue, .errors: EmptyView()
             case .checklist:
                 if let plan, plan.closed != true, plan.isExecutionChecklist {
                     DesktopExecutionChecklistContent(plan: plan, taskID: taskID, columns: columns,

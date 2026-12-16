@@ -172,7 +172,7 @@ extension PadWorkspace {
                 try await messageOutbox.requireConfirmationForUnsent(serverID: connection.serverID,
                     deviceID: deviceID, displaySessionID: sessionID)
             } catch {
-                if selection == sessionID { status = "停止后未能保存待发送状态，请核对本地消息。" }
+                if selection == sessionID { reportStatusError("停止后未能保存待发送状态，请核对本地消息。") }
                 return
             }
         }
@@ -200,7 +200,7 @@ extension PadWorkspace {
                 }
                 restoredAcknowledgementScope = acknowledgementScope
             } catch {
-                status = "发送回执读取失败，本地消息已保留。请检查存储空间后重试。"
+                reportStatusError("发送回执读取失败，本地消息已保留。请检查存储空间后重试。")
                 return
             }
         }
@@ -208,7 +208,7 @@ extension PadWorkspace {
         let records: [ReliableOutgoingMessage]
         do { records = try await messageOutbox.pendingRecords(serverID: serverID, deviceID: deviceID) }
         catch {
-            status = "待发送消息读取失败，已保留本地记录。请检查存储空间或重新打开 App。"
+            reportStatusError("待发送消息读取失败，已保留本地记录。请检查存储空间或重新打开 App。")
             return
         }
         var blockedSessions = Set<String>()
@@ -376,7 +376,7 @@ extension PadWorkspace {
                 }
                 if message.state != .waiting { blockedSessions.remove(message.sessionID) }
                 do { try await messageOutbox.save(message) } catch {
-                    status = "发送状态保存失败，原消息仍保留，稍后继续核对。"
+                    reportStatusError("发送状态保存失败，原消息仍保留，稍后继续核对。")
                     return
                 }
                 projectReliableMessage(message, title: message.state == .waiting ? "发送中" : "发送失败")

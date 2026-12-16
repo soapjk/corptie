@@ -536,6 +536,7 @@ public struct CoordinationSummaryCard: View {
     public let event: ConversationCoordinationEvent
     public let text: String
     private let content: CoordinationSummaryContent
+    private var failureTitle = "请求未完成"
     private let externalExpanded: Bool?
     private let toggleExpansion: (() -> Void)?
     private let occurredAt: Date?
@@ -558,6 +559,13 @@ public struct CoordinationSummaryCard: View {
         externalExpanded = expanded; toggleExpansion = toggle; self.occurredAt = occurredAt
         self.dismiss = dismiss
     }
+    init(error: ConversationErrorRecord, api: (() async throws -> ClientDetailAPI)?, dismiss: @escaping () -> Void) {
+        self.init(event: error.event, text: error.text, api: api,
+                  occurredAt: error.createdAt.flatMap(ConversationTimestampText.date), dismiss: dismiss)
+        if error.id.hasPrefix("checklist-notice:") { failureTitle = "清单执行未完成" }
+        else if error.id.hasPrefix("coordination:"), error.id.hasSuffix(":failure") { failureTitle = "后台协调异常" }
+    }
+
     private var bodyText: String { content.text }
     private func toggleBody() {
         if let toggleExpansion { toggleExpansion() } else { localExpanded.toggle() }
@@ -583,38 +591,81 @@ public struct CoordinationSummaryCard: View {
             default: "子任务回报"
             }
         case "verification_budget": "验证预算耗尽"
-        case "failure": "请求未完成"
+        case "failure": failureTitle
         case "decision": "需要你决定"
         case "receipt": "请求进展"
         case "summary": "任务汇总"
         default: "交付通知"
         }
     }
+    @ViewBuilder private var titleControl: some View {
+        if content.canExpand {
+            Button(action: toggleBody) { heading }
+                .buttonStyle(.corptieContainer)
+                .accessibilityLabel(Text(expanded ? "收起汇总" : "展开汇总", bundle: .module))
+                .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
+        } else { heading }
+    }
+
+    @ViewBuilder private var timestamp: some View {
+        if let occurredAt {
+            Text(occurredAt, style: .time).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button { copyResourceText(bodyText) } label: { Image(systemName: "doc.on.doc").font(.caption) }
+            .buttonStyle(.corptieInline).foregroundStyle(.secondary).accessibilityLabel(Text("复制", bundle: .module))
+        if event.kind == "failure", let dismiss {
+            Button(action: dismiss) {
+                Text("清除", bundle: .module).font(.callout).fixedSize()
+                    #if os(iOS)
+                    .frame(minWidth: 44, minHeight: 44)
+                    #endif
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel(Text("清除这条错误", bundle: .module))
+            .accessibilityIdentifier("conversation-error-clear")
+        }
+        if event.kind == "delivery", let dismiss {
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.caption)
+                    .padding(5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline).foregroundStyle(.secondary)
+            .help(Text("关闭交付通知", bundle: .module))
+            .accessibilityLabel(Text("关闭交付通知", bundle: .module))
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            titleControl
+            Spacer(minLength: 4)
+            timestamp
+            actions
+        }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if content.canExpand {
-                    Button(action: toggleBody) { heading }
-                        .buttonStyle(.corptieContainer)
-                        .accessibilityLabel(Text(expanded ? "收起汇总" : "展开汇总", bundle: .module))
-                        .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
-                } else { heading }
-                Spacer(minLength: 4)
-                if let occurredAt { Text(occurredAt, style: .time).font(.caption2).foregroundStyle(.tertiary).monospacedDigit() }
-                Button { copyResourceText(bodyText) } label: { Image(systemName: "doc.on.doc").font(.caption) }
-                    .buttonStyle(.corptieInline).foregroundStyle(.secondary).accessibilityLabel(Text("复制", bundle: .module))
-                if event.kind == "delivery", let dismiss {
-                    Button(action: dismiss) {
-                        Image(systemName: "xmark").font(.caption)
-                            .padding(5)
-                            .contentShape(Rectangle())
+            if event.kind == "failure" {
+                ViewThatFits(in: .horizontal) {
+                    header
+                    VStack(alignment: .leading, spacing: 4) {
+                        titleControl
+                        HStack(spacing: 8) {
+                            timestamp
+                            Spacer(minLength: 4)
+                            actions
+                        }
                     }
-                    .buttonStyle(.corptieInline).foregroundStyle(.secondary)
-                    .help(Text("关闭交付通知", bundle: .module))
-                    .accessibilityLabel(Text("关闭交付通知", bundle: .module))
                 }
-            }
-            Text(content.attributed).font(.system(size: 13)).lineSpacing(2)
+            } else { header }
+            (event.kind == "failure" && bodyText.isEmpty
+                ? Text("未提供详细原因", bundle: .module) : Text(content.attributed))
+                .font(.system(size: 13)).lineSpacing(2)
                 .lineLimit(content.canExpand && !expanded ? CoordinationSummaryContent.previewLines : nil)
                 .truncationMode(.tail).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
