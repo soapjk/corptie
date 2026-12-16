@@ -209,6 +209,7 @@ export class HostReadRelay {
 
   async contact(route, action, fields) {
     const result = await this.ssh().transport.execute({ connectionRef: route.connectionId,
+      hostAction: action,
       expectedHostIdentity: route.hostIdentity, cwd: "/", argv: ["sh", "-c", 'if command -v python3 >/dev/null; then exec python3 -I -c "$1"; else exec /opt/conda/bin/python3 -I -c "$1"; fi', "corptie-relay", action === "enroll" ? enrollmentProgram : remoteRead],
       stdin: JSON.stringify({ action, ...fields }) });
     if (result.state !== "completed" || result.exitCode !== 0) throw deviceError("HOST_UNREACHABLE", 503);

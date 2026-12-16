@@ -7,6 +7,7 @@ import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 const settingsKey = "client-project-directory-roots";
 
 export async function projectDirectoryRoots(store, identity) {
+  if (store?.hostDirectories) return store.hostDirectories.roots;
   if (identity?.sshWorkspace) return [parse(homedir()).root];
   const settings = await store?.getRuntimeState?.(settingsKey);
   if (settings) return settings.roots;
@@ -41,6 +42,7 @@ function contains(root, canonical) {
 }
 
 export async function resolveProjectDirectory(path, store, identity) {
+  if (store?.hostDirectories) return store.hostDirectories.resolve(path).catch(directoryError);
   // Start at the SSH account's home and allow navigation up to the filesystem root.
   if (identity?.sshWorkspace) {
     const canonical = await existingDirectory(path ?? homedir());
@@ -89,10 +91,16 @@ export async function browseProjectDirectory(path, store, identity, { checkProje
   const directories = [];
   for (const entry of entries) {
     if (entry.isDirectory()) directories.push(entry.name);
-    else if (identity?.sshWorkspace && entry.isSymbolicLink()) {
+    else if (!store?.hostDirectories && identity?.sshWorkspace && entry.isSymbolicLink()) {
       const target = await stat(join(current.path, entry.name)).catch(() => null);
       if (target?.isDirectory()) directories.push(entry.name);
     }
+  }
+  if (store?.hostDirectories) {
+    const after = await resolveProjectDirectory(current.path, store, identity);
+    if (after.identity !== current.identity || after.path !== current.path) throw deviceError("DIRECTORY_ACCESS_DENIED", 403);
+    const format = store.hostDirectories.display;
+    return { schemaVersion: 1, path: format(current.path), parent: format(current.parent), directories: directories.sort() };
   }
   return { schemaVersion: 1, ...current, directories: directories.sort(),
     ...(restriction && { gitRestriction: restriction }) };

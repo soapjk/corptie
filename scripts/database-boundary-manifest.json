@@ -32,6 +32,10 @@
   }],
   "workerEntrypoints": [
     {
+      "path": "apps/backend/src/runtime/windowsHostWorker.mjs",
+      "launchers": ["apps/backend/src/runtime/windowsHostProcess.mjs"]
+    },
+    {
       "path": "apps/backend/src/observability/observationWorker.mjs",
       "launchers": ["apps/backend/src/observability/observationWorkerPort.mjs"]
     },
