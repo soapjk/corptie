@@ -6,6 +6,9 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexProviderRuntime } from "../src/agent-provider/bootstrap/codexProviderRuntime.mjs";
+import { createProviderRuntimeRegistryComposition } from "../src/agent-provider/bootstrap/providerRuntimeRegistryComposition.mjs";
+import { createTurnExecutionProbe } from "../src/application/turnExecutionProbeComposition.mjs";
+import { createCodexSessionCommands } from "../src/adapters/codexSessionCommands.mjs";
 
 function fixture(request, events = []) {
   const calls = [];
@@ -16,7 +19,8 @@ function fixture(request, events = []) {
     onNotification: event => events.push(event),
     connect: async options => {
       const connection = { options, closed: false, close() { connection.closed = true; },
-        handshake: { agentCapabilities: { sessionCapabilities: { resume: {}, fork: {}, systemPrompt: {}, additionalDirectories: {} } } },
+        handshake: { agentCapabilities: { sessionCapabilities: { resume: {}, fork: {}, systemPrompt: {}, additionalDirectories: {} } },
+          _meta: { jetbrains: { air: { capabilities: ["sessionBatchGet"] } } } },
         agent: {
           request: async (method, input) => {
             calls.push([method, input]);
@@ -74,6 +78,101 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   assert.equal(f.runtime.liveItemForThread("session", "m").text, "hello");
   assert.ok(f.events.some(e => e.method === "turn/plan/updated"));
   await f.runtime.close();
+});
+
+function sessionIndex(state, sessionId = "session") {
+  return { sessions: [{ sessionId, _meta: { jetbrains: { air: { state } } } }] };
+}
+
+test("stop after restart verifies the original Codex attachment without sending a prompt or blind cancel", async t => {
+  const f = fixture(method => method === "_session/batch_get" ? sessionIndex("idle") : undefined);
+  t.after(() => f.runtime.close());
+  const binding = { bindingId: "binding", providerSessionId: "session", routingVersion: 1, boundCwd: "/work" };
+  const reference = { ...binding, sessionId: "stored", logicalSessionId: "logical", turnId: "old" };
+  const { interruptCodexProviderSession } = createCodexSessionCommands({ codexRuntime: f.runtime,
+    store: { getLogicalSession: () => ({ activeBinding: binding }) } });
+  const stop = (userStop = true) => interruptCodexProviderSession(reference, { userStop, expectedExecution: reference });
+  await assert.rejects(stop(false), { code: "PROVIDER_SESSION_NOT_ATTACHED" });
+  binding.routingVersion++;
+  await assert.rejects(stop(), { code: "SESSION_BINDING_CHANGED" });
+  assert.equal(f.connections.length, 0);
+  binding.routingVersion--;
+  await assert.rejects(stop(), { code: "PROVIDER_TURN_NOT_ACTIVE", turnId: "old", providerSessionId: "session" });
+  assert.deepEqual(f.calls.map(([method]) => method), ["session/resume", "_session/batch_get"]);
+  assert.deepEqual(f.calls.at(-1)[1], { sessionIds: ["session"] });
+});
+
+test("automatic recovery requires a native receipt and two idle reads on the resumed session", async t => {
+  const f = fixture(method => method === "_session/batch_get" ? sessionIndex("idle") : undefined);
+  t.after(() => f.runtime.close());
+  const registry = createProviderRuntimeRegistryComposition(new Proxy({
+    claudeProviderRuntime: { descriptor: { id: "claude-sdk", displayName: "Claude", transport: "acp" } },
+    openClackyManager: {}, codexRuntime: f.runtime
+  }, { get: (target, key) => target[key] ?? (() => assert.fail(String(key))) }));
+  const entry = { providerId: "codex-app-server", providerSessionId: "session", sessionId: "stored",
+    logicalSessionId: "logical", bindingId: "binding", routingVersion: 1, turnId: "old" };
+  const events = [], turn = {};
+  const probe = createTurnExecutionProbe({ registry, now: () => new Date().toISOString(),
+    store: { readProviderTurnContext: () => ({ isCurrent: true, logicalRoute: entry, turn }) },
+    ingestion: { ingestObservation: (_, event) => { events.push(event); return { status: "applied", event }; } },
+    onTerminal() {} });
+  t.after(() => probe.close());
+  probe.request(entry);
+  const run = () => probe.run(probe.entries.get(probe.key(entry)));
+  await run();
+  assert.equal(f.connections.length, 0);
+  await f.runtime.resumeThread("session", { cwd: "/work" });
+  await run();
+  assert.equal(f.calls.length, 1, "an idle thread cannot resolve host-owned work");
+  turn.native_turn_id = "native-old";
+  await run();
+  assert.equal(events.length, 0);
+  await run();
+  assert.deepEqual(f.calls.map(([method]) => method), ["session/resume", "_session/batch_get", "_session/batch_get"]);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, "turn.failed");
+  assert.equal(events[0].payload.error.code, "PROVIDER_EXECUTION_OUTCOME_UNKNOWN");
+  assert.equal(events[0].payload.suppressAutomaticContinuation, true);
+});
+
+test("missing, busy, failed or unrelated session reads never establish idle", async t => {
+  let reply;
+  const f = fixture(method => {
+    if (method === "_session/batch_get") return reply();
+  });
+  t.after(() => f.runtime.close());
+  await f.runtime.resumeThread("session", { cwd: "/work" });
+  const stop = () => f.runtime.interruptTurn("session", "old");
+  for (const response of [{ sessions: [] }, sessionIndex("idle", "another"), sessionIndex(undefined),
+    sessionIndex("running"), sessionIndex("requires_action"), sessionIndex("reviewing"), sessionIndex("error")]) {
+    reply = () => response;
+    assert.equal((await f.runtime.probeTurnExecution("session", "old", [], "native")).state, "unknown");
+    await assert.rejects(stop(), { code: "PROVIDER_TURN_STATE_UNKNOWN" });
+  }
+  reply = () => { throw new Error("transport closed"); };
+  await assert.rejects(stop(), { code: "PROVIDER_TURN_STATE_UNKNOWN" });
+  delete f.connections[0].handshake._meta;
+  reply = () => sessionIndex("idle");
+  await assert.rejects(stop(), { code: "PROVIDER_TURN_STATE_UNKNOWN" });
+  assert.ok(!f.calls.some(([method]) => method === "session/cancel"));
+});
+
+test("an idle response racing a new prompt cannot settle or cancel it", async t => {
+  const response = Promise.withResolvers(), prompt = Promise.withResolvers();
+  const f = fixture(method => method === "_session/batch_get" ? response.promise
+    : method === "session/prompt" ? prompt.promise : undefined);
+  t.after(() => f.runtime.close());
+  await f.runtime.resumeThread("session", { cwd: "/work" });
+  const probe = f.runtime.probeTurnExecution("session", "old", [], "native");
+  const stop = f.runtime.interruptTurn("session", "old");
+  const pending = f.runtime.startTurn("session", "new");
+  response.resolve(sessionIndex("idle"));
+  assert.equal((await probe).state, "unknown");
+  await assert.rejects(stop, { code: "PROVIDER_TURN_STATE_UNKNOWN" });
+  await assert.rejects(f.runtime.interruptTurn("session", "old"), { code: "SESSION_INTERRUPT_TARGET_CHANGED" });
+  assert.ok(!f.calls.some(([method]) => method === "session/cancel"));
+  prompt.resolve({ stopReason: "end_turn" });
+  await pending;
 });
 
 test("child replacement cancels only commands still active on the exact native turn", async () => {

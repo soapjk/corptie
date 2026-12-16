@@ -14,7 +14,17 @@ export function createCodexSessionCommands({
       error.code = "NO_ACTIVE_RUN";
       throw error;
     }
-    await codexRuntime.interruptTurn(reference.providerSessionId, activeTurnId, ...(context.stopTurnCommands ? [{ stopTurnCommands: true }] : []));
+    const stop = () => codexRuntime.interruptTurn(reference.providerSessionId, activeTurnId,
+      ...(context.stopTurnCommands ? [{ stopTurnCommands: true }] : []));
+    try {
+      await stop();
+    } catch (error) {
+      // A user can stop a persisted turn before the selected session has
+      // reattached. Check its original route and restore only that attachment.
+      if (!context.userStop || error.code !== "PROVIDER_SESSION_NOT_ATTACHED") throw error;
+      await probeCodexProviderBinding(reference);
+      await stop();
+    }
     // Command acknowledgement is not an execution-state event. The persisted
     // turn.cancelled Provider event owns the terminal Session projection.
     return context.interruptTarget ? null : await store.getSession(reference.sessionId) ?? summary;
@@ -141,7 +151,9 @@ export function createCodexSessionCommands({
       ? await store.getLogicalSession(reference.logicalSessionId)
       : await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     const binding = logical?.activeBinding ?? null;
-    if (!binding || binding.bindingId !== reference.bindingId) {
+    if (!binding || binding.bindingId !== reference.bindingId
+        || binding.providerSessionId !== reference.providerSessionId
+        || (reference.routingVersion != null && binding.routingVersion !== reference.routingVersion)) {
       const error = new Error("The Provider binding changed before its readiness probe.");
       error.code = "SESSION_BINDING_CHANGED";
       throw error;

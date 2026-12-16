@@ -593,12 +593,35 @@ export class CodexProviderRuntime {
     request.finish({ outcome: { outcome: "selected", optionId: option.id } });
   }
   expirePermissions(id) { for (const request of this.serverRequestsByThread.get(id)?.values() ?? []) request.abort(); }
-  interruptTurn(id, turnId, { stopTurnCommands = false } = {}) {
+  // Resume restores the thread, not the previous process's prompt handle.
+  // Only the owning connection can distinguish idle from unloaded. Never
+  // start a fresh client to query status or cancel an unidentified prompt.
+  async confirmSessionIdle(record) {
+    const capabilities = record.connection.handshake._meta?.jetbrains?.air?.capabilities;
+    if (!Array.isArray(capabilities) || !capabilities.includes("sessionBatchGet")) return false;
+    const { id, lastTurn } = record;
+    const current = () => this.sessions.get(id) === record && !this.threadResumePromises.has(id)
+      && !record.turn && record.lastTurn === lastTurn;
+    if (!current()) return false;
+    const { sessions } = await record.connection.agent.request("_session/batch_get", { sessionIds: [id] },
+      { cancellationSignal: AbortSignal.timeout(5_000), stopWaitingOnCancel: true });
+    return current() && sessions?.length === 1 && sessions[0]?.sessionId === id
+      && sessions[0]._meta?.jetbrains?.air?.state === "idle";
+  }
+
+  async interruptTurn(id, turnId, { stopTurnCommands = false } = {}) {
     const record = this.requireRecord(id);
-    if (record.lastTurn?.id === turnId && record.turn?.id !== turnId) {
-      throw Object.assign(new Error("ACP prompt already settled"), { code: "PROVIDER_TURN_NOT_ACTIVE", turnId, providerSessionId: id });
+    if (!record.turn) {
+      if (record.lastTurn?.id === turnId || await this.confirmSessionIdle(record).catch(() => false)) {
+        throw Object.assign(new Error("No active ACP prompt"), { code: "PROVIDER_TURN_NOT_ACTIVE", turnId, providerSessionId: id });
+      }
+      throw Object.assign(new Error("Could not confirm Codex session inactivity"), {
+        code: "PROVIDER_TURN_STATE_UNKNOWN", statusCode: 409
+      });
     }
-    if (record.turn?.id !== turnId) throw new Error("Active ACP turn changed");
+    if (record.turn.id !== turnId) {
+      throw Object.assign(new Error("Active ACP turn changed"), { code: "SESSION_INTERRUPT_TARGET_CHANGED", statusCode: 409 });
+    }
     if (stopTurnCommands && record.turn.nativeTurnId) {
       const commandIds = [...record.turn.items.values()]
         .filter(item => item.type === "commandExecution" && item.status === "in_progress")
@@ -760,9 +783,15 @@ export class CodexProviderRuntime {
   liveItemForThread(id, itemId) { return this.cache.liveItemsByThread.get(id)?.get(itemId); }
   attachManagedImagesToLiveItem(...args) { return this.cache.attachManagedImagesToLiveItem(...args); }
   tokenUsageForThread(id) { return this.sessions.get(id)?.usage ?? null; }
-  async probeTurnExecution(id, turnId, missing = []) {
+  async probeTurnExecution(id, turnId, missing = [], nativeTurnId = null) {
     const record = this.sessions.get(id);
     const active = record?.turn;
+    // Host-owned coordination turns share the thread but have no native
+    // turn receipt. An idle Codex session says nothing about those turns.
+    if (nativeTurnId && record && !active && record.lastTurn?.id !== turnId && await this.confirmSessionIdle(record)) {
+      return { providerSessionId: id, turnId, state: "absent", evidenceScope: "session", source: "acp-session-index",
+        observedAt: new Date().toISOString(), reasonCode: "ACP_SESSION_IDLE" };
+    }
     const retry = active?.started && active.id === turnId ? await this.readPromptRetry(record, active).catch(() => null) : null;
     const last = record?.lastTurn;
     const state = record?.turn?.started && record.turn.id === turnId ? "running" : last?.id === turnId ? "terminal" : "unknown";

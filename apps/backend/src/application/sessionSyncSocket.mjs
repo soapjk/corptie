@@ -26,6 +26,7 @@ function publicError(error) {
   const messages = {
     QUEUE_PAUSE_UNCONFIRMED: "未能确认消息队列已暂停，尚未发送停止请求。",
     SESSION_INTERRUPT_TIMEOUT: "停止回执超时，当前执行是否停止尚未确认。",
+    PROVIDER_TURN_STATE_UNKNOWN: "暂时无法确认这一轮是否仍在执行，请稍后再试。",
     NO_ACTIVE_RUN: "目标轮次已结束。",
     SESSION_NOT_AVAILABLE: "会话已删除或不可访问。", PROTOCOL_UNSUPPORTED: "请升级客户端。",
     IDEMPOTENCY_CONFLICT: "此命令 ID 已用于另一项操作。", SESSION_INTERRUPT_TARGET_CHANGED: "目标轮次已结束。",

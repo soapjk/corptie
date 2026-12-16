@@ -113,6 +113,7 @@ export class ProviderEventProjector {
         correlatedProject
       ) || timelineChanged;
     }
+    let connectionNotice;
     if (event.turnId && binding.isCurrentRoute !== false
       && (event.type === "provider.error" || TERMINAL_EVENT_STATUS.has(event.type)
         || CONNECTION_ACTIVITY_EVENT_TYPES.has(event.type))) {
@@ -121,8 +122,8 @@ export class ProviderEventProjector {
       const settled = existingTurn?.execution_status;
       // Late retries or completions cannot reopen/overwrite an already settled turn.
       if (!["completed", "failed", "cancelled"].includes(settled)) {
-        const connection = connectionStatusProjection(event, existing, id);
-        if (connection) timelineChanged = persistOwnedItem(sessionId, connection, event.bindingId) || timelineChanged;
+        connectionNotice = connectionStatusProjection(event, existing, id);
+        if (connectionNotice) timelineChanged = persistOwnedItem(sessionId, connectionNotice, event.bindingId) || timelineChanged;
       }
     }
     if (event.type === "plan.updated" && event.turnId) {
@@ -324,7 +325,7 @@ export class ProviderEventProjector {
       }
     }
 
-    const updatedSession = this.projectSession(session, event, binding, terminalOutcome);
+    const updatedSession = this.projectSession(session, event, binding, terminalOutcome, connectionNotice);
     const outbox = [];
     if (timelineChanged) {
       outbox.push({
@@ -435,7 +436,7 @@ export class ProviderEventProjector {
       logicalSessionId: logicalSessionId ?? canonicalItem.logicalSessionId ?? null }) !== false;
   }
 
-  projectSession(session, event, binding, terminalOutcome = null) {
+  projectSession(session, event, binding, terminalOutcome = null, connectionNotice = null) {
     const unsettled = this.store.listUnsettledSessionTurns(binding.sessionId);
     const status = sessionStatus(event, unsettled, session.status, binding.isCurrentRoute !== false, terminalOutcome);
     const latestAgentItem = latestAgentItemFromPayload(event.payload);
@@ -467,6 +468,7 @@ export class ProviderEventProjector {
       summary: latestAgentItem?.text
         || terminalOutcome?.failure?.message
         || eventProviderFailure?.message
+        || (status === "cancelled" && connectionNotice?.status === "cancelled" && connectionNotice.text)
         || session.summary,
       sendUnavailableReason: providerFailure?.message
         ?? (restoresSendAvailability ? null : session.sendUnavailableReason ?? null),

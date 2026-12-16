@@ -15,7 +15,7 @@ export function createTurnExecutionProbe({ store, registry, ingestion, onTermina
         sessionId: entry.sessionId, logicalSessionId: context.logicalRoute.logicalSessionId,
         bindingId: entry.bindingId, routingVersion: entry.routingVersion,
         providerId: entry.providerId, providerSessionId: entry.providerSessionId,
-        metadata: { session: context.session, legacySessionId: entry.sessionId,
+        metadata: { session: context.session, legacySessionId: entry.sessionId, nativeTurnId: context.turn?.native_turn_id,
           providerMetadata: context.logicalRoute.activeBinding?.providerMetadata ?? {} }
       }, entry.turnId, context.missingFinalItems ?? []);
     },

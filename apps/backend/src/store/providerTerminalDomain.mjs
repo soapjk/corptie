@@ -61,7 +61,9 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     const task = matchingTurns.length === 1 ? store.getAgentTaskForTurn(sessionId, event.turnId) : null;
     let updatedWork = null;
     if (task?.status === "running" || task?.status === "failed" && task.source?.dispatchBlock?.code === "RECEIPT_WAIT_ENDED") {
-      updatedWork = store.updateAgentTask(task.taskId, { status,
+      // Reaffirm the exact turn so a receipt wait installed at restart is
+      // resolved even if this operation already carried its turn ID.
+      updatedWork = store.updateAgentTask(task.taskId, { status, targetTurnId: event.turnId,
         ...(status === "cancelled" && task.executionEvidence?.manualChildStop?.actor === "user"
           ? { cancellation: { actor: "user", reason: "CHILD_PAUSED_BY_USER" } } : {}),
         lastError: projection.terminalFailure?.message ?? event.payload?.error?.message ?? null });

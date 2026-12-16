@@ -59,7 +59,8 @@ export function createProviderRuntimeRegistryComposition({
       accountSwitchReadiness: threadId => codexRuntime.accountSwitchReadiness?.(threadId),
       readinessEpoch: reference => codexRuntime.readinessRuntimeEpoch(reference.providerSessionId),
       ...(typeof codexRuntime.probeTurnExecution === "function" ? {
-        probeTurnExecution: (reference, turnId, missing) => codexRuntime.probeTurnExecution(reference.providerSessionId, turnId, missing)
+        probeTurnExecution: (reference, turnId, missing) => codexRuntime.probeTurnExecution(
+          reference.providerSessionId, turnId, missing, reference.metadata?.nativeTurnId)
       } : {}),
       prepareExecution: prepareCodexProviderExecution,
       stabilizeRecoverySession: stabilizeCodexRecoverySession,

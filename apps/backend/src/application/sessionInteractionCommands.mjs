@@ -56,14 +56,14 @@ export function createSessionInteractionCommands({
     }
     try {
       if (hold && await hold.finished()) return { session: null, messageQueue, alreadyEnded: true };
-      return { session: await stopTarget(target, source, options, lookup, started), messageQueue };
+      return { session: await stopTarget(target, source, options, lookup, started, userStop), messageQueue };
     } catch (error) {
       if (messageQueue) error.messageQueue = messageQueue;
       throw error;
     }
   }
 
-  async function stopTarget(reference, source, options, lookup, started) {
+  async function stopTarget(reference, source, options, lookup, started, userStop) {
     const activeTurnId = reference.turnId;
     let session;
     const cleanup = Promise.resolve().then(() => onInterruptRequested({
@@ -73,7 +73,7 @@ export function createSessionInteractionCommands({
     console.info(`[session-interrupt] requested session=${reference.sessionId} binding=${reference.bindingId} turn=${activeTurnId}`);
     try {
       session = await Promise.race([
-        sessionApplicationService.interrupt(reference.sessionId, { source, expectedExecution: reference, interruptTarget: reference,
+        sessionApplicationService.interrupt(reference.sessionId, { source, expectedExecution: reference, interruptTarget: reference, userStop,
           ...(options.reason === "child_instruction_replaced" && { stopTurnCommands: true }) }),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(Object.assign(
@@ -96,7 +96,7 @@ export function createSessionInteractionCommands({
       if (inactive && error.turnId && error.turnId !== activeTurnId) {
         console.warn(`[session-interrupt] provider idle turn=${error.turnId} persisted=${activeTurnId}`);
       }
-      session = await settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive);
+      session = await settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive, userStop);
     } finally {
       clearTimeout(timeout);
     }
@@ -111,7 +111,7 @@ export function createSessionInteractionCommands({
     return session;
   }
 
-  async function settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive = false) {
+  async function settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive, userStop) {
     const timestamp = now();
     const ingestion = await providerEventIngestion.ingestObservation({ ...reference, turnId: activeTurnId }, {
       schemaVersion: 1,
@@ -129,6 +129,7 @@ export function createSessionInteractionCommands({
       payload: {
         nativeType: "corptie.interrupt.provider_session_unavailable",
         status: "cancelled",
+        suppressAutomaticContinuation: userStop,
         error: {
           code: inactive ? "PROVIDER_TURN_NOT_ACTIVE" : "PROVIDER_SESSION_UNAVAILABLE",
           message: inactive

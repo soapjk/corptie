@@ -12,6 +12,8 @@ import { createProviderEventDomain } from "../src/store/providerEventDomain.mjs"
 import { createProviderTerminalDomain } from "../src/store/providerTerminalDomain.mjs";
 import { createSessionInteractionDomain } from "../src/store/sessionInteractionDomain.mjs";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
+import { createSessionInteractionCommands } from "../src/application/sessionInteractionCommands.mjs";
+import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
 
 function fixtureAction(paths, action) {
   return new Promise((resolve, reject) => {
@@ -193,6 +195,58 @@ test("Provider inbox, Turn, message, work, Task and durable terminal wake share 
   const stale = await store.ingestProviderObservation({ entry: { ...binding, turnId: "turn:one" },
     event: event("turn.failed", "late-watchdog") });
   assert.equal(stale.status, "stale");
+});
+
+test("stopping an idle restored turn releases its receipt wait and preserves the paused follow-up", async t => {
+  const { store: first, paths, binding, open } = await fixture(t);
+  await first.ingestProviderEvent({ ...event("turn.started"), payload: { turn: { nativeTurnId: "native-turn" } } });
+  await first.ingestProviderEvent({ ...event("assistant.message.delta"), itemId: "progress",
+    payload: { item: { id: "progress", type: "agentMessage", turnId: "turn:one", text: "partial answer",
+      presentationRole: "commentary", status: "inProgress", turnStatus: "inProgress" } } });
+  await first.close();
+  await recoverStartupExecutionOffMainThread(paths);
+  const store = await open();
+  const { sessionId } = binding;
+  assert.equal((await store.getAgentTask("message:one")).executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
+  await store.ingestProviderEvent({ ...event("provider.error"), payload: { willRetry: true, failureScope: "turn",
+    error: { code: "PROVIDER_RESPONSE_DELAYED", message: "still checking" } } });
+  await store.admitUserMessage({ sessionId, binding, agentId: "agent:events", deliveryId: "delivery:next",
+    messageId: "message:next", text: "follow-up", content: { text: "follow-up", images: [] },
+    source: { type: "desktop" }, createdAt: new Date().toISOString() });
+  const { interruptUnifiedSession } = createSessionInteractionCommands({ store,
+    pauseForUserInterrupt: target => store.setMessageQueuePaused(sessionId, true, null, target),
+    sessionApplicationService: { interrupt: async (_, { expectedExecution, userStop }) => {
+      assert.equal(userStop, true);
+      throw Object.assign(new Error("idle"), { code: "PROVIDER_TURN_NOT_ACTIVE",
+        providerSessionId: expectedExecution.providerSessionId, turnId: expectedExecution.turnId });
+    } },
+    providerEventIngestion: new AsyncProviderEventIngestionService({ store }),
+    now: () => new Date().toISOString(), handleCommittedProviderTerminalLifecycle() {}, emitEvent() {} });
+  const result = await interruptUnifiedSession(sessionId, { type: "desktop" },
+    { expectedTurnId: "turn:one", expectedBindingId: binding.bindingId, returnQueueState: true });
+  assert.equal(result.messageQueue.paused, true);
+  assert.equal(result.messageQueue.count, 1);
+  assert.equal(result.session.status, "cancelled");
+  assert.equal(result.session.summary, "本轮执行已停止。");
+  assert.equal(result.session.capabilities.canSend, true);
+  assert.equal(result.session.capabilities.canInterrupt, false);
+  assert.equal((await store.readSessionInterruptTarget(sessionId, { includeRunningWork: true })).turnId, null);
+  const progress = await store.getSessionItem(sessionId, "progress");
+  assert.equal(progress.turnStatus, "cancelled");
+  assert.equal(progress.text, "partial answer");
+  assert.equal((await store.getMessageDelivery("delivery:one")).status, "cancelled");
+  assert.equal((await store.getAgentTask("message:one")).executionEvidence.restartRecovery.state, "resolved");
+  assert.equal((await store.readPendingProviderTerminalEffects())[0].event.payload.suppressAutomaticContinuation, true);
+  const snapshot = await store.readRuntimeQueueSnapshot(sessionId, ["message:next"], true);
+  assert.equal(snapshot.priorUnsettled, false);
+  assert.equal(snapshot.running, null);
+  assert.equal(snapshot.queueHead, "message:next");
+  const [next] = snapshot.queued;
+  assert.equal((await store.getMessageDelivery("delivery:next")).attemptCount, 0);
+  assert.equal((await store.decideRuntimeQueueOperation(next)).decision.code, "MESSAGE_QUEUE_PAUSED");
+  await store.setMessageQueuePaused(sessionId, false, result.messageQueue.generation);
+  assert.equal((await store.claimRuntimeQueueOperation(next)).taskId, "message:next");
+  assert.equal(await store.claimRuntimeQueueOperation(next), null);
 });
 
 test("a terminal outbox failure rolls back every terminal projection", { timeout: 40000 }, async t => {
