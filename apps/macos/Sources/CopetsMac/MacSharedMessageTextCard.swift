@@ -372,7 +372,8 @@ struct MacSharedMessageTextCard: View {
                             { () -> Void in Task { await BackendClient.shared.messageController.resend(sessionID: sessionID, messageID: messageID) } }
                         } }, presentedMessageStatus: presentedMessageStatus, baseDirectory: baseDirectory,
                         copy: copy, performAction: performAction, selectText: selectText,
-                        contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged)
+                        contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged,
+                        resizeBinding: mountedLayout)
                 }
             }
             .overlay(alignment: .bottomLeading) {
@@ -436,6 +437,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let selectText: () -> Void
     let contextMenu: NSMenu?
     let onImageGeometryChanged: () -> Void
+    let resizeBinding: MountedMessageLayout?
 
     var body: some View {
         if style == .user && !memoryMarkers.isEmpty {
@@ -469,8 +471,11 @@ private struct MacOrdinaryMessageCardRegion: View {
                 .id([sessionID, voice.itemID])
             }
             MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, animatesAppend: isStreamingReply,
-                width: cardWidth - 20, heldTableWidth: heldTableWidth,
-                baseDirectory: baseDirectory, contextMenu: contextMenu)
+                width: cardWidth - ChatBubbleWidthPolicy.horizontalPadding, heldTableWidth: heldTableWidth,
+                baseDirectory: baseDirectory, contextMenu: contextMenu,
+                resizeBinding: !isStreamingReply && !scrollsUserContent && blocks.isEmpty &&
+                    images.isEmpty && voice == nil && handlers?.isEmpty != false && actions.isEmpty &&
+                    source == nil && attachedFailures.isEmpty ? resizeBinding : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 // Configure the overflow scroller inside a tall card. A
                 // probe outside the card can only see the whole timeline.
@@ -745,21 +750,27 @@ private struct MacMessageProseRegion: View {
     let heldTableWidth: CGFloat?
     let baseDirectory: String?
     let contextMenu: NSMenu?
+    let resizeBinding: MountedMessageLayout?
+
+    private func prose(_ text: NSAttributedString, height: CGFloat, animate: Bool) -> some View {
+        // prepareResize measures at a minimum width of 20. Only pin a height
+        // when it describes this exact frame. Zero means SDK sizing is needed.
+        let size = width >= 20 && width.isFinite && height > 0 && height.isFinite
+            ? CGSize(width: width, height: height) : nil
+        return MeasuredMessageText(text: text, size: size, baseDirectory: baseDirectory,
+            contextMenu: contextMenu, animatesAppend: animate, resizeBinding: resizeBinding)
+            .frame(width: width, height: size?.height)
+    }
+
     var body: some View {
         if blocks.isEmpty && (text.length > 0) {
-            MeasuredMessageText(text: text,
-                size: textHeight > 0 ? CGSize(width: width, height: textHeight) : nil,
-                baseDirectory: baseDirectory, contextMenu: contextMenu, animatesAppend: animatesAppend)
-                .frame(width: width, height: nil)
+            prose(text, height: textHeight, animate: animatesAppend)
         } else if !blocks.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(blocks, id: \.id) { block in
                     switch block {
                     case .markdown(_, let text, let height):
-                        MeasuredMessageText(text: text,
-                            size: height > 0 ? CGSize(width: width, height: height) : nil,
-                            baseDirectory: baseDirectory, contextMenu: contextMenu, animatesAppend: animatesAppend && block.id == blocks.last?.id)
-                            .frame(width: width, height: nil)
+                        prose(text, height: height, animate: animatesAppend && block.id == blocks.last?.id)
                     case .chart(_, let spec, _):
                         ConversationChartView(spec: spec)
                             .frame(width: width,
@@ -846,7 +857,7 @@ private struct MacProcessBlockView: View {
 }
 
 enum TimelineCellReflow {
-    case unchanged, resized, needsContent
+    case unchanged, widthOnly, resized, needsContent
 }
 
 @MainActor
@@ -879,6 +890,12 @@ extension AppKitChatRowRendering {
 
 @Observable @MainActor
 final class MountedMessageLayout {
+    @ObservationIgnored weak var proseHost: ProseResizeHost?
+    @ObservationIgnored weak var proseView: NativeTimelineTextView?
+    // The first layout is sized by SwiftUI before we have a worker result.
+    // Keep its reply without invalidating the hosting tree during measurement.
+    @ObservationIgnored var nativeProse: (text: NSAttributedString, size: CGSize)?
+    @ObservationIgnored var allowsProsePreview = false
     var value: NativeTimelineLayoutCache.Layout?
 }
 
@@ -886,6 +903,8 @@ final class MountedMessageLayout {
 struct MessageResizePlan {
     let generation: UInt64
     let cardWidth: CGFloat
+    var baseline: CGSize?
+    var hasStableBody = false
     var prose: Int?
     var markdown: [String: Int] = [:]
     var tables: [String: ConversationMarkdownTableLayout.ResizePlan] = [:]
@@ -896,7 +915,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     var onImageGeometryChanged: (() -> Void)?
     private var representedImageGeometries: [MessageImageGeometry?] = []
     private var host: NSHostingView<MacSharedMessageTextCard>?
-    private enum HostAlignment { case leading, trailing, fill }
+    private enum HostAlignment { case leading, trailing, fill, textLeading, textTrailing }
     private var hostAlignment: HostAlignment?
     private var hostEdges: [NSLayoutConstraint] = []
     private var skin = ConversationSkin.codexFlat
@@ -905,12 +924,31 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     var hasDeferredTables: Bool { measuredLayout?.hasDeferredTables == true }
     var canClipTableToLane: Bool { measuredLayout?.canClipTableToLane == true }
     private var baseDirectory: String?
-    private var measuredWidth: CGFloat?
+    private(set) var measuredWidth: CGFloat?
     private let mountedLayout = MountedMessageLayout()
     private var resizeGeneration: UInt64 = 0
-    private var resizeSources: [ObjectIdentifier: ConversationTextMeasurement.Source] = [:]
+    // Remember a rejected source for this binding, too (e.g. an inline attachment).
+    private var resizeSources: [ObjectIdentifier: ConversationTextMeasurement.Source?] = [:]
+
+    var allowsProsePreview: Bool {
+        get { mountedLayout.allowsProsePreview }
+        set { mountedLayout.allowsProsePreview = newValue }
+    }
+
+    func previewCandidate(for row: AppKitChatTimelineRow, plan: MessageResizePlan) -> ProseResizeHost? {
+        guard plan.generation == resizeGeneration, plan.prose != nil,
+              !row.isStreamingReply, Self.isTextOnly(row), let layout = measuredLayout,
+              layout.richBlocks.isEmpty, !layout.scrollsUserContent,
+              row.nativeStyle != .user || (layout.textHeight > 0 && layout.textHeight < Self.userBodyLimit(row)),
+              layout.attributedText.length >= ConversationTextMeasurement.PreviewPolicy.minimumLength,
+              let host = mountedLayout.proseHost, host.canPrepare,
+              !host.visibleRect.isEmpty else { return nil }
+        return host
+    }
 
     private func invalidateResizeSources() {
+        mountedLayout.proseHost?.finish()
+        mountedLayout.nativeProse = nil
         resizeGeneration &+= 1
         resizeSources.removeAll(keepingCapacity: true)
     }
@@ -1011,10 +1049,65 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             previousCardWidth: layout.cardWidth)
     }
 
+    // Do not trust a requested SwiftUI frame until the mounted leaf has accepted it.
+    // A preview keeps its text view frozen, so its real container is the reference.
+    private func confirmAppliedGeometry(_ layout: NativeTimelineLayoutCache.Layout) -> CGSize? {
+        guard let text = mountedLayout.proseView, text.window != nil,
+              text.textContainer?.maximumNumberOfLines == 0, !text.isRevealingAppend else { return nil }
+        let width = layout.cardWidth - ChatBubbleWidthPolicy.horizontalPadding
+        guard width >= 20, width.isFinite else { return nil }
+        if layout.textHeight == 0 {
+            // Only accept a native measurement actually installed for this
+            // text and width. A speculative proposal alone proves nothing.
+            guard let native = mountedLayout.nativeProse, native.text === layout.attributedText,
+                  native.size.width == width, native.size.height > 0, native.size.height.isFinite,
+                  mountedLayout.proseHost?.isPresenting != true, text.bounds.size == native.size else { return nil }
+            return native.size
+        }
+        guard layout.textHeight > 0, layout.textHeight.isFinite else { return nil }
+        let size = CGSize(width: width, height: layout.textHeight)
+        if let host = mountedLayout.proseHost, host.isPresenting {
+            guard host.displayed?.size == size, host.canPrepare else { return nil }
+        } else if text.bounds.size != size { return nil }
+        return size
+    }
+
+    private static func userBodyLimit(_ row: AppKitChatTimelineRow) -> CGFloat {
+        MessageCardMetrics.maximumUserCardHeight - MessageCardMetrics.contentInset - row.contentTopInset
+    }
+
+    private static func hasStableBody(_ row: AppKitChatTimelineRow, layout: NativeTimelineLayoutCache.Layout) -> Bool {
+        isTextOnly(row) && !row.isStreamingReply && row.replyIdentity == nil && row.messageStatus == nil
+            && row.failedSubmissionID == nil && row.scheduledTrigger == nil && row.userInput == nil
+            && row.executionPlan == nil && !row.isCoordinationCard && row.coordinationProgress == nil
+            && row.failureDetail == nil && row.rawStatusText.isEmpty && layout.richBlocks.isEmpty
+            && layout.processBlocks.isEmpty && !layout.scrollsUserContent && layout.attributedText.length > 0
+    }
+
+    func validatedRowEffect(_ effects: [ConversationTextMeasurement.RowEffect], plan: MessageResizePlan?,
+                            row: AppKitChatTimelineRow) -> ConversationTextMeasurement.RowEffect {
+        guard let plan, let baseline = plan.baseline, let slot = plan.prose, effects.indices.contains(slot),
+              plan.generation == resizeGeneration, let layout = measuredLayout,
+              self.row?.sessionID == row.sessionID, self.row?.id == row.id,
+              self.row?.contentRevision == row.contentRevision, self.row?.showsReplyActions == row.showsReplyActions,
+              self.row?.contentTopInset == row.contentTopInset, self.row?.topRowInset == row.topRowInset,
+              self.row?.bottomRowInset == row.bottomRowInset, Self.hasStableBody(row, layout: layout),
+              layout.typography == row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant)),
+              layout.timeSeparatorHeight == (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0),
+              confirmAppliedGeometry(layout) == baseline else { return .systemFitting }
+        return effects[slot]
+    }
+
+    func readingCharacter(_ position: TimelineResizePosition?) -> Int? {
+        position?.lineAnchor(for: mountedLayout.proseView)
+    }
+
     /// Return false when position alone changed. In that case no plan, row
     /// lookup, reading anchor, measurement or height notification is needed.
     func prepareResize(_ row: AppKitChatTimelineRow, width: CGFloat, deferTables: Bool, measure: Bool,
-                       plan output: inout MessageResizePlan?, requests: inout [ConversationTextMeasurement.Request]) -> Bool {
+                       plan output: inout MessageResizePlan?, requests: inout [ConversationTextMeasurement.Request],
+                       position: TimelineResizePosition? = nil, useGeometry: Bool = true,
+                       useInitialSize: Bool = true) -> Bool {
         guard let layout = measuredLayout, self.row?.id == row.id, self.row?.sessionID == row.sessionID,
               self.row?.contentRevision == row.contentRevision,
               representedImageGeometries == row.imageGeometries else { return true }
@@ -1030,15 +1123,33 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         defer { output = plan }
         guard measure, row.nativeStyle != .process, row.scheduledTrigger == nil else { return true }
         let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
-        func append(_ text: NSAttributedString) -> Int? {
+        func append(_ text: NSAttributedString, geometry: ConversationTextMeasurement.BodyGeometry? = nil,
+                    anchor: Int? = nil) -> Int? {
             guard text.length > 0 else { return nil }
             let key = ObjectIdentifier(text)
-            guard let source = resizeSources[key] ?? ConversationTextMeasurement.Source(text) else { return nil }
-            resizeSources[key] = source
-            requests.append(.init(source, width: textWidth))
+            let source: ConversationTextMeasurement.Source?
+            if let cached = resizeSources[key] { source = cached }
+            else {
+                source = ConversationTextMeasurement.Source(text)
+                resizeSources.updateValue(source, forKey: key)
+            }
+            guard let source else { return nil }
+            requests.append(.init(source, width: textWidth, bodyGeometry: geometry, lineAnchor: anchor))
             return requests.count - 1
         }
-        if resizeProse { plan.prose = append(layout.attributedText) }
+        if resizeProse {
+            var geometry: ConversationTextMeasurement.BodyGeometry?
+            plan.hasStableBody = useGeometry && card - ChatBubbleWidthPolicy.horizontalPadding == textWidth
+                && Self.hasStableBody(row, layout: layout)
+            if plan.hasStableBody, useInitialSize || layout.textHeight > 0,
+               let baseline = confirmAppliedGeometry(layout) {
+                plan.baseline = baseline
+                let cap: CGFloat? = row.nativeStyle == .user ? Self.userBodyLimit(row) : nil
+                geometry = .init(previousHeight: baseline.height, maximumBodyHeight: cap)
+            }
+            plan.prose = append(layout.attributedText, geometry: geometry,
+                                anchor: useGeometry ? readingCharacter(position) : nil)
+        }
         for block in layout.richBlocks {
             switch block {
             case .markdown(let id, let text, _):
@@ -1053,7 +1164,8 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     }
 
     func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat,
-                plan: MessageResizePlan?, heights: [CGFloat], deferTables: Bool = false) -> TimelineCellReflow {
+                plan: MessageResizePlan?, heights: [CGFloat], deferTables: Bool = false,
+                preview: ConversationTextMeasurement.VisibleBand? = nil) -> TimelineCellReflow {
         guard self.row?.id == row.id, self.row?.sessionID == row.sessionID,
               self.row?.contentRevision == row.contentRevision, self.row?.replyIdentity == row.replyIdentity,
               self.row?.isStreamingReply == row.isStreamingReply, self.row?.memoryMarkers == row.memoryMarkers,
@@ -1074,44 +1186,87 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             }
             resolvedWidth = width
         }
-        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
+        let previousTextHeight = measuredLayout?.textHeight
+        let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
             skin: skin, reusing: measuredLayout, holdingTablesFrom: deferTables ? measuredLayout : nil,
             resize: prepared, heights: heights, resolvedCardWidth: resolvedWidth, imageGeometries: representedImageGeometries)
+        if let host = mountedLayout.proseHost {
+            if let preview, prepared?.prose != nil, !layout.scrollsUserContent,
+               row.nativeStyle != .user || preview.size.height < Self.userBodyLimit(row),
+               preview.size.height == layout.textHeight,
+               preview.size.width == layout.cardWidth - ChatBubbleWidthPolicy.horizontalPadding {
+                host.stage(preview)
+            } else if host.isPresenting {
+                // The next frame belongs to the native view. Do not lay it out
+                // at the previous preview width on the way to the new frame.
+                host.discard()
+                host.needsLayout = true
+            }
+        }
+        measuredLayout = layout
         widthLayoutUpdateCount += 1
         ChatPerformanceRecorder.shared.increment(.appKitRowWidthUpdates)
-        mountedLayout.value = measuredLayout
+        mountedLayout.value = layout
+        // A positive height comes from the exact TextKit measurement used by
+        // MeasuredMessageText. Only skip fitting when prose is the sole
+        // width-dependent content. Zero means the native host still has to size it.
+        if layout.textHeight > 0, layout.textHeight == previousTextHeight,
+           Self.hasStableBody(row, layout: layout) {
+            return .widthOnly
+        }
         return .resized
     }
 
-    // The card already proposes its own width. Let the host hug that width
-    // while the surrounding lane moves. The opposite edge still bounds long
-    // titles and text during a resize, including before a new layout arrives.
+    private static func isTextOnly(_ row: AppKitChatTimelineRow) -> Bool {
+        (row.nativeStyle == .agent || row.nativeStyle == .user)
+            && row.images.isEmpty && row.actions.isEmpty && row.voice == nil
+            && row.messageHandlers?.isEmpty != false && row.scheduledMessageSource == nil
+            && row.phaseButtonTitle == nil && row.processStep == nil
+            && row.memoryMarkers.isEmpty && row.attachedFailures.isEmpty
+    }
+
     private func alignHost(_ host: NSView, row: AppKitChatTimelineRow, layout: NativeTimelineLayoutCache.Layout) {
         let alignment: HostAlignment
         if layout.timeSeparatorHeight > 0 || row.coordinationProgress != nil {
             alignment = .fill
         } else if layout.naturalWidthMetrics?.fullWidth == false && layout.richBlocks.isEmpty {
-            alignment = row.nativeStyle == .user ? .trailing : .leading
+            if row.replyIdentity == nil, !row.showsReplyActions, row.messageStatus == nil,
+               layout.attributedText.length > 0, Self.isTextOnly(row) {
+                alignment = row.nativeStyle == .user ? .textTrailing : .textLeading
+            } else {
+                alignment = row.nativeStyle == .user ? .trailing : .leading
+            }
         } else if !row.isExpanded, row.processState != .running, MacSharedMessageTextCard.supportsProcess(row) {
             alignment = .leading
         } else {
             alignment = .fill
         }
+        let clips = layout.canClipTableToLane || alignment == .textLeading || alignment == .textTrailing
+        if clipsToBounds != clips { clipsToBounds = clips }
         guard alignment != hostAlignment else { return }
         NSLayoutConstraint.deactivate(hostEdges)
-        hostEdges = [
-            alignment == .trailing ? host.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor)
-                : host.leadingAnchor.constraint(equalTo: leadingAnchor),
-            alignment == .leading ? host.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
-                : host.trailingAnchor.constraint(equalTo: trailingAnchor)
-        ]
+        // MessageTextCard already supplies a measured width. A constraint to
+        // the opposite edge would squeeze its hosting view on every window
+        // frame between measurements. Keep titles and controls bounded.
+        switch alignment {
+        case .textLeading:
+            hostEdges = [host.leadingAnchor.constraint(equalTo: leadingAnchor)]
+        case .textTrailing:
+            hostEdges = [host.trailingAnchor.constraint(equalTo: trailingAnchor)]
+        case .leading, .trailing, .fill:
+            hostEdges = [
+                alignment == .trailing ? host.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor)
+                    : host.leadingAnchor.constraint(equalTo: leadingAnchor),
+                alignment == .leading ? host.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
+                    : host.trailingAnchor.constraint(equalTo: trailingAnchor)
+            ]
+        }
         NSLayoutConstraint.activate(hostEdges)
         hostAlignment = alignment
     }
 
     private func updateHost(needsLayout: Bool = true) {
         guard let row, let measuredLayout else { return }
-        if clipsToBounds != measuredLayout.canClipTableToLane { clipsToBounds = measuredLayout.canClipTableToLane }
         let trace = SessionSwitchTrace.shared.start(.cardHost, sessionID: row.sessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
         hostUpdateCount += 1
@@ -1199,6 +1354,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             if let textView = view as? NativeTimelineTextView { return textView }
             return view.subviews.lazy.compactMap(firstTextView).first
         }
+        mountedLayout.proseHost?.yieldToInput()
         firstTextView(in: host)?.beginTextSelection()
     }
 
@@ -1320,15 +1476,56 @@ struct MeasuredMessageText: NSViewRepresentable {
     var baseDirectory: String? = nil
     var contextMenu: NSMenu? = nil
     var animatesAppend = false
+    var resizeBinding: MountedMessageLayout? = nil
     var maximumLines = 0
     var identifier = NSUserInterfaceItemIdentifier("chat.timeline.body")
     final class Coordinator {
         var text: NSAttributedString?
         fileprivate var selectionIdentity: MessageTextSelectionIdentity?
+        weak var binding: MountedMessageLayout?
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NativeTimelineTextView { NativeTimelineTextView() }
-    func updateNSView(_ view: NativeTimelineTextView, context: Context) {
+    private var previewBinding: MountedMessageLayout? {
+        guard let resizeBinding, resizeBinding.allowsProsePreview, maximumLines == 0, !animatesAppend,
+              text.length >= ConversationTextMeasurement.PreviewPolicy.minimumLength else { return nil }
+        return resizeBinding
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let textView = NativeTimelineTextView()
+        guard let previewBinding else { return textView }
+        let host = ProseResizeHost(textView)
+        host.bind(previewBinding)
+        return host
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        let host = nsView as? ProseResizeHost
+        if let view = host?.textView ?? (nsView as? NativeTimelineTextView),
+           coordinator.binding?.proseView === view {
+            coordinator.binding?.proseView = nil
+            coordinator.binding?.nativeProse = nil
+        }
+        host?.bind(nil)
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let host = nsView as? ProseResizeHost
+        guard let view = host?.textView ?? (nsView as? NativeTimelineTextView) else { return }
+        if context.coordinator.binding !== resizeBinding {
+            if context.coordinator.binding?.proseView === view {
+                context.coordinator.binding?.proseView = nil
+                context.coordinator.binding?.nativeProse = nil
+            }
+            context.coordinator.binding = resizeBinding
+            resizeBinding?.proseView = view
+        }
+        if let host {
+            if context.coordinator.text !== text || context.coordinator.selectionIdentity != selectionIdentity {
+                host.finish()
+            }
+            host.bind(previewBinding)
+        }
         view.identifier = identifier
         view.linkBaseDirectory = baseDirectory
         view.cardContextMenu = contextMenu ?? inheritedMenu
@@ -1363,10 +1560,22 @@ struct MeasuredMessageText: NSViewRepresentable {
             context.coordinator.selectionIdentity = selectionIdentity
         }
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NativeTimelineTextView, context: Context) -> CGSize? {
-        if let size, size.width == proposal.width { return size }
-        guard let container = nsView.textContainer else { return nil }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        if let host = nsView as? ProseResizeHost {
+            if host.isPresenting, let size, maximumLines == 0, context.coordinator.text === text { return size }
+            return fittingSize(for: proposal, in: host.textView, installedText: context.coordinator.text)
+        }
+        guard let textView = nsView as? NativeTimelineTextView else { return nil }
+        return fittingSize(for: proposal, in: textView, installedText: context.coordinator.text)
+    }
+
+    func fittingSize(for proposal: ProposedViewSize, in nsView: NativeTimelineTextView,
+                     installedText: @autoclosure () -> NSAttributedString?) -> CGSize? {
         let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        // Prose with a measured size has a fixed frame. An ideal/min/max
+        // probe must not lay out the text again at the previous view width.
+        if let size, maximumLines == 0, width == nil || width == size.width { return size }
+        guard let container = nsView.textContainer else { return nil }
         // The SDK also asks for a natural size with an unspecified proposal.
         // Returning nil would collapse NSTextView's non-intrinsic height.
         let previousWidth = container.containerSize.width
@@ -1380,7 +1589,7 @@ struct MeasuredMessageText: NSViewRepresentable {
         // Measure the current input, never the retained view's previous message.
         let measured: CGSize
         if container.containerSize == proposedSize,
-           context.coordinator.text === text, container.maximumNumberOfLines == maximumLines,
+           installedText() === text, container.maximumNumberOfLines == maximumLines,
            let manager = nsView.layoutManager {
             manager.ensureLayout(for: container)
             let used = manager.usedRect(for: container)
@@ -1388,7 +1597,12 @@ struct MeasuredMessageText: NSViewRepresentable {
         } else {
             measured = NativeTextKitLayout.size(of: text, width: proposedSize.width, maximumLines: maximumLines)
         }
-        return .init(width: width ?? measured.width, height: measured.height)
+        let result = CGSize(width: width ?? measured.width, height: measured.height)
+        if size == nil, maximumLines == 0, width != nil, let binding = resizeBinding,
+           binding.proseView === nsView, installedText() === text {
+            binding.nativeProse = (text, result)
+        }
+        return result
     }
 }
 

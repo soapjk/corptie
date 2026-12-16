@@ -4,9 +4,172 @@ import TGUIKit
 import CorptieConversation
 import CorptieClientCore
 
+/// Only a mounted, long, single-block message gets this wrapper. The native
+/// view keeps its exact last frame while a sampled width is being displayed.
+@MainActor
+final class ProseResizeHost: NSView {
+    typealias Band = ConversationTextMeasurement.VisibleBand
+    let textView: NativeTimelineTextView
+    weak var binding: MountedMessageLayout?
+    weak var owner: TelegramTimelineTableView?
+    private var artwork: CALayer?
+    private var pending: Band?
+    private(set) var displayed: Band?
+    private(set) var revision: UInt64 = 0
+    var isPresenting: Bool { displayed != nil || pending != nil }
+    var canPrepare: Bool {
+        window != nil && !isHiddenOrHasHiddenAncestor && pending == nil &&
+            !textView.isRevealingAppend && window?.firstResponder !== textView && textView.selectedRange().length == 0 &&
+            !textView.usesNativeTextMenu && !NSWorkspace.shared.isVoiceOverEnabled &&
+            textView.textContainer?.maximumNumberOfLines == 0 && !bounds.isEmpty
+    }
+
+    init(_ text: NativeTimelineTextView) {
+        textView = text
+        super.init(frame: .zero)
+        addSubview(text)
+        text.autoresizingMask = []
+        clipsToBounds = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var isFlipped: Bool { true }
+
+    func bind(_ next: MountedMessageLayout?) {
+        guard binding !== next else { return }
+        discard()
+        if binding?.proseHost === self { binding?.proseHost = nil }
+        binding = next
+        next?.proseHost = self
+    }
+
+    func stage(_ band: Band) {
+        pending = band
+        if matches(band) { applyIfReady() } else { needsLayout = true }
+    }
+
+    private func matches(_ band: Band) -> Bool {
+        let tolerance = 0.5 / band.scale
+        return abs(bounds.width - band.size.width) <= tolerance &&
+            abs(bounds.height - band.size.height) <= tolerance
+    }
+
+    private func applyIfReady() {
+        guard let band = pending, matches(band) else { return }
+        #if CORPTIE_RESIZE_PROFILE
+        let installation = TimelineResizeTimer()
+        #endif
+        wantsLayer = true
+        guard let layer else { finish(); return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let tile = artwork ?? CALayer()
+        if artwork == nil {
+            tile.contentsGravity = .topLeft
+            layer.addSublayer(tile)
+            artwork = tile
+        }
+        tile.contentsScale = band.scale
+        tile.frame = band.rect
+        tile.contents = band.image
+        textView.alphaValue = 0
+        displayed = band
+        pending = nil
+        CATransaction.commit()
+        owner?.didInstallPreview(self)
+        #if CORPTIE_RESIZE_PROFILE
+        installation.finish(.layerInstall, in: window)
+        #endif
+    }
+
+    override func layout() {
+        super.layout()
+        if pending != nil { applyIfReady() }
+        if !isPresenting, textView.frame != bounds { textView.frame = bounds }
+    }
+
+    func validateCoverage() {
+        guard isPresenting else { return }
+        if pending != nil {
+            // A changed SwiftUI frame may not yet have been installed.
+            if needsLayout { return }
+            applyIfReady()
+            if pending != nil { finish(); return }
+        }
+        if let displayed, !displayed.covers(visibleRect.intersection(bounds)) { finish() }
+    }
+
+    func yieldToInput() {
+        guard owner != nil || isPresenting else { return }
+        owner?.endProseInteraction()
+        finish()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if displayed != nil, !isHidden, bounds.contains(convert(point, from: superview)) { return textView }
+        return super.hitTest(point)
+    }
+
+    func finish() {
+        guard isPresenting || owner != nil else { return }
+        #if CORPTIE_RESIZE_PROFILE
+        let timer = isPresenting ? TimelineResizeTimer() : nil
+        defer { timer?.finish(.nativeHandoff, in: window) }
+        #endif
+        if isPresenting, textView.frame != bounds { textView.frame = bounds }
+        discard()
+    }
+
+    func discard() {
+        #if CORPTIE_RESIZE_PROFILE
+        let handoff = displayed != nil ? TimelineResizeTimer() : nil
+        defer { handoff?.finish(.handoff, in: window) }
+        #endif
+        if isPresenting { needsLayout = true }
+        revision &+= 1
+        owner = nil
+        pending = nil
+        displayed = nil
+        if let artwork {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            textView.alphaValue = 1
+            artwork.contents = nil
+            artwork.removeFromSuperlayer()
+            self.artwork = nil
+            CATransaction.commit()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window !== newWindow { discard(); needsLayout = true }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        finish()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        finish()
+    }
+}
+
 @MainActor
 final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     var usesIntrinsicHeight = false
+    var isRevealingAppend: Bool { revealLink != nil }
+
+    override func mouseDown(with event: NSEvent) {
+        (superview as? ProseResizeHost)?.yieldToInput()
+        super.mouseDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        (superview as? ProseResizeHost)?.yieldToInput()
+        return super.becomeFirstResponder()
+    }
 
     override var intrinsicContentSize: NSSize {
         guard usesIntrinsicHeight, let container = textContainer, let manager = layoutManager else {
@@ -31,6 +194,10 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = frame.width != newSize.width
+        #if CORPTIE_RESIZE_PROFILE
+        let native = widthChanged ? TimelineResizeTimer() : nil
+        defer { native?.finish(.nativeWidth, in: window) }
+        #endif
         // Update TextKit before AppKit asks for the height at the new width.
         if usesIntrinsicHeight && widthChanged && newSize.width > 0 {
             prepareIntrinsicWidth(newSize.width)
@@ -175,6 +342,7 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        (superview as? ProseResizeHost)?.yieldToInput()
         guard usesNativeTextMenu else { return cardContextMenu }
         // AppKit may select the word under the click while constructing its
         // menu. Keep the user's existing range so Copy copies that selection.

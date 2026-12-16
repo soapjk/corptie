@@ -229,13 +229,27 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             let before = clip.bounds.minY
             let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
                 wheelCount: 1, wheel1: direction, wheel2: 0, wheel3: 0))
+            let started = CACurrentMediaTime()
             scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
             let target = clip.bounds.minY
-            try await Task.sleep(for: .milliseconds(35))
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                // Inspect the actual animation before yielding. A busy main
+                // queue can resume the 35 ms sample after the animation ends.
+                let animation = try XCTUnwrap(clip.layer?.animation(forKey: "bounds") as? CABasicAnimation)
+                let from = try XCTUnwrap(animation.fromValue as? NSValue).rectValue.minY
+                let to = try XCTUnwrap(animation.toValue as? NSValue).rectValue.minY
+                XCTAssertGreaterThan(animation.duration, 0)
+                XCTAssertEqual(from, before, accuracy: 0.5)
+                XCTAssertEqual(to, target, accuracy: 0.5)
+                XCTAssertGreaterThan((to - from) * CGFloat(direction), 0)
+                try await Task.sleep(for: .milliseconds(35))
                 let presented = try XCTUnwrap(clip.layer?.presentation()).bounds.minY
                 XCTAssertGreaterThan((presented - before) * CGFloat(direction), 0)
-                XCTAssertGreaterThan((target - presented) * CGFloat(direction), 0)
+                if CACurrentMediaTime() - started < animation.duration {
+                    XCTAssertGreaterThan((target - presented) * CGFloat(direction), 0)
+                } else {
+                    XCTAssertGreaterThanOrEqual((target - presented) * CGFloat(direction), 0)
+                }
             }
             var previous = before
             for _ in 0..<8 {

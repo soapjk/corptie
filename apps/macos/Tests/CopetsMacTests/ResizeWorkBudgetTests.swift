@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMac
 
 @MainActor
@@ -202,6 +203,30 @@ final class ResizeWorkBudgetTests: XCTestCase {
         coordinator.apply(rows: [process], contentRevision: 3)
         XCTAssertEqual(table.numberOfRows, 1)
         XCTAssertEqual(nativeTable.fullReloadCount, reloads, "Process expansion, updates and collapse must retain the native table")
+    }
+
+    func testVisibleResizeDoesNotRebuildHostingRoot() async throws {
+        let row = AppKitChatTimelineRow(id: "ordinary", contentRevision: 1,
+            nativeText: String(repeating: "Read this text as the width changes. ", count: 16), copyText: "",
+            nativeStyle: .agent, title: "", metadata: "", expandableTurnId: nil, isExpanded: false, showsHeader: false)
+        let cell = AppKitSharedMessageTextCell(identifier: .init("measured-width"))
+        cell.setContent(row, availableWidth: 650, onToggleExpansion: { _ in })
+        let root = try XCTUnwrap(cell.subviews.first)
+        let original = (cell.hostUpdateCount, cell.contentConfigurationCount)
+        let worker = ConversationTextMeasurement()
+        for width: CGFloat in [480, 360, 480, 590] {
+            var plan: MessageResizePlan?
+            var requests: [ConversationTextMeasurement.Request] = []
+            XCTAssertTrue(cell.prepareResize(row, width: width, deferTables: true,
+                                             measure: true, plan: &plan, requests: &requests))
+            let batch = await worker.layoutBatch(requests, preview: nil)
+            let heights = try XCTUnwrap(batch?.heights)
+            XCTAssertEqual(heights.count, 1)
+            XCTAssertNotEqual(cell.reflow(row, availableWidth: width, plan: plan, heights: heights), .needsContent)
+            XCTAssertTrue(root === cell.subviews.first)
+        }
+        XCTAssertEqual(cell.hostUpdateCount, original.0)
+        XCTAssertEqual(cell.contentConfigurationCount, original.1)
     }
 
     func testWidthUpdateKeepsTheHostingRootAndContentConfiguration() {

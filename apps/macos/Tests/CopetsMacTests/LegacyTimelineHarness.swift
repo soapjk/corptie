@@ -1864,7 +1864,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 }
                 let row = rows[index]
                 switch cell.reflow(row, availableWidth: measurementWidth) {
-                case .unchanged:
+                case .unchanged, .widthOnly:
                     continue
                 case .resized:
                     // The hosted text rewraps after this pass. Discard the old SDK

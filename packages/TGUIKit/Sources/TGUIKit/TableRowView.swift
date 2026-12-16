@@ -10,7 +10,11 @@ open class TableRowView: NSTableRowView, CALayerDelegate {
     private var animatedView: RowAnimateView?
 
     private var longDisposable: MetaDisposable?
-    private let animatableContentObserver = AnimatableContentObserver()
+    private lazy var animatableContentObserver = AnimatableContentObserver()
+
+    /// Static rows can avoid forwarding every clip and document change to
+    /// an empty updateAnimatableContent(). Keep existing row types opted in.
+    open class var observesAnimatableContent: Bool { true }
     
     public internal(set) var isResorting: Bool = false {
         didSet {
@@ -716,6 +720,7 @@ open class TableRowView: NSTableRowView, CALayerDelegate {
     
 
     private func _updateListeners() {
+        guard Self.observesAnimatableContent else { return }
         animatableContentObserver.update(for: self, target: self, selector: #selector(_updateAnimatableContent), options: [.contentBounds, .documentFrame, .ownFrame])
     }
 

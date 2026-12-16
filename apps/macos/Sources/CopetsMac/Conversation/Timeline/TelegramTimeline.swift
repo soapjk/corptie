@@ -5,6 +5,11 @@ import CorptieClientCore
 
 struct TelegramTimeline: NSViewRepresentable {
     let input: AppKitChatTimelineView
+    var resizeMode = ConversationTextMeasurement.ResizeMode.configured
+    #if CORPTIE_RESIZE_PROFILE
+    var useMeasuredRowChanges = true
+    var limitResizeWork = true
+    #endif
     @State private var disclosureSession: String?
     @State private var disclosures: [String: ExecutionPhaseDisclosure] = [:]
     @State private var disclosureRevision: UInt64 = 0
@@ -240,6 +245,11 @@ struct TelegramTimeline: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TableView {
         let table = TelegramTimelineTableView(frame: NSRect(x: 0, y: 0, width: 480, height: 320), isFlipped: false)
+        #if CORPTIE_RESIZE_PROFILE
+        table.useMeasuredRowChanges = useMeasuredRowChanges
+        table.limitResizeWork = limitResizeWork
+        #endif
+        table.allowsProsePreview = resizeMode == .preview
         table.mergesSaveVisibleInOneGroup = true
         table.getBackgroundColor = { .clear }
         let state = context.coordinator
@@ -300,7 +310,9 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         table.scrollDidUpdate = { [weak table, weak state] _ in
             guard let table else { return }
-            table.prepareEnteringRows()
+            #if CORPTIE_RESIZE_PROFILE
+            if !table.limitResizeWork { table.prepareEnteringRows() }
+            #endif
             state?.scheduleLatestReport(in: table)
             state?.schedulePosition(in: table)
         }
@@ -625,11 +637,36 @@ struct TelegramTimeline: NSViewRepresentable {
     }
 }
 
+#if CORPTIE_RESIZE_PROFILE
+// The isolated benchmark window is the only observer. Normal builds have no
+// clock reads, callbacks or per-window state, including in Release.
+@MainActor
+protocol TimelineResizeProfiling: AnyObject {
+    func recordResize(_ phase: TimelineResizeTimer.Phase, cpuMS: Double)
+}
+
+@MainActor
+struct TimelineResizeTimer {
+    enum Phase {
+        case preparation, cards, subtree, viewport, commit(applied: Bool)
+        case rows(direct: Int, widthOnly: Int, probes: Int, notified: Int)
+        case nativeWidth, layerInstall, handoff, nativeHandoff
+    }
+
+    private let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+
+    func finish(_ phase: Phase, in window: NSWindow?) {
+        let elapsed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+        (window as? TimelineResizeProfiling)?.recordResize(phase, cpuMS: Double(elapsed) / 1e6)
+    }
+}
+#endif
+
 final class TelegramTimelineTableView: TableView {
     @MainActor private struct ResizeRequest {
         weak var cell: TelegramMessageCell?
         weak var model: TelegramTimelineItem?
-        let width: CGFloat
+        var width: CGFloat
         var waitsForEnd = false
 
         var isBound: Bool {
@@ -645,22 +682,116 @@ final class TelegramTimelineTableView: TableView {
     // A row can be waiting for visibility, the end of a drag, or both.
     private var parkedWidths: [ObjectIdentifier: ResizeRequest] = [:]
     private var scheduledResize = false
+    private var checkEnteringRows = false
+    private var settlingBottom = false
     private var endingResize = false
     private var resizeTask: Task<Void, Never>?
     private var measurement: ConversationTextMeasurement?
     private var measuringTargets: [ResizeRequest] = []
+    private static let textResizeInterval = ConversationTextMeasurement.PreviewPolicy.interval
+    private typealias Measurement = ConversationTextMeasurement
+    private struct PreviewTicket {
+        weak var host: ProseResizeHost?
+        let index: Int
+        let revision: UInt64
+        let appearance: NSAppearance.Name
+        let scale: CGFloat
+        let generation: UInt64
+        let request: Measurement.PreviewRequest
+    }
+    var allowsProsePreview = false
+    private weak var activeProse: ProseResizeHost?
+    private var previewGeneration: UInt64 = 0
+    private var sampledInDrag = false
+    private var inputOwnsProse = false
+    private(set) var previewCommits = 0
+    private var nextTextResize: ContinuousClock.Instant?
     private var resizeActive = false
+    private var lastScrollOrigin: NSPoint?
+    private var deferredScrollUpdate = false
     // A nil measurer uses exactly the same coalescing and geometry with
     // native synchronous sizing. This keeps paired measurements comparable.
-    var resizeMeasurer: (@MainActor (ConversationTextMeasurement, [ConversationTextMeasurement.Request]) async -> [CGFloat])? = {
-        await $0.heights(for: $1)
+    var resizeMeasurer: (@MainActor (ConversationTextMeasurement, [ConversationTextMeasurement.Request],
+        ConversationTextMeasurement.PreviewRequest?) async -> ConversationTextMeasurement.BatchResult?)? = {
+        await $0.layoutBatch($1, preview: $2)
     }
     private(set) var resizeCommits = 0
     private(set) var measuredBatches = 0
     private(set) var heightInvalidations = 0
-    var hasPendingResize: Bool { scheduledResize || resizeTask != nil || !pendingWidths.isEmpty }
+    #if CORPTIE_RESIZE_PROFILE
+    var useMeasuredRowChanges = true
+    var limitResizeWork = true
+    fileprivate(set) var skippedLaneFrames = 0
+    private(set) var resizePreflights = 0
+    private(set) var resizeProbes = 0
+    private(set) var directHeightChanges = 0
+    private(set) var resizeNotifications = 0
+    #else
+    private let useMeasuredRowChanges = true
+    private let limitResizeWork = true
+    #endif
+    var hasPendingResize: Bool { scheduledResize || resizeTask != nil || !pendingWidths.isEmpty || settlingBottom }
 
-    func forgetReadingPosition() { readingPosition = nil }
+    func forgetReadingPosition() {
+        if sampledInDrag || activeProse != nil { endProseInteraction() }
+        readingPosition = nil
+    }
+
+    func didInstallPreview(_ host: ProseResizeHost) {
+        if host === activeProse { previewCommits += 1 }
+    }
+
+    func endProseInteraction() {
+        inputOwnsProse = isResizing
+        finishProse()
+    }
+
+    private func finishProse() {
+        activeProse?.finish()
+        activeProse = nil
+        previewGeneration &+= 1
+    }
+
+    private func previewTicket(_ candidate: (host: ProseResizeHost, index: Int, measurement: Int)?,
+                               requests: [Measurement.Request]) -> PreviewTicket? {
+        guard let candidate, let window else { return nil }
+        let host = candidate.host
+        let visible = host.visibleRect.intersection(host.bounds)
+        let scale = window.backingScaleFactor
+        guard !visible.isEmpty, requests.indices.contains(candidate.measurement),
+              Measurement.PreviewPolicy.allocation(width: requests[candidate.measurement].width,
+                  height: visible.height, scale: scale) != nil else { return nil }
+        if readingPosition == nil { readingPosition = TimelineResizePosition(in: self) }
+        guard let placement = readingPosition?.placement(for: host, visible: visible) else { return nil }
+        let appearance = host.effectiveAppearance.name
+        let request = Measurement.PreviewRequest(index: candidate.measurement, placement: placement,
+            viewportHeight: clipView.bounds.height, scale: scale, appearance: appearance)
+        activeProse = host
+        host.owner = self
+        return PreviewTicket(host: host, index: candidate.index, revision: host.revision,
+            appearance: appearance, scale: scale, generation: previewGeneration, request: request)
+    }
+
+    private func acceptedPreview(_ result: Measurement.PreviewOutcome, ticket: PreviewTicket?,
+                                 index: Int, row: AppKitChatTimelineRow, plan: MessageResizePlan?,
+                                 cell: AppKitSharedMessageTextCell) -> Measurement.VisibleBand? {
+        guard let ticket, ticket.index == index, ticket.generation == previewGeneration, !inputOwnsProse,
+              let host = ticket.host, host === activeProse, host.owner === self,
+              host.revision == ticket.revision, let plan, plan.prose == ticket.request.requestIndex,
+              cell.previewCandidate(for: row, plan: plan) === host,
+              ticket.appearance == host.effectiveAppearance.name, ticket.scale == window?.backingScaleFactor,
+              case .ready(let band) = result else { return nil }
+        return band
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        // Tiling the clip can move it before the first cell requests a new
+        // width. Capture only the cheap bottom case before that happens.
+        if resizeActive, readingPosition == nil, newSize.width != frame.width, isAtBottom, isResizing {
+            readingPosition = TimelineResizePosition(in: self)
+        }
+        super.setFrameSize(newSize)
+    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window != nil, window !== newWindow { pauseResize() }
@@ -700,15 +831,83 @@ final class TelegramTimelineTableView: TableView {
             return
         default: break
         }
+        if allowsProsePreview {
+            previewGeneration &+= 1
+            sampledInDrag = false
+            inputOwnsProse = false
+            if pendingWidths.isEmpty && resizeTask == nil { finishProse() }
+        }
+        flushResizeScrollUpdate()
         // Let AppKit finish updating the lane. An in-flight prose batch will
         // also drain parked rows when it returns, even without a new frame.
-        guard !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
+        guard !pendingWidths.isEmpty || !parkedWidths.isEmpty else {
+            if resizeTask == nil {
+                if let position = readingPosition, position.followsLatest, !isAtBottom {
+                    position.restore(in: self)
+                }
+                forgetReadingPosition()
+            }
+            return
+        }
         endingResize = true
         scheduleResize()
     }
 
+    private func finishResizePosition() {
+        if allowsProsePreview { finishProse() }
+        guard let position = readingPosition, position.followsLatest else {
+            forgetReadingPosition()
+            return
+        }
+        // Automatic row sizing may adjust the clip after the final commit.
+        // Keep the pin for that layout pass only, never across user input.
+        guard !settlingBottom else { return }
+        settlingBottom = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.settlingBottom = false
+            guard self.readingPosition === position, !self.hasPendingResize, !self.isResizing else { return }
+            if self.documentView?.needsLayout == true { self.documentView?.layoutSubtreeIfNeeded() }
+            if !self.isAtBottom { position.restore(in: self) }
+            self.forgetReadingPosition()
+        }
+    }
+
     private var isResizing: Bool {
         documentView?.inLiveResize == true || ConsoleNativeSplitView.isResizing(self)
+    }
+
+    override func scheduleScrollUpdate() {
+        // Self-sizing can move the clip again after the row update. Resolve a
+        // live bottom pin before publishing that move as a change of intent.
+        // Navigation, wheel and live-scroll input clear this anchor first.
+        if clipView.bounds.minY > 0.5, let position = readingPosition,
+           position.followsLatest, isResizing {
+            position.restore(in: self)
+        }
+        let origin = clipView.bounds.origin
+        // A change to the viewport alone doesn't imply a new scroll intent.
+        // layout() still prepares newly visible rows, including on height growth.
+        if lastScrollOrigin == origin, !liveScrolling, !clipView.isAnimateScrolling, isResizing {
+            deferredScrollUpdate = true
+            return
+        }
+        // A retained row can return without a layout callback. Queue the
+        // visibility check directly on vertical movement, before the deferred
+        // scroll report. Do not ask AppKit for row heights in a bounds observer.
+        if limitResizeWork, resizeActive, !parkedWidths.isEmpty, lastScrollOrigin?.y != origin.y {
+            checkEnteringRows = true
+            scheduleResize()
+        }
+        lastScrollOrigin = origin
+        deferredScrollUpdate = false
+        super.scheduleScrollUpdate()
+    }
+
+    private func flushResizeScrollUpdate() {
+        guard deferredScrollUpdate, resizeActive else { return }
+        deferredScrollUpdate = false
+        super.scheduleScrollUpdate()
     }
 
     private func pauseResize() {
@@ -727,14 +926,21 @@ final class TelegramTimelineTableView: TableView {
     private func resumeResize() {
         guard let window, !window.isMiniaturized, !isHiddenOrHasHiddenAncestor else { return }
         resizeActive = true
+        if deferredScrollUpdate, !isResizing { flushResizeScrollUpdate() }
         guard !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
         endingResize = true
         scheduleResize()
     }
 
     private func stopMeasurement() {
+        activeProse?.discard()
+        activeProse = nil
+        previewGeneration &+= 1
+        sampledInDrag = false
+        inputOwnsProse = false
         resizeTask?.cancel()
         resizeTask = nil
+        nextTextResize = nil
         measurement = nil
         measuringTargets = []
         forgetReadingPosition()
@@ -742,7 +948,13 @@ final class TelegramTimelineTableView: TableView {
 
     func cancelResize() {
         stopMeasurement()
+        lastScrollOrigin = nil
+        checkEnteringRows = false
+        deferredScrollUpdate = false
         pendingWidths.removeAll()
+        for request in parkedWidths.values where request.isBound {
+            request.cell?.defersLaneUntilVisible = false
+        }
         parkedWidths.removeAll()
         endingResize = false
     }
@@ -786,49 +998,90 @@ final class TelegramTimelineTableView: TableView {
     func prepareEnteringRows() {
         guard resizeActive, !parkedWidths.isEmpty, let list = documentView as? NSTableView else { return }
         let live = isResizing
+        // A queued width batch already needs this same range. Let it also
+        // pick up new arrivals, without forcing row sizing on each frame.
+        if limitResizeWork, checkEnteringRows || !pendingWidths.isEmpty { return }
         // Querying rows(in:) can synchronously trigger automatic row sizing.
         // A parked table alone cannot become eligible while still dragging.
         if live && !parkedWidths.values.contains(where: { !$0.waitsForEnd }) { return }
-        resumeRows(in: list.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32)), live: live)
+        resumeRows(in: list.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32)), list: list, live: live)
         if !pendingWidths.isEmpty { scheduleResize() }
     }
 
-    private func resumeRows(in range: NSRange, live: Bool) {
-        for (key, request) in parkedWidths {
-            guard request.isCurrent, let model = request.model else {
+    private func resumeRows(in range: NSRange, list: NSTableView, live: Bool) {
+        for (key, var request) in parkedWidths {
+            guard request.isBound, let cell = request.cell, let model = request.model else {
                 parkedWidths.removeValue(forKey: key)
                 continue
             }
-            if (!live || !request.waitsForEnd) && range.contains(model.index) {
-                pendingWidths[key] = request
-                parkedWidths.removeValue(forKey: key)
+            guard (!live || !request.waitsForEnd), range.contains(model.index),
+                  cell.window != nil else { continue }
+            if cell.defersLaneUntilVisible {
+                // A retained cell's frame may still precede the column resize.
+                // Use the same source of truth as binding a freshly visible row.
+                guard let width = list.tableColumns.first?.width, width > 0 else { continue }
+                cell.resumeLane(for: model, width: width)
             }
+            request.width = cell.laneWidth
+            pendingWidths[key] = request
+            parkedWidths.removeValue(forKey: key)
         }
     }
 
     private func beginResize() {
         guard resizeActive, resizeTask == nil, window != nil, !pendingWidths.isEmpty || !parkedWidths.isEmpty else { return }
         let live = isResizing
-        if live && pendingWidths.isEmpty { return }
-        let range = (documentView as? NSTableView)?.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32))
-        if !live, let range { resumeRows(in: range, live: false) }
+        if live && pendingWidths.isEmpty && !checkEnteringRows { return }
         let measureBatch = live || endingResize
+        // Keep one wake-up per timeline. New frames replace pendingWidths
+        // without walking the rows, making plans or moving the deadline.
+        // Mouse-up also observes the interval and drains the final width.
+        if measureBatch, let deadline = nextTextResize, ContinuousClock.now < deadline {
+            resizeTask = Task(priority: .userInitiated) { [weak self] in
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                guard !Task.isCancelled, let self else { return }
+                self.resizeTask = nil
+                self.beginResize()
+            }
+            return
+        }
+        #if CORPTIE_RESIZE_PROFILE
+        let preparationTimer = TimelineResizeTimer()
+        #endif
+        checkEnteringRows = false
+        let list = documentView as? NSTableView
+        let range = list?.rows(in: clipView.bounds.insetBy(dx: 0, dy: -32))
+        if let list, let range, !parkedWidths.isEmpty, !live || limitResizeWork {
+            resumeRows(in: range, list: list, live: live)
+        }
         endingResize = false
         var targets: [ResizeRequest] = []
         var plans: [MessageResizePlan?] = []
         var measurements: [ConversationTextMeasurement.Request] = []
+        var candidate: (host: ProseResizeHost, index: Int, measurement: Int)?
+        let canPreview = allowsProsePreview && live && sampledInDrag && !inputOwnsProse
+        // The first native sizing reply proves height, not the location of a
+        // reader's character. Keep native fitting for the first unpinned wrap.
+        let useInitialSize = limitResizeWork && measureBatch && (readingPosition?.followsLatest ?? isAtBottom)
+        if let activeProse, activeProse.owner !== self { self.activeProse = nil }
         for (key, request) in pendingWidths where request.isCurrent {
             guard let model = request.model else { continue }
             let shared = request.cell?.content as? AppKitSharedMessageTextCell
             let deferred = request.waitsForEnd || shared?.hasDeferredTables == true
             let outside = range?.contains(model.index) == false
             if (live && request.waitsForEnd) || ((measureBatch || deferred) && outside) {
+                // AppKit can retain offscreen cells through the entire drag.
+                // Leave their request parked instead of replacing it per frame.
+                if limitResizeWork, live, outside, !deferred {
+                    request.cell?.defersLaneUntilVisible = true
+                }
                 parkedWidths[key] = request
                 continue
             }
             var plan: MessageResizePlan?
             if let shared, !shared.prepareResize(model.row, width: request.width, deferTables: live,
-                measure: resizeMeasurer != nil && (measureBatch || deferred), plan: &plan, requests: &measurements) {
+                measure: resizeMeasurer != nil && (measureBatch || deferred), plan: &plan, requests: &measurements,
+                position: readingPosition, useGeometry: useMeasuredRowChanges, useInitialSize: useInitialSize) {
                 if shared.hasDeferredTables {
                     var parked = request
                     parked.waitsForEnd = true
@@ -836,55 +1089,119 @@ final class TelegramTimelineTableView: TableView {
                 }
                 continue
             }
+            if canPreview, let shared, let plan, let measurement = plan.prose,
+               let host = shared.previewCandidate(for: model.row, plan: plan),
+               activeProse == nil || activeProse === host {
+                let height = host.visibleRect.height
+                if let current = candidate {
+                    let currentHeight = current.host.visibleRect.height
+                    if height > currentHeight || (height == currentHeight && model.index < (targets[current.index].model?.index ?? .max)) {
+                        candidate = (host, targets.count, measurement)
+                    }
+                } else {
+                    candidate = (host, targets.count, measurement)
+                }
+            }
             targets.append(request)
             plans.append(plan)
         }
         pendingWidths.removeAll(keepingCapacity: true)
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else {
+            if !live { finishResizePosition() }
+            return
+        }
         // A one-off programmatic frame change must settle by the next
         // AppKit layout pass, including a hidden window before presentation.
         guard !measurements.isEmpty, let measure = resizeMeasurer else {
-            commitResize(targets, plans: plans, heights: [], deferTables: live)
+            if measureBatch { nextTextResize = .now.advanced(by: Self.textResizeInterval) }
+            commitResize(targets, plans: plans, batch: nil, deferTables: live)
             return
         }
         // One serial batch per timeline plus the newest target per mounted
-        // cell. Finish a sampled width as a whole, even when a newer one is
-        // waiting. Never apply its heights to a different card width.
+        // cell. Never apply sampled heights to a different card width.
+        let ticket = previewTicket(candidate, requests: measurements)
+        if live && allowsProsePreview { sampledInDrag = true }
         measuredBatches += 1
         let worker = measurement ?? ConversationTextMeasurement()
         measurement = worker
         measuringTargets = targets
+        #if CORPTIE_RESIZE_PROFILE
+        preparationTimer.finish(.preparation, in: window)
+        #endif
         resizeTask = Task(priority: .userInitiated) { [weak self, measurements] in
             guard !Task.isCancelled else { return }
-            let heights = await ChatPerformanceTrace.measure("TimelineResizeMeasure") {
-                await measure(worker, measurements)
+            let result = await ChatPerformanceTrace.measure("TimelineResizeMeasure") {
+                // Count from dispatch, so a slow measurement consumes the
+                // interval instead of adding another delay on completion.
+                if measureBatch { self?.nextTextResize = .now.advanced(by: Self.textResizeInterval) }
+                return await measure(worker, measurements, ticket?.request)
             }
             guard !Task.isCancelled, let self else { return }
             self.measuringTargets = []
-            ChatPerformanceTrace.measure("TimelineResizeCommit") {
-                self.commitResize(targets, plans: plans, heights: heights, deferTables: live)
+            if let result {
+                ChatPerformanceTrace.measure("TimelineResizeCommit") {
+                    self.commitResize(targets, plans: plans, batch: result, deferTables: live, ticket: ticket)
+                }
+            } else if ticket?.generation == self.previewGeneration {
+                self.finishProse()
             }
+            guard !Task.isCancelled else { return }
             self.resizeTask = nil
             self.beginResize()
         }
     }
 
-    private func commitResize(_ targets: [ResizeRequest], plans: [MessageResizePlan?], heights: [CGFloat],
-                              deferTables: Bool) {
+    private func commitResize(_ targets: [ResizeRequest], plans: [MessageResizePlan?], batch: Measurement.BatchResult?,
+                              deferTables: Bool, ticket: PreviewTicket? = nil) {
         guard window != nil, let list = documentView as? NSTableView else { return }
+        #if CORPTIE_RESIZE_PROFILE
+        let commitTimer = TimelineResizeTimer()
+        let before = resizeCommits
+        var confirmedWidthOnly = 0
+        defer { commitTimer.finish(.commit(applied: resizeCommits != before), in: window) }
+        #endif
         var dirty = IndexSet()
+        var changed = IndexSet()
+        var measuredLine: Measurement.LinePosition?
+        var appliedWidthOnly = false
         let live = isResizing
         // A prose-only batch can finish after mouse-up. Conversely a new
         // drag can start while the previous final widths are being measured.
         let holdTables = deferTables || live
-        if let position = readingPosition, abs(position.expectedOrigin - clipView.bounds.minY) > 0.5 {
+        let pinned = readingPosition?.followsLatest == true
+        var fitOnlyDirtyCells = limitResizeWork && live && batch != nil
+        defer {
+            // A stale batch may return after mouse-up while the final width
+            // is still queued. Keep the same anchor for its replacement.
+            if !live, pendingWidths.isEmpty {
+                finishResizePosition()
+            }
+        }
+        // Self-sizing can shift the clip between two samples. Keep the
+        // bottom pin until actual scroll input, navigation or drag end.
+        if let position = readingPosition, !pinned,
+           abs(position.expectedOrigin - clipView.bounds.minY) > 0.5 {
             forgetReadingPosition()
         }
-        for (request, plan) in zip(targets, plans) {
+        #if CORPTIE_RESIZE_PROFILE
+        let cardsTimer = TimelineResizeTimer()
+        #endif
+        for slot in targets.indices {
+            let request = targets[slot]
+            let plan = plans[slot]
             guard request.isCurrent, let model = request.model, let cell = request.cell,
-                  let content = cell.content, let index = timelineIndex(of: model) else { continue }
-            if !live, request.width != cell.laneWidth { continue }
+                  let content = cell.content else { continue }
             let shared = content as? AppKitSharedMessageTextCell
+            if request.width != cell.laneWidth {
+                guard live else { continue }
+                // A reverse drag may already be back at the displayed width.
+                // Let the pending request settle it without flashing the old one.
+                if let displayed = shared?.measuredWidth,
+                   !Measurement.PreviewPolicy.accepts(width: request.width, displayed: displayed, latest: cell.laneWidth) {
+                    continue
+                }
+            }
+            guard let index = timelineIndex(of: model) else { continue }
             if live, shared?.canClipTableToLane == true {
                 // The next gesture began before a previous measurement returned.
                 deferResizeUntilEnd(cell, model: model)
@@ -895,9 +1212,29 @@ final class TelegramTimelineTableView: TableView {
             }
             if readingPosition == nil { readingPosition = TimelineResizePosition(in: self) }
             let result: TimelineCellReflow
+            var effect = Measurement.RowEffect.systemFitting
             if let shared {
-                result = shared.reflow(model.row, availableWidth: request.width, plan: plan, heights: heights,
-                    deferTables: holdTables)
+                let band = live && ticket?.index == slot
+                    ? acceptedPreview(batch?.preview ?? .notRequested, ticket: ticket, index: slot,
+                                      row: model.row, plan: plan, cell: shared) : nil
+                if let batch, plan?.baseline != nil {
+                    effect = shared.validatedRowEffect(batch.rowEffects, plan: plan, row: model.row)
+                    // A staged band leaves the native text at its earlier size. Its
+                    // host must deliver the new fitting height before AppKit moves
+                    // the clip, otherwise coverage and the reading line use old bounds.
+                    if case .heightChanged = effect,
+                       band != nil || (batch.linePosition == nil && shared.readingCharacter(readingPosition) != nil) {
+                        effect = .systemFitting
+                    }
+                }
+                result = shared.reflow(model.row, availableWidth: request.width, plan: plan, heights: batch?.heights ?? [],
+                    deferTables: holdTables, preview: band)
+                if let line = batch?.linePosition, line.requestIndex == plan?.prose,
+                   let plan, line.width == plan.cardWidth - ChatBubbleWidthPolicy.horizontalPadding,
+                   result != .needsContent, result != .unchanged, effect != .systemFitting,
+                   shared.readingCharacter(readingPosition) == line.character {
+                    measuredLine = line
+                }
             } else {
                 result = content.reflow(model.row, availableWidth: request.width)
                 // The last live frame may already have applied the final width.
@@ -911,15 +1248,69 @@ final class TelegramTimelineTableView: TableView {
             // its gutters. Passing the reduced lane would inset it twice.
             if result == .needsContent { cell.bind(model, width: cell.frame.width) }
             let checkHeight = !live && shouldRemeasureAfterResize(cell)
-            if result != .unchanged || checkHeight { dirty.insert(index) }
+            if checkHeight || result == .needsContent {
+                fitOnlyDirtyCells = false
+                dirty.insert(index)
+            } else if result != .unchanged {
+                switch effect {
+                case .unchangedHeight:
+                    #if CORPTIE_RESIZE_PROFILE
+                    confirmedWidthOnly += 1
+                    #endif
+                    appliedWidthOnly = true
+                case .heightChanged:
+                    // Only the leaf can change height. AppKit still owns the resulting row frame.
+                    changed.insert(index)
+                case .systemFitting:
+                    if result == .widthOnly && plan?.baseline == nil {
+                        appliedWidthOnly = true
+                    } else {
+                        if plan?.hasStableBody != true || plan?.prose == nil || plan?.baseline != nil {
+                            fitOnlyDirtyCells = false
+                        }
+                        dirty.insert(index)
+                    }
+                }
+            }
         }
-        guard !dirty.isEmpty else { return }
+        #if CORPTIE_RESIZE_PROFILE
+        cardsTimer.finish(.cards, in: window)
+        #endif
+        guard !dirty.isEmpty || !changed.isEmpty || appliedWidthOnly else { return }
         resizeCommits += 1
+        // At the latest edge the regular layout pass can display a width-only
+        // change. A reader further up may need to pin a rewrapped text line.
+        if dirty.isEmpty, changed.isEmpty, isAtBottom { return }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
             context.allowsImplicitAnimation = false
-            list.layoutSubtreeIfNeeded()
-            var changed = IndexSet()
+            #if CORPTIE_RESIZE_PROFILE
+            let rowsTimer = TimelineResizeTimer()
+            let direct = changed.count
+            directHeightChanges += direct
+            let startProbes = resizeProbes
+            #endif
+            // SwiftUI can install a new prose frame after noteHeightOfRows. A preview
+            // must have the new bounds before coverage is checked, and a changed
+            // text origin must be current before converting the reader's line.
+            let needsPlacement = activeProse?.isPresenting == true || (measuredLine != nil && !changed.isEmpty)
+            let needsNativeLine = changed.isEmpty && measuredLine == nil
+                && (!useMeasuredRowChanges || readingPosition?.hasTextAnchor == true)
+            // Without an exact prior frame, ask the SDK for the cell's
+            // fitting size once. Plain fixed-size text at the latest edge
+            // doesn't require laying out the hierarchy before that query.
+            // Dynamic cards, scroll thresholds and readers keep the full pass.
+            let fitLocally = fitOnlyDirtyCells && readingPosition?.followsLatest == true
+                && !needsPlacement && !needsNativeLine
+            if (!dirty.isEmpty && !fitLocally) || needsPlacement || needsNativeLine {
+                #if CORPTIE_RESIZE_PROFILE
+                resizePreflights += 1
+                #endif
+                list.layoutSubtreeIfNeeded()
+                #if CORPTIE_RESIZE_PROFILE
+                rowsTimer.finish(.subtree, in: window)
+                #endif
+            }
             var stale = IndexSet()
             var restoreSelections: [() -> Void] = []
             for index in dirty {
@@ -928,6 +1319,9 @@ final class TelegramTimelineTableView: TableView {
                     continue
                 }
                 let frame = list.rect(ofRow: index)
+                #if CORPTIE_RESIZE_PROFILE
+                resizeProbes += 1
+                #endif
                 guard abs(ceil(cell.fittingSize.height) - frame.height) >= 0.5 else { continue }
                 changed.insert(index)
                 // AppKit can retain the taller native row after text unwraps.
@@ -940,13 +1334,24 @@ final class TelegramTimelineTableView: TableView {
             }
             if !changed.isEmpty {
                 heightInvalidations += changed.count
+                #if CORPTIE_RESIZE_PROFILE
+                resizeNotifications += 1
+                #endif
                 updateAutomaticRowHeights(changed, resettingContainersAt: stale)
                 for restore in restoreSelections { restore() }
             }
+            #if CORPTIE_RESIZE_PROFILE
+            rowsTimer.finish(.rows(direct: direct, widthOnly: confirmedWidthOnly,
+                                   probes: resizeProbes - startProbes, notified: changed.count), in: window)
+            let viewportTimer = TimelineResizeTimer()
+            #endif
             didLayoutViewport?(self)
-            readingPosition?.restore(in: self)
+            readingPosition?.restore(in: self, measuredLine: measuredLine)
+            activeProse?.validateCoverage()
+            #if CORPTIE_RESIZE_PROFILE
+            viewportTimer.finish(.viewport, in: window)
+            #endif
         }
-        if !live { forgetReadingPosition() }
     }
 
     var didLayoutViewport: ((TableView) -> Void)?
@@ -957,6 +1362,11 @@ final class TelegramTimelineTableView: TableView {
         guard let message = cell as? TelegramMessageCell else { return false }
         defer { message.needsHeightCheck = false }
         return message.needsHeightCheck
+    }
+
+    override func scrollWillStartLiveScrolling() {
+        forgetReadingPosition()
+        super.scrollWillStartLiveScrolling()
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -997,6 +1407,7 @@ final class TelegramTimelineTableView: TableView {
         super.layout()
         prepareEnteringRows()
         didLayoutViewport?(self)
+        activeProse?.validateCoverage()
     }
 }
 
@@ -1040,7 +1451,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         super.init(NSSize(width: width, height: 0), stableId: row.id)
     }
 
-    @MainActor func cell(width: CGFloat, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
+    @MainActor func cell(width: CGFloat, preview: Bool = false, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
         let identifier = NSUserInterfaceItemIdentifier("corptie.telegramTimeline")
         let cell: NSTableCellView & AppKitChatRowRendering
         if MacSharedMessageTextCard.supports(row) {
@@ -1048,6 +1459,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         } else {
             cell = existing as? AppKitChatNativeTextCell ?? AppKitChatNativeTextCell(identifier: identifier)
         }
+        (cell as? AppKitSharedMessageTextCell)?.allowsProsePreview = preview
         cell.updateAppearance(skin: skin)
         cell.setContent(row, availableWidth: width, baseDirectory: baseDirectory, onToggleExpansion: toggle, onAction: action)
         return cell
@@ -1067,6 +1479,9 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
 }
 
 private final class TelegramTimelineRow: TableRowView {
+    // The timeline drives its own process clock and text reveal.
+    override class var observesAnimatableContent: Bool { false }
+
     func refreshProcessElapsed() {
         (item as? TelegramTimelineItem)?.mountedCell?.content?.refreshProcessElapsed(now: Date())
     }
@@ -1104,14 +1519,16 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
     private static let fullLaneThreshold = WorkbenchStyle.readingWidth + 2 * WorkbenchStyle.readingInset
     fileprivate private(set) var laneWidth: CGFloat = 0
     fileprivate var needsHeightCheck = false
+    fileprivate var defersLaneUntilVisible = false
 
     func bind(_ model: TelegramTimelineItem, width: CGFloat) {
+        defersLaneUntilVisible = false
         needsHeightCheck = false
         if self.model?.mountedCell === self { self.model?.mountedCell = nil }
         self.model = model
         model.mountedCell = self
         let lane = model.readingLane(viewportWidth: width)
-        let renderer = model.cell(width: max(1, lane.width), reusing: content)
+        let renderer = model.cell(width: max(1, lane.width), preview: timeline?.allowsProsePreview == true, reusing: content)
         if renderer !== content {
             content?.removeFromSuperview()
             content?.releaseRenderingResources()
@@ -1136,9 +1553,24 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         let previousWidth = frame.width
         super.setFrameSize(newSize)
         let width = frame.width
-        guard width != previousWidth, width > 0,
-              !fixedSpan || width < Self.fullLaneThreshold, let model else { return }
+        guard width != previousWidth, width > 0 else { return }
+        if defersLaneUntilVisible {
+            #if CORPTIE_RESIZE_PROFILE
+            timeline?.skippedLaneFrames += 1
+            #endif
+            return
+        }
+        guard !fixedSpan || width < Self.fullLaneThreshold, let model else { return }
         updateLane(model.readingLane(viewportWidth: width), width: width, model: model)
+    }
+
+    fileprivate func resumeLane(for model: TelegramTimelineItem, width: CGFloat) {
+        let lane = model.readingLane(viewportWidth: width)
+        // The caller moves the existing request to the pending batch. Set
+        // laneWidth first so updating constraints cannot submit it twice.
+        laneWidth = lane.width
+        defersLaneUntilVisible = false
+        updateLane(lane, width: width, model: model)
     }
 
     private func updateLane(_ lane: CGRect, width: CGFloat, model: TelegramTimelineItem) {

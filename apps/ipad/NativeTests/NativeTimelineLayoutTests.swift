@@ -86,6 +86,45 @@ import CorptieConversation
         return view
     }
 
+    func testPreviewMatchesNativeLineGeometryAndLifecycle() async throws {
+        typealias Measure = ConversationTextMeasurement
+        let entry = PadMessageLayout.entry(text: "### 中英 Mixed\n\n" +
+            String(repeating: "**粗体** with emphasis e\u{301} and emoji 👩🏽‍💻. اختبار العربية。\n", count: 72), style: .agent)
+        let source = try XCTUnwrap(Measure.Source(entry.attributed))
+        let storage = NSTextStorage(attributedString: entry.attributed)
+        let manager = ConversationAppendLayoutManager()
+        let container = NSTextContainer(size: .zero)
+        storage.addLayoutManager(manager)
+        manager.addTextContainer(container)
+        let native = UITextView(frame: .zero, textContainer: container)
+        native.isEditable = false
+        native.isScrollEnabled = false
+        native.textContainerInset = .zero
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        let worker = Measure()
+        let index = entry.attributed.length / 2
+        for (width, scale): (CGFloat, CGFloat) in [(320.5, 2), (280, 3)] {
+            container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            manager.ensureLayout(for: container)
+            let line = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: index), effectiveRange: nil)
+            let request = Measure.PreviewRequest(index: 0,
+                placement: .line(utf16Index: index, offsetFromVisibleTop: 0),
+                viewportHeight: 245, scale: scale, traits: native.traitCollection)
+            let batch = await worker.layoutBatch([.init(source, width: width)], preview: request)
+            guard case .ready(let band) = batch?.preview else { return XCTFail("Missing UIKit text band") }
+            XCTAssertEqual(band.size.height, ceil(manager.usedRect(for: container).height))
+            XCTAssertEqual(try XCTUnwrap(band.lineTop), line.minY, accuracy: 0.5)
+            XCTAssertEqual(band.image.width, Int(ceil(width * scale)))
+            XCTAssertEqual(band.scale, scale)
+            XCTAssertLessThan(band.rect.height, band.size.height)
+            XCTAssertTrue(band.covers(CGRect(x: 0, y: line.minY, width: width, height: 245)))
+            XCTAssertNil(entry.cachedSize(width: width, view: native))
+        }
+        XCTAssertNil(Measure.PreviewPolicy.allocation(width: 640, height: 1000, scale: 3))
+        XCTAssertEqual(entry.measurementCount, 0)
+    }
+
     func testSystemSizeIsReusedAcrossRecreatedTextViews() {
         let text = String(repeating: "Long **Markdown** with a [link](https://example.com).\n", count: 150)
         let entry = PadMessageLayout.entry(text: text, style: .agent)
@@ -405,17 +444,345 @@ import CorptieConversation
     }
     func testWidthChangesReconfigureHostedCardsWithoutStaleMargins() async throws {
         try await start()
+        let initial = controller.snapshotCount
         for width in [CGFloat(768), 393, 430, 393] {
             window.frame.size.width = width
             window.setNeedsLayout()
             await settle()
             assertBottom()
+            XCTAssertEqual(controller.snapshotCount, initial)
             for cell in scroll.visibleCells {
                 XCTAssertEqual(cell.frame.minX, PadTimelineLayoutMetrics.horizontalMargin, accuracy: 1)
                 XCTAssertEqual(cell.frame.width, scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin, accuracy: 1)
             }
         }
     }
+    private actor ResizeTransport {
+        private(set) var requests = 0
+        func attempted() { requests += 1 }
+    }
+
+    private var paginationEvents: [Bool] = []
+    private var actionCount = 0
+    private var saveCount = 0
+
+    private func mountCompletedProse(mode: ConversationTextMeasurement.ResizeMode, transport: ResizeTransport,
+                                     completed: Bool = true) async throws {
+        let local = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in await transport.attempted(); throw CancellationError() },
+            bytes: { _ in await transport.attempted(); throw CancellationError() })
+        let connection = PadConnection(transportOverride: local)
+        PadMessageLayout.removeAllCachedEntries()
+        let text = "### 长回复\n\n" + String(repeating:
+            "**Markdown** 与 English 文本在调整窗口大小时换行。A multi-line paragraph tests visible layout.\n\n", count: 52)
+        let fields: [String: Any] = ["id": "resize:reply", "turnId": "t1", "type": "agentMessage",
+            "text": text, "presentationRole": "final_answer", "turnStatus": completed ? "completed" : "running"]
+        let message = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+        handle = PadNativeTimelineHandle()
+        let images = imageStore
+        let ids = (0..<159).map { "older:\($0)" } + [message.id]
+        let timeline = PadNativeTimeline<AnyView, AnyView>(ids: ids, versions: [message.id: .init(messages: [message])],
+            ready: true, savedPosition: nil, jumpRevision: 0, keyboard: .init(), handle: handle,
+            imageStore: images, tracksVisibleFrames: false, resizeMode: mode,
+            row: { [weak self] id, width in
+                guard id == message.id else { return AnyView(Text(id).frame(width: width, height: 50)) }
+                return AnyView(MobileMessageBubble(message: message, openHandlerSession: { _ in self?.actionCount += 1 },
+                    canFork: false, laneWidth: width, connection: connection, sessionID: "resize",
+                    resourceSessionID: "resize", images: images, openAttachment: { _ in self?.actionCount += 1 },
+                    canSendSuggestedReply: false, sendSuggestedReply: { _ in self?.actionCount += 1 }))
+            }, composer: AnyView(Color.clear.frame(height: 30)),
+            onScrollView: { [weak self] in self?.scroll = $0 as? UICollectionView },
+            onNearTop: { [weak self] top, user, underfilled in
+                if (user && top) || underfilled { self?.paginationEvents.append(underfilled) }
+            }, onSave: { [weak self] _ in self?.saveCount += 1 },
+            onUserInteraction: {}, onVisibleFrames: { _, _ in })
+        controller = PadNativeTimelineController(input: timeline)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 568)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        await settle()
+    }
+
+    private func resizeWindow(_ width: CGFloat, height: CGFloat = 568) async {
+        window.frame.size = CGSize(width: width, height: height)
+        window.setNeedsLayout()
+        await settle()
+    }
+
+    func testWidthOnlySkipsSnapshotAndRepairsPrefetchedCell() async throws {
+        let transport = ResizeTransport()
+        try await mountCompletedProse(mode: .geometry, transport: transport)
+        let count = controller.snapshotCount
+        for width: CGFloat in [432, 357, 530] {
+            await resizeWindow(width)
+            let body = try XCTUnwrap(textView(in: scroll))
+            let lane = scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+            XCTAssertEqual(body.bounds.width, PadMessageLayout.fullLaneTextWidth(lane), accuracy: 1)
+            XCTAssertEqual(controller.snapshotCount, count)
+            assertBottom()
+        }
+        controller.scrollViewWillBeginDragging(scroll)
+        scroll.setContentOffset(CGPoint(x: 0, y: 310), animated: false)
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        await resizeWindow(402)
+        handle.jump?()
+        await settle()
+        let body = try XCTUnwrap(textView(in: scroll))
+        let lane = scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        XCTAssertEqual(body.bounds.width, PadMessageLayout.fullLaneTextWidth(lane), accuracy: 1)
+        XCTAssertEqual(controller.snapshotCount, count)
+        XCTAssertEqual(controller.previewCommits, 0)
+        assertBottom()
+    }
+
+    func testGeometryOnlyFinishesWithoutPreviewHost() async throws {
+        let transport = ResizeTransport()
+        try await mountCompletedProse(mode: .geometry, transport: transport)
+        let body = try XCTUnwrap(textView(in: scroll))
+        let binding = try XCTUnwrap(body.delegate as? PadMessageText.Coordinator)
+        let lane = try XCTUnwrap(binding.lane)
+        let entry = try XCTUnwrap(binding.layoutEntry)
+        XCTAssertNil(binding.host)
+        let snapshots = controller.snapshotCount
+        controller.setInteractiveResize(true)
+        await resizeWindow(408)
+        await resizeWindow(443)
+        let width = PadMessageLayout.fullLaneTextWidth(lane.width)
+        let size = try XCTUnwrap(binding.acceptedSize(for: entry, width: width))
+        XCTAssertEqual(size.height, body.bounds.height, accuracy: 1)
+        XCTAssertEqual(size.width, body.bounds.width, accuracy: 1)
+        // End during the next sampling window. The native leaf must get the last lane.
+        window.frame.size.width = 473
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+        controller.setInteractiveResize(false)
+        await settle()
+        XCTAssertEqual(lane.width, scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin, accuracy: 1)
+        XCTAssertEqual(body.bounds.width, PadMessageLayout.fullLaneTextWidth(lane.width), accuracy: 1)
+        XCTAssertTrue(body === textView(in: scroll))
+        XCTAssertEqual(controller.previewCommits, 0)
+        XCTAssertEqual(controller.snapshotCount, snapshots)
+        let requests = await transport.requests
+        XCTAssertEqual(requests, 0)
+        assertBottom()
+    }
+
+    func testAcceptedSizeSkipsSecondSystemProbe() async throws {
+        try await mountCompletedProse(mode: .geometry, transport: ResizeTransport())
+        let native = try XCTUnwrap(textView(in: scroll))
+        let binding = try XCTUnwrap(native.delegate as? PadMessageText.Coordinator)
+        let entry = try XCTUnwrap(binding.layoutEntry)
+        let lane = try XCTUnwrap(binding.lane)
+        controller.setInteractiveResize(true)
+        await resizeWindow(408)
+        await resizeWindow(462)
+        let target = PadMessageLayout.fullLaneTextWidth(lane.width)
+        let accepted = try XCTUnwrap(binding.acceptedSize(for: entry, width: target))
+        XCTAssertNil(entry.cachedSize(width: target, view: native), "Do not probe the same target through UIKit")
+        controller.setInteractiveResize(false)
+        let reference = entry.size(width: target, view: native)
+        XCTAssertEqual(accepted.height, reference.height, accuracy: 0.5)
+        XCTAssertEqual(accepted.width, reference.width, accuracy: 0.5)
+    }
+
+    func testImageFailureKeepsValidSizeOnly() async throws {
+        typealias Measure = ConversationTextMeasurement
+        try await mountCompletedProse(mode: .preview, transport: ResizeTransport())
+        let native = try XCTUnwrap(textView(in: scroll))
+        let binding = try XCTUnwrap(native.delegate as? PadMessageText.Coordinator)
+        let entry = try XCTUnwrap(binding.layoutEntry)
+        let key = PadMessageLayout.MeasurementKey(width: 303.5, view: native)
+        let source = try XCTUnwrap(binding.prepareMeasurement(key: key))
+        let ticket = Measure.PreviewRequest(index: 0, placement: .top, viewportHeight: 520,
+                                            scale: 64, traits: native.traitCollection)
+        let result = await Measure().layoutBatch([.init(source, width: key.width)], preview: ticket)
+        guard case .native(.overBudget) = result?.preview else { return XCTFail("Oversized band accepted") }
+        let size = CGSize(width: key.width, height: try XCTUnwrap(result?.heights.first))
+        XCTAssertTrue(binding.acceptMeasuredSize(size, key: key))
+        XCTAssertEqual(binding.acceptedSize(for: entry, width: key.width), size)
+        XCTAssertNil(binding.host?.displayed)
+        XCTAssertEqual(native.alpha, 1)
+    }
+
+    func testSizeHintExpiresWithEntryAndTraits() async throws {
+        try await mountCompletedProse(mode: .geometry, transport: ResizeTransport())
+        let native = try XCTUnwrap(textView(in: scroll))
+        let binding = try XCTUnwrap(native.delegate as? PadMessageText.Coordinator)
+        let entry = try XCTUnwrap(binding.layoutEntry)
+        let key = PadMessageLayout.MeasurementKey(width: 317.25, view: native)
+        let size = CGSize(width: key.width, height: 920)
+        XCTAssertTrue(binding.acceptMeasuredSize(size, key: key))
+        XCTAssertEqual(binding.acceptedSize(for: entry, width: key.width), size)
+        XCTAssertNil(binding.acceptedSize(for: entry, width: 317.5))
+        XCTAssertNil(binding.acceptedSize(for: PadMessageLayout.entry(text: "replacement", style: .agent), width: key.width))
+        native.textContainer.maximumNumberOfLines = 1
+        XCTAssertNil(binding.acceptedSize(for: entry, width: key.width))
+        XCTAssertFalse(binding.acceptMeasuredSize(size, key: key))
+        native.textContainer.maximumNumberOfLines = 0
+        binding.unbind()
+        XCTAssertNil(binding.acceptedSize(for: entry, width: key.width))
+    }
+
+    func testInputInterruptsPendingResizeOnce() async throws {
+        try await mountCompletedProse(mode: .preview, transport: ResizeTransport())
+        let native = try XCTUnwrap(textView(in: scroll))
+        let host = try XCTUnwrap(native.superview as? PadProseResizeHost)
+        controller.setInteractiveResize(true)
+        await resizeWindow(411)
+        await resizeWindow(448)
+        XCTAssertTrue(host.isPresenting)
+        let callback = try XCTUnwrap(host.onInput)
+        var deliveries = 0
+        host.onInput = { deliveries += 1; callback() }
+        host.yieldToInput()
+        host.yieldToInput()
+        XCTAssertEqual(deliveries, 1)
+        XCTAssertEqual(native.frame, host.bounds)
+        XCTAssertEqual(native.alpha, 1)
+        XCTAssertFalse(host.isPresenting)
+        controller.setInteractiveResize(false)
+    }
+
+    func testNoPreviewOnRotationKeyboardOrFixedBody() async throws {
+        let transport = ResizeTransport()
+        try await mountCompletedProse(mode: .preview, transport: transport)
+        let snapshots = controller.snapshotCount
+        await resizeWindow(570, height: 392)
+        await resizeWindow(750, height: 450)
+        controller.setInteractiveResize(true)
+        await resizeWindow(750, height: 390)
+        await resizeWindow(780, height: 390)
+        await resizeWindow(810, height: 390)
+        controller.setInteractiveResize(false)
+        XCTAssertEqual(controller.previewCommits, 0)
+        XCTAssertEqual(controller.snapshotCount, snapshots)
+        assertBottom()
+    }
+
+    func testInteractivePreviewYieldsToSelectionAndMemoryWarning() async throws {
+        let transport = ResizeTransport()
+        try await mountCompletedProse(mode: .preview, transport: transport)
+        let native = try XCTUnwrap(textView(in: scroll))
+        let host = try XCTUnwrap(native.superview as? PadProseResizeHost)
+        controller.setInteractiveResize(true)
+        await resizeWindow(406)
+        let frozen = native.bounds.size
+        XCTAssertEqual(controller.previewCommits, 0)
+        await resizeWindow(435)
+        let band = try XCTUnwrap(host.displayed)
+        XCTAssertEqual(native.bounds.size, frozen)
+        XCTAssertEqual(band.size.width, host.bounds.width, accuracy: 0.5)
+        XCTAssertEqual(native.alpha, 0)
+        host.yieldToInput()
+        native.selectedRange = NSRange(location: 2, length: 4)
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertEqual(native.alpha, 1)
+        XCTAssertEqual(native.bounds.width, host.bounds.width, accuracy: 0.5)
+        controller.setInteractiveResize(false)
+        native.selectedRange = NSRange(location: 0, length: 0)
+        controller.setInteractiveResize(true)
+        await resizeWindow(448)
+        await resizeWindow(461)
+        XCTAssertTrue(host.isPresenting)
+        controller.didReceiveMemoryWarning()
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertTrue(native === textView(in: scroll))
+        controller.setInteractiveResize(false)
+    }
+
+    func testLatePreviewCannotCrossOwnerOrRevision() async throws {
+        try await mountCompletedProse(mode: .preview, transport: ResizeTransport())
+        let native = try XCTUnwrap(textView(in: scroll))
+        let host = try XCTUnwrap(native.superview as? PadProseResizeHost)
+        controller.setInteractiveResize(true)
+        await resizeWindow(411)
+        window.frame.size.width = 443
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+        controller.detach()
+        await settle()
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertEqual(native.alpha, 1)
+        XCTAssertNil(handle.owner)
+    }
+
+    func testResizePauseRestoresCurrentLaneWithoutRebuildingRows() async throws {
+        try await mountCompletedProse(mode: .preview, transport: ResizeTransport())
+        let snapshots = controller.snapshotCount
+        controller.setInteractiveResize(true)
+        await resizeWindow(401)
+        await resizeWindow(455)
+        let host = try XCTUnwrap(textView(in: scroll)?.superview as? PadProseResizeHost)
+        XCTAssertTrue(host.isPresenting)
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
+        XCTAssertFalse(host.isPresenting)
+        await resizeWindow(378)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        await settle()
+        let body = try XCTUnwrap(textView(in: scroll))
+        let width = scroll.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        XCTAssertEqual(body.bounds.width, PadMessageLayout.fullLaneTextWidth(width), accuracy: 1)
+        XCTAssertEqual(controller.snapshotCount, snapshots)
+    }
+
+    func testStreamingMessageKeepsNativeEngine() async throws {
+        try await mountCompletedProse(mode: .preview, transport: ResizeTransport(), completed: false)
+        controller.setInteractiveResize(true)
+        await resizeWindow(426)
+        await resizeWindow(459)
+        XCTAssertEqual(controller.previewCommits, 0)
+        let native = try XCTUnwrap(textView(in: scroll))
+        XCTAssertFalse(native.superview is PadProseResizeHost)
+        controller.setInteractiveResize(false)
+    }
+
+    func testResizePreservesPaginationRequestsAndActions() async throws {
+        let transport = ResizeTransport()
+        for mode in [ConversationTextMeasurement.ResizeMode.baseline, .geometry, .preview] {
+            try await mountCompletedProse(mode: mode, transport: transport)
+            let snapshots = controller.snapshotCount
+            let initial = (paginationEvents.count, saveCount, actionCount)
+            controller.setInteractiveResize(true)
+            var samples: [Double] = []
+            // Same warm-up, data, turn and input trace in A, B and C. These
+            // numbers measure simulator CPU, never display frame delivery.
+            await resizeWindow(409)
+            for step in 1...48 {
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                let offset = step <= 30 ? step : 60 - step
+                window.frame.size.width = 409 + CGFloat(3 * offset)
+                window.setNeedsLayout()
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(16))
+                samples.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            }
+            let release = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            controller.setInteractiveResize(false)
+            await settle()
+            let settleCPU = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - release) / 1e6
+            samples.sort()
+            print("RESIZE UIKit mode=\(mode.rawValue) samples=\(samples.count) mainP95ms=\(samples[45]) "
+                + "settleCPUms=\(settleCPU) previews=\(controller.previewCommits) snapshotDelta=\(controller.snapshotCount - snapshots)")
+            XCTAssertEqual(paginationEvents.count, initial.0)
+            XCTAssertEqual(saveCount, initial.1)
+            XCTAssertEqual(actionCount, initial.2)
+            let requests = await transport.requests
+            XCTAssertEqual(requests, 0)
+            if mode == .baseline { XCTAssertGreaterThan(controller.snapshotCount, snapshots) }
+            else { XCTAssertEqual(controller.snapshotCount, snapshots) }
+            if mode == .preview { XCTAssertGreaterThan(controller.previewCommits, 0) }
+            else { XCTAssertEqual(controller.previewCommits, 0) }
+            assertBottom()
+            controller.detach()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
     private func textField(in view: UIView) -> UITextField? {
         if let field = view as? UITextField { return field }
         for child in view.subviews {

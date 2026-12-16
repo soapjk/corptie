@@ -5,6 +5,7 @@ import CorptieClientCore
 
 extension EnvironmentValues {
     @Entry var conversationLiveInsertionTime: CFTimeInterval? = nil
+    @Entry var padResizeLane: PadTimelineLane? = nil
 }
 
 /// UIKit is only the selectable/measurable leaf. Markdown and card styling are shared.
@@ -15,11 +16,14 @@ struct PadMessageText: UIViewRepresentable {
     var boundary: MessageTextBoundary = .both
     var openLink: ((URL) -> Void)? = nil
     var animatedMessageID: String?
+    let completedProse: Bool
     @Binding var isTextSelectionEnabled: Bool
 
     init(text: String, fromUser: Bool, steps: [ConversationExecutionStep]? = nil,
          isTextSelectionEnabled: Binding<Bool> = .constant(false), openLink: ((URL) -> Void)? = nil,
-         boundary: MessageTextBoundary = .both, animatedMessageID: String? = nil) {
+         boundary: MessageTextBoundary = .both, animatedMessageID: String? = nil,
+         completedProse: Bool = false) {
+        self.completedProse = completedProse
         self.text = text
         self.fromUser = fromUser
         self.steps = steps
@@ -29,7 +33,7 @@ struct PadMessageText: UIViewRepresentable {
         _isTextSelectionEnabled = isTextSelectionEnabled
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         var languageCode: String?
         var skin: ConversationSkin?
         var animatedMessageID: String?
@@ -39,8 +43,105 @@ struct PadMessageText: UIViewRepresentable {
         var steps: [ConversationExecutionStep]?
         var boundary: MessageTextBoundary?
         var layoutEntry: PadMessageLayout.Entry?
+        var initialEntry: PadMessageLayout.Entry?
         var isTextSelectionEnabled: Binding<Bool>?
         var openLink: ((URL) -> Void)?
+        private(set) weak var lane: PadTimelineLane?
+        private(set) weak var native: UITextView?
+        private(set) weak var host: PadProseResizeHost?
+        private(set) var revision: UInt64 = 0
+        private var source: ConversationTextMeasurement.Source?
+        private var rejected = false
+        private var measured: (key: PadMessageLayout.MeasurementKey, size: CGSize)?
+        var surface: UIView? {
+            if let host { return host }
+            return native
+        }
+
+        func bind(_ lane: PadTimelineLane, view: UITextView, host: PadProseResizeHost?) {
+            guard let entry = layoutEntry, entry.attributed.length >= ConversationTextMeasurement.PreviewPolicy.minimumLength,
+                  let view = view as? MathCopyTextView, view.appendStorage != nil else { return }
+            guard self.lane !== lane || lane.target !== self || native !== view else { return }
+            unbind()
+            self.lane = lane
+            self.host = host
+            native = view
+            lane.target = self
+        }
+
+        func unbind() {
+            guard native != nil || lane != nil || source != nil || measured != nil else { return }
+            if lane?.target === self { lane?.target = nil }
+            lane = nil
+            native = nil
+            host?.finish(discard: true)
+            host = nil
+            revision &+= 1
+            source = nil
+            rejected = false
+            clearMeasuredSize()
+        }
+
+        func clearMeasuredSize() { measured = nil }
+
+        var canPrepare: Bool {
+            guard let lane, lane.target === self, layoutEntry != nil, !rejected,
+                  let view = native as? MathCopyTextView, view.appendStorage != nil,
+                  !view.isRevealing, !view.isFirstResponder, view.selectedRange.length == 0,
+                  !view.isScrollEnabled, view.textContainerInset == .zero,
+                  view.textContainer.lineFragmentPadding == 0, view.textContainer.maximumNumberOfLines == 0,
+                  view.textContainer.lineBreakMode == .byWordWrapping, !UIAccessibility.isVoiceOverRunning,
+                  isTextSelectionEnabled?.wrappedValue != true, let surface, !surface.isHidden,
+                  surface.window != nil, !surface.bounds.isEmpty, host?.hasPendingBand != true else { return false }
+            return abs(surface.bounds.width - PadMessageLayout.fullLaneTextWidth(lane.width)) <= 0.5
+        }
+
+        func prepareMeasurement(key: PadMessageLayout.MeasurementKey) -> ConversationTextMeasurement.Source? {
+            guard let entry = layoutEntry, key.width.isFinite, key.width > 0 else { return nil }
+            if let cached = entry.cachedSize(for: key) {
+                measured = (key, cached)
+                return nil
+            }
+            guard entry.naturalWidth >= key.width else { return nil }
+            if source == nil {
+                source = ConversationTextMeasurement.Source(entry.attributed)
+                rejected = source == nil
+            }
+            return source
+        }
+
+        func acceptMeasuredSize(_ size: CGSize, key: PadMessageLayout.MeasurementKey) -> Bool {
+            guard size.height.isFinite, size.height > 0, size.width == key.width,
+                  let native, key == PadMessageLayout.MeasurementKey(width: size.width, view: native) else { return false }
+            measured = (key, size)
+            return true
+        }
+
+        func acceptedSize(for entry: PadMessageLayout.Entry, width: CGFloat) -> CGSize? {
+            guard let measured, measured.key.width == width, entry === layoutEntry,
+                  let lane, lane.target === self, let native,
+                  measured.key == PadMessageLayout.MeasurementKey(width: width, view: native) else { return nil }
+            return measured.size
+        }
+
+        func placement(visible: CGRect, followsLatest: Bool) -> (ConversationTextMeasurement.Placement, CGFloat?)? {
+            guard let surface else { return nil }
+            if followsLatest { return (.bottom(distanceFromEnd: max(0, surface.bounds.maxY - visible.maxY)), nil) }
+            if visible.minY <= 0.5 { return (.top, nil) }
+            if let band = host?.displayed {
+                guard let character = band.character, let line = band.lineTop else { return nil }
+                return (.line(utf16Index: character, offsetFromVisibleTop: line - visible.minY), line)
+            }
+            guard let view = native as? MathCopyTextView, let storage = view.appendStorage,
+                  let manager = storage.layoutManagers.first, storage.length > 0 else { return nil }
+            let glyph = manager.glyphIndex(for: CGPoint(x: 0, y: visible.minY), in: view.textContainer)
+            guard glyph < manager.numberOfGlyphs else { return nil }
+            var range = NSRange()
+            let y = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &range).minY
+            guard range.length > 0 else { return nil }
+            return (.line(utf16Index: manager.characterIndexForGlyph(at: range.location),
+                          offsetFromVisibleTop: y - visible.minY), y)
+        }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
                       defaultAction: UIAction) -> UIAction? {
@@ -56,7 +157,7 @@ struct PadMessageText: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UITextView {
+    func makeUIView(context: Context) -> UIView {
         let view: MathCopyTextView
         if animatedMessageID != nil {
             let storage = NSTextStorage()
@@ -78,10 +179,33 @@ struct PadMessageText: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.delegate = context.coordinator
+        if completedProse, !fromUser, steps == nil, view.appendStorage != nil,
+           let lane = context.environment.padResizeLane, lane.allowsPreview {
+            let entry = PadMessageLayout.entry(text: text, style: .agent, boundary: boundary, skin: context.environment.conversationSkin)
+            context.coordinator.initialEntry = entry
+            if entry.attributed.length >= ConversationTextMeasurement.PreviewPolicy.minimumLength {
+                return PadProseResizeHost(textView: view)
+            }
+        }
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.unbind()
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        let host = uiView as? PadProseResizeHost
+        guard let view = host?.textView ?? (uiView as? UITextView) else { return }
+        let lane = completedProse && !isTextSelectionEnabled && !fromUser && steps == nil
+            ? context.environment.padResizeLane : nil
+        if lane == nil, context.coordinator.lane != nil {
+            host?.yieldToInput()
+            context.coordinator.unbind()
+        }
+        defer {
+            if let lane { context.coordinator.bind(lane, view: view, host: host) }
+        }
         context.coordinator.openLink = openLink
         context.coordinator.isTextSelectionEnabled = $isTextSelectionEnabled
         configureTextSelection(view, enabled: isTextSelectionEnabled)
@@ -93,6 +217,7 @@ struct PadMessageText: UIViewRepresentable {
         guard newInsertion || context.coordinator.animatedMessageID != animatedMessageID || context.coordinator.skin != skin || context.coordinator.text != text || context.coordinator.fromUser != fromUser
             || (steps != nil && context.coordinator.languageCode != context.environment.locale.identifier)
             || context.coordinator.steps != steps || context.coordinator.boundary != boundary else { return }
+        context.coordinator.unbind()
         context.coordinator.languageCode = context.environment.locale.identifier
         context.coordinator.insertionTime = insertion
         context.coordinator.animatedMessageID = animatedMessageID
@@ -108,7 +233,9 @@ struct PadMessageText: UIViewRepresentable {
                 return ["Subagent started": "子 agent 已启动", "Subagent follow-up sent": "已发送后续指令", "Subagent completed": "子 agent 已完成", "Subagent status unknown": "子 agent 状态待确认"][key] ?? key
             })
         } else {
-            let entry = PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary, skin: skin)
+            let entry = context.coordinator.initialEntry ??
+                PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary, skin: skin)
+            context.coordinator.initialEntry = nil
             context.coordinator.layoutEntry = entry
             if let streaming = view as? MathCopyTextView, streaming.appendStorage != nil {
                 streaming.replaceText(entry.attributed, canAnimate: sameMessage)
@@ -132,7 +259,9 @@ struct PadMessageText: UIViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+        let host = uiView as? PadProseResizeHost
+        guard let textView = host?.textView ?? (uiView as? UITextView) else { return nil }
         let maxAllowedWidth = MessageBubbleWidthPolicy.maximumWidth - MessageBubbleWidthPolicy.horizontalPadding
         let targetWidth: CGFloat
         if let width = proposal.width, width.isFinite, width > 0 {
@@ -141,14 +270,126 @@ struct PadMessageText: UIViewRepresentable {
             targetWidth = maxAllowedWidth
         }
         if let entry = context.coordinator.layoutEntry {
-            return entry.size(width: targetWidth, view: uiView)
+            if completedProse, !isTextSelectionEnabled,
+               let accepted = context.coordinator.acceptedSize(for: entry, width: targetWidth),
+               context.coordinator.animatedMessageID == animatedMessageID, context.coordinator.boundary == boundary,
+               context.coordinator.skin == context.environment.conversationSkin, context.coordinator.text == text {
+                return accepted
+            }
+            return entry.size(width: targetWidth, view: textView)
         }
-        let size = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        let size = textView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
         return CGSize(width: min(targetWidth, ceil(size.width)), height: ceil(size.height))
     }
 }
 
+/// Retain the original selectable view and its append manager. Views backed
+/// by UIKit's default text engine are never wrapped or asked for glyphs.
+@MainActor
+final class PadProseResizeHost: UIView {
+    typealias Measurement = ConversationTextMeasurement
+    let textView: UITextView
+    private(set) var revision: UInt64 = 0
+    private(set) var displayed: Measurement.VisibleBand?
+    private var pending: Measurement.VisibleBand?
+    private var artwork: CALayer?
+    var hasPendingBand: Bool { pending != nil }
+    var onInput: (() -> Void)?
+    var onInstall: (() -> Void)?
+    var isPresenting: Bool { pending != nil || displayed != nil }
+
+    init(textView: UITextView) {
+        self.textView = textView
+        super.init(frame: .zero)
+        clipsToBounds = true
+        addSubview(textView)
+        textView.autoresizingMask = []
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
+            UITraitDisplayScale.self, UITraitPreferredContentSizeCategory.self, UITraitLayoutDirection.self]) {
+            (host: PadProseResizeHost, _: UITraitCollection) in
+            host.yieldToInput()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func hasUncoveredContent(in visible: CGRect) -> Bool {
+        if pending != nil { return false }
+        return displayed?.covers(visible) == false
+    }
+
+    func stage(_ band: Measurement.VisibleBand) {
+        pending = band
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let band = pending, abs(bounds.width - band.size.width) <= 0.5 / band.scale {
+            guard abs(bounds.height - band.size.height) <= 0.5 / band.scale else {
+                yieldToInput()
+                return
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let tile = artwork ?? CALayer()
+            if artwork == nil {
+                layer.addSublayer(tile)
+                artwork = tile
+            }
+            tile.contentsScale = band.scale
+            tile.frame = band.rect
+            tile.contents = band.image
+            textView.alpha = 0
+            displayed = band
+            pending = nil
+            CATransaction.commit()
+            onInstall?()
+        }
+        if !isPresenting, textView.frame != bounds { textView.frame = bounds }
+    }
+
+    func finish(discard: Bool = false) {
+        revision &+= 1
+        onInput = nil
+        onInstall = nil
+        guard isPresenting else { return }
+        pending = nil
+        displayed = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !discard, textView.frame != bounds { textView.frame = bounds }
+        textView.alpha = 1
+        artwork?.contents = nil
+        artwork?.removeFromSuperlayer()
+        artwork = nil
+        CATransaction.commit()
+        if discard { setNeedsLayout() }
+    }
+
+    func yieldToInput() {
+        if let onInput { onInput() }
+        else if isPresenting { finish() }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if onInput != nil, event?.type == .touches, bounds.contains(point) { yieldToInput() }
+        return super.hitTest(point, with: event)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow !== window { finish(discard: true) }
+        super.willMove(toWindow: newWindow)
+    }
+}
+
 private final class MathCopyTextView: UITextView {
+    var isRevealing: Bool { link != nil || pendingInsertion != nil }
+
+    override func becomeFirstResponder() -> Bool {
+        (superview as? PadProseResizeHost)?.yieldToInput()
+        return super.becomeFirstResponder()
+    }
+
     var appendStorage: NSTextStorage?
     private var pendingInsertion: CFTimeInterval?
     private var link: CADisplayLink?

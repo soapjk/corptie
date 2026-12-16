@@ -11,7 +11,10 @@ import XCTest
 /// no sidebar, composer, network traffic or changes to the displayed messages.
 @MainActor
 final class ConversationResizeBenchmarkTests: XCTestCase {
-    private final class TestWindow: NSWindow {
+    fileprivate final class TestWindow: NSWindow {
+        #if CORPTIE_RESIZE_PROFILE
+        var recording: ResizeSamples?
+        #endif
         var dragging = false
         override var inLiveResize: Bool { dragging }
     }
@@ -30,6 +33,209 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             XCTAssertEqual(actual, expected)
         }
         XCTAssertNil(ConversationTextMeasurement.Source(NSAttributedString(attachment: NSTextAttachment())))
+    }
+
+    func testBodyEffectsRespectCapsAndRejectInvalidBaselines() async throws {
+        typealias Measure = ConversationTextMeasurement
+        let text = MessageMarkdown.make(text: messages(.paragraph)[0].nativeText, style: .agent, typography: .codexReading)
+        let source = try XCTUnwrap(Measure.Source(text))
+        let worker = Measure()
+        let h = NativeTextKitLayout.height(of: text, width: 350)
+        XCTAssertGreaterThan(h, 10)
+        let requests: [Measure.Request] = [
+            .init(source, width: 350),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: h)),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: h - 4)),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: h + 4)),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: 0)),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: h - 6, maximumBodyHeight: h - 2)),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: h + 2, maximumBodyHeight: h - 1)),
+            .init(source, width: 350, bodyGeometry: .init(previousHeight: h - 2, maximumBodyHeight: h))
+        ]
+        let batch = await worker.layoutBatch(requests, preview: nil)
+        XCTAssertEqual(batch?.rowEffects, [.systemFitting, .unchangedHeight, .heightChanged(4), .heightChanged(-4),
+                                           .systemFitting, .systemFitting, .unchangedHeight, .systemFitting])
+        let invalid = await worker.layoutBatch([.init(source, width: .nan)], preview: nil)
+        XCTAssertNil(invalid)
+    }
+
+    func testLineAnchorReusesCurrentGlyphLayout() async throws {
+        typealias Measure = ConversationTextMeasurement
+        let text = MessageMarkdown.make(text: messages(.longReply)[0].nativeText, style: .agent, typography: .codexReading)
+        let source = try XCTUnwrap(Measure.Source(text))
+        let worker = Measure()
+        let index = text.length / 2
+        let a = Measure.Request(source, width: 440.25, lineAnchor: index)
+        let b = Measure.Request(source, width: 325.5, lineAnchor: index)
+        let batch = await worker.layoutBatch([a, b], preview: nil)
+        let anchor = try XCTUnwrap(batch?.linePosition)
+        XCTAssertEqual(anchor.requestIndex, 1)
+        XCTAssertEqual(anchor.width, b.width)
+        XCTAssertEqual(anchor.character, index)
+        XCTAssertTrue(try XCTUnwrap(batch?.rowEffects).isEmpty)
+        let reversed = await worker.layoutBatch([a], preview: nil)
+        XCTAssertNil(reversed?.linePosition, "A previous height must not be used to query the other width's glyphs")
+        XCTAssertEqual(reversed?.heights.first, batch?.heights.first)
+        let ticket = Measure.PreviewRequest(index: 0, placement: .line(utf16Index: index, offsetFromVisibleTop: 0),
+                                            viewportHeight: 180, scale: 2, appearance: .aqua)
+        let drawn = await worker.layoutBatch([b], preview: ticket)
+        guard case .ready(let band) = drawn?.preview else { return XCTFail("Missing active layout") }
+        XCTAssertEqual(band.lineTop, anchor.top)
+        XCTAssertEqual(drawn?.linePosition?.top, anchor.top)
+    }
+
+    func testPreviewReusesActiveLayoutAfterReverseWidth() async throws {
+        typealias Measure = ConversationTextMeasurement
+        let worker = Measure()
+        let text = MessageMarkdown.make(text: messages(.markdown)[0].nativeText + "\n👩🏽‍💻 e\u{301} العربية",
+            style: .agent, typography: .codexReading)
+        let source = try XCTUnwrap(Measure.Source(text))
+        let request = Measure.PreviewRequest(index: 0, placement: .top, viewportHeight: 250,
+                                            scale: 2, appearance: .aqua)
+        let a = Measure.Request(source, width: 410.25)
+        let b = Measure.Request(source, width: 287.5)
+        let initial = await worker.layoutBatch([a], preview: request)
+        guard case .ready(let band) = initial?.preview else { return XCTFail("Missing first band") }
+        XCTAssertEqual(band.size.height, NativeTextKitLayout.height(of: text, width: a.width))
+        XCTAssertEqual(band.image.width, 821)
+        XCTAssertEqual(band.image.height, 564)
+        XCTAssertTrue(band.covers(CGRect(x: 0, y: 0, width: a.width, height: 250)))
+        let second = await worker.layoutBatch([b], preview: nil)
+        XCTAssertEqual(second?.heights.first, NativeTextKitLayout.height(of: text, width: b.width))
+        let reversed = await worker.layoutBatch([a], preview: request)
+        guard case .native(.inactiveLayout) = reversed?.preview else { return XCTFail("A height hit must not rebuild glyphs") }
+        XCTAssertEqual(initial?.heights, reversed?.heights)
+        let active = await worker.layoutBatch([b], preview: request)
+        guard case .ready(let reused) = active?.preview else { return XCTFail("B must still be active") }
+        XCTAssertEqual(reused.size.width, b.width)
+    }
+
+    func testPreviewBandTracksVisibleLinesAndScale() async throws {
+        typealias Measure = ConversationTextMeasurement
+        let text = MessageMarkdown.make(text: messages(.longReply)[0].nativeText,
+            style: .agent, typography: .codexReading)
+        let width: CGFloat = 396.5
+        let source = try XCTUnwrap(Measure.Source(text))
+        let native = NativeTimelineTextView()
+        native.replaceMessageText(text, animateAppend: false)
+        let container = try XCTUnwrap(native.textContainer)
+        container.widthTracksTextView = false
+        container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let manager = try XCTUnwrap(native.layoutManager)
+        manager.ensureLayout(for: container)
+        let character = text.length / 2
+        let line = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: character), effectiveRange: nil)
+        let worker = Measure()
+        for scale: CGFloat in [1, 2] {
+            let req = Measure.PreviewRequest(index: 0,
+                placement: .line(utf16Index: character, offsetFromVisibleTop: -3),
+                viewportHeight: 230, scale: scale, appearance: scale == 1 ? .aqua : .darkAqua)
+            let result = await worker.layoutBatch([.init(source, width: width)], preview: req)
+            guard case .ready(let band) = result?.preview else { return XCTFail("Missing character anchor") }
+            XCTAssertEqual(band.character, character)
+            XCTAssertEqual(try XCTUnwrap(band.lineTop), line.minY, accuracy: 0.5)
+            XCTAssertEqual(band.rect.minY, line.minY + 3 - 32, accuracy: 1 / scale)
+            XCTAssertEqual(band.image.width, Int(ceil(width * scale)))
+            XCTAssertLessThan(band.rect.height, band.size.height)
+            XCTAssertFalse(band.covers(.zero))
+        }
+    }
+
+    func testPreviewBudgetAndNativeRows() async throws {
+        typealias Measure = ConversationTextMeasurement
+        typealias Policy = Measure.PreviewPolicy
+        XCTAssertNil(Policy.allocation(width: .infinity, height: 100, scale: 2))
+        XCTAssertNil(Policy.allocation(width: .nan, height: 100, scale: 1))
+        XCTAssertNil(Policy.allocation(width: 0, height: 100, scale: 2))
+        XCTAssertNil(Policy.allocation(width: 4096, height: 4096, scale: 3))
+        XCTAssertEqual(Policy.allocation(width: 1024, height: 4096, scale: 1)?.rowBytes, 4096)
+        XCTAssertNil(Policy.allocation(width: 1024.1, height: 4096, scale: 1))
+        XCTAssertFalse(Policy.accepts(width: 460, displayed: 600, latest: 570))
+        XCTAssertFalse(Policy.accepts(width: 460, displayed: 600, latest: 600))
+        XCTAssertTrue(Policy.accepts(width: 510, displayed: 600, latest: 430))
+        let text = MessageMarkdown.make(text: messages(.longReply)[0].nativeText,
+            style: .agent, typography: .codexReading)
+        let source = try XCTUnwrap(Measure.Source(text))
+        let worker = Measure()
+        let req = Measure.PreviewRequest(index: 1, placement: .top, viewportHeight: 800,
+                                         scale: 20, appearance: .darkAqua)
+        let batch = await worker.layoutBatch([.init(source, width: 600), .init(source, width: 420)], preview: req)
+        guard case .native(.overBudget) = batch?.preview else { return XCTFail("Unexpected allocation") }
+        XCTAssertEqual(batch?.heights, [600, 420].map { NativeTextKitLayout.height(of: text, width: $0) })
+        let invalid = Measure.PreviewRequest(index: 0,
+            placement: .line(utf16Index: text.length, offsetFromVisibleTop: 0),
+            viewportHeight: 200, scale: 1, appearance: .aqua)
+        let invalidResult = await worker.layoutBatch([.init(source, width: 420)], preview: invalid)
+        guard case .native(.invalidAnchor) = invalidResult?.preview else { return XCTFail("Invalid anchor accepted") }
+    }
+
+    func testMeasuredProseAnswersSizingProbesWithoutConsultingTheOldLayout() async throws {
+        _ = NSApplication.shared
+        let text = MessageMarkdown.make(text: messages(.longReply)[0].nativeText,
+            style: .agent, typography: .codexReading)
+        let source = try XCTUnwrap(ConversationTextMeasurement.Source(text))
+        let width: CGFloat = 401.5
+        let heights = await ConversationTextMeasurement().heights(for: [.init(source, width: width)])
+        let size = CGSize(width: width, height: try XCTUnwrap(heights.first))
+        XCTAssertGreaterThan(size.height, 0)
+
+        let view = NativeTimelineTextView()
+        view.replaceMessageText(text, animateAppend: false)
+        let container = try XCTUnwrap(view.textContainer)
+        container.widthTracksTextView = false
+        let previous = CGSize(width: 620, height: CGFloat.greatestFiniteMagnitude)
+        container.containerSize = previous
+        let prose = MeasuredMessageText(text: text, size: size)
+        func unexpectedRead() -> NSAttributedString? {
+            XCTFail("A fixed prose probe should return before consulting the installed text")
+            return text
+        }
+        let probes: [ProposedViewSize] = [.unspecified, .zero, .infinity, .init(width: width, height: nil)]
+        for proposal in probes {
+            XCTAssertEqual(prose.fittingSize(for: proposal, in: view, installedText: unexpectedRead()), size)
+        }
+        XCTAssertEqual(container.containerSize, previous)
+
+        // A real width change needs its own wrapping, even at fractional widths.
+        for other in [width - 0.25, 220] {
+            let result = prose.fittingSize(for: .init(width: other, height: nil), in: view, installedText: text)
+            XCTAssertEqual(result, CGSize(width: other, height: NativeTextKitLayout.height(of: text, width: other)))
+        }
+        XCTAssertEqual(container.containerSize, previous)
+    }
+
+    func testUnmeasuredReplacementAndLimitedProseStillUseTextKit() throws {
+        _ = NSApplication.shared
+        let view = NativeTimelineTextView()
+        let old = NSAttributedString(string: "旧消息")
+        view.replaceMessageText(old, animateAppend: false)
+        let container = try XCTUnwrap(view.textContainer)
+        container.widthTracksTextView = false
+        let width: CGFloat = 220
+        container.containerSize = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        let text = MessageMarkdown.make(text: messages(.paragraph)[0].nativeText,
+            style: .agent, typography: .codexReading)
+        let binding = MountedMessageLayout()
+        binding.proseView = view
+        let unmeasured = MeasuredMessageText(text: text, resizeBinding: binding)
+        let natural = NativeTextKitLayout.size(of: text, width: width)
+        XCTAssertEqual(unmeasured.fittingSize(for: .unspecified, in: view, installedText: old), natural)
+        let full = CGSize(width: width, height: natural.height)
+        let proposal = ProposedViewSize(width: width, height: nil)
+        XCTAssertEqual(unmeasured.fittingSize(for: proposal, in: view, installedText: old), full)
+        XCTAssertNil(binding.nativeProse, "Proposing a replacement must not mark it as installed")
+        let limited = MeasuredMessageText(text: text, size: full, resizeBinding: binding, maximumLines: 2)
+        let capped = NativeTextKitLayout.height(of: text, width: width, maximumLines: 2)
+        XCTAssertLessThan(capped, full.height)
+        XCTAssertEqual(limited.fittingSize(for: .init(width: width, height: nil), in: view, installedText: old),
+                       CGSize(width: width, height: capped))
+        XCTAssertEqual(view.string, old.string)
+        view.replaceMessageText(text, animateAppend: false)
+        _ = limited.fittingSize(for: proposal, in: view, installedText: text)
+        XCTAssertNil(binding.nativeProse)
+        XCTAssertEqual(unmeasured.fittingSize(for: proposal, in: view, installedText: text), full)
+        XCTAssertEqual(binding.nativeProse?.size, full)
+        XCTAssertTrue(binding.nativeProse?.text === text)
     }
 
     func testTableResizeMatchesNativeAndReusesUnchangedColumns() async throws {
@@ -156,11 +362,13 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let restore = !list.inLiveResize ? try simulateTableDrag(list) : nil
         list.viewWillStartLiveResize()
         let commits = timeline.resizeCommits
+        let started = ContinuousClock.now
         resize([540, 610, 390])
         XCTAssertEqual(timeline.resizeCommits, commits + 1)
         XCTAssertGreaterThan(list.rect(ofRow: 1).height, initialHeight)
         resize([620, 440, 740])
         XCTAssertEqual(timeline.resizeCommits, commits + 2)
+        XCTAssertGreaterThanOrEqual(started.duration(to: .now), .milliseconds(100))
         window.dragging = false
         restore?()
         list.viewDidEndLiveResize()
@@ -306,9 +514,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             .first { $0.identifier?.rawValue == "chat.timeline.body" })
         let originalHeight = prose.bounds.height
         var batches: [Int] = []
-        timeline.resizeMeasurer = { measurement, requests in
+        timeline.resizeMeasurer = { measurement, requests, preview in
             batches.append(requests.count)
-            return await measurement.heights(for: requests)
+            return await measurement.layoutBatch(requests, preview: preview)
         }
         window.dragging = true
         window.setContentSize(NSSize(width: 475, height: 640))
@@ -414,6 +622,256 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         var hasShortCards: Bool { self == .shortCards || self == .shortCardsWide || self == .shortCardsCompact }
     }
 
+    #if CORPTIE_RESIZE_PROFILE
+    // Run in an offline Release test process with -Xswiftc -DCORPTIE_RESIZE_PROFILE.
+    // Aggregate real updates, not per-drag percentiles. Keep the original 48
+    // input positions and the production throttle in both arms.
+    private var profiling: ResizeSamples?
+
+    func testLiveResizeStageCosts() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CORPTIE_RESIZE_BENCHMARK"] == "1")
+        _ = NSApplication.shared
+        guard CorptieAppEnvironment.isDevelopment, CorptieAppEnvironment.backendPort == 1 else {
+            return XCTFail("Requires an offline development process")
+        }
+        defer { profiling = nil }
+        let names = ProcessInfo.processInfo.environment["CORPTIE_RESIZE_STAGES"]?.split(separator: ",").map(String.init)
+        let scenarios = [Scenario.longReply, .markdown, .tenMessages, .history].filter { names?.contains($0.rawValue) ?? true }
+        XCTAssertFalse(scenarios.isEmpty)
+        for scenario in scenarios {
+            let expectsImages = scenario == .longReply || scenario == .markdown
+            // Pair the previous app-level fitting pass with the measured-row path.
+            // Short rows never install an image, so only run that comparison once.
+            var groups = [ResizeSamples(direct: false, preview: false), ResizeSamples(direct: true, preview: false)]
+            if scenario == .history {
+                // Same messages, drag, throttle and release. Include the previous
+                // measured-row implementation to isolate the cost of this change.
+                groups.insert(ResizeSamples(direct: true, preview: false, limitWork: false), at: 1)
+            }
+            if expectsImages {
+                groups += [ResizeSamples(direct: true, preview: true), ResizeSamples(direct: false, preview: true)]
+            }
+            for round in 0..<8 {
+                let split = round % groups.count
+                let order = Array(groups[split...]) + Array(groups.prefix(split))
+                for group in order + Array(order.reversed()) {
+                    profiling = group
+                    try autoreleasepool {
+                        try measureTimeline(scenario, liveResize: true, mode: group.preview ? .preview : .geometry)
+                    }
+                }
+                if groups.allSatisfy({ $0.updates.count >= 120 }) { break }
+            }
+            for group in groups {
+                let usePreview = group.preview
+                let previous = group.direct && !group.limitWork
+                group.report(scenario.rawValue + (previous ? "Previous" : ""), preview: usePreview)
+                if scenario == .history {
+                    if group.limitWork { XCTAssertGreaterThan(group.skippedFrames, 0) }
+                    else { XCTAssertEqual(group.skippedFrames, 0) }
+                }
+                if group.direct && usePreview {
+                    // A staged height change needs native fitting. Verify that width-only
+                    // results still use the measured path and every live band was installed.
+                    XCTAssertGreaterThan(group.widthOnlyRows, 0)
+                    XCTAssertEqual(group.installs.count, group.raster.count)
+                } else if group.direct {
+                    XCTAssertGreaterThan(group.directRows, 0, "The measured-row path must be exercised")
+                } else {
+                    XCTAssertEqual(group.directRows, 0)
+                    XCTAssertEqual(group.widthOnlyRows, 0)
+                }
+                XCTAssertGreaterThanOrEqual(group.updates.count, 100)
+                XCTAssertEqual(group.steps.count, group.releaseWall.count * 48)
+                XCTAssertEqual(group.prepared.count, group.layout.count + group.releaseBatches)
+                XCTAssertEqual(group.installs.isEmpty, !(usePreview && expectsImages))
+                XCTAssertEqual(group.raster.isEmpty, !(usePreview && expectsImages))
+            }
+        }
+    }
+
+    @MainActor
+    fileprivate final class ResizeSamples {
+        struct Update {
+            var cards = 0.0, rows = 0.0, subtree = 0.0, viewport = 0.0, cpu = 0.0
+        }
+
+        struct Step {
+            let cpu: Double, flush: Double, sync: Double, commits: Int, commitCPU: Double
+        }
+
+        let direct: Bool
+        let preview: Bool
+        private(set) var directRows = 0, widthOnlyRows = 0
+        private var probes = 0, notifications = 0, preflights = 0
+        private var nativeHandoffs: [Double] = []
+
+        let limitWork: Bool
+        private(set) var skippedFrames = 0
+        private var mainMS = 0.0
+        private var mainStart: UInt64 = 0
+
+        init(direct: Bool, preview: Bool, limitWork: Bool = true) {
+            self.direct = direct
+            self.preview = preview
+            self.limitWork = direct && limitWork
+        }
+
+        private var pending = Update()
+        private var releasing = false
+        private var firstUpdate = 0
+        private var slowestByDrag: [Double] = []
+        private var firstBatch = 0
+        private var landed = 0
+        private var started = 0.0
+        private var processMS = 0.0, elapsed = 0.0
+        private var scale: CGFloat = 0
+        private var dropped = 0
+        private var releaseCommits = 0
+        private(set) var releaseBatches = 0
+        private(set) var updates: [Update] = [], steps: [Step] = []
+        private(set) var prepared: [Double] = [], layout: [Double] = [], raster: [Double] = []
+        private(set) var installs: [Double] = [], releaseWall: [Double] = []
+        private var roundTrip: [Double] = [], releaseCPU: [Double] = [], releaseWait: [Double] = []
+        private var liveWidth: [Double] = [], finalWidth: [Double] = [], teardown: [Double] = []
+        var finalNativeWidthChanges: Int { finalWidth.count }
+        private var releaseStart = 0.0
+        private var waitingForBatch = false
+
+        func begin(_ window: TestWindow, timeline: TelegramTimelineTableView) throws {
+            let measure = try XCTUnwrap(timeline.resizeMeasurer)
+            releasing = false
+            firstBatch = prepared.count
+            firstUpdate = updates.count
+            scale = window.backingScaleFactor
+            window.recording = self
+            XCTAssertEqual(timeline.useMeasuredRowChanges, direct)
+            XCTAssertEqual(timeline.limitResizeWork, limitWork)
+            timeline.resizeMeasurer = { [self] worker, requests, preview in
+                let start = CACurrentMediaTime()
+                if waitingForBatch {
+                    releaseWait.append((start - releaseStart) * 1000)
+                    waitingForBatch = false
+                }
+                let result = await measure(worker, requests, preview)
+                let wall = (CACurrentMediaTime() - start) * 1000
+                if let result {
+                    if releasing {
+                        releaseBatches += 1
+                    } else {
+                        roundTrip.append(wall)
+                        layout.append(Double(result.layoutCPU) / 1e6)
+                        if preview != nil { raster.append(Double(result.renderCPU) / 1e6) }
+                    }
+                }
+                return result
+            }
+            started = CACurrentMediaTime()
+            mainStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        }
+
+        func record(_ phase: TimelineResizeTimer.Phase, _ ms: Double) {
+            switch phase {
+            case .preparation: prepared.append(ms)
+            case .cards: pending.cards = ms
+            case .rows(let direct, let widthOnly, let fitting, let notified):
+                pending.rows = ms
+                if !releasing {
+                    directRows += direct
+                    widthOnlyRows += widthOnly
+                    probes += fitting
+                    if notified > 0 { notifications += 1 }
+                }
+            case .subtree:
+                pending.subtree = ms
+                if !releasing { preflights += 1 }
+            case .viewport: pending.viewport = ms
+            case .commit(let applied):
+                pending.cpu = ms
+                if !applied { dropped += 1 }
+                else if releasing { releaseCommits += 1 }
+                else { updates.append(pending) }
+                pending = Update()
+            case .layerInstall: installs.append(ms)
+            case .nativeWidth:
+                if releasing { finalWidth.append(ms) } else { liveWidth.append(ms) }
+            case .handoff: teardown.append(ms)
+            case .nativeHandoff: nativeHandoffs.append(ms)
+            }
+        }
+
+        func step(cpu: Double, flush: Double, sync: Double) {
+            let applied = updates[(firstUpdate + landed)...]
+            steps.append(Step(cpu: cpu, flush: flush, sync: sync, commits: applied.count,
+                              commitCPU: applied.reduce(0) { $0 + $1.cpu }))
+            landed += applied.count
+        }
+
+        func release(at time: Double) {
+            releasing = true
+            waitingForBatch = true
+            releaseStart = time
+        }
+
+        func end(wallMS: Double, cpuMS: Double, process: Double, batches: Int, liveCommits: Int, skipped: Int) {
+            mainMS += Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - mainStart) / 1e6
+            skippedFrames += skipped
+            elapsed += CACurrentMediaTime() - started
+            processMS += process
+            waitingForBatch = false
+            releaseWall.append(wallMS)
+            releaseCPU.append(cpuMS)
+            XCTAssertEqual(prepared.count - firstBatch, batches)
+            XCTAssertEqual(landed, liveCommits)
+            XCTAssertEqual(updates.count - firstUpdate, liveCommits)
+            landed = 0
+            if let worst = updates[firstUpdate...].map(\.cpu).max() { slowestByDrag.append(worst) }
+        }
+
+        func report(_ name: String, preview: Bool) {
+            func ms(_ n: Double) -> String { String(format: "%.3f", n) }
+            func stats(_ values: [Double]) -> String {
+                guard !values.isEmpty else { return "-" }
+                let sorted = values.sorted()
+                func rank(_ q: Double) -> String { ms(sorted[Int(ceil(Double(sorted.count) * q)) - 1]) }
+                return "\(values.count):\(rank(0.5))/\(values.count >= 100 ? rank(0.95) : "-")/\(rank(1))"
+            }
+            let changed = steps.filter { $0.commits > 0 }
+            let idle = steps.filter { $0.commits == 0 }
+            let slow = steps.sorted { $0.cpu > $1.cpu }.prefix(Int(ceil(Double(steps.count) * 0.05)))
+            let tailCPU = max(0.001, slow.reduce(0.0) { $0 + $1.cpu })
+            let tailUpdates = updates.sorted { $0.cpu > $1.cpu }.prefix(Int(ceil(Double(updates.count) * 0.05)))
+            let tailRows = tailUpdates.reduce(0.0) { $0 + $1.rows } / max(0.001, tailUpdates.reduce(0.0) { $0 + $1.cpu })
+            // Stages can nest. The explicit CATransaction.flush call is timed
+            // separately from layer installation. Neither measures presentation.
+            print("RESIZE-ROWS \(name) preview=\(preview) direct=\(direct) "
+                + "directRows=\(directRows) widthOnlyRows=\(widthOnlyRows) probes=\(probes) "
+                + "preflights=\(preflights) notifications=\(notifications) "
+                + "skippedLaneFrames=\(skippedFrames)")
+            print("RESIZE-STAGES \(name) preview=\(preview) direct=\(direct) scale=\(scale) n:p50/p95/max_ms "
+                + "plan=\(stats(prepared)) text=\(stats(layout)) raster=\(stats(raster)) workerWall=\(stats(roundTrip)) "
+                + "commit=\(stats(updates.map(\.cpu))) cards=\(stats(updates.map(\.cards))) "
+                + "rows=\(stats(updates.map(\.rows))) subtree=\(stats(updates.map(\.subtree))) "
+                + "viewport=\(stats(updates.map(\.viewport))) tailRowsPct=\(ms(100 * tailRows)) "
+                + "dragWorst=\(stats(slowestByDrag)) "
+                + "layer=\(stats(installs)) nativeWidth=\(stats(liveWidth)) dropped=\(dropped)")
+            print("RESIZE-STEPS \(name) preview=\(preview) direct=\(direct) all=\(stats(steps.map(\.cpu))) "
+                + "updated=\(stats(changed.map(\.cpu))) unchanged=\(stats(idle.map(\.cpu))) "
+                + "sync=\(stats(steps.map(\.sync))) flush=\(stats(steps.map(\.flush))) "
+                + "outsideCommit=\(stats(changed.map { $0.cpu - $0.commitCPU })) "
+                + "tailUpdated=\(slow.filter { $0.commits > 0 }.count)/\(slow.count) "
+                + "tailCommitPct=\(ms(100 * slow.reduce(0.0) { $0 + $1.commitCPU } / tailCPU)) "
+                + "tailSyncPct=\(ms(100 * slow.reduce(0.0) { $0 + $1.sync } / tailCPU)) "
+                + "mainMSperDrag=\(ms(mainMS / Double(releaseWall.count))) "
+                + "processMSperDrag=\(ms(processMS / Double(releaseWall.count))) "
+                + "processMSperSec=\(ms(processMS / elapsed))")
+            print("RESIZE-RELEASE \(name) preview=\(preview) direct=\(direct) cpu=\(stats(releaseCPU)) wall=\(stats(releaseWall)) "
+                + "toNextBatchWall=\(stats(releaseWait)) commits=\(releaseCommits) "
+                + "handoff=\(stats(nativeHandoffs)) teardown=\(stats(teardown)) nativeWidth=\(stats(finalWidth))")
+        }
+    }
+    #endif
+
     func testConversationResizeCosts() throws {
         let mode = ProcessInfo.processInfo.environment["CORPTIE_RESIZE_BENCHMARK"]
         guard mode == "1" || mode == "programmatic" else {
@@ -427,10 +885,14 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let scenarios = Scenario.allCases.filter { filter?.contains($0.rawValue) ?? true }
         XCTAssertFalse(scenarios.isEmpty)
         for (index, scenario) in (scenarios + scenarios.reversed()).enumerated() {
-            let paired = scenario == .longReply || scenario == .longUser || scenario == .largeTable
-            let variants = paired ? (index < scenarios.count ? [false, true] : [true, false]) : [true]
-            for background in variants {
-                try autoreleasepool { try measureTimeline(scenario, liveResize: mode == "1", background: background) }
+            // A and B share the same native path on Mac. Keep background
+            // measurement enabled in both arms of the compositor comparison.
+            let paired = mode == "1" && [Scenario.longReply, .longUser, .markdown, .history, .shortCards,
+                .largeTable, .tenMessages].contains(scenario)
+            let variants: [ConversationTextMeasurement.ResizeMode] = paired
+                ? (index < scenarios.count ? [.geometry, .preview] : [.preview, .geometry]) : [.geometry]
+            for variant in variants {
+                try autoreleasepool { try measureTimeline(scenario, liveResize: mode == "1", mode: variant) }
             }
         }
     }
@@ -500,12 +962,17 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         return window
     }
 
-    private func mountReply() throws -> (TestWindow, NSView, TelegramTimelineTableView) {
+    private func mountReply(mode: ConversationTextMeasurement.ResizeMode = .geometry,
+                            rows: [AppKitChatTimelineRow]? = nil, onHistory: @escaping () -> Void = {},
+                            onAction: @escaping (AppKitChatTimelineRow.Action) -> Void = { _ in }) throws
+        -> (TestWindow, NSView, TelegramTimelineTableView) {
         _ = NSApplication.shared
-        let page = AppKitChatTimelineView(sessionID: "same-session", rows: messages(.longReply),
+        let page = AppKitChatTimelineView(sessionID: "same-session", rows: rows ?? messages(.longReply),
             scrollToBottomRevision: 0, contentRevision: 1, followsLatest: .constant(true),
-            onToggleExpansion: { _ in }, centersReadingLane: true).environment(\.conversationSkin, .codexFlat)
-        let host = NSHostingView(rootView: page)
+            onToggleExpansion: { _ in }, onAction: onAction, onNearTop: onHistory,
+            hasMoreHistory: true, onUnderfilledHistory: onHistory, centersReadingLane: true)
+        let host = NSHostingView(rootView: TelegramTimeline(input: page, resizeMode: mode)
+            .environment(\.conversationSkin, .codexFlat))
         host.sizingOptions = []
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 740, height: 640))
         host.frame = container.bounds
@@ -525,6 +992,536 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         XCTAssertTrue(observed(), file: file, line: line)
     }
 
+    func testViewportOnlyResizeDefersScrollPublicationButKeepsRealScrolling() throws {
+        let (window, _, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let row = try XCTUnwrap(timeline.viewNecessary(at: 1))
+        XCTAssertFalse(type(of: row).observesAnimatableContent)
+        let original = timeline.scrollDidUpdate
+        var reports = 0
+        timeline.scrollDidUpdate = { position in
+            reports += 1
+            original?(position)
+        }
+        func publishBoundsChange() {
+            NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: timeline.clipView)
+        }
+        publishBoundsChange()
+        waitForResizeEvent { reports > 0 }
+        reports = 0
+        window.dragging = true
+        let origin = timeline.clipView.bounds.origin
+        for height: CGFloat in [610, 580, 560] {
+            window.setContentSize(NSSize(width: 740, height: height))
+            window.layoutIfNeeded()
+            // Changing a synthetic window's frame alone need not post the
+            // clip notification. Exercise the same observer in either case.
+            publishBoundsChange()
+            finishPendingResize(timeline, in: window)
+            XCTAssertEqual(timeline.clipView.bounds.origin, origin)
+            XCTAssertEqual(reports, 0)
+        }
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        waitForResizeEvent { reports > 0 }
+        XCTAssertEqual(reports, 1)
+
+        window.dragging = true
+        timeline.clipView.scroll(to: NSPoint(x: 0, y: 55))
+        timeline.reflectScrolledClipView(timeline.clipView)
+        publishBoundsChange()
+        waitForResizeEvent { reports > 1 }
+        XCTAssertFalse(timeline.isAtBottom)
+        window.dragging = false
+    }
+
+    func testPreviewDoesNotResizeHiddenTextOrRepeatLayout() throws {
+        var requests = 0
+        var actions = 0
+        let (window, root, timeline) = try mountReply(mode: .preview,
+            onHistory: { requests += 1 }, onAction: { _ in actions += 1 })
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let host = try XCTUnwrap(descendants(root).compactMap { $0 as? ProseResizeHost }.first)
+        let native = host.textView
+        let initialRequests = requests
+        window.dragging = true
+        window.setContentSize(NSSize(width: 620, height: 640))
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(timeline.previewCommits, 0)
+        let oldFrame = native.frame
+        let oldContainer = native.textContainer?.containerSize
+        for width: CGFloat in [550, 487, 445] {
+            window.setContentSize(NSSize(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+            let band = try XCTUnwrap(host.displayed,
+                "width \(width), host \(host.bounds), native \(native.frame), installs \(timeline.previewCommits)")
+            XCTAssertEqual(band.size.width, host.bounds.width, accuracy: 0.5)
+            XCTAssertEqual(band.size.height, host.bounds.height, accuracy: 0.5)
+            XCTAssertEqual(native.frame, oldFrame)
+            XCTAssertEqual(native.textContainer?.containerSize, oldContainer)
+            XCTAssertEqual(native.alphaValue, 0)
+            XCTAssertTrue(timeline.isAtBottom)
+        }
+        let batches = timeline.measuredBatches
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertTrue(native === host.textView)
+        XCTAssertEqual(native.frame, host.bounds)
+        XCTAssertEqual(native.alphaValue, 1)
+        XCTAssertEqual(timeline.measuredBatches, batches)
+        XCTAssertEqual(requests, initialRequests)
+        XCTAssertEqual(actions, 0)
+    }
+
+    func testPreviewYieldsToSelectionLinkAndMenu() throws {
+        let (window, root, timeline) = try mountReply(mode: .preview)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let host = try XCTUnwrap(descendants(root).compactMap { $0 as? ProseResizeHost }.first)
+        window.dragging = true
+        for width: CGFloat in [600, 505] {
+            window.setContentSize(NSSize(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+        }
+        XCTAssertTrue(host.isPresenting)
+        let text = host.textView
+        host.yieldToInput()
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertEqual(text.frame, host.bounds)
+        let selected = NSRange(location: 0, length: 3)
+        text.setSelectedRange(selected)
+        let hits = timeline.previewCommits
+        window.setContentSize(NSSize(width: 410, height: 640))
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(text.selectedRange(), selected)
+        XCTAssertTrue(text.usesNativeTextMenu)
+        XCTAssertEqual(hits, timeline.previewCommits)
+        var links = 0
+        text.linkHandler = { _, _ in links += 1; return true }
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/resize"))
+        XCTAssertTrue(text.textView(text, clickedOnLink: url, at: 0))
+        XCTAssertEqual(links, 1)
+        window.dragging = false
+    }
+
+    func testPreviewPreservesReaderAndRejectsStaleContent() throws {
+        let (window, root, timeline) = try mountReply(mode: .preview)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let list = try XCTUnwrap(timeline.documentView as? NSTableView)
+        let host = try XCTUnwrap(descendants(root).compactMap { $0 as? ProseResizeHost }.first)
+        let clip = timeline.clipView
+        let origin = list.rect(ofRow: 1).maxY - clip.bounds.height - 390
+        clip.scroll(to: NSPoint(x: 0, y: origin))
+        timeline.reflectScrolledClipView(clip)
+        finishPendingResize(timeline, in: window)
+        XCTAssertFalse(timeline.isAtBottom)
+        window.dragging = true
+        for width: CGFloat in [591, 513] {
+            window.setContentSize(NSSize(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+        }
+        let band = try XCTUnwrap(host.displayed)
+        let character = try XCTUnwrap(band.character)
+        let line = try XCTUnwrap(band.lineTop)
+        let offset = host.convert(NSPoint(x: 0, y: line), to: list).y - clip.bounds.maxY
+        window.setContentSize(NSSize(width: 456, height: 640))
+        finishPendingResize(timeline, in: window)
+        let next = try XCTUnwrap(host.displayed)
+        let nextLine = try XCTUnwrap(next.lineTop)
+        XCTAssertEqual(character, next.character)
+        XCTAssertEqual(host.convert(NSPoint(x: 0, y: nextLine), to: list).y - clip.bounds.maxY, offset, accuracy: 1)
+        let commits = timeline.previewCommits
+        var release: CheckedContinuation<Void, Never>?
+        defer { release?.resume() }
+        timeline.resizeMeasurer = { worker, requests, preview in
+            let result = await worker.layoutBatch(requests, preview: preview)
+            if preview != nil { await withCheckedContinuation { release = $0 } }
+            return result
+        }
+        window.setContentSize(NSSize(width: 415, height: 640))
+        window.layoutIfNeeded()
+        waitForResizeEvent { release != nil }
+        timeline.cancelResize()
+        release?.resume()
+        release = nil
+        window.dragging = false
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(commits, timeline.previewCommits)
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertEqual(host.textView.alphaValue, 1)
+    }
+
+    func testPreviewSettlesWithNoPendingWidthAndInFlightWork() throws {
+        let (window, root, timeline) = try mountReply(mode: .preview)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let host = try XCTUnwrap(descendants(root).compactMap { $0 as? ProseResizeHost }.first)
+        window.dragging = true
+        window.setContentSize(NSSize(width: 605, height: 640))
+        finishPendingResize(timeline, in: window)
+        var release: CheckedContinuation<Void, Never>?
+        defer { release?.resume() }
+        timeline.resizeMeasurer = { worker, requests, preview in
+            let result = await worker.layoutBatch(requests, preview: preview)
+            if preview != nil { await withCheckedContinuation { release = $0 } }
+            return result
+        }
+        window.setContentSize(NSSize(width: 505, height: 640))
+        window.layoutIfNeeded()
+        waitForResizeEvent { release != nil }
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        release?.resume()
+        release = nil
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(timeline.previewCommits, 0)
+        XCTAssertFalse(host.isPresenting)
+        XCTAssertEqual(host.textView.frame, host.bounds)
+        XCTAssertTrue(timeline.isAtBottom)
+    }
+
+    #if CORPTIE_RESIZE_PROFILE
+    func testReleaseAppliesOnlyFinalNativeWidth() throws {
+        let (window, root, timeline) = try mountReply(mode: .preview)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let host = try XCTUnwrap(descendants(root).compactMap { $0 as? ProseResizeHost }.first)
+        window.dragging = true
+        for width: CGFloat in [635, 528, 462] {
+            window.setContentSize(.init(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+        }
+        XCTAssertTrue(host.isPresenting)
+        let samples = ResizeSamples(direct: true, preview: true)
+        samples.release(at: CACurrentMediaTime())
+        window.recording = samples
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        window.recording = nil
+        XCTAssertEqual(samples.finalNativeWidthChanges, 1)
+        XCTAssertEqual(host.textView.frame, host.bounds)
+        XCTAssertFalse(host.isPresenting)
+    }
+
+    func testMeasuredDeltaSkipsPreflightAndMatchesSDKHeight() throws {
+        let (window, root, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let list = try XCTUnwrap(timeline.documentView as? NSTableView)
+        let cell = try XCTUnwrap(descendants(root).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        window.dragging = true
+        for width: CGFloat in [631, 502, 412, 615] {
+            let before = (timeline.resizePreflights, timeline.resizeProbes, timeline.directHeightChanges,
+                          timeline.resizeNotifications)
+            window.setContentSize(.init(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+            // The initial width has only a native sizing result. It should be
+            // just as reusable as a subsequent installed worker measurement.
+            XCTAssertEqual(timeline.resizePreflights, before.0)
+            XCTAssertEqual(timeline.resizeProbes, before.1)
+            XCTAssertEqual(timeline.directHeightChanges, before.2 + 1)
+            XCTAssertEqual(timeline.resizeNotifications, before.3 + 1)
+            let actual = list.rect(ofRow: 1).height
+            // Independent SDK reference after submission, outside of the timed benchmark.
+            XCTAssertEqual(actual, ceil(cell.fittingSize.height), accuracy: 1)
+            XCTAssertTrue(timeline.isAtBottom)
+        }
+    }
+
+    func testOffscreenResizeUsesLatestLaneWhenRetainedRowScrollsBack() throws {
+        try checkRetainedRow(whileDragging: true)
+        try checkRetainedRow(whileDragging: false)
+    }
+
+    private func checkRetainedRow(whileDragging: Bool) throws {
+        _ = NSApplication.shared
+        let rows = messages(.history)
+        let host = timelineHost(.history, rows: rows)
+        let window = makeWindow(host: host, width: 740)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let table = try XCTUnwrap(timeline.documentView as? NSTableView)
+        timeline.clipView.scroll(to: .zero)
+        timeline.reflectScrolledClipView(timeline.clipView)
+        finishPendingResize(timeline, in: window)
+        window.dragging = true
+        let restore = !table.inLiveResize ? try simulateTableDrag(table) : nil
+        table.viewWillStartLiveResize()
+        func resize(_ width: CGFloat) {
+            window.setContentSize(.init(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+        }
+        func renderer(_ index: Int) -> AppKitSharedMessageTextCell? {
+            guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) else { return nil }
+            return cell.subviews.compactMap { $0 as? AppKitSharedMessageTextCell }.first
+        }
+        func endDrag() {
+            window.dragging = false
+            restore?()
+            table.viewDidEndLiveResize()
+            NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+            finishPendingResize(timeline, in: window)
+        }
+        defer { if window.dragging { endDrag() } }
+        resize(630)
+        let band = table.rows(in: timeline.clipView.bounds.insetBy(dx: 0, dy: -32))
+        guard band.location != NSNotFound, NSMaxRange(band) + 1 < table.numberOfRows else {
+            return XCTFail("Expected a small viewport at the latest edge of the restored history")
+        }
+        let start = NSMaxRange(band) + 1
+        let index = try XCTUnwrap((start..<min(start + 8, table.numberOfRows)).first { renderer($0) != nil })
+        let retained = try XCTUnwrap(renderer(index))
+        let initial = try XCTUnwrap(retained.measuredWidth)
+        let updates = retained.widthLayoutUpdateCount
+        let skipped = timeline.skippedLaneFrames
+        resize(441)
+        resize(551)
+        if !whileDragging { endDrag() }
+        XCTAssertGreaterThan(timeline.skippedLaneFrames, skipped)
+        XCTAssertEqual(retained.measuredWidth, initial)
+        XCTAssertEqual(retained.widthLayoutUpdateCount, updates)
+
+        // Like explicit navigation, release the bottom anchor before scrolling.
+        timeline.forgetReadingPosition()
+        table.scrollRowToVisible(index)
+        finishPendingResize(timeline, in: window)
+        XCTAssertTrue(table.rows(in: table.visibleRect).contains(index))
+        XCTAssertTrue(renderer(index) === retained)
+        let lane = conversationReadingLane(viewportWidth: table.tableColumns[0].width, centers: true)
+        let extra = rows[rows.count - index].nativeStyle == .agent ? ReplyLeadingLayout.contentLeading : 0
+        XCTAssertEqual(try XCTUnwrap(retained.measuredWidth), lane.width + extra, accuracy: 0.5,
+                       "live=\(whileDragging) row=\(index) frame=\(retained.superview?.frame.width ?? 0) visible=\(table.visibleRect)")
+        XCTAssertEqual(retained.widthLayoutUpdateCount, updates + 1, "live=\(whileDragging) row=\(index)")
+        XCTAssertEqual(table.rect(ofRow: index).height, ceil(retained.fittingSize.height), accuracy: 1)
+    }
+
+    func testMixedRowsMergeInvalidationsOnce() throws {
+        var rows = messages(.tenMessages)
+        rows[rows.count - 1].memoryMarkers = [.init(itemID: "note", count: 1)]
+        let (window, _, timeline) = try mountReply(rows: rows)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        window.dragging = true
+        window.setContentSize(.init(width: 675, height: 640))
+        finishPendingResize(timeline, in: window)
+        let before = (timeline.resizePreflights, timeline.resizeProbes, timeline.directHeightChanges,
+                      timeline.resizeNotifications)
+        window.setContentSize(.init(width: 365, height: 640))
+        finishPendingResize(timeline, in: window)
+        XCTAssertGreaterThan(timeline.directHeightChanges, before.2)
+        XCTAssertGreaterThan(timeline.resizeProbes, before.1)
+        XCTAssertEqual(timeline.resizePreflights, before.0 + 1)
+        XCTAssertEqual(timeline.resizeNotifications, before.3 + 1)
+    }
+    #endif
+
+    func testResizeKeepsMixedHistoryAnchorAndGaps() throws {
+        _ = NSApplication.shared
+        let rows = messages(.history)
+        // The normal first-open path prepends history on display-link ticks.
+        // Use the benchmark's restored history, then move to the latest edge.
+        let host = timelineHost(.history, rows: rows)
+        let window = makeWindow(host: host, width: 740)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let table = try XCTUnwrap(timeline.documentView as? NSTableView)
+        timeline.clipView.scroll(to: .zero)
+        timeline.reflectScrolledClipView(timeline.clipView)
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        XCTAssertTrue(timeline.isAtBottom)
+        window.dragging = true
+        let restoreDrag = !table.inLiveResize ? try simulateTableDrag(table) : nil
+        table.viewWillStartLiveResize()
+        defer {
+            window.dragging = false
+            restoreDrag?()
+            table.viewDidEndLiveResize()
+        }
+        XCTAssertTrue(table.inLiveResize)
+        for width: CGFloat in [585, 396, 680] {
+            #if CORPTIE_RESIZE_PROFILE
+            let passes = timeline.resizePreflights
+            let invalidations = timeline.heightInvalidations
+            let previous = table.rows(in: timeline.clipView.bounds)
+            guard previous.location != NSNotFound, previous.length > 1 else { return XCTFail("No rows at latest edge") }
+            let heights = (previous.location..<NSMaxRange(previous)).map { table.rect(ofRow: $0).height }
+            #endif
+            window.setContentSize(.init(width: width, height: 640))
+            finishPendingResize(timeline, in: window)
+            #if CORPTIE_RESIZE_PROFILE
+            XCTAssertEqual(timeline.resizePreflights, passes, "Plain rows should not pre-layout the entire table")
+            #endif
+            XCTAssertTrue(timeline.isAtBottom,
+                "width \(width), offset \(timeline.clipView.bounds.minY), commits \(timeline.resizeCommits)")
+            XCTAssertEqual(table.numberOfRows, rows.count + 1)
+            let visible = table.rows(in: timeline.clipView.bounds)
+            guard visible.location != NSNotFound, visible.length > 2 else { return XCTFail("No visible history") }
+            XCTAssertLessThan(visible.length, rows.count)
+            #if CORPTIE_RESIZE_PROFILE
+            // A stale fitting result can appear correct after AppKit catches
+            // up. Require the submission itself to include the changed rows.
+            let common = NSIntersectionRange(previous, visible)
+            let changed = (common.location..<NSMaxRange(common)).filter {
+                $0 > 0 && abs(heights[$0 - previous.location] - table.rect(ofRow: $0).height) >= 0.5
+            }
+            XCTAssertGreaterThanOrEqual(timeline.heightInvalidations - invalidations, changed.count)
+            #endif
+            for index in max(1, visible.location)..<(NSMaxRange(visible) - 1) {
+                let first = table.rect(ofRow: index)
+                XCTAssertEqual(first.maxY, table.rect(ofRow: index + 1).minY, accuracy: 0.5)
+                if let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) {
+                    XCTAssertEqual(first.height, ceil(cell.fittingSize.height), accuracy: 1)
+                }
+            }
+        }
+    }
+
+    func testStaleBaselineCannotSkipFitting() async throws {
+        let row = messages(.longReply)[0]
+        let cell = AppKitSharedMessageTextCell(identifier: .init("rebound"))
+        cell.setContent(row, availableWidth: 660, onToggleExpansion: { _ in })
+        var plan: MessageResizePlan?
+        var requests: [ConversationTextMeasurement.Request] = []
+        XCTAssertTrue(cell.prepareResize(row, width: 424, deferTables: true,
+                                         measure: true, plan: &plan, requests: &requests))
+        var stale = try XCTUnwrap(plan)
+        stale.baseline = CGSize(width: 600, height: 200)
+        cell.setContent(row, availableWidth: 660, onToggleExpansion: { _ in })
+        XCTAssertEqual(cell.validatedRowEffect([.heightChanged(20)], plan: stale, row: row), .systemFitting)
+    }
+
+    func testLiveResizeSpacesTextMeasurementsAndAppliesLatestWidthOnRelease() throws {
+        let (window, host, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let cell = try XCTUnwrap(descendants(host).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        var starts: [ContinuousClock.Instant] = []
+        timeline.resizeMeasurer = { worker, requests, preview in
+            starts.append(.now)
+            return await worker.layoutBatch(requests, preview: preview)
+        }
+        func resize(_ width: CGFloat) {
+            window.setContentSize(NSSize(width: width, height: 640))
+            window.layoutIfNeeded()
+            XCTAssertEqual(host.bounds.width, width, accuracy: 1)
+        }
+
+        window.dragging = true
+        resize(680)
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(starts.count, 1)
+        let firstWidth = try XCTUnwrap(cell.measuredWidth)
+
+        // Multiple proposals during the same interval must leave just the
+        // newest width. The pending sample must run even without another frame.
+        resize(610)
+        resize(490)
+        resize(550)
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(starts.count, 2)
+        let secondWidth = try XCTUnwrap(cell.measuredWidth)
+        XCTAssertLessThan(secondWidth, firstWidth)
+        XCTAssertEqual(secondWidth, cell.bounds.width, accuracy: 1)
+
+        resize(490)
+        resize(640)
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(starts.count, 3)
+        for (earlier, later) in zip(starts, starts.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(earlier.duration(to: later), .milliseconds(100))
+        }
+        let finalWidth = try XCTUnwrap(cell.measuredWidth)
+        XCTAssertGreaterThan(finalWidth, secondWidth)
+        XCTAssertEqual(finalWidth, cell.bounds.width, accuracy: 1)
+        XCTAssertTrue(timeline.isAtBottom)
+    }
+
+    func testScrollingWhileMeasuringReleasesResizeBottomAnchor() throws {
+        let (window, _, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        XCTAssertTrue(timeline.isAtBottom)
+        var release: CheckedContinuation<Void, Never>?
+        defer { release?.resume() }
+        timeline.resizeMeasurer = { worker, requests, preview in
+            await withCheckedContinuation { release = $0 }
+            return await worker.layoutBatch(requests, preview: preview)
+        }
+        window.dragging = true
+        window.setContentSize(NSSize(width: 540, height: 640))
+        window.layoutIfNeeded()
+        waitForResizeEvent { release != nil }
+
+        // The scrollbar sends live-scroll notifications without a wheel event.
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: timeline)
+        timeline.clipView.scroll(to: NSPoint(x: 0, y: 220))
+        timeline.reflectScrolledClipView(timeline.clipView)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: timeline)
+        XCTAssertFalse(timeline.isAtBottom)
+
+        timeline.resizeMeasurer = { await $0.layoutBatch($1, preview: $2) }
+        release?.resume()
+        release = nil
+        finishPendingResize(timeline, in: window)
+        XCTAssertFalse(timeline.isAtBottom)
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        XCTAssertFalse(timeline.isAtBottom)
+    }
+
+    func testReturningToDisplayedWidthDuringDragDropsLateMeasurement() throws {
+        let (window, _, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let commits = timeline.resizeCommits
+        var release: CheckedContinuation<Void, Never>?
+        defer { release?.resume() }
+        timeline.resizeMeasurer = { worker, requests, preview in
+            await withCheckedContinuation { release = $0 }
+            return await worker.layoutBatch(requests, preview: preview)
+        }
+        window.dragging = true
+        window.setContentSize(NSSize(width: 490, height: 640))
+        window.layoutIfNeeded()
+        waitForResizeEvent { release != nil }
+        window.setContentSize(NSSize(width: 740, height: 640))
+        window.layoutIfNeeded()
+        timeline.resizeMeasurer = { await $0.layoutBatch($1, preview: $2) }
+        release?.resume()
+        release = nil
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(timeline.resizeCommits, commits)
+        window.dragging = false
+    }
+
+    func testOnlyMeasuredProseWithUnchangedHeightSkipsRowFitting() async throws {
+        _ = NSApplication.shared
+        let worker = ConversationTextMeasurement()
+        let cell = AppKitSharedMessageTextCell(identifier: .init("prose-resize"))
+        for withControls in [false, true] {
+            var row = messages(.paragraph)[0]
+            if withControls { row.memoryMarkers = [.init(itemID: "memory", count: 1)] }
+            cell.setContent(row, availableWidth: 720, onToggleExpansion: { _ in })
+            var previous: CGFloat?
+            var equalHeights = 0
+            for width: CGFloat in [620, 619, 618, 617, 380] {
+                var requests: [ConversationTextMeasurement.Request] = []
+                var plan: MessageResizePlan?
+                XCTAssertTrue(cell.prepareResize(row, width: width, deferTables: true,
+                    measure: true, plan: &plan, requests: &requests))
+                let heights = await worker.heights(for: requests)
+                let height = try XCTUnwrap(heights.first)
+                let result = cell.reflow(row, availableWidth: width, plan: plan,
+                    heights: heights, deferTables: true)
+                if previous == height { equalHeights += 1 }
+                XCTAssertEqual(result, !withControls && previous == height ? .widthOnly : .resized)
+                XCTAssertEqual(cell.measuredWidth, width)
+                previous = height
+            }
+            XCTAssertGreaterThan(equalHeights, 0)
+            XCTAssertEqual(cell.reflow(row, availableWidth: 610), .resized)
+        }
+    }
+
     func testWindowsMeasureIndependentlyAndReverseDragKeepsFinalWidth() throws {
         let (a, _, first) = try mountReply()
         defer { a.close() }
@@ -535,15 +1532,15 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         var release: CheckedContinuation<Void, Never>?
         defer { release?.resume() }
         weak var waitingWorker: ConversationTextMeasurement?
-        first.resizeMeasurer = { worker, requests in
+        first.resizeMeasurer = { worker, requests, preview in
             waitingWorker = worker
             await withCheckedContinuation { release = $0 }
-            return await worker.heights(for: requests)
+            return await worker.layoutBatch(requests, preview: preview)
         }
         var independent = false
-        second.resizeMeasurer = { worker, requests in
+        second.resizeMeasurer = { worker, requests, preview in
             independent = waitingWorker != nil && worker !== waitingWorker
-            return await worker.heights(for: requests)
+            return await worker.layoutBatch(requests, preview: preview)
         }
         a.dragging = true
         a.setContentSize(NSSize(width: 530, height: 640))
@@ -586,14 +1583,14 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         weak var interrupted: ConversationTextMeasurement?
         var attempts = 0
         var cancelled = false
-        timeline.resizeMeasurer = { worker, requests in
+        timeline.resizeMeasurer = { worker, requests, preview in
             attempts += 1
             if attempts == 1 {
                 interrupted = worker
                 do { try await Task.sleep(for: .seconds(10)) }
                 catch { cancelled = Task.isCancelled }
             }
-            return await worker.heights(for: requests)
+            return await worker.layoutBatch(requests, preview: preview)
         }
         window.dragging = true
         window.setContentSize(NSSize(width: 460, height: 640))
@@ -618,8 +1615,8 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             weak var retained: ConversationTextMeasurement?
             var cancelled = false
             let commits = timeline.resizeCommits
-            timeline.resizeMeasurer = { worker, requests in
-                let heights = await worker.heights(for: requests)
+            timeline.resizeMeasurer = { worker, requests, preview in
+                let heights = await worker.layoutBatch(requests, preview: preview)
                 retained = worker
                 do { try await Task.sleep(for: .seconds(10)) }
                 catch { cancelled = Task.isCancelled }
@@ -648,6 +1645,35 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         ])
         let window = makeWindow(host: container, width: 740)
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
+
+        // Between text samples only the lane follows the window. Even when
+        // shrinking, the host must keep its measured width and the correct edge.
+        for scenario in [Scenario.longReply, .longUser] {
+            let row = messages(scenario)[0]
+            cell.setContent(row, availableWidth: 740, onToggleExpansion: { _ in })
+            window.layoutIfNeeded()
+            let host = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSHostingView<MacSharedMessageTextCard> }.first)
+            let original = host.frame.width
+            XCTAssertGreaterThan(original, 390)
+            for width: CGFloat in [580, 390] {
+                window.setContentSize(NSSize(width: width, height: 640))
+                window.layoutIfNeeded()
+                XCTAssertEqual(cell.bounds.width, width, accuracy: 1)
+                XCTAssertTrue(cell.clipsToBounds)
+                XCTAssertEqual(host.frame.width, original, accuracy: 1)
+                if row.nativeStyle == .user {
+                    XCTAssertEqual(host.frame.maxX, width, accuracy: 1)
+                } else {
+                    XCTAssertEqual(host.frame.minX, 0, accuracy: 1)
+                }
+            }
+            XCTAssertTrue(cell.updateLayoutIfContentUnchanged(row, availableWidth: 390))
+            window.layoutIfNeeded()
+            XCTAssertGreaterThan(host.frame.width, 0)
+            XCTAssertLessThanOrEqual(host.frame.width, cell.bounds.width + 1)
+            window.setContentSize(NSSize(width: 740, height: 640))
+            window.layoutIfNeeded()
+        }
 
         var cards = Array(messages(.shortCards).prefix(3))
         cards[1].replyIdentity = .init(roleID: "role", name: "开发工程师", avatarPath: nil)
@@ -738,14 +1764,20 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let window = makeWindow(host: host, width: 740)
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        finishPendingResize(timeline, in: window)
+        XCTAssertTrue(timeline.isAtBottom, "Initial offset \(timeline.clipView.bounds.minY)")
         var running = 0
         var peak = 0
-        timeline.resizeMeasurer = { measurement, requests in
+        var offsets: [CGFloat] = []
+        var starts: [ContinuousClock.Instant] = []
+        timeline.resizeMeasurer = { [weak timeline] measurement, requests, preview in
+            starts.append(.now)
             running += 1
             peak = max(peak, running)
+            if let timeline { offsets.append(timeline.clipView.bounds.minY) }
             defer { running -= 1 }
             try? await Task.sleep(for: .milliseconds(25))
-            return await measurement.heights(for: requests)
+            return await measurement.layoutBatch(requests, preview: preview)
         }
         let before = timeline.resizeCommits
         window.dragging = true
@@ -755,10 +1787,16 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.0 / 120))
         }
         XCTAssertGreaterThan(timeline.resizeCommits, before, "A moving target must not starve commits")
+        XCTAssertGreaterThanOrEqual(starts.count, 2, "Continuous dragging must not postpone all later samples until release")
+        let releaseOffset = timeline.clipView.bounds.minY
         window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         finishPendingResize(timeline, in: window)
         XCTAssertEqual(peak, 1)
-        XCTAssertTrue(timeline.isAtBottom)
+        for (earlier, later) in zip(starts, starts.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(earlier.duration(to: later), .milliseconds(100))
+        }
+        XCTAssertTrue(timeline.isAtBottom, "Offsets while measuring \(offsets), at release \(releaseOffset), final \(timeline.clipView.bounds.minY)")
         let displayed = try XCTUnwrap(descendants(host).compactMap { $0 as? NativeTimelineTextView }
             .first { $0.identifier?.rawValue == "chat.timeline.body" })
         let expected = NativeTimelineLayoutCache.shared.intrinsicContent(for: messages(.longReply)[0],
@@ -771,7 +1809,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         window.dragging = true
         window.setContentSize(NSSize(width: 710, height: 640))
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+        // A second drag may still be inside the previous sample's interval.
+        // Switch sessions with an actual measurement in flight.
+        waitForResizeEvent { running == 1 }
         XCTAssertTrue(timeline.hasPendingResize)
         host.rootView = page("reused", .shortReply)
         window.dragging = false
@@ -980,15 +2020,23 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         }
     }
 
-    private func timelineHost(_ scenario: Scenario, rows: [AppKitChatTimelineRow]) -> NSView {
+    private func timelineHost(_ scenario: Scenario, rows: [AppKitChatTimelineRow],
+                              mode: ConversationTextMeasurement.ResizeMode = .geometry) -> NSView {
         let position = rows.last.map {
             AppKitChatTimelinePosition(rowID: $0.id, offset: 0, absoluteScrollY: 0, followsLatest: false)
         }
         let page = AppKitChatTimelineView(sessionID: "resize-\(scenario.rawValue)", rows: rows,
             scrollToBottomRevision: 0, contentRevision: 1, followsLatest: .constant(false),
             onToggleExpansion: { _ in }, initialPosition: position, centersReadingLane: scenario != .shortCardsCompact)
-            .environment(\.conversationSkin, .codexFlat)
-        let host = NSHostingView(rootView: page)
+        #if CORPTIE_RESIZE_PROFILE
+        // Configure the arm before AppKit mounts cells. A previously parked
+        // row must not carry work suppression into a control drag.
+        let view = TelegramTimeline(input: page, resizeMode: mode, useMeasuredRowChanges: profiling?.direct ?? true,
+                                    limitResizeWork: profiling?.limitWork ?? true)
+        #else
+        let view = TelegramTimeline(input: page, resizeMode: mode)
+        #endif
+        let host = NSHostingView(rootView: view.environment(\.conversationSkin, .codexFlat))
         host.sizingOptions = []
         return host
     }
@@ -1078,13 +2126,14 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         return { [weak mainList, weak popupList, weak card] in mainList == nil && popupList == nil && card == nil }
     }
 
-    private func measureTimeline(_ scenario: Scenario, liveResize: Bool, background: Bool) throws {
+    private func measureTimeline(_ scenario: Scenario, liveResize: Bool,
+                                 mode: ConversationTextMeasurement.ResizeMode) throws {
         let rows = messages(scenario)
-        let host = timelineHost(scenario, rows: rows)
+        let host = timelineHost(scenario, rows: rows, mode: mode)
         let startWidth: CGFloat = scenario == .fixedLane || scenario == .shortCardsWide ? 1140 : 740
         let window = makeWindow(host: host, width: startWidth)
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
-        try sampleResize(scenario, rows: rows, host: host, window: window, liveResize: liveResize, background: background)
+        try sampleResize(scenario, rows: rows, host: host, window: window, liveResize: liveResize, background: true)
     }
 
     private func sampleResize(_ scenario: Scenario, rows: [AppKitChatTimelineRow], host: NSView,
@@ -1107,7 +2156,10 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let grids = views.filter { String(describing: type(of: $0)) == "ClickActivatedTableScrollView" }
         XCTAssertEqual(grids.count, scenario.isTable ? 1 : 0)
         func bodyWidth(_ views: [NSView]) -> CGFloat? {
-            views.first { $0.identifier?.rawValue == "chat.timeline.body" }?.bounds.width
+            if let band = views.compactMap({ ($0 as? ProseResizeHost)?.displayed }).first {
+                return band.size.width
+            }
+            return views.first { $0.identifier?.rawValue == "chat.timeline.body" }?.bounds.width
         }
         let originalWidth = bodyWidth(views)
 
@@ -1128,6 +2180,10 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let startCommits = timeline.resizeCommits
         let startMeasurements = timeline.measuredBatches
         let startInvalidations = timeline.heightInvalidations
+        #if CORPTIE_RESIZE_PROFILE
+        let measure = timeline.resizeMeasurer
+        try profiling?.begin(window, timeline: timeline)
+        #endif
         let processStart = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
         var samples: [Double] = []
         var sync: [Double] = []
@@ -1159,6 +2215,10 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             deferred.append(Double(end - layoutEnd) / 1e6)
             sync.append(Double(layoutEnd - start) / 1e6)
             samples.append(Double(end - start) / 1e6)
+            #if CORPTIE_RESIZE_PROFILE
+            profiling?.step(cpu: Double(end - start) / 1e6, flush: Double(layoutEnd - displayedAt) / 1e6,
+                            sync: Double(layoutEnd - start) / 1e6)
+            #endif
             // Sample each original host once per step, outside the timed work.
             for (index, card) in cardHosts.enumerated() where card.bounds.width != hostWidths[index] {
                 hostWidths[index] = card.bounds.width
@@ -1177,6 +2237,10 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let updates = final[.appKitRowWidthUpdates] - initial[.appKitRowWidthUpdates]
         let diffs = final[.timelineStructureDiffs] - initial[.timelineStructureDiffs]
         XCTAssertEqual(diffs, 0)
+        if live, [Scenario.longReply, .longUser, .tenMessages, .history].contains(scenario) {
+            XCTAssertLessThanOrEqual(Int64(hostWidthChanges), updates,
+                "A text host must not resize independently of its measured card")
+        }
         let keepsLayout = scenario == .fixedLane || scenario == .heightOnly || scenario == .shortReply || scenario.hasShortCards
         if keepsLayout {
             XCTAssertEqual(updates, 0)
@@ -1216,8 +2280,17 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let rootUpdates = zip(originalCells, originalHostUpdates).reduce(0) { $0 + $1.0.hostUpdateCount - $1.1 }
         let counts = before.map { $0.contentConfigurationCount }
         let commitsAtRelease = timeline.resizeCommits
+        if live && timeline.allowsProsePreview && scenario == .longReply {
+            XCTAssertGreaterThan(timeline.previewCommits, 0, "The experiment must exercise the preview path")
+        }
+        if !timeline.allowsProsePreview || keepsLayout || scenario.isTable {
+            XCTAssertEqual(timeline.previewCommits, 0)
+        }
         let stop = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let release = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        profiling?.release(at: release)
+        #endif
         window.dragging = false
         restore?()
         restore = nil
@@ -1226,6 +2299,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         if live { NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window) }
         finishPendingResize(timeline, in: window)
         let applied = (CACurrentMediaTime() - release) * 1000
+        #if CORPTIE_RESIZE_PROFILE
+        let releaseCPU = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - stop) / 1e6
+        #endif
         // Keep the original observation interval, extending it for a late
         // completion so deferred work cannot silently escape the sample.
         RunLoop.main.run(until: Date(timeIntervalSinceNow: max(0, 0.08 - applied / 1000)))
@@ -1233,11 +2309,22 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         XCTAssertFalse(timeline.hasPendingResize)
         let processCPU = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processStart) / 1e6
         let settle = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - stop) / 1e6
+        #if CORPTIE_RESIZE_PROFILE
+        window.recording = nil
+        timeline.resizeMeasurer = measure
+        profiling?.end(wallMS: applied, cpuMS: releaseCPU, process: processCPU,
+                       batches: timeline.measuredBatches - startMeasurements, liveCommits: commitsAtRelease - startCommits,
+                       skipped: timeline.skippedLaneFrames)
+        #endif
         if scenario.isTable, live {
             let scroll = try XCTUnwrap(grid)
             XCTAssertEqual(try XCTUnwrap(scroll.documentView).bounds.width, scroll.bounds.width, accuracy: 1)
             XCTAssertEqual(timeline.resizeCommits - commitsAtRelease, 1)
             XCTAssertLessThanOrEqual(timeline.measuredBatches - startMeasurements, background ? 1 : 0)
+        }
+        for prose in resized.compactMap({ $0 as? ProseResizeHost }) where prose.window != nil {
+            XCTAssertFalse(prose.isPresenting)
+            XCTAssertEqual(prose.textView.bounds.width, prose.bounds.width, accuracy: 0.5)
         }
         let rebound = zip(before, counts).filter { $0.0.contentConfigurationCount > $0.1 }.count
         if keepsLayout {
@@ -1267,7 +2354,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             + "hostWidthChanges=\(hostWidthChanges) rootUpdates=\(rootUpdates) p50/p95_cpu_ms "
             + "resize=\(summary(resize)) layout=\(summary(layout)) display=\(summary(display)) "
             + "flush=\(summary(flush)) deferred=\(summary(deferred))")
-        print("CONVERSATION \(scenario.rawValue) live=\(live) background=\(background) mounted=\(mounted) chars=\(rows.reduce(0) { $0 + $1.nativeText.count }) "
+        print("CONVERSATION \(scenario.rawValue) live=\(live) preview=\(timeline.allowsProsePreview) previews=\(timeline.previewCommits) background=\(background) mounted=\(mounted) chars=\(rows.reduce(0) { $0 + $1.nativeText.count }) "
             + "widthUpdates=\(updates) diffs=\(diffs) configs=\(reconfigurations) p50/p95_cpu_ms sync=\(summary(sync)) main=\(summary(samples)) "
             + "settleCPU=\(String(format: "%.3f", settle)) rebound=\(rebound)/\(before.count) "
             + "commits=\(timeline.resizeCommits - startCommits) batches=\(timeline.measuredBatches - startMeasurements) invalidated=\(timeline.heightInvalidations - startInvalidations) "
@@ -1275,3 +2362,11 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             + "finishMS=\(String(format: "%.3f", applied)) processCPU=\(String(format: "%.3f", processCPU))")
     }
 }
+
+#if CORPTIE_RESIZE_PROFILE
+extension ConversationResizeBenchmarkTests.TestWindow: TimelineResizeProfiling {
+    func recordResize(_ phase: TimelineResizeTimer.Phase, cpuMS: Double) {
+        recording?.record(phase, cpuMS)
+    }
+}
+#endif

@@ -178,6 +178,27 @@ final class SDKProductionCardTests: XCTestCase {
         }
     }
 
+    func testUserCapCrossingKeepsScrollAndSelection() async throws {
+        let row = message(String(repeating: "中文 user content wraps at a narrow width. ", count: 12), style: .user)
+        let harness = ProductionSDKHarness(row: row, skin: .codexFlat)
+        defer { harness.window.contentView = nil }
+        await harness.settle()
+        let wide = harness.height
+        await harness.resize(width: 230)
+        let cap = MessageCardMetrics.maximumUserCardHeight + row.topRowInset + row.bottomRowInset
+        XCTAssertGreaterThan(harness.height, wide)
+        XCTAssertEqual(harness.height, cap, accuracy: 1)
+        let native = try XCTUnwrap(harness.descendants.compactMap { $0 as? NativeTimelineTextView }.first)
+        let selection = NSRange(location: 1, length: 3)
+        native.setSelectedRange(selection)
+        await harness.resize(width: 245)
+        XCTAssertEqual(harness.height, cap, accuracy: 1)
+        XCTAssertTrue(harness.descendants.contains { $0 === native })
+        XCTAssertEqual(native.selectedRange(), selection)
+        await harness.resize(width: 620)
+        XCTAssertEqual(harness.height, wide, accuracy: 1)
+    }
+
     func testProductionUserCapTableAndPlanHaveFiniteIntrinsicHeights() async throws {
         let plan = try JSONDecoder().decode(ConversationExecutionPlan.self, from: Data(#"{"schemaVersion":1,"planId":"sdk-actual","revision":1,"lifecycle":"active","steps":[{"stepId":"one","ordinal":0,"text":"Verify the production checklist card wraps naturally in a narrow window","status":"completed"}],"updatedAt":"2026-11-05"}"#.utf8))
         for skin in ConversationSkin.allCases {
