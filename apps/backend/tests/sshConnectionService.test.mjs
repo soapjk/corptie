@@ -27,7 +27,13 @@ async function fixture(t) {
   };
   const commands = [];
   const service = new SshConnectionService({ repository, referenceDirectory: join(root, "references"), configPath, knownHostsPath,
-    run: (binary, args, options) => { commands.push({ binary, args }); return runFile(binary, args, options); } });
+    run: (binary, args, options) => {
+      commands.push({ binary, args });
+      if (args.includes("-s") && args.at(-1) === "corptie-host-v1") {
+        throw Object.assign(new Error("Unix fixture"), { code: 255, stderr: "subsystem request failed on channel 0" });
+      }
+      return runFile(binary, args, options);
+    } });
   return { root, service, records, configPath, knownHostsPath, publicKey, commands };
 }
 
@@ -180,4 +186,38 @@ test("invalid commands and unsupported options fail explicitly", async (t) => {
   for (const command of ["ssh -p 70000 host", "ssh -J jump host", "ssh host echo hi", "ssh -o ProxyCommand=evil host", 'ssh -i "unfinished host', "sh -c evil"]) {
     await assert.rejects(f.service.inspectCommand(command), { code: "SSH_COMMAND_INVALID" });
   }
+});
+
+test("Windows probes use a fixed pinned subsystem, recheck server identity at confirmation and persist it privately", async t => {
+  const f = await fixture(t);
+  const hostAlias = "fixture-one";
+  const fingerprint = (await f.service.inspectAlias(hostAlias)).keys[0].fingerprint;
+  const input = { hostAlias, label: "Windows", verifyConnection: "yes", fingerprint };
+  const run = f.service.run;
+  let serverId = "cf6c8154-bd10-4deb-821b-4b401b72201f";
+  let mode = "valid";
+  f.service.run = (bin, args, opts) => {
+    if (bin !== "/usr/bin/ssh" || args.includes("-G")) return run(bin, args, opts);
+    assert.deepEqual(args.slice(-3), ["--", hostAlias, "corptie-host-v1"]);
+    for (const arg of ["-n", "-s", "-T", "StrictHostKeyChecking=yes", "ForwardAgent=no", "ClearAllForwardings=yes"]) {
+      assert.ok(args.includes(arg));
+    }
+    if (mode === "bad") return { stdout: "unsupported version" };
+    if (mode === "denied") throw Object.assign(new Error(), { code: 255, stderr: "permission denied" });
+    return { stdout: JSON.stringify({ protocol: "corptie-host-v1", serverId, platform: "win32", ok: true,
+      service: "corptie-backend", version: "1", storeReady: true, deviceGatewayReady: true, maintenance: false }) };
+  };
+  assert.deepEqual(await f.service.testConnection(input), { connected: true, serviceDetected: true });
+  serverId = "23fa3be1-c343-411b-b6e2-ebc31f46fba7";
+  await assert.rejects(f.service.register(input), { code: "SSH_HOST_IDENTITY_CHANGED" });
+  assert.deepEqual(await readdir(join(f.root, "references")), []);
+  mode = "bad";
+  await assert.rejects(f.service.testConnection(input), { code: "SSH_HOST_PROTOCOL_INVALID" });
+  mode = "denied";
+  await assert.rejects(f.service.register(input), { code: "SSH_LOGIN_FAILED" });
+  mode = "valid";
+  await f.service.testConnection(input);
+  const saved = await f.service.register(input);
+  assert.equal(saved.windowsServerId, undefined);
+  assert.equal((await f.service.resolve(saved.connectionId)).windowsServerId, serverId);
 });

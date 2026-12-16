@@ -4,7 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, lstat, rm } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { homedir } from "node:os";
-import { RemoteWorkspaceError, sshClientEnvironment, sshConnectionArguments } from "../runtime/sshWorkspaceTransport.mjs";
+import { RemoteWorkspaceError, sshClientEnvironment, sshConnectionArguments, windowsHostArguments } from "../runtime/sshWorkspaceTransport.mjs";
+import { parseWindowsHealth } from "../runtime/windowsHostProtocol.mjs";
 
 import { parseConnectionCommand } from "./sshConnectionCommand.mjs";
 
@@ -28,6 +29,7 @@ export class SshConnectionService {
     this.configPath = configPath;
     this.knownHostsPath = knownHostsPath;
     this.run = run;
+    this.reviewedHosts = new Map();
   }
 
   async listAliases() {
@@ -94,6 +96,38 @@ export class SshConnectionService {
     return this.#connect(input, false);
   }
 
+  async #probe(connection, testOnly) {
+    // Never send credentials or a shell command to an unrecognized helper.
+    // Only an explicit "no such subsystem" permits the legacy Unix probe.
+    let result;
+    try {
+      result = await this.run("/usr/bin/ssh", windowsHostArguments(connection, true), commandOptions());
+    } catch (error) {
+      if (error.code !== 255 || !/subsystem request failed on channel \d+/i.test(error.stderr ?? "")) {
+        throw failure("SSH_LOGIN_FAILED", "SSH 连接失败，请检查用户、密钥、主机指纹和远端服务。");
+      }
+      const command = testOnly ? "curl -q -s --noproxy '*' --max-time 2 --max-filesize 65536 http://127.0.0.1:47321/health 2>/dev/null || true" : "true";
+      let stdout;
+      try {
+        ({ stdout } = await this.run("/usr/bin/ssh", sshConnectionArguments(connection, command), commandOptions()));
+      } catch (reason) {
+        if (Number.isInteger(reason.code) && reason.code > 0 && reason.code < 255) {
+          throw failure("SSH_HOST_SETUP_REQUIRED", "远端未识别主机协议。Windows 请先安装并启用 Corptie SSH 主机。");
+        }
+        throw failure("SSH_LOGIN_FAILED", "SSH login failed. Check the user, key and host fingerprint.");
+      }
+      let health;
+      try { health = JSON.parse(stdout); } catch { /* No readable health response. */ }
+      return { serviceDetected: health?.service === "corptie-backend" };
+    }
+    try {
+      const health = parseWindowsHealth(result.stdout);
+      return { serviceDetected: true, windowsServerId: health.serverId };
+    } catch {
+      throw failure("SSH_HOST_PROTOCOL_INVALID", "Windows 主机响应无效，请检查版本，并用 SSH 登录账户运行 Windows 主机 Enable 配置目录。");
+    }
+  }
+
   async #connect({ hostAlias, command, label, fingerprint, verifyConnection }, testOnly) {
     if (!testOnly && (typeof label !== "string" || !label.trim() || label.length > 200)) throw failure("SSH_LABEL_INVALID", "An SSH connection label is required.");
     const inspected = command !== undefined ? await this.inspectCommand(command) : await this.inspectAlias(hostAlias);
@@ -114,26 +148,34 @@ export class SshConnectionService {
     const pinned = `${hostKeyAlias} ${key.algorithm} ${key.publicKey}\n`;
     try {
       await writeFile(pinnedPath, pinned, { flag: "wx", mode: 0o600 });
+      let windowsServerId;
       if (testOnly || command || verifyConnection === "yes") {
-        const args = sshConnectionArguments({ configPath: command ? "/dev/null" : this.configPath,
+        const result = await this.#probe({ configPath: command ? "/dev/null" : this.configPath,
           knownHostsPath: pinnedPath, hostKeyAlias, hostAlias,
-          options: command ? parseConnectionCommand(command).options : [] }, testOnly ? "curl -q -s --noproxy '*' --max-time 2 --max-filesize 65536 http://127.0.0.1:47321/health 2>/dev/null || true" : "true");
-        try {
-          const { stdout } = await this.run("/usr/bin/ssh", args, commandOptions());
-          if (testOnly) {
-            let health;
-            try { health = JSON.parse(stdout); } catch { /* No readable health response. */ }
-            return { connected: true, serviceDetected: health?.service === "corptie-backend" };
-          }
+          options: command ? parseConnectionCommand(command).options : [] }, testOnly);
+        windowsServerId = result.windowsServerId;
+        if (testOnly) {
+          if (this.reviewedHosts.size >= 100) this.reviewedHosts.delete(this.reviewedHosts.keys().next().value);
+          this.reviewedHosts.set(hostIdentity, { windowsServerId, expires: Date.now() + 300_000 });
+          return { connected: true, serviceDetected: result.serviceDetected };
         }
-        catch { throw failure("SSH_LOGIN_FAILED", "SSH login failed. Check the user, key and host fingerprint."); }
+        const review = this.reviewedHosts.get(hostIdentity);
+        if (review && review.expires > Date.now() && review.windowsServerId !== windowsServerId) {
+          throw failure("SSH_HOST_IDENTITY_CHANGED", "测试后主机标识已变化，请重新测试连接。");
+        }
       }
       await writeFile(referencePath, JSON.stringify({ version: 1, hostAlias, hostKeyAlias, hostIdentity,
-        command, scanned: inspected.scanned, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
+        command, windowsServerId, scanned: inspected.scanned, target: inspected.target, configPath: command ? "/dev/null" : this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
       const connection = await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
         hostIdentity, credentialRef, hostAlias, hostKeyAlias });
       if (connection.connectionId !== `ssh-connection:${id}`) {
         await Promise.all([rm(pinnedPath, { force: true }), rm(referencePath, { force: true })]);
+        if (command || verifyConnection === "yes") {
+          const saved = await this.resolve(connection.connectionId);
+          if (saved.windowsServerId !== windowsServerId) {
+            throw failure("SSH_HOST_IDENTITY_CHANGED", "已保存的主机类型或标识已变化，请核对后移除旧连接再添加。");
+          }
+        }
       }
       return connection;
     } catch (error) {
@@ -172,6 +214,7 @@ export class SshConnectionService {
       if (JSON.stringify(inspected.target) !== JSON.stringify(reference.target)) throw new Error("target changed");
       if (!inspected.keys.some((key) => pinned === `${reference.hostKeyAlias} ${key.algorithm} ${key.publicKey}\n`)) throw new Error("trust removed");
       return { configPath: reference.configPath, knownHostsPath, options,
+        ...(reference.windowsServerId && { windowsServerId: reference.windowsServerId }),
         hostAlias: reference.hostAlias, hostKeyAlias: reference.hostKeyAlias, hostIdentity: reference.hostIdentity };
     } catch {
       throw failure("SSH_REFERENCE_CHANGED", "SSH target or reference changed. Review and register the connection again.");

@@ -4,6 +4,7 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { parseWindowsHealth, windowsControlActions, windowsHostHeader, windowsHostSubsystem } from "./windowsHostProtocol.mjs";
 
 export class RemoteWorkspaceError extends Error {
   constructor(code, message, details = {}) {
@@ -65,7 +66,7 @@ export class SshWorkspaceTransport {
       ? receipt : { ...receipt, state: "transfer_interrupted" };
   }
 
-  async #execute({ connectionRef, expectedHostIdentity, cwd, argv, stdin = "", inputStream, signal, timeoutMs = this.timeoutMs, onOutput, fresh = false } = {}) {
+  async #execute({ connectionRef, expectedHostIdentity, cwd, argv, stdin = "", inputStream, signal, timeoutMs = this.timeoutMs, onOutput, fresh = false, hostAction } = {}) {
     const directory = remoteAbsolutePath(cwd, "cwd");
     if (!Array.isArray(argv) || argv.length < 1 || argv.length > 4096
       || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) || !argv[0] || argv[0].startsWith("-")) invalid("argv");
@@ -88,6 +89,19 @@ export class SshWorkspaceTransport {
         throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "SSH connection identity changed; explicit rebinding is required.");
       }
       if (signal?.aborted) return notStarted("cancelled");
+      if (connection.windowsServerId) {
+        const probe = hostAction === "health";
+        if (inputStream || (!probe && !windowsControlActions.has(hostAction))) {
+          throw new RemoteWorkspaceError("SSH_PLATFORM_UNSUPPORTED", "Windows 主机仅支持已授权的设备操作。");
+        }
+        const request = probe ? "" : windowsHostHeader(connection.windowsServerId, hostAction, JSON.parse(stdin));
+        const result = await this.#run(windowsHostArguments(connection, probe), request, signal, timeoutMs, onOutput);
+        if (probe && result.state === "completed" && result.exitCode === 0) {
+          try { parseWindowsHealth(result.stdout, connection.windowsServerId); }
+          catch { throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "Windows 主机标识或协议已变化，请重新核对连接。"); }
+        }
+        return result;
+      }
       const command = `cd -- ${shellQuote(directory)} && exec ${argv.map(shellQuote).join(" ")}`;
       const args = sshConnectionArguments(connection, command);
       return await this.#run(args, inputStream ?? stdin, signal, timeoutMs, onOutput);
@@ -100,6 +114,12 @@ export class SshWorkspaceTransport {
     const connection = await this.resolveConnection(route.connectionId);
     validateConnection(connection);
     if (connection.hostIdentity !== route.hostIdentity) throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "SSH host identity changed.");
+    if (connection.windowsServerId) {
+      if (route.hostId !== connection.windowsServerId) throw new RemoteWorkspaceError("SSH_HOST_IDENTITY_CHANGED", "Windows 主机标识已变化。");
+      const stream = this.#channel(windowsHostArguments(connection));
+      stream.write(windowsHostHeader(route.hostId, "workspace"));
+      return stream;
+    }
     const bridge = `import os, socket, sys, threading
 s = socket.create_connection(("127.0.0.1", 47321), 8)
 s.settimeout(None)
@@ -119,6 +139,10 @@ while True:
     sys.stdout.buffer.flush()
 `;
     const args = sshConnectionArguments(connection, 'if command -v python3 >/dev/null; then exec python3 -I -c ' + shellQuote(bridge) + '; else exec /opt/conda/bin/python3 -I -c ' + shellQuote(bridge) + '; fi');
+    return this.#channel(args);
+  }
+
+  #channel(args) {
     const child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe","pipe","ignore"], shell: false, env: sshClientEnvironment() });
     const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
     child.once("error", error => stream.destroy(error));
@@ -223,6 +247,12 @@ export function sshConnectionArguments(connection, command) {
     "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
     "-o", "ServerAliveCountMax=2", ...(connection.options ?? []), "--", connection.hostAlias, command
   ];
+}
+
+export function windowsHostArguments(connection, probe = false) {
+  // An alias with LogLevel=QUIET would hide the Unix server's explicit
+  // rejection, which is the only safe signal to use the old probe.
+  return [...(probe ? ["-n", "-o", "LogLevel=ERROR"] : []), "-s", ...sshConnectionArguments(connection, windowsHostSubsystem)];
 }
 
 function validateConnection(connection) {

@@ -125,6 +125,7 @@ DisableForwarding yes
       if (target !== alias && target !== loopback) throw new Error("Unexpected SSH host");
       if (target === loopback && args[args.indexOf("-p") + 1] !== String(port)) throw new Error("Unexpected SSH port");
       const remote = args.at(-1);
+      if (remote === "corptie-host-v1" && args.includes("-s") && args.includes("-n")) return args;
       if (remote !== "true" && !remote.includes("http://127.0.0.1:47321/health")) throw new Error("Unexpected SSH command");
       return [...args.slice(0, -1), remote.replace("http://127.0.0.1:47321/health", health)];
     }

@@ -30,7 +30,7 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
       fields(input, ["connectionId"]);
       const saved = await repository.connection(input.connectionId);
       if (!saved) throw error("SSH_CONNECTION_NOT_FOUND", "找不到已保存的 SSH 连接。", 404);
-      const result = await transport.execute({ connectionRef: saved.connectionId,
+      const result = await transport.execute({ connectionRef: saved.connectionId, hostAction: "health",
         expectedHostIdentity: saved.hostIdentity, cwd: "/",
         argv: ["curl", "--disable", "--noproxy", "*", "--fail", "--silent", "--max-time", "5", "http://127.0.0.1:47321/health"] });
       let health;
@@ -42,7 +42,8 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
         send(200, { serviceDetected: false, ready: false, version: "" });
         return true;
       }
-      send(200, { serviceDetected: true, ready: health.storeReady === true, version: String(health.version ?? "").slice(0, 80) });
+      const ready = health.storeReady === true && health.deviceGatewayReady !== false && health.maintenance !== true;
+      send(200, { serviceDetected: true, ready, version: String(health.version ?? "").slice(0, 80) });
       return true;
     }
     const probeMatch = /^\/ssh\/workspaces\/(workspace:[a-f0-9-]+)\/probe$/u.exec(url.pathname);

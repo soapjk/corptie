@@ -104,6 +104,7 @@ export class BackendUpgradeService {
       return reply;
     } catch (error) {
       if (error.code === "SSH_HOST_IDENTITY_CHANGED") fail("service_mismatch");
+      if (error.code === "SSH_PLATFORM_UNSUPPORTED") fail("unsupported_platform");
       if (error.code === "SSH_WORKSPACE_BUSY") fail("busy");
       if (error.code === "SSH_CONNECTION_UNAVAILABLE") fail("ssh_unavailable");
       if (activate && !error.upgradeCode) return { state: "reconciling" };
