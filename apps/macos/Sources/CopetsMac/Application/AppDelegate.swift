@@ -10,6 +10,7 @@ import UserNotifications
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuItemValidation {
     static weak var shared: AppDelegate?
 
+    private var healthMonitor: Task<Void, Never>?
     private let backendClient = BackendClient.shared
     private let appLanguage = AppLanguageController.shared
     private var agentOrbManager: AgentOrbManager?
@@ -61,7 +62,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         backendClient.$isOnline
             .removeDuplicates()
             .filter { $0 }
-            .sink { _ in
+            .sink { [weak self] _ in
+                if let self, self.healthMonitor == nil, CorptieAppEnvironment.canManageProductionBackend {
+                    self.healthMonitor = Task { await CorptieBackendSupervisor.monitorHealth() }
+                }
                 BackgroundTaskCenter.shared.completeSuccessfully(
                     id: BackgroundTaskCenter.backendConnectionTaskID,
                     detail: L10n("Connected to the server")
@@ -197,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        healthMonitor?.cancel()
         // The App owns its backend lifetime. This is an idempotent final guard
         // for termination paths that do not pass through the normal Quit menu.
         CorptieBackendSupervisor.stopDevelopmentBackendBestEffort()

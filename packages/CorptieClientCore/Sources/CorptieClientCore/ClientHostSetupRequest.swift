@@ -48,7 +48,7 @@ public struct ClientHostSetupRequest: Sendable {
     public func perform<Response: Decodable & Sendable>(using transport: BackendTransport) async throws -> Response {
         guard transport.endpoint.isLoopback else { throw ClientConnectionError.outsideEndpoint }
         var request = try transport.endpoint.request(path: path, query: query)
-        request.timeoutInterval = 60
+        request.timeoutInterval = path == ["health"] ? 3 : 60
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

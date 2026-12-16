@@ -2658,3 +2658,8 @@
 "未能读取远端项目配置。" = "Couldn’t load the remote project settings.";
 "此项目没有可用角色。" = "No roles are available for this project.";
 "此设备没有可用的执行引擎。" = "No providers are available on this device.";
+"正在校验数据库备份" = "Checking database backup";
+"本地数据准备时间较长" = "Local data is taking longer to prepare";
+"本地服务未响应" = "Local service is not responding";
+"查看诊断" = "View Diagnostics";
+"正在启动本地服务…" = "Starting local service…";

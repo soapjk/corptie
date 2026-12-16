@@ -9,7 +9,12 @@ final class DevelopmentLaunchPolicyTests: XCTestCase {
             "Sources/CopetsMac/Application/AppDelegate.swift"), encoding: .utf8)
         let backend = try XCTUnwrap(source.range(of: "CorptieBackendSupervisor.ensureBackendStarted()"))
         let startup = try XCTUnwrap(source.range(of: "if !suppressAutomaticWindowPresentation { openWarRoom() }"))
-        XCTAssertLessThan(backend.lowerBound, startup.lowerBound)
+        // Foreground launches present early. The one-line window guard must
+        // end before backend startup, with no early return in background mode.
+        XCTAssertLessThan(startup.upperBound, backend.lowerBound)
+        let between = source[startup.upperBound..<backend.lowerBound]
+        XCTAssertFalse(between.contains("return "))
+        XCTAssertFalse(between.contains("suppressAutomaticWindowPresentation"))
         XCTAssertTrue(source.contains("!self.suppressAutomaticWindowPresentation,"))
         let reopen = source.components(separatedBy: "func applicationShouldHandleReopen")[1]
             .components(separatedBy: "private func presentMainWindowAfterActivation")[0]

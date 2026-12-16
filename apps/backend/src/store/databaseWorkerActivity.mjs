@@ -33,7 +33,7 @@ export function databaseActivity(dbPath) {
     const fingerprint = Atomics.load(worker.statement, 0);
     const transaction = Atomics.load(worker.statement, 1);
     active.push({ pool: worker.pool, slot: worker.slot, threadId: worker.threadId, phase: worker.phase,
-      method: worker.method, requestId: worker.requestId, elapsedMs: Math.round(performance.now() - worker.startedAt),
+      queueDepth: worker.queueDepth?.() ?? 0, method: worker.method, requestId: worker.requestId, elapsedMs: Math.round(performance.now() - worker.startedAt),
       ...(transaction === 1n && { writeTransaction: "begin_immediate" }),
       ...(transaction === 2n && { writeTransaction: "acquired" }),
       ...(fingerprint && { sqlFingerprint: fingerprint.toString(16).padStart(16, "0") }) });

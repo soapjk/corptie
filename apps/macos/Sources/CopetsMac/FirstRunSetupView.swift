@@ -12,6 +12,8 @@ private let firstRunLogger = Logger(subsystem: "com.corptie.mac", category: "Fir
 struct SchemaMigrationProgress: Decodable, Equatable {
     let active: Bool
     let phase: String?
+    var step: String? = nil
+    var progressSeq: Int? = nil
     let completed: Int
     let total: Int
 
@@ -22,6 +24,7 @@ struct SchemaMigrationProgress: Decodable, Equatable {
 
     @MainActor var phaseLabel: String {
         switch phase {
+        case "backup": return step == "quick_check" ? L10n("正在校验数据库备份") : L10n("正在备份数据库")
         case "schema": return L10n("初始化数据结构")
         case "project", "work": return L10n("升级工作区数据")
         case "memory": return L10n("升级记忆数据")
@@ -167,6 +170,10 @@ struct FirstRunSetupRoot<Content: View>: View {
     private let loadStatus: @MainActor () async throws -> FirstRunStatus
     private let onSetupRequired: @MainActor () -> Void
     @State private var storeReady = false
+    @State private var retryGeneration = 0
+    @State private var reachable = false
+    @State private var diagnostics: String?
+    @State private var expandedDiagnostics = false
     @State private var status: FirstRunStatus?
     @State private var error: String?
     @State private var busy = false
@@ -217,14 +224,16 @@ struct FirstRunSetupRoot<Content: View>: View {
         .onChange(of: status?.completed, initial: true) { _, completed in
             if completed == false { onSetupRequired() }
         }
-        .task(id: status == nil && error == nil) { await pollMigrationProgress() }
+        .task(id: status == nil && error == nil ? retryGeneration : -1) { await pollMigrationProgress() }
     }
 
     private func pollMigrationProgress() async {
+        var recovery = BackendRecovery()
         while !Task.isCancelled, status == nil, error == nil, !storeReady {
             do {
                 let health = try await loadHealth()
                 guard !Task.isCancelled else { return }
+                reachable = true
                 if health.stateReadable {
                     storeReady = true
                     perform { try await refresh() }
@@ -232,9 +241,25 @@ struct FirstRunSetupRoot<Content: View>: View {
                 }
                 migration = health.schemaMigration
             } catch {
+                guard !Task.isCancelled else { return }
+                reachable = false
                 migration = nil
             }
-            try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s
+            switch recovery.observe(now: ProcessInfo.processInfo.systemUptime, reachable: reachable, migration: migration) {
+            case .ensureRunning:
+                CorptieBackendSupervisor.ensureProductionBackendStarted(recovery: true)
+            case .diagnose:
+                diagnostics = reachable ? "health=initializing" : "health=unreachable"
+                let report = await CorptieBackendSupervisor.captureDiagnostics()
+                guard !Task.isCancelled else { return }
+                diagnostics = (diagnostics ?? "") + "\n" + report
+            case .wait: break
+            }
+            if diagnostics != nil && !reachable {
+                try? await Task.sleep(for: .seconds(3))
+            } else {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         }
     }
 
@@ -243,13 +268,36 @@ struct FirstRunSetupRoot<Content: View>: View {
             CorptieLoadingLogo()
                 .frame(width: 128, height: 128)
                 .accessibilityHidden(true)
-            if let migration, migration.active {
-                Text("\(L10n("正在升级数据库，请稍候…"))  \(migration.completed) / \(migration.total)")
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .accessibilityValue(migration.phaseLabel)
+            if let diagnostics {
+                Text(reachable ? L10n("本地数据准备时间较长") : L10n("本地服务未响应"))
+                HStack {
+                    Button(L10n("Retry")) {
+                        if !reachable {
+                            if CorptieAppEnvironment.isDevelopment { CorptieBackendSupervisor.ensureBackendStarted() }
+                            else { CorptieBackendSupervisor.ensureProductionBackendStarted(recovery: true) }
+                        }
+                        self.diagnostics = nil
+                        expandedDiagnostics = false
+                        retryGeneration += 1
+                    }
+                    Button(L10n("查看诊断")) { expandedDiagnostics.toggle() }
+                    Button(L10n("复制完整诊断")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostics, forType: .string)
+                    }
+                }
+                if expandedDiagnostics {
+                    ScrollView { Text(verbatim: diagnostics).font(.caption.monospaced()).textSelection(.enabled) }
+                        .frame(maxWidth: 540, maxHeight: 160)
+                }
+            } else if let migration, migration.active {
+                Text(migration.phaseLabel)
+                if migration.total > 0 && migration.step != "quick_check" {
+                    ProgressView(value: migration.fraction).frame(width: 240)
+                    Text("\(migration.completed) / \(migration.total)").font(.caption)
+                }
             } else {
-                Text(L10n("正在准备本地数据…"))
+                Text(reachable ? L10n("正在准备本地数据…") : L10n("正在启动本地服务…"))
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.72))
             }

@@ -3,7 +3,8 @@ import { SessionTimelineChangePublisher } from "./sessionTimelineChangePublisher
 // Runtime-owned timers and pending maintenance survive only as long as their
 // backend lifecycle. Service shutdown ordering is controlled by the caller.
 export class BackendRuntimeActivity {
-  constructor({ emitEvent, tickAgentWorkQueue, updateMockProgress }) {
+  constructor({ emitEvent, tickAgentWorkQueue, updateMockProgress, workerActivity = () => [] }) {
+    this.workerActivity = workerActivity;
     this.emitEvent = emitEvent;
     this.tickAgentWorkQueue = tickAgentWorkQueue;
     this.updateMockProgress = updateMockProgress;
@@ -28,6 +29,8 @@ export class BackendRuntimeActivity {
 
   startQueueTimer() {
     if (this.queueTimer) return;
+    let nextReport = 0;
+    let flightStart = 0;
     let expectedAt = performance.now() + 2000;
     this.queueTimer = setInterval(() => {
       const now = performance.now();
@@ -36,7 +39,18 @@ export class BackendRuntimeActivity {
       if (eventLoopDelayMs > 250) console.warn(`[backend-event-loop-delay] ${JSON.stringify({
         timestamp: new Date().toISOString(), eventLoopDelayMs: Math.round(eventLoopDelayMs)
       })}`);
+      if (now >= nextReport) {
+        const queueWaitMs = this.queueFlight ? Math.round(now - flightStart) : 0;
+        const workers = stalledWorkers(this.workerActivity());
+        if (workers.length || queueWaitMs >= 10000) {
+          console.warn("[backend-stall]", JSON.stringify({
+            timestamp: new Date().toISOString(), eventLoopDelayMs: Math.round(eventLoopDelayMs), queueWaitMs, workers
+          }));
+          nextReport = now + 30000;
+        }
+      }
       if (this.queueFlight) return;
+      flightStart = now;
       const flight = Promise.resolve().then(() => this.tickAgentWorkQueue({ forceDiscovery: false }));
       this.queueFlight = flight;
       flight.catch((error) => this.emitEvent("AgentWorkQueueError", { error: error.message }))
@@ -71,4 +85,11 @@ export class BackendRuntimeActivity {
   waitForMaintenance() {
     return Promise.allSettled([...this.maintenance]);
   }
+}
+
+// Only static operation metadata. Never include arguments, SQL or identifiers.
+export function stalledWorkers(activity) {
+  return activity.filter(worker => worker.elapsedMs >= 5000).slice(0, 16)
+    .map(({ method, threadId, phase, elapsedMs, queueDepth, writeTransaction }) =>
+      ({ method, threadId, phase, elapsedMs, queueDepth, writeTransaction }));
 }

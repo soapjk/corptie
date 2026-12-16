@@ -93,6 +93,7 @@ export class NamedDatabaseQueue {
       this.lastFailureAt[index] = Date.now();
       throw notSubmitted("STORE_WORKER_STARTUP_FAILED", "The database Worker could not be created.");
     }
+    activity.queueDepth = () => this.queue.length;
     activity.attach(worker);
     let readyResolve, readyReject;
     const slot = { index, worker, activity, ready: false, current: null,
