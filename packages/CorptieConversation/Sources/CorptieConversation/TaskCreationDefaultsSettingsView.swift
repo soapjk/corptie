@@ -155,97 +155,17 @@ public struct PairedDefaultsModelButton: View {
             .compactMap { $0 }.joined(separator: " · "))
         .accessibilityHint("打开模型与推理设置")
         .conversationCard(isPresented: $presented, surface: .solidWhite) {
-            PairedDefaultsPicker(scene: scene, selection: $selection, settings: settings, load: load)
-        }
-    }
-}
-
-private struct PairedDefaultsPicker: View {
-    let scene: SessionCreationScene
-    @Binding var selection: SessionModelSelection
-    let settings: TaskCreationSettings
-    let load: @MainActor (String) async throws -> TaskCreationSettings
-    @State private var browsed: String?
-    @State private var search = ""
-    @State private var revision = 0
-    @State private var catalog: TaskCreationSettings?
-    @State private var failed = false
-
-    private var target: String { browsed ?? selection.providerId ?? settings.defaultProviderId ?? "" }
-    private var provider: TaskCreationSettings.Provider? { settings.providers.first { $0.id == target } }
-    private var models: [TaskCreationSettings.Model] {
-        catalog?.selectedProviderId == target ? catalog?.models ?? [] : []
-    }
-
-    var body: some View {
-        ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
-                                refresh: { revision += 1 }) {
-            Button(scene.fallbackTitle) { selection = .init(); browsed = nil; search = "" }
-                .buttonStyle(.corptieLink).font(.caption).padding(6)
-            ForEach(settings.providers) { item in
-                Button {
-                    browsed = item.id
-                    search = ""
-                } label: {
-                    Text(item.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6).contentShape(Rectangle())
-                }
-                .buttonStyle(.corptieRow(selected: target == item.id))
-                .accessibilityAddTraits(target == item.id ? .isSelected : [])
-                .disabled(!item.available)
+            let providers = settings.providers.map {
+                ClientCatalogProvider(workspaceProvider: $0.id, name: $0.name, available: $0.available,
+                    models: $0.supportsModels, reasoning: $0.supportsReasoning, serviceTier: $0.supportsServiceTier == true)
             }
-        } models: {
-            if provider?.available == true {
-                Button("默认模型") { selection = .init(providerId: target) }.buttonStyle(.corptieLink)
-                let matches = models.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                    || $0.id.localizedCaseInsensitiveContains(search) }
-                ForEach(matches) { model in
-                    let current = target == selection.providerId && selection.model == model.id
-                    ConversationModelRow(model.name, selected: current) {
-                        if !current { selection = .init(providerId: target, model: model.id) }
-                    }
-                }
-                if provider?.supportsModels == false { Text("此 Provider 仅支持默认模型。").font(.caption) }
-                else if failed { Text("模型列表暂不可用，请刷新重试。").font(.caption) }
-                else if catalog?.selectedProviderId != target { ProgressView().controlSize(.small) }
-                else if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
-            } else { Text("此 Provider 暂不可用。").font(.caption) }
-        } options: {
-            if target == selection.providerId, let model = models.first(where: { $0.id == selection.model }) {
-                HStack(alignment: .bottom, spacing: 8) {
-                    if provider?.supportsServiceTier == true,
-                       let mode = ComposerServiceTier(tiers: model.serviceTiers, current: selection.serviceTier, available: true) {
-                        ConversationFastModeToggle(mode: mode, hint: "可能消耗更多额度或产生更高费用。") {
-                            selection.serviceTier = $0
-                        }
-                    }
-                    if provider?.supportsReasoning == true && !model.reasoningLevels.isEmpty {
-                        ConversationReasoningSlider("推理强度", levels: model.reasoningLevels,
-                            current: selection.reasoningLevel, defaultLevel: model.defaultReasoningLevel,
-                            label: { level in
-                                let title = ComposerModelLabel.reasoningTitle(level)
-                                return level == model.defaultReasoningLevel ? "默认 · " + title : title
-                            }, select: { level in
-                                selection.reasoningLevel = level == model.defaultReasoningLevel ? nil : level
-                            })
-                            .id(model.id)
-                    }
-                }
-            }
-        }
-        .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
-        .task(id: "\(target):\(revision)") {
-            failed = false
-            catalog = nil
-            guard provider?.available == true, provider?.supportsModels == true else { return }
-            do {
-                let result = revision == 0 && settings.selectedProviderId == target ? settings : try await load(target)
-                guard !Task.isCancelled else { return }
-                catalog = result
-                failed = result.modelError != nil
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
+            DraftModelPicker(providers: providers, selection: selection, active: nil, logo: { _ in nil },
+                load: { id, refresh in
+                    let value = !refresh && settings.selectedProviderId == id ? settings : try await load(id)
+                    guard value.selectedProviderId == id, value.modelError == nil else { throw ClientConnectionError.invalidResponse }
+                    return ClientProviderModels(settings: value, scene: scene)
+                }, select: { value, _ in selection = value }, resetTitle: scene.fallbackTitle,
+                fallbackProvider: settings.defaultProviderId)
         }
     }
 }

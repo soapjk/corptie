@@ -13,7 +13,8 @@ async function fixture() {
   store.createAgent({ id: "agent:test", name: "Test" });
   const calls = [];
   const chatCreation = {
-    options: () => ({ defaultProviderId: "provider:a", providers: [
+    options: () => ({ defaultProviderId: "provider:a",
+      permissionDefaults: { sandbox: "read-only", approvalPolicy: "on-request", private: "hidden" }, providers: [
       { id: "provider:a", name: "A", available: true },
       { id: "provider:b", name: "B", available: true },
       { id: "provider:disabled", name: "Disabled", available: false }] }),
@@ -31,6 +32,7 @@ test("Chat creation exposes resources and is Provider-neutral, receipt-backed an
   try {
     const options = await f.api.chatCreationOptions();
     assert.equal(options.schemaVersion, 1);
+    assert.deepEqual(options.permissionDefaults, { sandbox: "read-only", approvalPolicy: "on-request" });
     assert.ok(options.agents.some(agent => agent.id === "agent:test" && agent.name === "Test"));
     for (const providerId of ["provider:a", "provider:b"]) {
       const body = { ...input, providerId, requestId: `chat-create-${providerId.slice(-1)}` };

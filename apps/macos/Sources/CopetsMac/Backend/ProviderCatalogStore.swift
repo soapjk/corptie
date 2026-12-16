@@ -11,6 +11,7 @@ final class ProviderCatalogStore: ObservableObject {
     private(set) var registryDefaultProviderId: String?
     private(set) var workspaceTaskDefaults: SessionModelSelection?
     private(set) var workspaceChildDefaults: SessionModelSelection?
+    private(set) var workspacePermissionDefaults: ComposerPermissionChoice?
     @Published private(set) var codexDefaultModel: String?
     @Published private(set) var codexDefaultReasoningLevel: String?
     @Published private(set) var loadedModelProvider: String?
@@ -59,17 +60,15 @@ final class ProviderCatalogStore: ObservableObject {
         workspace = target
         let options = try await ClientSessionAPI(transport: target.transport).projectTaskOptions(projectID: target.id)
         try Task.checkCancellation()
+        guard options.project.id == target.id else { throw ClientConnectionError.invalidResponse }
         roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
             systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
         defaultSessionProviderId = options.defaultProviderId
         workspaceTaskDefaults = options.taskDefaults
         workspaceChildDefaults = options.childTaskDefaults
         configuredCreationModel = options.currentModel
-        agentProviders = options.providers.map {
-            .init(workspaceProvider: $0.id, name: $0.name, available: $0.available, models: $0.supportsModels,
-                  reasoning: $0.supportsReasoning, serviceTier: $0.supportsServiceTier == true,
-                  accountUsage: $0.supportsAccountUsage == true)
-        }
+        workspacePermissionDefaults = options.permissionDefaults
+        agentProviders = options.providers.map { .init(task: $0) }
     }
 
     func bind(_ target: RemoteProjectTarget, session: TaskSession) {

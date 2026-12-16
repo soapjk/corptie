@@ -1024,8 +1024,12 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!detail.contains("switchProvider(session:"))
         let creation = try source(named: "UnifiedConversationCreateView.swift")
         #expect(composer.contains("ComposerProviderModelPicker(context: .session"))
-        #expect(creation.contains("ComposerProviderModelPicker(context: .draft"))
-        #expect(creation.contains("ComposerModelPickerButton("))
+        let mobileCreation = try source(named: "../../../ipad/Sources/PadTaskCreationSheet.swift")
+        for entrance in [creation, mobileCreation] {
+            #expect(entrance.contains("ConversationCreationComposer("))
+            #expect(entrance.contains("ConversationCreationEditor {"))
+            #expect(entrance.contains("ConversationCreationDestination("))
+        }
         #expect(picker.contains("backend.switchComposerProvider(session:"))
         let mobile = try source(named: "../../../ipad/Sources/PadComposer.swift")
         #expect(picker.contains("ConversationModelPicker(search:"))

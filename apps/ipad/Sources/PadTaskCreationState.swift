@@ -3,6 +3,31 @@ import CryptoKit
 import Observation
 import CorptieClientCore
 
+/// Pin the verified creation receipt before applying settings. Shared command
+/// history can advance while the user retries the first message.
+struct PadConversationCreationReceipt {
+    let requestID: String
+    let sessionID: String
+    let owner: String?
+
+    init?(chat outcome: PadEntityCommandState.Outcome, matching request: String?) {
+        guard outcome.pending.requestID == request, outcome.pending.kind == "chat_create",
+              outcome.pending.target == .chats, outcome.status == "completed",
+              let session = outcome.result?.sessionId, !session.isEmpty else { return nil }
+        requestID = outcome.pending.requestID
+        sessionID = session
+        owner = outcome.result?.logicalSessionId
+    }
+
+    @MainActor init?(task: PadTaskCreationState) {
+        guard let result = task.result, let pending = task.pending, pending.sourceSessionID.isEmpty,
+              result.projectId == pending.input.projectId, !result.sessionId.isEmpty else { return nil }
+        requestID = pending.input.requestId
+        sessionID = result.sessionId
+        owner = result.logicalSessionId
+    }
+}
+
 struct PadTaskDraft: Codable {
     var parentTaskId: String?
     var parentLogicalSessionId: String?
@@ -42,6 +67,7 @@ final class PadTaskCreationState {
     private(set) var failedTaskID: String?
     private(set) var options: ClientTaskCreationOptions?
     private var baseOptions: ClientTaskCreationOptions?
+    @ObservationIgnored private var browsedOptions: ClientTaskCreationOptions?
     private(set) var loading = false
     private(set) var submitting = false
     private(set) var checking = false
@@ -66,7 +92,10 @@ final class PadTaskCreationState {
                 notice = "无法读取本地创建记录。为避免重复创建，已停止提交，请保留记录并检查。"
             }
         }
-        if forConversation { preservedTaskDraft = draft }
+        if forConversation {
+            preservedTaskDraft = draft
+            if pending == nil { draft = PadTaskDraft() }
+        }
     }
 
     func matches(_ connection: PadConnection) -> Bool {
@@ -112,6 +141,36 @@ final class PadTaskCreationState {
             return try await api.projectTaskOptions(projectID: projectID, providerID: provider)
         }
         return try await api.taskCreationOptions(sourceSessionId: sourceSessionID, providerId: provider)
+    }
+
+    /// The card may preview other providers without changing the draft or
+    /// the validated catalog used by submit.
+    func previewModels(_ connection: PadConnection, provider: String) async throws -> ClientProviderModels {
+        guard matches(connection), pending == nil, !submitting else { throw ClientConnectionError.invalidCredential }
+        let api = ClientSessionAPI(transport: try await connection.transport())
+        let next = try await creationOptions(api, provider: provider)
+        try Task.checkCancellation()
+        guard matches(connection), next.project.id == projectID, next.providerId == provider,
+              next.providers.contains(where: { $0.available && $0.id == provider })
+        else { throw ClientConnectionError.invalidResponse }
+        browsedOptions = next
+        return .init(task: next)
+    }
+
+    func chooseConversationModel(_ value: SessionModelSelection) -> Bool {
+        guard preservedTaskDraft != nil, pending == nil, !submitting, let id = value.providerId,
+              baseOptions?.providers.contains(where: { $0.available && $0.id == id }) == true else { return false }
+        let next = browsedOptions?.providerId == id ? browsedOptions : (options?.providerId == id ? options : baseOptions)
+        let modelID = value.model ?? (value.reasoningLevel == nil ? "" : next?.currentModel ?? "")
+        if !modelID.isEmpty {
+            guard next?.providerId == id, let model = next?.models.first(where: { $0.id == modelID }),
+                  value.reasoningLevel.map(model.reasoningLevels.contains) ?? true else { return false }
+        }
+        options = next
+        draft.providerID = id
+        draft.model = modelID
+        draft.reasoning = modelID.isEmpty ? "" : value.reasoningLevel ?? ""
+        return true
     }
 
     func loadOptions(_ connection: PadConnection, refresh: Bool = false) async {
@@ -261,7 +320,8 @@ final class PadTaskCreationState {
 
     func startAnother() {
         guard result != nil, !submitting else { return }
-        result = nil; pending = nil; draft = PadTaskDraft(); baseOptions = nil; options = nil; notice = ""; flush()
+        result = nil; pending = nil; draft = PadTaskDraft(); baseOptions = nil; options = nil
+        browsedOptions = nil; notice = ""; flush()
     }
 
     func acceptRecovered(taskId: String, sessionId: String) {

@@ -98,6 +98,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
         public let supportsReasoning: Bool?
         public let supportsServiceTier: Bool?
         public let supportsAccountUsage: Bool?
+        public let supportsPermissions: Bool?
     }
     public let schemaVersion: Int
     public let sourceSessionId: String
@@ -108,6 +109,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
     public let defaultProviderId: String?
     public let taskDefaults: SessionModelSelection?
     public let childTaskDefaults: SessionModelSelection?
+    public let permissionDefaults: ComposerPermissionChoice?
     public let models: [ClientComposerConfiguration.Model]
     public let currentModel: String?
     public let currentReasoningLevel: String?
@@ -122,7 +124,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
         case providers
         case providerId
         case defaultProviderId
-        case taskDefaults, childTaskDefaults
+        case taskDefaults, childTaskDefaults, permissionDefaults
         case models
         case currentModel
         case currentReasoningLevel
@@ -174,6 +176,7 @@ extension ClientTaskCreationOptions {
         defaultProviderId = try values.decodeIfPresent(String.self, forKey: .defaultProviderId)
         taskDefaults = try values.decodeIfPresent(SessionModelSelection.self, forKey: .taskDefaults)
         childTaskDefaults = try values.decodeIfPresent(SessionModelSelection.self, forKey: .childTaskDefaults)
+        permissionDefaults = try values.decodeIfPresent(ComposerPermissionChoice.self, forKey: .permissionDefaults)
         models = try values.decode([ClientComposerConfiguration.Model].self, forKey: .models)
         currentModel = try values.decodeIfPresent(String.self, forKey: .currentModel)
         currentReasoningLevel = try values.decodeIfPresent(String.self, forKey: .currentReasoningLevel)

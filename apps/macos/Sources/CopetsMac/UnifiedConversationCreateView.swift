@@ -35,6 +35,32 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var reasoningLevel: String?
     @Published var serviceTier = "default"
     var permissionInitialized = false
+    @Published private(set) var draftModels: ClientProviderModels?
+    private var localPermission: ComposerPermissionChoice?
+    var modelSelection: SessionModelSelection {
+        .init(providerId: providerID, model: modelID.isEmpty ? nil : modelID,
+              reasoningLevel: reasoningLevel, serviceTier: serviceTier)
+    }
+
+    func choose(_ value: SessionModelSelection, models: ClientProviderModels?) {
+        guard !submissionStarted, let provider = value.providerId else { return }
+        selectModel(provider: provider, model: value.model ?? "")
+        draftModels = models
+        reasoningLevel = value.reasoningLevel
+        serviceTier = value.serviceTier ?? "default"
+    }
+
+    func loadDraftModels(from catalog: ProviderCatalogStore) async {
+        let provider = providerID, revision = optionsRevision
+        guard !submissionStarted, draftModels == nil,
+              catalog.creationProviders.first(where: { $0.id == provider })?.supports("configuration.model.list") == true
+        else { return }
+        // This lookup is only for the draft. Never replace the current conversation's model cache.
+        let result = try? await catalog.fetchModels(for: provider, forceRefresh: false)
+        guard !Task.isCancelled, !submissionStarted, revision == optionsRevision,
+              provider == providerID, draftModels == nil else { return }
+        draftModels = result
+    }
     var configurationApplied = false
     var permissionsApplied = false
     var reasoningApplied = false
@@ -84,6 +110,7 @@ final class UnifiedCreationDraft: ObservableObject {
 
     func selectModel(provider: String, model: String) {
         guard !submissionStarted, providerID != provider || modelID != model else { return }
+        if providerID != provider { draftModels = nil }
         providerID = provider
         modelID = model
         reasoningLevel = nil
@@ -94,8 +121,7 @@ final class UnifiedCreationDraft: ObservableObject {
         guard !submissionStarted, initializedScene != creationScene else { return }
         initializedScene = creationScene
         guard let selection, let id = selection.providerId else { return }
-        providerID = id
-        modelID = selection.model ?? ""
+        selectModel(provider: id, model: selection.model ?? "")
         reasoningLevel = selection.reasoningLevel
         serviceTier = selection.serviceTier ?? "default"
     }
@@ -124,6 +150,7 @@ final class UnifiedCreationDraft: ObservableObject {
         let destination = id.flatMap { ClientWorkspaceScope.parse($0)?.scope }
         if !usesWorkspace && remote {
             localSelection = (roleID, providerID, modelID, reasoningLevel, serviceTier, initializedScene)
+            if permissionInitialized { localPermission = permission }
         }
         if usesWorkspace && !remote {
             roleID = localSelection?.role
@@ -133,11 +160,18 @@ final class UnifiedCreationDraft: ObservableObject {
             serviceTier = localSelection?.tier ?? "default"
             initializedScene = localSelection?.scene
             localSelection = nil
+            permissionInitialized = localPermission != nil
+            permission = localPermission ?? .init(sandbox: "workspace-write", approval: "on-request")
+            localPermission = nil
         } else if remote && (destination == nil || source != destination) {
             roleID = nil
             selectModel(provider: "", model: "")
         }
-        if remote && source != destination { initializedScene = nil }
+        if remote && source != destination {
+            initializedScene = nil
+            permissionInitialized = false
+            permission = .init(sandbox: "workspace-write", approval: "on-request")
+        }
         parentTaskID = nil
         error = nil
         projectID = id
@@ -147,6 +181,7 @@ final class UnifiedCreationDraft: ObservableObject {
     func reloadOptions() {
         guard !submissionStarted else { return }
         projectCatalog = nil
+        draftModels = nil
         optionsError = nil
         optionsRevision &+= 1
     }
@@ -162,6 +197,10 @@ final class UnifiedCreationDraft: ObservableObject {
             guard !Task.isCancelled, revision == optionsRevision, projectID == id, !submissionStarted else { return }
             guard directory.target(id)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
             optionsError = nil
+            if !permissionInitialized, let defaults = result.workspacePermissionDefaults {
+                permission = defaults
+                permissionInitialized = true
+            }
             projectCatalog = result
         } catch {
             guard !Task.isCancelled, revision == optionsRevision, projectID == id, !submissionStarted else { return }
@@ -173,7 +212,7 @@ final class UnifiedCreationDraft: ObservableObject {
         selectProject(context.projectID)
         self.context = context; self.parentTaskID = parentTaskID
         projectID = context.projectID; roleID = context.roleID
-        providerID = context.providerID ?? ""; modelID = context.modelID ?? ""
+        selectModel(provider: context.providerID ?? "", model: context.modelID ?? "")
         reasoningLevel = nil
         serviceTier = "default"
         initializedScene = nil
@@ -189,22 +228,19 @@ struct CreationComposerContent: View {
     let onSubmit: () -> Void
 
     var body: some View {
-        // The preview strip includes its own insets and shares the draft's height.
-        VStack(alignment: .leading, spacing: 0) {
+        ConversationCreationEditor {
             ComposerInputTextView(controller: controller,
                 placeholder: L10n("Send an instruction"),
                 font: WorkbenchTypography.nativeFont(for: .composerInput),
                 onSendableTextChange: onSendableTextChange,
                 onPasteImages: onPasteImages,
                 onSubmit: { _ in onSubmit() })
-                .frame(maxHeight: .infinity)
                 .accessibilityLabel(L10n("Send an instruction"))
+        } attachments: {
             if !images.isEmpty {
                 ComposerAttachmentsSurface(images: images, onRemove: onRemove)
             }
         }
-        .frame(height: 112)
-        .padding(.horizontal, 10)
     }
 }
 
@@ -218,7 +254,6 @@ struct UnifiedConversationCreateView: View {
     @ObservedObject private var draftState: UnifiedCreationDraft
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
-    @State private var choosingRole = false
     private var parentTaskID: String? { draftState.parentTaskID }
     private var taskMode: Bool { draftState.taskMode }
     @Binding private var projectID: String?
@@ -285,9 +320,7 @@ struct UnifiedConversationCreateView: View {
             if submissionStarted {
                 AdaptiveConversationColumns(isVisible: .constant(false)) {
                     CreationConversationTimeline(draft: draftState, retry: submit) {
-                        ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
-                            creationToolbar.disabled(true)
-                        } content: {
+                        creationComposer {
                             ComposerInputTextView(controller: draftState.followupEditor,
                                 placeholder: L10n("Send an instruction"),
                                 font: WorkbenchTypography.nativeFont(for: .composerInput),
@@ -329,7 +362,11 @@ struct UnifiedConversationCreateView: View {
         .onChange(of: draftState.stage) { _, stage in
             if stage == .completed { completeVisibleCreation() }
         }
-        .onChange(of: projectID) { _, _ in choosingRole = false }
+        .task(id: [String(draftState.optionsRevision), providerID,
+                   selectedProvider?.supports("configuration.model.list") == true ? "ready" : "pending"]) {
+            guard let catalog else { return }
+            await draftState.loadDraftModels(from: catalog)
+        }
         .onChange(of: client.roles) { _, _ in reconcile() }
         .onChange(of: client.projects) { _, _ in reconcile() }
         .onChange(of: catalog?.agentProviders) { _, _ in reconcile() }
@@ -366,31 +403,28 @@ struct UnifiedConversationCreateView: View {
         ConversationCreationSurface {
             creationTitle.background(ComposerTransitionAnchor(sessionID: nil, decoration: "title"))
         } composer: {
-                ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
-                    creationToolbar
-                } content: {
-                    CreationComposerContent(controller: draftState.editor, images: draftState.localDraftImages,
-                        onSendableTextChange: { hasSendableText = $0 },
-                        onPasteImages: { board in
-                            guard !submissionStarted, let snapshot = ComposerImagePasteboard.capture(board) else { return false }
-                            addLocalImages(snapshot)
-                            return true
-                        },
-                        onRemove: { image in
-                            guard !submissionStarted else { return }
-                            draftState.localDraftImages.removeAll { $0.id == image.id }
-                            imageURLs.removeAll { $0 == image.local?.fileURL }
-                            draftState.editor.draft.images = draftState.localDraftImages
-                            Task { try? await ComposerDraftImageStore.shared.remove(image) }
-                        },
-                        onSubmit: submit)
-                }
-                .disabled(busy)
-                .background(ComposerTransitionAnchor(sessionID: nil))
-
+            creationComposer {
+                CreationComposerContent(controller: draftState.editor, images: draftState.localDraftImages,
+                    onSendableTextChange: { hasSendableText = $0 },
+                    onPasteImages: { board in
+                        guard !submissionStarted, let snapshot = ComposerImagePasteboard.capture(board) else { return false }
+                        addLocalImages(snapshot)
+                        return true
+                    },
+                    onRemove: { image in
+                        guard !submissionStarted else { return }
+                        draftState.localDraftImages.removeAll { $0.id == image.id }
+                        imageURLs.removeAll { $0 == image.local?.fileURL }
+                        draftState.editor.draft.images = draftState.localDraftImages
+                        Task { try? await ComposerDraftImageStore.shared.remove(image) }
+                    },
+                    onSubmit: submit)
+            }
+            .disabled(busy)
+            .background(ComposerTransitionAnchor(sessionID: nil))
         } destination: {
-                creationDestination
-                    .background(ComposerTransitionAnchor(sessionID: nil, decoration: "footer"))
+            creationDestination
+                .background(ComposerTransitionAnchor(sessionID: nil, decoration: "footer"))
         } notice: {
             CreationOptionsNotice(error: error, optionsError: optionsError,
                                   validation: validation, reload: draftState.reloadOptions)
@@ -414,96 +448,49 @@ struct UnifiedConversationCreateView: View {
         return draftState.optionsError
     }
 
-    private var creationToolbar: some View {
-        HStack(spacing: 8) {
-            Button { choosingImages = true } label: {
-                Image(systemName: "plus").font(.system(size: 16))
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
-            }.buttonStyle(.corptieInline).help(L10n("添加图片")).disabled(submissionStarted)
-            let model = modelID.isEmpty ? catalog?.defaultModel(for: providerID) : modelID
-            let usage = DraftComposerUsageSource(catalog: catalog, baseURL: backend.baseURL)
-            DraftComposerUsageSurface(provider: selectedProvider?.id ?? "", model: model,
-                supported: selectedProvider?.supports("usage.account.read"), source: usage)
-                .id(usage.identity(provider: providerID, model: model))
-            Spacer(minLength: 0)
-            let permissions = selectedProvider?.supports("configuration.permissions.update") == true
-            ComposerPermissionMenu(selection: permissions ? draftState.permission : nil,
-                disabled: submissionStarted || !permissions,
-                unavailableReason: draftState.usesWorkspace ? L10n("远端权限由目标设备管理。") : nil) {
-                draftState.permission = $0
-            }
-            let modelLabel = catalog?.models(for: providerID).first { $0.id == modelID }?.name
-                ?? (modelID.isEmpty ? L10n("默认模型") : modelID)
-            ComposerModelPickerButton(currentProvider: providerID, providers: providers, currentModelLabel: modelLabel,
-                reasoning: draftState.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
-                serviceTier: draftState.serviceTier, maxWidth: 194) {
-                if let catalog {
-                    ComposerProviderModelPicker(context: .draft(provider: providerID, reasoning: $draftState.reasoningLevel,
-                        serviceTier: $draftState.serviceTier, select: draftState.selectModel),
-                        activeModels: catalog.models(for: providerID), activeModelID: modelID,
-                        catalog: catalog, backend: backend, canAct: { !submissionStarted && self.catalog === catalog })
-                }
-            }
-            .id(draftState.optionsRevision)
-            .disabled(submissionStarted || providers.isEmpty)
-            .help(L10n("Choose provider and model"))
-            .accessibilityLabel(L10nFormat("%@: %@", L10n("Choose provider and model"), modelLabel))
-            .accessibilityIdentifier("creation-provider-model-menu")
-            .accessibilityValue(ComposerServiceTier.isFast(draftState.serviceTier) ? "Fast" : "")
-            ComposerSendControl(disabled: busy || draftState.importingLocalImages || validation != nil || (!hasSendableText && imageURLs.isEmpty),
-                                busy: busy, action: submit)
-                .keyboardShortcut(.return, modifiers: .command)
+    private func creationComposer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let source = catalog
+        let revision = draftState.optionsRevision
+        let selection = draftState.modelSelection
+        let models = draftState.draftModels ?? source?.creationDefaultModel(for: providerID).map {
+            ClientProviderModels(currentModel: $0, currentReasoningLevel: nil, catalog: [])
         }
-        .font(WorkbenchTypography.font(for: .composerInput))
-        .accessibilityIdentifier("creation-composer-toolbar")
+        let model = selection.effectiveModel(in: models)
+        let usage = DraftComposerUsageSource(catalog: source, baseURL: backend.baseURL)
+        let available = providers
+        return ConversationCreationComposer(destinationID: revision, locked: submissionStarted, providers: available,
+            selection: selection, catalog: models, permission: draftState.permission,
+            selectPermission: { choice in
+                guard !submissionStarted, self.catalog === source, revision == draftState.optionsRevision else { return }
+                draftState.permission = choice
+            }, load: { id, refresh in
+                guard let source, !submissionStarted, self.catalog === source, revision == draftState.optionsRevision
+                else { throw CancellationError() }
+                return try await source.fetchModels(for: id, forceRefresh: refresh)
+            }, select: { choice, models in
+                guard !submissionStarted, self.catalog === source, revision == draftState.optionsRevision else { return }
+                draftState.choose(choice, models: models)
+            }, logo: { id in ProviderBrandIcon.image(for: id, providers: available).map { Image(nsImage: $0) } },
+            addImages: { choosingImages = true }, importing: draftState.importingLocalImages,
+            canSend: !submissionStarted && !busy && !draftState.importingLocalImages && validation == nil
+                && (hasSendableText || !imageURLs.isEmpty),
+            busy: busy, submit: submit, content: content) {
+                DraftComposerUsageSurface(provider: selectedProvider?.id ?? "", model: model,
+                    supported: selectedProvider?.supports("usage.account.read"), source: usage)
+                    .id(usage.identity(provider: providerID, model: model))
+            }
+            .environment(\.locale, AppLanguageController.shared.locale)
     }
 
     private var creationDestination: some View {
-        HStack(spacing: 18) {
-            DesktopProjectPicker(draft: draftState, projectName: project?.displayName)
-            Button { choosingRole = true } label: {
-                HStack(spacing: 6) {
-                    if let role = roles.first(where: { $0.roleId == roleID }) {
-                        RoleCardAvatar(role: role, size: 20)
-                        Text(role.name).lineLimit(1).truncationMode(.tail)
-                    } else {
-                        Image(systemName: "person.crop.circle")
-                        Text(L10n("角色"))
-                    }
-                }.contentShape(Rectangle())
+        ConversationCreationDestination(roles: roles, id: \.roleId, name: \.name, selected: roleID,
+            select: { roleID = $0 }) { role, size in
+                RoleCardAvatar(role: role, size: size)
+            } project: {
+                DesktopProjectPicker(draft: draftState, projectName: project?.displayName)
             }
-            .buttonStyle(.corptieAttribute)
-            .frame(maxWidth: 180, alignment: .leading)
-            .fixedSize(horizontal: true, vertical: true)
-            .accessibilityLabel(L10n("角色"))
-            .disabled(roles.isEmpty)
-            .conversationCard(isPresented: $choosingRole) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(roles) { role in
-                            Button {
-                                roleID = role.roleId
-                                choosingRole = false
-                            } label: {
-                                HStack(spacing: 8) {
-                                    RoleCardAvatar(role: role, size: 24)
-                                    Text(role.name).lineLimit(1)
-                                    Spacer(minLength: 12)
-                                    if role.roleId == roleID { Image(systemName: "checkmark") }
-                                }
-                                .padding(8).contentShape(Rectangle())
-                            }.buttonStyle(.corptieInline)
-                        }
-                    }
-                }
-                .frame(width: 240, height: min(320, CGFloat(roles.count) * 44))
-                .padding(8)
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 12)).foregroundStyle(.secondary)
-        .disabled(submissionStarted || busy)
-        .accessibilityIdentifier("creation-destination")
+            .id(draftState.optionsRevision)
+            .disabled(submissionStarted || busy)
     }
 
     private func reconcile() {

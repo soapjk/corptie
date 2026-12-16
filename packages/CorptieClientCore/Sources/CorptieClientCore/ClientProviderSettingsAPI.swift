@@ -152,6 +152,14 @@ public struct ClientProviderSettingsAPI: Sendable {
         return result
     }
 
+    public func draftUsage(provider: String, model: String?) async throws -> ClientHostSessionUsage? {
+        let overview = try await readQuotaOverview()
+        guard let group = overview.groups.first(where: { $0.id == provider }),
+              let usage = group.accounts.first(where: { $0.current })?.usage,
+              usage.provider == provider, usage.model == nil || usage.model == model else { return nil }
+        return .init(account: usage, context: nil, accountFresh: false)
+    }
+
     public func readQuotaOverview() async throws -> ProviderQuotaOverview {
         let result: ProviderQuotaOverview = try await perform(["quotas"])
         try check(result.serverId)

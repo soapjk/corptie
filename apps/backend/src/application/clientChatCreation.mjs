@@ -7,6 +7,9 @@ export async function clientChatCreationOptions(api) {
   const options = await api.chatCreation.options();
   return { schemaVersion: 1,
     agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })),
+    ...(options.permissionDefaults && { permissionDefaults: {
+      sandbox: options.permissionDefaults.sandbox, approvalPolicy: options.permissionDefaults.approvalPolicy
+    } }),
     providers: options.providers, defaultProviderId: options.defaultProviderId };
 }
 

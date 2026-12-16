@@ -5,6 +5,43 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct PadTaskCreationTests {
+    @Test func conversationDeliveryOnlyAcceptsItsOwnCompletedChat() throws {
+        let result = try JSONDecoder().decode(ClientEntityCommandResult.self, from: Data(#"{"sessionId":"session:chat"}"#.utf8))
+        let pending = PadEntityCommandState.Pending(requestID: "own-request", kind: "chat_create", target: .chats, label: "Chat")
+        let outcome = PadEntityCommandState.Outcome(pending: pending, status: "completed", errorCode: nil, result: result)
+        #expect(PadConversationCreationReceipt(chat: outcome, matching: nil) == nil)
+        #expect(PadConversationCreationReceipt(chat: outcome, matching: "other-request") == nil)
+        let target = try #require(PadConversationCreationReceipt(chat: outcome, matching: pending.requestID))
+        #expect(target.requestID == "own-request" && target.sessionID == "session:chat")
+        let unconfirmed = PadEntityCommandState.Outcome(pending: pending, status: "unknown", errorCode: nil, result: result)
+        #expect(PadConversationCreationReceipt(chat: unconfirmed, matching: pending.requestID) == nil)
+    }
+
+    @Test func conversationPreviewDoesNotCommitUntilSelectionAndSubmissionUsesTheChosenModel() async throws {
+        let (_, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        CreationProtocol.mode = "scenes"
+        let state = PadTaskCreationState(projectID: "project:a", sourceSessionID: "", connection: connection,
+                                         defaults: defaults, forConversation: true)
+        state.draft.title = "new"
+        await state.loadOptions(connection)
+        await state.loadOptions(connection)
+        let models = try await state.previewModels(connection, provider: "provider:a")
+        #expect(models.models.count == 2)
+        #expect(state.draft.model == "ordinary")
+        #expect(!state.chooseConversationModel(.init(providerId: "other", model: "child")))
+        #expect(!state.chooseConversationModel(.init(providerId: "provider:a", model: "child", reasoningLevel: "bogus")))
+        #expect(state.chooseConversationModel(.init(providerId: "provider:a", model: "child", reasoningLevel: "high")))
+        #expect(state.canSubmit)
+        await state.submit(connection)
+        let target = try #require(PadConversationCreationReceipt(task: state))
+        #expect(target.requestID == state.pending?.input.requestId && target.owner == "logical:new")
+        #expect(state.pending?.input.model == "child")
+        #expect(state.pending?.input.reasoningLevel == "high")
+        #expect(!state.chooseConversationModel(.init(providerId: "provider:a")))
+        #expect(CreationProtocol.posts == 1)
+    }
+
     @Test func changingParentAppliesTheChildModelEvenOnTheSameProvider() async throws {
         let (state, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -267,7 +304,7 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
             }
             if Self.mode == "scenes" {
                 let models = ["ordinary", "child"].map { ["id": $0, "name": $0, "reasoningLevels": ["low", "high"]] as [String: Any] }
-                respond(200, ["schemaVersion": 1, "sourceSessionId": "session:a", "project": ["id": "project:a", "name": "Project"],
+                respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],
                     "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
                     "taskDefaults": ["providerId": "provider:a", "model": "ordinary", "reasoningLevel": "low"],
                     "childTaskDefaults": ["providerId": "provider:a", "model": "child", "reasoningLevel": "high"],
