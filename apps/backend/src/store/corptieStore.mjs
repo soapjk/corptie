@@ -431,30 +431,32 @@ export class CorptieStore {
     if (version >= 31) {
       this.runInTransaction(() => {
         if (readSchemaVersion(this.db) !== version) throw schemaError("SCHEMA_VERSION_MISMATCH", "Database changed before upgrade");
-        if (version === 31) this.db.run(artifactAuditPageIndexSql);
-        if (version < 33) {
-          dropCallbackTriggers(this.db);
-          installExplicitWriteIndexes(this.db, this.runDataMigrationOnce.bind(this));
+        if (version < 44) {
+          if (version === 31) this.db.run(artifactAuditPageIndexSql);
+          if (version < 33) {
+            dropCallbackTriggers(this.db);
+            installExplicitWriteIndexes(this.db, this.runDataMigrationOnce.bind(this));
+          }
+          if (version < 34) disableNavigationMessages(this.db);
+          this.db.run("DROP INDEX IF EXISTS idx_session_events_cursor");
+          if (version < 36) migrateArtifactMetadataIndex(this.db);
+          if (version < 37) {
+            prepareSessionOwnershipColumns(this.ensureColumn.bind(this));
+            this.db.run(artifactSessionPublishSchemaSql);
+          }
+          // Both the queue and the optional deadline shipped on branches at v38.
+          // Each migration checks its own schema or completion marker.
+          migrateOptionalAutomationExpiration(this.db);
+          migrateMessageQueue({ db: this.db, ensureColumn: this.ensureColumn.bind(this),
+            runDataMigrationOnce: this.runDataMigrationOnce.bind(this) });
+          installRuntimeSessionHierarchy(this.db);
+          this.runDataMigrationOnce("retire-assistant-role-type-v1", () =>
+            retireAssistantRoleType({ db: this.db, selectAll: this.selectAll.bind(this),
+              selectOne: this.selectOne.bind(this), dropColumnIfExists: this.dropColumnIfExists.bind(this) }));
+          migrateDispatchReceipts(this.db, this.ensureColumn.bind(this));
+          if (version < 43) this.db.run(projectGitBindingSchemaSql);
+          retireFirstContactPrompts(this.db);
         }
-        if (version < 34) disableNavigationMessages(this.db);
-        this.db.run("DROP INDEX IF EXISTS idx_session_events_cursor");
-        if (version < 36) migrateArtifactMetadataIndex(this.db);
-        if (version < 37) {
-          prepareSessionOwnershipColumns(this.ensureColumn.bind(this));
-          this.db.run(artifactSessionPublishSchemaSql);
-        }
-        // Both the queue and the optional deadline shipped on branches at v38.
-        // Each migration checks its own schema or completion marker.
-        migrateOptionalAutomationExpiration(this.db);
-        migrateMessageQueue({ db: this.db, ensureColumn: this.ensureColumn.bind(this),
-          runDataMigrationOnce: this.runDataMigrationOnce.bind(this) });
-        installRuntimeSessionHierarchy(this.db);
-        this.runDataMigrationOnce("retire-assistant-role-type-v1", () =>
-          retireAssistantRoleType({ db: this.db, selectAll: this.selectAll.bind(this),
-            selectOne: this.selectOne.bind(this), dropColumnIfExists: this.dropColumnIfExists.bind(this) }));
-        migrateDispatchReceipts(this.db, this.ensureColumn.bind(this));
-        if (version < 43) this.db.run(projectGitBindingSchemaSql);
-        retireFirstContactPrompts(this.db);
         // Fresh v44 databases included the tier, but upgraded ones could lack it.
         ensureStartupServiceTier(this.ensureColumn.bind(this));
         finish();

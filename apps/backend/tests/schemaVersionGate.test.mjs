@@ -48,7 +48,7 @@ test("a current schema version skips the migration pass on the next open", async
     assert.deepEqual(navigationObjects(), []);
     assert.equal(store.selectOne("SELECT 1 FROM data_migrations WHERE migration_id='navigation-messages-v1'"), null);
     store.db.run("CREATE INDEX idx_session_events_cursor ON session_events(session_id, sequence)");
-    store.db.run("PRAGMA user_version = " + (EXPECTED_SCHEMA_VERSION - 1));
+    store.db.run("PRAGMA user_version = 35");
     assert.equal(store.migrate(), true);
     assert.equal(store.selectOne("SELECT 1 FROM sqlite_master WHERE name='idx_session_events_cursor'"), null);
     store.db.run("DROP INDEX idx_artifact_audit_page");
@@ -60,6 +60,39 @@ test("a current schema version skips the migration pass on the next open", async
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("v44 repairs only the optional startup service tier, then reopens with read-only schema checks", async t => {
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-tier", manageProcessEnvironment: false });
+  t.after(() => store.close());
+  await store.initialize({ resolveDataPath: false });
+  await store.quickMessageBuild;
+  const table = "project_session_startup_operations";
+  store.db.run(`ALTER TABLE ${table} DROP COLUMN requested_service_tier; PRAGMA user_version=44`);
+  const sql = [];
+  for (const method of ["get","all","run"]) {
+    const original = store.db[method].bind(store.db);
+    t.mock.method(store.db, method, (statement, ...args) => {
+      sql.push(statement.trim());
+      return original(statement, ...args);
+    });
+  }
+  for (const missing of [true, false]) {
+    if (!missing) store.db.run("PRAGMA user_version=44");
+    sql.length = 0;
+    assert.equal(store.migrate(), true);
+    assert.deepEqual(sql.filter(s => /^(PRAGMA table_info|ALTER|DROP|CREATE|UPDATE|INSERT|DELETE)/i.test(s)), [
+      `PRAGMA table_info(${table})`,
+      ...(missing ? [`ALTER TABLE ${table} ADD COLUMN requested_service_tier TEXT`] : [])
+    ]);
+    sql.length = 0;
+    assert.equal(store.migrate(), false);
+    assert.equal(sql[0], "PRAGMA user_version");
+    assert.ok(sql.every(statement => /^(?:PRAGMA user_version$|SELECT |EXPLAIN )/i.test(statement)), sql.join("\n"));
+  }
+  const column = store.selectAll(`PRAGMA table_info(${table})`).find(row => row.name === "requested_service_tier");
+  assert.equal(column.type, "TEXT");
+  assert.equal(column.notnull, 0);
 });
 
 test("v41 upgrades the receipt column and indexes the actual Turn lookups by identity", async () => {

@@ -393,6 +393,19 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
   } finally { await cleanup(f); }
 });
 
+test("a v44 database missing the service tier accepts startup and deduplicates the original request after upgrade", async () => {
+  const f = await fixture();
+  try {
+    f.store.db.run("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier; PRAGMA user_version=44");
+    assert.equal(f.store.migrate(), true);
+    const command = { ...input(), serviceTier: "priority" };
+    assert.equal((await f.service.start(command)).status, "ready");
+    await f.service.start(command);
+    assert.equal(f.calls.create, 1);
+    assert.equal(f.store.selectOne("SELECT requested_service_tier FROM project_session_startup_operations").requested_service_tier, "priority");
+  } finally { await cleanup(f); }
+});
+
 test("startup persists model settings and delivers them through the shared Provider port", async () => {
   const observed = [];
   const f = await fixture({ observeSettings: value => observed.push(value) });
