@@ -95,6 +95,27 @@ async function checkCase(backend, target, baseline, reference) {
   });
 }
 
+// The latest version in development may have no published snapshot yet.
+// Compare the worker with just the declared migrations on the frozen v45
+// schema, so unconditional startup DDL cannot make every path look correct.
+async function checkDeclaredChanges(backend, target, reference) {
+  const base = baselines.find(item => item.version === LEGACY_BASE_VERSION);
+  await withSandbox(async paths => {
+    await restoreBaseline(paths, base);
+    const { CorptieStore } = await import(pathToFileURL(join(backend, "src/store/corptieStore.mjs")));
+    const { runVersionedMigrations } = await import(pathToFileURL(join(backend, "src/store/migrations/runVersionedMigrations.mjs")));
+    const store = new CorptieStore({ ...paths, manageProcessEnvironment: false });
+    await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
+    try {
+      runVersionedMigrations({ db: store.db, runInTransaction: store.runInTransaction.bind(store) });
+    } finally {
+      await store.close();
+    }
+    const differences = schemaDifferences(inspect(paths, target).schema, reference);
+    if (differences.length) throw new Error(`Undeclared schema changes at v${target}\n${differences.join("\n")}`);
+  });
+}
+
 async function main() {
   const { values } = parseArgs({ options: { package: { type: "string" }, help: { type: "boolean" } } });
   if (values.help) {
@@ -111,6 +132,7 @@ async function main() {
     try {
       const schema = await checkCase(backend, target, baseline, reference);
       reference ??= schema;
+      if (!baseline && target > LEGACY_BASE_VERSION) await checkDeclaredChanges(backend, target, reference);
       console.log(`PASS ${label} (schema, startup, retry, reopen)`);
     } catch (error) {
       throw new Error(`${label}: ${error.message}`, { cause: error });

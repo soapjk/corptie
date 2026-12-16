@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { executeDataRootDatabaseOperation } from "../../runtime/dataRootDatabaseOperations.mjs";
 import { atomicWriteJson } from "../../runtime/dataRootLayout.mjs";
 import { NativeDatabase } from "../nativeDatabase.mjs";
+import { configureStoreDatabase } from "../storeDatabaseConnection.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "../schemaVersion.mjs";
 import { migrations } from "./manifest.mjs";
 import { inspectSchemaSource, schemaError, verifyHistory } from "./verifySchema.mjs";
@@ -43,7 +44,7 @@ export async function withSchemaBackup({ dbPath }, migrate, report) {
     ...operation, state, updatedAt: new Date().toISOString(), ...details
   });
   try {
-    db.run("PRAGMA query_only=ON");
+    configureStoreDatabase(db, { readOnly: true });
     const { version, populated } = inspectSchemaSource(db);
     verifyHistory(db, version, migrations);
     if (populated && version < EXPECTED_SCHEMA_VERSION) {

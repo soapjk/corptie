@@ -27,6 +27,9 @@ export function verifyStartupSchema(db, version) {
     throw schemaError("SCHEMA_INVALID",
       `Database v${version} requires nullable TEXT project_session_startup_operations.requested_service_tier`);
   }
+  // The v45 invariant must hold before recording v45, even if a later build
+  // adds fields that the current INSERT cannot reference until the last step.
+  if (version < EXPECTED_SCHEMA_VERSION) return;
   try {
     db.get("EXPLAIN " + startupAllocationSql);
   } catch (cause) {

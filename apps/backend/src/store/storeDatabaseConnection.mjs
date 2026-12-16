@@ -8,7 +8,7 @@ export async function prepareStoreDatabaseDirectory(path, options = {}) {
   if (options.readOnly !== true) await mkdir(dirname(path), { recursive: true });
 }
 
-export function configureStoreDatabase(database, options = {}) {
+export function configureStoreDatabase(database, options = {}, beforeWrite) {
   // Opening/configuring a connection can encounter a lock too. Install the
   // bounded busy handler before the first pragma that reads database pages.
   database.run("PRAGMA busy_timeout = 5000");
@@ -18,6 +18,9 @@ export function configureStoreDatabase(database, options = {}) {
     database.run(`PRAGMA mmap_size = ${Math.max(0, Number(options.readMmapSizeBytes) || 268_435_456)}`);
     database.run("PRAGMA temp_store = MEMORY");
   } else {
+    // Reading user_version can race a parallel WAL recovery. Install the
+    // busy handler before validation, and validate before persistent changes.
+    beforeWrite?.(database);
     database.run("PRAGMA journal_mode = WAL");
     database.run("PRAGMA synchronous = FULL");
     // Cap the WAL's on-disk footprint. SQLite grows the WAL to the high-water

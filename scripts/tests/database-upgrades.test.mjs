@@ -158,7 +158,7 @@ test("staged checks use the packaged migration and reject incomplete builds", as
     extra.close();
   `);
   const unversioned = check(args, 1);
-  assert.match(unversioned, /DDL ran without a version bump/);
+  assert.match(unversioned, /DDL ran without a version bump|Undeclared schema changes/);
   assert.match(unversioned, /unexpected table unversioned/);
   await writeFile(workerFile, workerModule);
   await rm(join(stage, "src/store/migrations/startupOperationMigrations.mjs"));

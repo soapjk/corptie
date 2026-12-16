@@ -9,6 +9,8 @@ import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs
 import { LEGACY_BASE_VERSION, EXPECTED_SCHEMA_VERSION, validateManifest, readSchemaVersion } from "../src/store/schemaVersion.mjs";
 import { runVersionedMigrations } from "../src/store/migrations/runVersionedMigrations.mjs";
 import { checkUpgradeSpace } from "../src/store/migrations/schemaBackup.mjs";
+import { configureStoreDatabase } from "../src/store/storeDatabaseConnection.mjs";
+import { baselines, restoreBaseline } from "../../../scripts/database-upgrades/baselines.mjs";
 
 async function memory(t) {
   const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });
@@ -37,6 +39,16 @@ const second = {
   apply: db => db.run("INSERT INTO upgrade_example VALUES(1)"),
   verify: db => Boolean(db.get("SELECT 1 FROM upgrade_example WHERE id=1"))
 };
+
+test("WAL contention is bounded before schema inspection and rejection leaves journal mode untouched", () => {
+  const statements = [];
+  const connection = { run(sql) { statements.push(sql); } };
+  assert.throws(() => configureStoreDatabase(connection, {}, () => {
+    assert.deepEqual(statements, ["PRAGMA busy_timeout = 5000"]);
+    throw new Error("incompatible schema");
+  }), /incompatible schema/);
+  assert.equal(statements.length, 1);
+});
 
 test("manifest rejects duplicate numbers, gaps, duplicate IDs and invalid digests", () => {
   assert.equal(validateManifest([]), 45);
@@ -124,16 +136,17 @@ test("worker backs up WAL data before changes, preserves a failed attempt and sk
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
   const paths = { dataRoot: root, dbPath: join(root, "db.sqlite"), configPath: join(root, "config.json") };
   const backups = join(root, "backups/schema-upgrades");
-  await migrateStoreOffMainThread(paths);
+  await migrateStoreOffMainThread({ ...paths, dbPath: join(root, "fresh.sqlite") });
   await assert.rejects(readdir(backups), { code: "ENOENT" });
+  await restoreBaseline(paths, baselines.find(item => item.label === "v44 missing tier"));
   const db = new DatabaseSync(paths.dbPath);
   t.after(() => db.close());
-  db.exec(`PRAGMA wal_autocheckpoint=0;
+  db.exec(`PRAGMA busy_timeout=5000;
+    PRAGMA journal_mode=WAL;
+    PRAGMA wal_autocheckpoint=0;
     CREATE TABLE preserved(id INTEGER PRIMARY KEY);
     INSERT INTO preserved VALUES(17);
-    ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier;
-    ALTER TABLE project_session_startup_operations ADD COLUMN requested_service_tier INTEGER;
-    PRAGMA user_version=44`);
+    ALTER TABLE project_session_startup_operations ADD COLUMN requested_service_tier INTEGER`);
   const status = async id => JSON.parse(await readFile(join(backups, id, "operation.json"), "utf8"));
   await assert.rejects(migrateStoreOffMainThread(paths), /requested_service_tier/);
   const [failedId] = await readdir(backups);

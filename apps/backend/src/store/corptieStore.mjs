@@ -24,7 +24,7 @@ import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
 import { migrateDispatchReceipts } from "./migrations/dispatchReadIndexes.mjs";
 import { ensureStartupServiceTier } from "./migrations/startupOperationMigrations.mjs";
 import { projectGitBindingSchemaSql } from "./migrations/projectTaskSchemaSql.mjs";
-import { EXPECTED_SCHEMA_VERSION, LEGACY_BASE_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
+import { LEGACY_BASE_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { runVersionedMigrations } from "./migrations/runVersionedMigrations.mjs";
 import { inspectSchemaSource, schemaError, verifyStartupSchema } from "./migrations/verifySchema.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
@@ -198,9 +198,7 @@ export class CorptieStore {
     if (!readOnly) await prepareStoreDatabaseDirectory(this.dbPath, options);
     this.db = new NativeDatabase(this.dbPath, { readOnly });
     try {
-      // Reject incompatible files before setting persistent journal options.
-      if (!readOnly) inspectSchemaSource(this.db);
-      configureStoreDatabase(this.db, options);
+      configureStoreDatabase(this.db, options, inspectSchemaSource);
       if (!readOnly && options.performMigrations !== false) {
         this.migrate(options.onMigrationProgress);
         initializeUnifiedSearch(this);
@@ -427,7 +425,7 @@ export class CorptieStore {
 
   migrateLegacy(version, onProgress) {
     const finish = () => {
-      if (EXPECTED_SCHEMA_VERSION === LEGACY_BASE_VERSION) verifyStartupSchema(this.db, LEGACY_BASE_VERSION);
+      verifyStartupSchema(this.db, LEGACY_BASE_VERSION);
       writeSchemaVersion(this.db, LEGACY_BASE_VERSION);
     };
     if (version >= 31) {
