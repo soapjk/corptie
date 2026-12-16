@@ -479,6 +479,33 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testAutomationReceiptDisclosesPolicyWithoutAMessageButSkipsEmptyDetails() throws {
+        let builder = ConversationNativeRowBuilder(sessionTitle: nil, workingDirectory: nil,
+            allowsFork: false, forkUnavailableReason: nil, imageURL: { _ in nil })
+        let id = ScheduledTriggerPresentation.expansionID(for: "automation")
+        for policy in [true, false] {
+            var plan: [String: Any] = ["original": "{}"]
+            if policy { plan["maxRetries"] = 0 }
+            let object: [String: Any] = [
+                "id": "automation", "type": "automationEvent", "text": "", "presentationRole": "automation",
+                "automationName": "Watch", "automationEventType": "ScheduledSessionTaskCreated",
+                "automationReceipt": ["schemaVersion": 1, "revision": "creation", "plan": plan] as [String: Any]
+            ]
+            let client = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: object))
+            let entry = CodexThreadItem(syncMessage: client)
+            let row = builder.nativeAppKitRow(.init(kind: .message(entry)), expandedTurnIds: [])
+            XCTAssertEqual(row.scheduledTrigger?.receipt?.messages.isEmpty, true)
+            XCTAssertEqual(row.expandableTurnId, policy ? id : nil)
+            if policy {
+                let opened = builder.nativeAppKitRow(.init(kind: .message(entry)), expandedTurnIds: [id])
+                XCTAssertEqual(opened.scheduledTrigger?.isExpanded, true)
+                XCTAssertNotEqual(opened.contentRevision, row.contentRevision)
+                XCTAssertEqual(opened.copyText, row.copyText)
+            }
+        }
+    }
+
+    @MainActor
     func testAutomationReceiptPreservesRawRecordsOnlyAcrossSyncAndCopiesVisibleText() throws {
         let object: [String: Any] = [
             "id": "automation-run:one", "type": "automationEvent", "text": "", "presentationRole": "automation",

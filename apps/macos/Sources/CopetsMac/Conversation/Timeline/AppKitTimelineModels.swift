@@ -436,6 +436,7 @@ enum ChatBubbleWidthPolicy {
         let isFunctionalCard = row.nativeStyle == .agent
             && (row.contentSurfaceRole != .assistant || row.userInput != nil || row.executionPlan != nil)
         let fullAvailableWidth = isFunctionalCard ? min(laneWidth, functionalCardMaximumWidth) : laneWidth
+        if row.scheduledTrigger?.receipt != nil { return min(fullAvailableWidth, ConversationAutomationReceiptCard.maximumWidth) }
         if row.scheduledTrigger != nil { return fullAvailableWidth }
         if row.nativeStyle == .process {
             if row.isExpanded || row.phaseButtonTitle != nil {

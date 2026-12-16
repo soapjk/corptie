@@ -330,6 +330,7 @@ struct MacSharedMessageTextCard: View {
                     ConversationAutomationReceiptCard(receipt, messageExpanded: Binding(
                         get: { trigger.isExpanded }, set: { _ in toggle() }))
                         .id(row.id)
+                        .environment(\.locale, AppLanguageController.shared.locale)
                         .frame(width: layout.cardWidth, alignment: .leading)
                         .accessibilityIdentifier("chat.timeline.scheduled-task")
                 }

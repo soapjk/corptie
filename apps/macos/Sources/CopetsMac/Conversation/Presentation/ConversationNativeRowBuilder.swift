@@ -193,7 +193,7 @@ struct ConversationNativeRowBuilder {
             let checklistDisclosureID = item.executionPlan?.isExecutionChecklist != true ? nil
                 : ScheduledTriggerPresentation.expansionID(for: item.id)
             let coordinationDisclosureID = item.coordinationEvent.map { _ in CoordinationSummaryContent.expansionID(for: item.id) }
-            let triggerDisclosureID = scheduledTrigger?.receipt?.messages.isEmpty == true
+            let triggerDisclosureID = scheduledTrigger?.receipt?.hasDetails == false
                 ? nil : scheduledTrigger?.expansionID
             expandableTurnId = coordinationDisclosureID ?? collaborationDisclosureID ?? triggerDisclosureID ?? checklistDisclosureID
             isExpanded = coordinationDisclosureID.map { expandedTurnIds.contains($0) } ?? (collaborationDisclosureID != nil ? collaborationExpanded

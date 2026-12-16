@@ -35,6 +35,84 @@ final class SDKProductionCardTests: XCTestCase {
         }
     }
 
+    private func receiptImage<Content: View>(_ name: String, width: CGFloat, scheme: ColorScheme,
+                                             @ViewBuilder content: () -> Content) throws -> CGImage {
+        let renderer = ImageRenderer(content: content()
+            .frame(width: width).background(scheme == .light ? Color.white : Color.black)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+            .environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.cgImage)
+        XCTAssertEqual(image.width, Int(width * renderer.scale))
+        if let directory = ProcessInfo.processInfo.environment["CORPTIE_RECEIPT_SNAPSHOT_DIRECTORY"] {
+            let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name).png")
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        }
+        return image
+    }
+
+    func testCompactAutomationReceiptsKeepQueueAndPolicyOffTheSummary() throws {
+        _ = NSApplication.shared
+        let created = "2026-12-15T13:12:04Z"
+        let queued = "2026-12-15T13:26:12Z"
+        let now = try XCTUnwrap(ConversationTimestampText.date(from: queued))
+        func card(_ status: String? = nil, policy: Bool = true) throws -> ConversationAutomationReceipt.Presentation {
+            var plan: [String: Any] = [
+                "triggerType": "processExit", "timezone": "Asia/Shanghai", "createdAt": created, "runAt": created,
+                "message": "桌面缩放优化的首轮离线验证已退出。请读取验证结果，检查是否仍有回归。",
+                "original": "{}"
+            ]
+            if policy {
+                plan["misfire"] = "fireOnce"
+                plan["maxRetries"] = 5
+                plan["timeoutSeconds"] = 3600
+            }
+            var object: [String: Any] = ["schemaVersion": 1, "revision": "sample", "plan": plan]
+            if let status {
+                var run: [String: Any] = ["status": status, "scheduledFor": queued, "queuedAt": queued,
+                                           "attemptCount": 1, "original": "{}"]
+                if status == "failed" { run["errorMessage"] = String(repeating: "等待进程退出超时。\n", count: 500) }
+                object["execution"] = run
+            }
+            let data = try JSONSerialization.data(withJSONObject: object)
+            let receipt = try JSONDecoder().decode(ConversationAutomationReceipt.self, from: data)
+            return receipt.presentation(title: "缩放回归验证结果", words: .init(languageCode: "zh-Hans"),
+                                        processInterval: 5, now: now)
+        }
+        let creation = try card(), queue = try card("queued"), bare = try card(policy: false), failure = try card("failed")
+        let width = ConversationAutomationReceiptCard.maximumWidth
+        let normal = try receiptImage("created", width: width, scheme: .light) {
+            ConversationAutomationReceiptCard(creation)
+        }
+        XCTAssertGreaterThan(normal.height, 110)
+        XCTAssertLessThan(normal.height, 190, "A common receipt fits within 95 pt at 2x")
+        let withoutPolicy = try receiptImage("without-policy", width: width, scheme: .light) {
+            ConversationAutomationReceiptCard(bare)
+        }
+        XCTAssertEqual(normal.height, withoutPolicy.height)
+        let pair = try receiptImage("automation-receipts", width: width + 24, scheme: .light) {
+            VStack(spacing: 6) {
+                ConversationAutomationReceiptCard(creation)
+                ConversationAutomationReceiptCard(queue)
+            }.padding(12)
+        }
+        XCTAssertEqual(pair.height, 2 * normal.height + 60, accuracy: 3)
+        let opened = try receiptImage("details", width: width, scheme: .light) {
+            ConversationAutomationReceiptCard(queue, messageExpanded: .constant(true))
+        }
+        XCTAssertGreaterThan(opened.height, normal.height)
+        let error = try receiptImage("failed", width: 280, scheme: .dark) {
+            ConversationAutomationReceiptCard(failure)
+        }
+        XCTAssertGreaterThan(error.height, normal.height)
+        XCTAssertLessThan(error.height, 320, "Failure previews must not measure the full diagnostic")
+        let accessible = try receiptImage("accessible", width: 280, scheme: .dark) {
+            ConversationAutomationReceiptCard(queue).environment(\.dynamicTypeSize, .accessibility2)
+        }
+        XCTAssertGreaterThan(accessible.height, normal.height)
+    }
+
     func testProductionAutomationReceiptIsVisibleAndBoundsLongLiteralContent() async throws {
         func makeRow(_ lines: Int, diagnosticLines: Int = 1, expanded: Bool = false) throws -> AppKitChatTimelineRow {
             let plan: [String: Any] = [
@@ -64,41 +142,39 @@ final class SDKProductionCardTests: XCTestCase {
         XCTAssertEqual(card.schedule?.label, "触发条件")
         XCTAssertEqual(card.schedule?.value, "检测到验证完成标记")
         XCTAssertEqual(card.schedule?.note, "每 8 秒检查")
-        for (width, scheme) in [(CGFloat(480), ColorScheme.light), (CGFloat(280), ColorScheme.dark)] {
-            let renderer = ImageRenderer(content: ConversationAutomationReceiptCard(card)
-                .frame(width: width).background(scheme == .light ? Color.white : Color.black)
-                .environment(\.colorScheme, scheme))
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.cgImage)
-            XCTAssertEqual(image.width, Int(width * renderer.scale))
-            XCTAssertGreaterThan(image.height, 200)
-            if let directory = ProcessInfo.processInfo.environment["CORPTIE_RECEIPT_SNAPSHOT_DIRECTORY"] {
-                let url = URL(fileURLWithPath: directory).appendingPathComponent("receipt-\(Int(width)).png")
-                let bitmap = NSBitmapImageRep(cgImage: image)
-                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        let maximum = ConversationAutomationReceiptCard.maximumWidth
+        XCTAssertEqual(ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: 900), maximum)
+        for (width, scheme) in [(maximum, ColorScheme.light), (CGFloat(280), ColorScheme.dark)] {
+            let image = try receiptImage("receipt-\(Int(width))", width: width, scheme: scheme) {
+                ConversationAutomationReceiptCard(card)
             }
+            XCTAssertGreaterThan(image.height, 160)
+            XCTAssertLessThan(image.height, 320)
         }
         for skin in ConversationSkin.allCases {
             let harness = ProductionSDKHarness(row: row, skin: skin)
             defer { harness.window.contentView = nil }
             await harness.settle()
             let short = harness.height
-            XCTAssertGreaterThan(short, 100)
-            XCTAssertLessThan(short, 280)
+            XCTAssertGreaterThan(short, 80)
+            XCTAssertLessThan(short, 150)
             try await harness.replace(makeRow(1, diagnosticLines: 1000))
             XCTAssertEqual(harness.height, short, accuracy: 2)
             let hostUpdates = harness.cell.hostUpdateCount
-            await harness.resize(width: 300)
+            await harness.resize(width: 230)
             XCTAssertGreaterThan(harness.height, short)
             await harness.resize(width: 620)
             XCTAssertEqual(harness.height, short, accuracy: 2)
             XCTAssertEqual(harness.cell.hostUpdateCount, hostUpdates)
             try await harness.replace(makeRow(100))
             XCTAssertEqual(harness.height, short, accuracy: 2, "Collapsed rows never measure the whole message")
+            try await harness.replace(makeRow(1, expanded: true))
+            let disclosed = harness.height
+            XCTAssertGreaterThan(disclosed, short)
             try await harness.replace(makeRow(100, expanded: true))
             let long = harness.height
-            XCTAssertGreaterThan(long, short)
-            XCTAssertLessThanOrEqual(long, short + MessageCardMetrics.maximumUserCardHeight)
+            XCTAssertGreaterThan(long, disclosed)
+            XCTAssertLessThanOrEqual(long, disclosed + MessageCardMetrics.maximumUserCardHeight)
             try await harness.replace(makeRow(1000, expanded: true))
             XCTAssertEqual(harness.height, long, accuracy: 2)
             try await harness.replace(makeRow(1000))
