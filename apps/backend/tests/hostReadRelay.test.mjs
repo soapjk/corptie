@@ -230,6 +230,8 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
 
 test("the workspace relay permits the scoped conversation surface only", () => {
   assert.equal(workspacePath("GET", "/client/v1/projects/p/session-hierarchy?limit=50"), true);
+  assert.equal(workspacePath("GET", "/client/v1/sessions/logical:one/coordination-history"), true);
+  assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/coordination-history"), false);
   assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/composer"), true);
   assert.equal(workspacePath("POST", "/client/v1/sessions/logical:one/update"), true);
   assert.equal(workspacePath("DELETE", "/client/v1/sessions/logical:one/messages/message:a"), true);

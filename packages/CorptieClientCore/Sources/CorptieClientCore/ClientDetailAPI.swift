@@ -73,6 +73,13 @@ public struct ClientDetailAPI: Sendable {
         }
         throw ClientServiceFailure(statusCode: 409, code: "REQUEST_RETRY_UNAVAILABLE")
     }
+    public func coordinationHistory(sessionID: String) async throws -> [ClientCoordinationTurn] {
+        struct History: Decodable { let turns: [ClientCoordinationTurn] }
+        let prefix = route == .desktop ? [] : ["client", "v1"]
+        let request = try transport.endpoint.request(path: prefix + ["sessions", sessionID, "coordination-history"])
+        let (data, _) = try await transport.data(for: request)
+        return try JSONDecoder().decode(History.self, from: data).turns
+    }
     public func coordinationProgressPage(sessionID: String, batchID: String, offset: Int = 0) async throws -> ClientCoordinationProgressPage {
         let prefix = route == .desktop ? [] : ["client", "v1"]
         let request = try transport.endpoint.request(path: prefix + ["sessions", sessionID, "coordination-progress", batchID],

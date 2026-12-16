@@ -79,6 +79,11 @@ final class SessionTimelineState: ObservableObject {
 
     func presenting(_ session: TaskSession) -> TaskSession {
         guard let syncStatus else { return session }
+        // A pre-upgrade checkpoint can still call the same retired Turn failed.
+        if session.isCoordinationShadow, syncStatus == "failed", session.executionStatus == "cancelled",
+           let id = syncTurn?.turnId, id.hasPrefix("coordination:"), id == session.executionTurn?.turnId {
+            return session
+        }
         var value = session
         value.executionStatus = syncStatus
         value.executionTurn = syncTurn

@@ -84,7 +84,7 @@ export function createRuntimeAgentWorkQueue({
   }
   async function block(task, decision) {
     const previous = task.source?.dispatchBlock;
-    if (task.status === "queued" && !task.source?.mailboxMessageId && previous && decision.kind !== "rejected"
+    if (task.status === "queued" && previous && decision.kind !== "rejected"
       && previous.kind === decision.kind && previous.code === decision.code
       && previous.message === (decision.message ?? decision.code)
       && previous.instructionId === decision.instructionId && previous.sessionId === decision.sessionId) return task;
@@ -747,7 +747,8 @@ export function createRuntimeAgentWorkQueue({
         // replay after a lost write acknowledgment.
         retries.delete(claimed.taskId); throw error;
       }
-      const retry = agentWorkPreDeliveryRetryDecision({ errorCode: error.code, targetTurnId: claimed.targetTurnId,
+      const retry = agentWorkPreDeliveryRetryDecision({
+        errorCode: error.stage === "channel_preparation" ? error.cause?.code : error.code, targetTurnId: claimed.targetTurnId,
         previousRetryCount: retries.get(claimed.taskId) ?? 0, maxRetries: 3 });
       const knownUnsent = ['not_dispatched', 'not_sent'].includes(error.dispatchState)
         || !error.dispatchState && !error.dispatchAttempted && ['SESSION_BUSY', 'WORKSPACE_INSPECTION_TRANSIENT'].includes(error.code);

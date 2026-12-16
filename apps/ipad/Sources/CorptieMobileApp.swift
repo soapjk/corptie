@@ -762,6 +762,9 @@ struct ConversationView: View {
         SessionConversationPage(jumpAlignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 conversationHeader
+                if hasShadowHistory && !showsShadowHistoryInline {
+                    shadowHistory(compact: true)
+                }
                 conversationStatusRow
                     .padding(.horizontal, 12)
                     .padding(.bottom, 4)
@@ -789,6 +792,26 @@ struct ConversationView: View {
         .toolbar(.hidden, for: .navigationBar)
     }
 
+    private var hasShadowHistory: Bool {
+        guard workspace.selection == sessionID, workspace.selectedTimelineReady,
+              let session = workspace.detailSession(sessionID) else { return false }
+        return session.sessionPurpose == .coordinationShadow && !session.archived
+    }
+
+    private var showsShadowHistoryInline: Bool {
+        hasShadowHistory && workspace.historyRequestCursor == nil && !workspace.isNavigatingHistory
+            && workspace.messages.allSatisfy(ConversationReplyProgressProjection.isCoordinationFailure)
+    }
+
+    private func shadowHistory(compact: Bool) -> some View {
+        let session = workspace.detailSession(sessionID)
+        return ShadowCoordinationHistory(compact: compact, diagnostics: compact ? [] : workspace.messages,
+            online: connection.connected, active: scenePhase == .active, current: session?.executionTurn) {
+            try await ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
+                .coordinationHistory(sessionID: session?.logicalSessionId ?? sessionID)
+        }.id([connection.serverID, connection.deviceID ?? "", sessionID])
+    }
+
     private func conversationContent(actionsHeight: CGFloat) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
         let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
@@ -812,7 +835,9 @@ struct ConversationView: View {
             onUserInteraction: { preserveSavedPosition = false },
             onVisibleFrames: { _, _ in })
         return Group {
-            if usesStandardTimeline {
+            if showsShadowHistoryInline {
+                shadowHistory(compact: false).padding(.bottom, actionsHeight)
+            } else if usesStandardTimeline {
                 PadStandardTimeline(input: timeline, contentRevision: workspace.tailDisplayRevision)
             } else {
                 timeline
@@ -829,15 +854,17 @@ struct ConversationView: View {
         }
         .id([connection.serverID, connection.deviceID ?? "", sessionID])
         .overlay(alignment: .trailing) {
-            TimelineDragOnlyScrollbar(scrollView: timelineScrollView,
+            if !showsShadowHistoryInline {
+                TimelineDragOnlyScrollbar(scrollView: timelineScrollView,
                 jumpRevision: explicitJumpRevision,
                 onScroll: usesStandardTimeline ? { nativeTimeline.scrollToOffset?($0) } : nil) {
                     nativeTimeline.scrollbarInteraction?($0)
                 }
                 .frame(width: 24)
+            }
         }
         .overlay {
-            if workspace.displayEntries.isEmpty {
+            if workspace.displayEntries.isEmpty && !showsShadowHistoryInline {
                 ConversationWelcomeContent(title: workspace.selectedTimelineReady ? "暂无消息" : "正在同步消息…",
                     symbol: workspace.selectedTimelineReady ? "text.bubble" : "arrow.triangle.2.circlepath")
                     .allowsHitTesting(false)

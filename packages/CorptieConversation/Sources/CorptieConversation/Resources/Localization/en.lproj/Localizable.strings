@@ -368,6 +368,16 @@
 "暂无启用中的计划任务" = "No active scheduled tasks.";
 "加载更多" = "Load more";
 "后台协调异常" = "Coordination issues";
+"协调记录" = "Coordination history";
+"最近的后台协调" = "Recent background coordination";
+"离线，重新连接后更新记录" = "Offline. History will refresh on reconnection.";
+"协调记录加载失败" = "Could not load coordination history";
+"暂无协调记录" = "No coordination history yet";
+"清单已停止" = "Checklist stopped";
+"协调已完成" = "Coordination completed";
+"协调中" = "Coordinating";
+"协调等待中" = "Coordination waiting";
+"协调失败" = "Coordination failed";
 "未提供详细原因" = "No details provided";
 "录制语音" = "Record a voice message";
 "录音中" = "Recording";

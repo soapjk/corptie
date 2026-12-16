@@ -7,6 +7,36 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct CoordinationProgressLayoutTests {
+    @Test func shadowHistoryReadsOnlyWhenVisibleAndConnected() throws {
+        let rows = try JSONDecoder().decode([ClientCoordinationTurn].self, from: Data("""
+            [{"turnId":"coordination:two","bindingId":"shadow","status":"completed"},
+             {"turnId":"coordination:one","bindingId":"shadow","status":"failed","reason":"120s"}]
+            """.utf8))
+        var reads = 0
+        func history(active: Bool = true, online: Bool = true, compact: Bool = false) -> some View {
+            ShadowCoordinationHistory<ClientMessage>(compact: compact, diagnostics: [],
+                online: online, active: active, current: nil) {
+                reads += 1
+                return rows
+            }.frame(width: 360, height: 320)
+        }
+        let host = NSHostingView(rootView: history(active: false))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 320),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        for (view, expected) in [(history(active: false), 0), (history(online: false), 0),
+                                 (history(compact: true), 0), (history(), 1), (history(), 1)] {
+            host.rootView = view
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            #expect(reads == expected)
+        }
+        #expect(host.fittingSize.width == 360)
+    }
+
     private func progress(count: Int = 3, summary: String = "", title: String = "恢复测试", state: String = "running", reason: String = "", sessionID: String? = nil, report: String? = nil, batch: String = "batch:test", revision: Int = 1) throws -> ClientCoordinationProgress {
         var items = (0..<count).map { ["assignmentId":"item:\($0)", "title":title, "state":state, "summary":summary, "reason":reason, "updatedAt":""] }
         if let report { items[0]["reportMessageId"] = report }

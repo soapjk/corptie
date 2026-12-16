@@ -8,6 +8,7 @@ import { sessionDispatchBusy } from './messageDomainCommands.mjs';
 import { awaitingDispatchReceipt, dispatchPhase } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
+import { failUnsubmittedChannel } from "./coordinationDeliveryDomain.mjs";
 import { isMainThread } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +59,9 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       message: redactInlineSecrets(String(reason.message ?? reason.code)).slice(0, 1200),
       ...(reason.instructionId ? { instructionId: reason.instructionId } : {}),
       ...(reason.sessionId ? { sessionId: reason.sessionId } : {}) };
-    if (JSON.stringify(task.source?.dispatchBlock) === JSON.stringify(reasonDTO)) { notify(task); return task; }
+    // A repeated queue check is not a mailbox change. notify() also writes
+    // the Session dependency version and a durable SessionMailboxChanged event.
+    if (reason.kind !== 'rejected' && isDeepStrictEqual(task.source?.dispatchBlock, reasonDTO)) return task;
     task = store.updateAgentTask(task.taskId, { ...(reason.kind === 'rejected' ? { status: 'failed' } : {}),
       lastError: reasonDTO.message, source: { ...task.source, dispatchBlock: reasonDTO } });
     if (task.status === 'failed') {
@@ -414,6 +417,12 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
       if (!['not_dispatched', 'failed'].includes(outcome.state)) throw new Error('Unsupported runtime queue outcome.');
       const { runtimeDispatchAttempted, mailboxDispatchAttempted, ...source } = task.source ?? {};
       const retry = outcome.state === 'not_dispatched';
+      if (!retry && task.kind === 'collaboration' && source.type === 'session_channel' && outcome.code === 'CHANNEL_PREPARATION_FAILED') {
+        const message = redactInlineSecrets(outcome.message ?? outcome.code).slice(0, 1200);
+        if (task.deliveryId !== source.deliveryId || !failUnsubmittedChannel(store.db, task.taskId, source, message, new Date().toISOString()))
+          return holdForProviderReceipt(task, "协作消息的投递结果尚未确认，等待原回执。");
+        return block({ ...task, source }, dispatchBlocked(outcome.code, 'rejected', message));
+      }
       if (outcome.unsentDeliveryId) {
         const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
         if (delivery?.deliveryId !== outcome.unsentDeliveryId || delivery.sessionId !== task.sessionId ||

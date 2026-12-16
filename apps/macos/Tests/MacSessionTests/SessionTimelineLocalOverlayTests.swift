@@ -6,6 +6,25 @@ import CorptieClientSecurity
 
 @MainActor
 final class SessionTimelineLocalOverlayTests: XCTestCase {
+    func testOldCheckpointCannotMakeTheSameStoppedCoordinationTurnFailAgain() throws {
+        var session = ChatPerformanceFixture.make(configuration: .init(
+            turnCount: 1, rawItemCount: 3, longMessageCharacters: 32)).session
+        session.shadowOwnerSessionId = "parent"
+        session.executionStatus = "cancelled"
+        session.executionTurn = .init(turnId: "coordination:old", bindingId: "binding",
+                                      status: "cancelled", startedAt: nil, endedAt: nil)
+        let state = SessionTimelineState(sessionID: session.id)
+        var update = SessionViewUpdate(sessionID: session.id)
+        for (index, id) in ["coordination:old", "coordination:new"].enumerated() {
+            update.turns[id] = .init(turnID: id, status: "failed", outcomeSummary: nil,
+                error: .init(code: "PROVIDER_TURN_FAILED", message: "failure", retryable: true), finalMessageIDs: [])
+            update.latestFinishedTurnID = id
+            let page = try SessionSyncPagePresentation(update)
+            XCTAssertTrue(state.acceptSyncPage(page, revision: String(index + 1)))
+            XCTAssertEqual(state.presenting(session).executionStatus, index == 0 ? "cancelled" : "failed")
+        }
+    }
+
     func testRestoredFailurePrecedesNewerMessagesAndRetainsRetryOnServerEcho() throws {
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         let overlay = SessionTimelineLocalOverlay()

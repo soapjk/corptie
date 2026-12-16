@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { projectCoordinationAssignment, projectCoordinationProgress } from './coordinationProgressProjection.mjs';
 import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from './manualChildStop.mjs';
 import { repairDispatchResponse } from './coordinationDispatchResponse.mjs';
+import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
 const instances=new WeakMap();
 function preparationFailureReason(row) {
   if (row.cleanup_state === "succeeded") return "创建失败，已清理。";
@@ -18,6 +19,12 @@ export function coordinationProgressFor(store){
 }
 export class CoordinationProgressService {
   constructor(store){this.store=store;this.pending=new Set();}
+  recentTurns(sessionId) {
+    return this.store.records.coordinationProgress.recentTurns(sessionId).map(row => ({
+      ...row, failureCode: typeof row.failureCode === "string" ? row.failureCode : null,
+      reason: typeof row.reason === "string" ? redactInlineSecrets(row.reason) : null
+    }));
+  }
   batch(id){return this.store.records.coordinationProgress.batch(id);}
   latest(parentTaskId){
     const current=this.checklists?.read(parentTaskId);

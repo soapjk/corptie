@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
+import { createSessionChannelDeliveryOperation } from "../src/application/sessionChannelDeliveryOperation.mjs";
 test("a message previously held for a Git conflict dispatches once with its original identity", async () => {
   const f = fixture();
   f.add("message", {source:{type:"desktop",dispatchBlock:{code:"WORKTREE_CONFLICT_OR_RECOVERY",kind:"waiting"}}});
@@ -461,6 +462,30 @@ test("missing channel envelopes fail closed and emit a terminal work event", asy
   assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 0);
 });
 
+test("a failed Channel resume leaves the next mailbox operation dispatchable exactly once", async () => {
+  let resumes = 0;
+  const operation = createSessionChannelDeliveryOperation({
+    store: { query: async () => "stopped", command: () => assert.fail("no admission") },
+    resumeSession: async () => { resumes++; throw new Error("Internal error"); },
+    sendMessage: () => assert.fail("no Channel send")
+  });
+  const f = fixture({
+    sessionChannelService: {
+      getDeliveryEnvelope: () => ({ message: {} }),
+      resolveDeliveryRoute: () => ({ providerSessionId: "session", sessionId: "logical" })
+    },
+    dispatchSessionChannelDelivery: operation.dispatchSessionChannelDelivery
+  });
+  f.add("work", { kind: "collaboration", deliveryId: "delivery", source: { type: "session_channel" } });
+  f.add("next", { source: { type: "mailbox_event", mailboxMessageId: "mail:next" } });
+  await assert.rejects(f.queue.drainAgentWork("session"), { code: "CHANNEL_PREPARATION_FAILED" });
+  assert.equal(f.tasks.get("work").status, "failed");
+  for (let i = 0; i < 3; i++) await f.queue.drainAgentWork("session");
+  assert.equal(resumes, 1);
+  assert.equal(f.tasks.get("next").targetTurnId, "turn");
+  assert.equal(f.sends.length, 1);
+});
+
 test("verified channel dispatch writes the returned turn and publishes work started", async () => {
   const f = fixture({
     sessionChannelService: {
@@ -511,6 +536,23 @@ test('mailbox hard rejection fails the operation with its original reason',async
  f.add('missing');await f.queue.drainAgentWork('session');
  assert.equal(f.tasks.get('missing').status,'failed');assert.equal(f.events.find(([event])=>event==='AgentWorkFailed')[1].reason.code,'MAILBOX_MESSAGE_NOT_FOUND');
  assert.equal(f.sends.length,0);
+});
+
+test("identical mailbox waits skip the writer but a changed block and resumption are observed", async () => {
+  let reason = { allowed: false, code: "PROVIDER_DISABLED", kind: "paused", message: "disabled" };
+  const f = fixture({ providerDispatchDecision: () => reason });
+  const record = f.deps.store.recordRuntimeQueueBlock;
+  let writes = 0;
+  f.deps.store.recordRuntimeQueueBlock = (...args) => { writes++; return record(...args); };
+  f.add("mail", { source: { type: "mailbox_event", mailboxMessageId: "mailbox:1" } });
+  for (let i = 0; i < 6; i++) await f.queue.drainAgentWork("session");
+  assert.equal(writes, 1);
+  reason = { ...reason, message: "disabled for this session" };
+  await f.queue.drainAgentWork("session");
+  assert.equal(writes, 2);
+  reason = { allowed: true };
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.sends.length, 1);
 });
 
 test('disabled providers pause queued work without consuming retries and enabling resumes it', async () => {

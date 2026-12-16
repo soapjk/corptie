@@ -4,6 +4,17 @@ import Testing
 
 @Suite("Coordination progress contract")
 struct CoordinationProgressTests {
+    @Test func shadowHistoryPreservesDiagnosticsAndSeparatesBindings() throws {
+        let turns = try JSONDecoder().decode([ClientCoordinationTurn].self, from: Data("""
+        [{"bindingId":"one","turnId":"coordination:a","status":"failed","failureCode":"CHECKLIST_CONTINUATION_RETIRED"},
+         {"bindingId":"two","turnId":"coordination:a","status":"failed","failureCode":"COORDINATION_MODEL_TIMEOUT","reason":"120s"},
+         {"bindingId":"two","turnId":"coordination:b","status":"completed"}]
+        """.utf8))
+        #expect(turns.map(\.retired) == [true, false, false])
+        #expect(turns[1].reason == "120s")
+        #expect(turns[0].id != turns[1].id)
+    }
+
     @Test func decodesPreparedPreviewWithStableAssignmentIdentity() throws {
         let data = Data(#"{"version":1,"batchId":"batch:one","parentSessionId":"logical:parent","revision":4,"updatedAt":"2026-11-04T00:00:00Z","counts":{"needs_review":1},"total":5,"items":[{"assignmentId":"assignment:a","taskId":"task:child","sessionId":"logical:child","title":"认证接口","state":"needs_review","summary":"待核实交付","reason":"","reportMessageId":"message:one","updatedAt":"2026-11-04T00:00:00Z"}],"hasMore":true,"focus":"等待集成","decision":""}"#.utf8)
         let progress = try JSONDecoder().decode(ClientCoordinationProgress.self, from: data)

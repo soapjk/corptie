@@ -1,5 +1,23 @@
 export function createCoordinationProgressRecords(store) {
   return {
+    recentTurns(sessionId) {
+      // Read only the selected shadow's recent Turns. Never walk session_events
+      // or synthesize chat items, timeline cursors or unread messages. GLOB
+      // would favor the turn ID index and sort every match before LIMIT.
+      return store.selectAll(`SELECT turn_id AS turnId, binding_id AS bindingId, execution_status AS status,
+          started_at AS startedAt, ended_at AS endedAt,
+          CASE WHEN json_valid(failure_json) THEN json_extract(failure_json,'$.code') END AS failureCode,
+          CASE WHEN json_valid(failure_json) THEN substr(json_extract(failure_json,'$.message'),1,512) END AS reason
+        FROM session_turns WHERE session_id=(
+          SELECT l.legacy_session_id FROM logical_sessions l
+          JOIN coordination_shadow_sessions sh ON sh.shadow_session_id=l.logical_session_id
+          JOIN sessions s ON s.id=l.legacy_session_id
+          WHERE l.${sessionId.startsWith("logical:") ? "logical_session_id" : "legacy_session_id"}=?
+            AND l.deleted_at IS NULL AND s.deleted_at IS NULL AND l.archived=0 AND s.archived=0
+        ) AND instr(turn_id,'coordination:')=1
+        ORDER BY COALESCE(ended_at,started_at,updated_at) DESC,rowid DESC LIMIT 20`, [sessionId]);
+    },
+
     batch(id) {
       return store.selectOne('SELECT * FROM coordination_progress_batches WHERE batch_id=?', [id]);
     },

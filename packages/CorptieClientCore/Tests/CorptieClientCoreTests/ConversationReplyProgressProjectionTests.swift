@@ -24,6 +24,11 @@ struct ConversationReplyProgressProjectionTests {
                                date: "2026-12-13T08:00:0\(n)Z")
         }
         let records = try (0..<8).map(failure)
+        #expect(records.allSatisfy(ConversationReplyProgressProjection.isCoordinationFailure))
+        let user = try message("coordination:1:failure", type: "userMessage", status: "failed", turn: "coordination:1")
+        let image = try message("coordination:1:failure", type: "system", status: "failed", turn: "coordination:1", image: true)
+        #expect(!ConversationReplyProgressProjection.isCoordinationFailure(user))
+        #expect(!ConversationReplyProgressProjection.isCoordinationFailure(image))
         let group = project(records)
         #expect(group.entries.count == 1)
         #expect(group.entries.first?.coordinationFailures == records)

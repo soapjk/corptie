@@ -1,10 +1,32 @@
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { formatTrustedChannelMessage, formatTrustedChannelBatch } from '../collaboration/trustedCollaborationEvent.mjs';
-import { coordinationEffectHandlers, enqueueCoordinationEffect } from './coordinationEffects.mjs';
+import { coordinationEffectHandlers, coordinationEffectId, enqueueCoordinationEffect } from './coordinationEffects.mjs';
 const fail=(code,message=code)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
 const routeKeys=['sessionId','providerSessionId','bindingId','routingVersion','mode','channelId'];
 const sameChannelRoute=(left,right)=>routeKeys.slice(0,4).every(key=>(left?.[key]??null)===(right?.[key]??null));
 const sameRoute=(left,right)=>routeKeys.every(key=>(left?.[key]??null)===(right?.[key]??null));
+
+// prepareChannel commits the batch, message delivery and effect before send.
+// Only close an untouched envelope, including one already retired by an older
+// restart. Exhaust automatic wakes just as startup recovery does.
+export function failUnsubmittedChannel(db, taskId, source, message, timestamp, previousInterruption = null) {
+  const { deliveryId, messageId } = source;
+  if (!deliveryId || !messageId || taskId !== `delivery:${deliveryId}` || source.batchId || source.batchedInto) return false;
+  db.run(`UPDATE session_collaboration_deliveries SET status='failed',attempt_count=2147483647,
+      next_attempt_at=NULL,last_error=?,updated_at=?
+    WHERE delivery_id=? AND message_id=? AND target_turn_id IS NULL AND delivered_at IS NULL
+      AND ((status IN ('pending','queued') AND attempt_count=0)
+        OR (status='failed' AND attempt_count=2147483647 AND last_error=?))
+      AND NOT EXISTS (SELECT 1 FROM session_collaboration_batches WHERE operation_id=?)
+      AND NOT EXISTS (SELECT 1 FROM session_collaboration_batch_items WHERE delivery_id=?)
+      AND NOT EXISTS (SELECT 1 FROM message_deliveries WHERE delivery_id=? OR message_id=?)
+      AND NOT EXISTS (SELECT 1 FROM outbox_routes WHERE outbox_id=?)
+      AND NOT EXISTS (SELECT 1 FROM session_mailbox_messages WHERE channel_delivery_id=?
+        AND (adopted_turn_id IS NOT NULL OR disposition!='pending'))`,
+    [message, timestamp, deliveryId, messageId, previousInterruption, taskId, deliveryId, deliveryId, messageId,
+      coordinationEffectId("channel.delivery", { deliveryId }), deliveryId]);
+  return db.getRowsModified() === 1;
+}
 
 // All route validation, queue admission and delivery claims use the central
 // writer's current snapshot. Host callbacks and Provider calls are absent.

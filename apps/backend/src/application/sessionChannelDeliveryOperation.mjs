@@ -12,8 +12,18 @@ export function createSessionChannelDeliveryOperation({store,sessionChannelServi
     return {turnId:response.result?.turnId??response.result?.turn?.id??null};
   }
   async function dispatchSessionChannelDelivery(deliveryId,resolvedRoute=null){
-    const route=resolvedRoute??await sessionChannelService.resolveDeliveryRoute(deliveryId);
-    if(await inspectCollaborationSession(route.providerSessionId)==='stopped')await resumeCollaborationSession(route.providerSessionId);
+    let route;
+    try {
+      route = resolvedRoute ?? await sessionChannelService.resolveDeliveryRoute(deliveryId);
+      if (await inspectCollaborationSession(route.providerSessionId) === "stopped") {
+        await resumeCollaborationSession(route.providerSessionId);
+      }
+    } catch (cause) {
+      // Even an ambiguous resume result precedes the Channel's delivery claim.
+      // Never apply this classification to admission or to a lost send receipt.
+      throw Object.assign(new Error(`接收会话准备失败，协作消息未发送。${cause?.message ?? ""}`, { cause }),
+        { code: "CHANNEL_PREPARATION_FAILED", stage: "channel_preparation", dispatchState: "not_sent" });
+    }
     const admitted=await store.command('prepareSessionChannelDeliveryDispatch',[deliveryId,route]);
     if(admitted.done)return admitted.delivery;
     let result;

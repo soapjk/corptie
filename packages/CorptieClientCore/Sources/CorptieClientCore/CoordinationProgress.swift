@@ -1,5 +1,19 @@
 import Foundation
 
+/// A read-only record of coordination, independent of chat items and their cursors.
+public struct ClientCoordinationTurn: Decodable, Sendable, Equatable, Identifiable {
+    public let turnId: String
+    public let bindingId: String
+    public let status: String
+    public let startedAt: String?
+    public let endedAt: String?
+    public let failureCode: String?
+    public let reason: String?
+
+    public var id: [String] { [bindingId, turnId] }
+    public var retired: Bool { status == "failed" && failureCode == "CHECKLIST_CONTINUATION_RETIRED" }
+}
+
 public struct MessageHandler: Codable, Hashable, Sendable, Identifiable {
     public let id: String
     public let title: String

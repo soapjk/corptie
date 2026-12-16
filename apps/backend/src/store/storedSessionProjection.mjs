@@ -45,6 +45,10 @@ export function sessionProjectionSelectSQL() {
     projection_turn.binding_id AS projection_turn_binding,
     projection_turn.started_at AS projection_turn_start,
     projection_turn.ended_at AS projection_turn_end,
+    CASE WHEN projection_turn.execution_status='failed' AND projection_turn.turn_id GLOB 'coordination:*'
+      AND json_valid(projection_turn.failure_json)
+      THEN json_extract(projection_turn.failure_json,'$.code')='CHECKLIST_CONTINUATION_RETIRED'
+    END AS projection_retired_continuation,
     COALESCE(projection_turn.execution_status,
       CASE WHEN sessions.status = 'complete' THEN 'completed' ELSE sessions.status END) AS projection_execution_status,
     (SELECT deliveries.status FROM message_deliveries deliveries

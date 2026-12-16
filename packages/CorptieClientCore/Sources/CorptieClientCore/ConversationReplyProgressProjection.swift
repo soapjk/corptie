@@ -3,16 +3,20 @@ import Foundation
 /// Retains source payloads while presenting one live explanation and archiving
 /// older explanations alongside the original tool/process steps.
 public enum ConversationReplyProgressProjection {
+    // Only the host's :failure envelope is a background diagnostic.
+    // Preserve actionable requests, approvals and ordinary system events.
+    public static func isCoordinationFailure<Item: ConversationTimelineItem>(_ item: Item) -> Bool {
+        item.type == "system" && item.timelineTurnID.hasPrefix("coordination:")
+            && item.id == item.timelineTurnID + ":failure"
+            && (item.timelineTurnStatus == "failed" || item.timelineLegacyMessageStatus == "failed")
+            && !item.timelineHasImages
+    }
+
     public static func entries<Item: ConversationTimelineItem>(_ entries: [ConversationEntry<Item>]) -> [ConversationEntry<Item>] {
         var result: [ConversationEntry<Item>] = []
         result.reserveCapacity(entries.count)
         func append(_ entry: ConversationEntry<Item>) {
-            // Only the host's :failure envelope is a background diagnostic.
-            // Preserve actionable requests, approvals and ordinary system events.
-            guard case .message(let item) = entry.kind, item.type == "system",
-                  item.timelineTurnID.hasPrefix("coordination:"), item.id == item.timelineTurnID + ":failure",
-                  item.timelineTurnStatus == "failed" || item.timelineLegacyMessageStatus == "failed",
-                  !item.timelineHasImages else {
+            guard case .message(let item) = entry.kind, isCoordinationFailure(item) else {
                 result.append(entry)
                 return
             }

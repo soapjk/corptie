@@ -628,13 +628,36 @@ struct SessionConversationSurface: View {
         }
     }
 
+    private var showsShadowHistoryInline: Bool {
+        guard selectedSession?.isCoordinationShadow == true, selectedSession?.archived != true,
+              let detail = displayedTimelineSnapshot, detail.hasMoreHistory != true,
+              displayedSearchTarget == nil else { return false }
+        return detail.items.allSatisfy(CorptieClientCore.ConversationReplyProgressProjection.isCoordinationFailure)
+    }
+
+    private func shadowHistory(compact: Bool) -> some View {
+        ShadowCoordinationHistory(compact: compact, diagnostics: compact ? [] : displayedTimelineSnapshot?.items ?? [],
+            online: displayedOnline, active: acceptsPresentationUpdates, current: selectedSession?.executionTurn) { [sessionId] in
+            if ClientWorkspaceScope.isScoped(sessionId) {
+                let route = try DesktopSessionSync.workspace(sessionId)
+                return try await ClientDetailAPI(transport: route.transport, route: .pairedDevice).coordinationHistory(sessionID: route.owner)
+            }
+            let transport = try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL))
+            return try await ClientDetailAPI(transport: transport, route: .desktop).coordinationHistory(sessionID: sessionId)
+        }.id(sessionId)
+    }
+
     private func messageViewportBody(bottomClearance: CGFloat) -> some View {
             Group {
                 switch contentPhase {
                 case .live:
                     if let detail = displayedTimelineSnapshot {
                         Group {
-                            if showsWelcome {
+                            if showsShadowHistoryInline {
+                                shadowHistory(compact: false)
+                                    .modifier(WorkbenchReadingLane(compact: compactComposer))
+                                    .padding(.bottom, bottomClearance)
+                            } else if showsWelcome {
                                 ConversationWelcomeView(
                                     isAssistant: selectedSession?.resolvedSessionKind == .assistantChat,
                                     isFirstRunAssistant: ConversationWelcomePolicy.isFirstRunIntroduction(
@@ -765,6 +788,10 @@ struct SessionConversationSurface: View {
     private var conversationTopChrome: some View {
         VStack(alignment: .leading, spacing: presentation == .workspaceCard ? 6 : 12) {
             if showsHeader { conversationHeader }
+            if selectedSession?.isCoordinationShadow == true, selectedSession?.archived != true,
+               displayedTimelineSnapshot != nil, !showsShadowHistoryInline {
+                shadowHistory(compact: true)
+            }
             if let inputs = renderInputs {
                 SearchMessageNavigationSurface(sessionID: inputs.scope.sessionID,
                     target: inputs.searchTarget, matches: inputs.searchMatches) { delta in

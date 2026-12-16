@@ -15,6 +15,9 @@ export function turnOperation(turn) {
   if (outcome === "failed") {
     let failure;
     try { failure = JSON.parse(turn.failure_json); } catch {}
+    // Both snapshots and live changes must agree with the Session projection.
+    if (turnId?.startsWith("coordination:") && failure?.code === "CHECKLIST_CONTINUATION_RETIRED")
+      return { ...value, outcome: "stopped" };
     const message = publicTurnFailureMessage(failure);
     const quota = message.includes("额度已用尽");
     value.error = { code: quota ? "PROVIDER_QUOTA_EXHAUSTED" : "PROVIDER_TURN_FAILED",

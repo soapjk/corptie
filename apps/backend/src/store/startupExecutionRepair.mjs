@@ -7,6 +7,7 @@ import { parseJson } from "./storedJson.mjs";
 import { ExecutionChecklistService } from "../application/executionChecklistService.mjs";
 import { ExecutionChecklistContinuationDatabaseService } from "./executionChecklistContinuationDatabaseService.mjs";
 import { repairRetiredToolDomainIds } from "./migrations/retiredToolDomainRepair.mjs";
+import { failUnsubmittedChannel } from "./coordinationDeliveryDomain.mjs";
 import { isMainThread } from "node:worker_threads";
 
 export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
@@ -386,6 +387,25 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       // Only undo the synthetic receipt wait written by an earlier startup sweep.
       const claimOnly = dispatchPhase(source, turnId) === "claimed" && !deliveryAttempted;
       const recovery = evidence.restartRecovery;
+      // Old Channel preflight failures were recorded as lost send receipts.
+      // Reuse the live-operation pass and require proof from the Channel journal.
+      if (operation.status === "running" && operation.kind === "collaboration" && source.type === "session_channel"
+          && !operation.delivery_id && operation.channel_delivery_id === source.deliveryId && source.runtimeDispatchAttempted
+          && !source.mailboxDispatchAttempted && !source.liveDispatchReserved && !turnId && !delivery
+          && recovery?.state === "awaiting_provider_receipt" && recovery.reason === "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE"
+          && source.dispatchBlock?.code === "PROVIDER_RECEIPT_PENDING") {
+        const reason = { code: "CHANNEL_PREPARATION_FAILED", kind: "settled", message: "接收会话准备失败，协作消息未发送。" };
+        if (failUnsubmittedChannel(db, operation.task_id, source, reason.message, timestamp, RESTART_INTERRUPTION)) {
+          counts.sessionCollaborationDeliveries++;
+          const { runtimeDispatchAttempted, ...original } = source;
+          db.run(`UPDATE agent_operations SET status='failed',completed_at=?,updated_at=?,last_error=?,
+            source_json=?,execution_evidence_json=? WHERE task_id=?`, [timestamp, timestamp, reason.message,
+            JSON.stringify({ ...original, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
+              ...recovery, state: "not_sent", code: reason.code, resolvedAt: timestamp } }), operation.task_id]);
+          counts.tasks += db.getRowsModified();
+          continue;
+        }
+      }
       const unsentAutomation = source.type === "scheduled_session_task" && operation.kind === "user"
         && delivery?.attempt_count === 0 && (!recovery && delivery.status === "queued"
           || recovery?.state === "awaiting_provider_receipt" && !recovery.reason

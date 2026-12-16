@@ -230,8 +230,11 @@ export class SessionReadRepository {
     const threadId = rawStatus.awaitingStartupBinding ? null : row.projection_provider_thread_id
       ?? rawStatus.threadId
       ?? (isCodexAppServer ? String(row.id).replace(/^codex:/, "") : row.id);
-    const displayStatus = status;
-    const executionStatus = row.projection_execution_status
+    // A retired checklist stopped this attempt. Preserve the Turn diagnostic
+    // without attributing a failure to the current shadow or claiming success.
+    const retired = row.projection_summary_owner && row.projection_retired_continuation;
+    const displayStatus = retired && status === "failed" ? "cancelled" : status;
+    const executionStatus = retired ? "cancelled" : row.projection_execution_status
       ?? normalizedExecutionStatus(displayStatus);
     const deliveryStatus = row.projection_delivery_status ?? null;
     const providerConnectionStatus = row.projection_provider_connection_status

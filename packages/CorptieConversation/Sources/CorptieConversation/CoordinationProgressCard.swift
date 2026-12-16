@@ -448,6 +448,111 @@ private extension View {
     }
 }
 
+/// Only mounted for the selected shadow. A mixed transcript keeps its normal
+/// scrolling, pagination and actions, with history available on demand.
+public struct ShadowCoordinationHistory<Item: ConversationTimelineItem>: View {
+    private let compact: Bool
+    private let diagnostics: [Item]
+    private let online: Bool
+    private let active: Bool
+    private let current: ConversationExecutionTurn?
+    private let load: @MainActor () async throws -> [ClientCoordinationTurn]
+    @State private var turns: [ClientCoordinationTurn]?
+    @State private var presented = false
+    @State private var expanded = false
+    @State private var failed = false
+    @State private var retry = 0
+
+    public init(compact: Bool, diagnostics: [Item], online: Bool, active: Bool,
+                current: ConversationExecutionTurn?,
+                load: @escaping @MainActor () async throws -> [ClientCoordinationTurn]) {
+        self.compact = compact
+        self.diagnostics = diagnostics
+        self.online = online
+        self.active = active
+        self.current = current
+        self.load = load
+    }
+
+    public var body: some View {
+        if compact {
+            Button { presented = true } label: { Text("协调记录", bundle: .module) }
+                .buttonStyle(.corptieAction).controlSize(.small)
+                .conversationCard(isPresented: $presented) {
+                    history.frame(idealWidth: 440, idealHeight: 420)
+                }
+        } else {
+            history
+        }
+    }
+
+    private struct LoadKey: Equatable {
+        let enabled: Bool
+        let current: ConversationExecutionTurn?
+        let retry: Int
+    }
+
+    private var history: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("最近的后台协调", bundle: .module).font(.headline)
+                if !online {
+                    Text("离线，重新连接后更新记录", bundle: .module).foregroundStyle(.secondary)
+                } else if failed {
+                    HStack {
+                        Text("协调记录加载失败", bundle: .module)
+                        Button { retry += 1 } label: { Text("重试", bundle: .module) }.buttonStyle(.corptieAction)
+                    }
+                } else if turns == nil {
+                    ProgressView().controlSize(.small)
+                } else if turns?.isEmpty == true && diagnostics.isEmpty {
+                    Text("暂无协调记录", bundle: .module).foregroundStyle(.secondary)
+                }
+                ForEach(turns ?? []) { turn in
+                    Divider()
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            label(turn).fontWeight(.medium)
+                            Spacer()
+                            Text(verbatim: ConversationTimestampText.messageLabel(createdAt: turn.endedAt ?? turn.startedAt))
+                                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        if !turn.retired, let reason = turn.reason, !reason.isEmpty {
+                            Text(verbatim: reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .font(.callout).coordinationCardSurface()
+            if !diagnostics.isEmpty && (turns?.isEmpty == true || (turns == nil && (!online || failed))) {
+                CoordinationFailureCard(records: diagnostics, expanded: expanded) { expanded.toggle() }
+            }
+        }
+        .padding(12)
+        .task(id: LoadKey(enabled: active && online, current: current, retry: retry)) {
+            guard active && online else { return }
+            failed = false
+            do {
+                let records = try await load()
+                try Task.checkCancellation()
+                turns = records
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+
+    private func label(_ turn: ClientCoordinationTurn) -> Text {
+        if turn.retired { return Text("清单已停止", bundle: .module) }
+        switch SessionExecutionState(executionStatus: turn.status) {
+        case .complete: return Text("协调已完成", bundle: .module)
+        case .running: return Text("协调中", bundle: .module)
+        case .blocked: return Text("协调等待中", bundle: .module)
+        case .cancelled: return Text("已取消", bundle: .module)
+        case .failed: return Text("协调失败", bundle: .module).foregroundColor(.orange)
+        case nil: return Text(verbatim: turn.status)
+        }
+    }
+}
+
 /// Background turns have no user request to resend. Show the newest cause
 /// in full and keep earlier attempts inspectable without adding retry actions.
 public struct CoordinationFailureCard<Item: ConversationTimelineItem>: View {

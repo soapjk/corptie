@@ -22,6 +22,14 @@ export function handleSessionTimelineHttpRequest({
     }).catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), { error: error.message, code: error.code }));
     return true;
   }
+  const historyMatch = url.pathname.match(/^\/sessions\/([^/]+)\/coordination-history$/);
+  if (request.method === "GET" && historyMatch) {
+    const service = coordinationProgress ?? new AsyncCoordinationProgressService({ store });
+    Promise.resolve().then(() => service.recentTurns(decodeURIComponent(historyMatch[1])))
+      .then(turns => sendJson(response, 200, { turns }))
+      .catch(error => sendJson(response, unifiedErrorStatus(error), { code: error.code }));
+    return true;
+  }
   const progressMatch=url.pathname.match(/^\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/);
   if(request.method==='GET'&&progressMatch){
     sessionApplicationService.referenceFor(decodeURIComponent(progressMatch[1]))
