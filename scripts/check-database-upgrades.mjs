@@ -4,13 +4,18 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { baselines, restoreBaseline } from "./database-upgrades/baselines.mjs";
+import { syncManifest } from "./database-upgrades/registry.mjs";
+import { LEGACY_BASE_VERSION } from "../apps/backend/src/store/migrations/versionRules.mjs";
 import { migrate, runWorker, withDatabase, withSandbox } from "./database-upgrades/sandbox.mjs";
 import { schemaDifferences, snapshotSchema } from "./database-upgrades/schema.mjs";
 
 async function targetVersion(backend, staged) {
+  const entries = await syncManifest(backend);
   const { EXPECTED_SCHEMA_VERSION: version } = await import(pathToFileURL(join(backend, "src/store/schemaVersion.mjs")));
-  assert.ok(Number.isSafeInteger(version) && version > 0, "Invalid EXPECTED_SCHEMA_VERSION");
+  assert.equal(version, LEGACY_BASE_VERSION + entries.length, "EXPECTED_SCHEMA_VERSION disagrees with manifest");
   if (staged) {
+    assert.deepEqual(entries, await syncManifest(resolve(import.meta.dirname, "../apps/backend")),
+      "Packaged migrations differ from checkout");
     const pkg = JSON.parse(await readFile(join(backend, "package.json"), "utf8"));
     assert.equal(pkg.name, "@corptie/backend", "Expected a staged Corptie backend");
     const stamped = pkg.corptieRelease?.schemaVersion;

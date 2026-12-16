@@ -221,15 +221,19 @@ test("worker ready handshake is free of receipt pruning and index DDL", async ()
   assert.doesNotMatch(deferred, /initializeQuickMessageIndex\(/);
 });
 
-test("schema migration is gated by the compiled version constant", async () => {
-  const source = await readFile(new URL("../src/store/corptieStore.mjs", import.meta.url), "utf8");
-  const migrate = source.slice(source.indexOf("  migrate(onProgress) {"), source.indexOf("  ensureProjectCodeReceiptTables()"));
-  assert.match(migrate, /const version = readSchemaVersion\(this\.db\);\s+if \(version >= EXPECTED_SCHEMA_VERSION/,
-    "the migration pass must be gated by the stored schema version");
-  const writeIndex = migrate.lastIndexOf("writeSchemaVersion(");
-  const migrationCallIndex = migrate.indexOf("migrateStoreDatabase(");
-  assert.ok(writeIndex > migrationCallIndex,
-    "the version must be written only after the migration pass completes");
+test("a newer database is rejected without changing its version or schema", async () => {
+  const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });
+  try {
+    await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
+    const future = EXPECTED_SCHEMA_VERSION + 1;
+    store.db.run("PRAGMA user_version=" + future);
+    const before = store.selectOne("PRAGMA schema_version").schema_version;
+    assert.throws(() => store.migrate(), { code: "SCHEMA_TOO_NEW" });
+    assert.equal(store.selectOne("PRAGMA user_version").user_version, future);
+    assert.equal(store.selectOne("PRAGMA schema_version").schema_version, before);
+  } finally {
+    await store.close();
+  }
 });
 
 test("v42 upgrades both project branch tables without rebuilding existing Projects", async () => {

@@ -88,3 +88,28 @@ assert_count 1 "session:b" "${membership_output}"
 assert_count 1 "All production sessions are finished" "${membership_output}"
 
 echo "production session wait logging tests passed"
+
+# A failed health check can follow real database writes. Exercise the exit
+# trap only against disposable app directories, with every service call stubbed.
+sandbox="$(mktemp -d)"
+trap 'rm -rf "$sandbox"' EXIT
+mkdir "$sandbox/new" "$sandbox/old"
+if (
+  APP_PATH="$sandbox/new"
+  OLD_APP="$sandbox/old"
+  STOPPED_PRODUCTION=true
+  BACKEND_MAY_HAVE_WRITTEN=true
+  production_app_pids() { :; }
+  launchctl() { touch "$sandbox/service"; }
+  open() { touch "$sandbox/reopened"; }
+  trap cleanup EXIT
+  exit 23
+) >"$sandbox/diagnostic" 2>&1; then
+  echo "Expected failed upgrade status" >&2
+  exit 1
+else
+  [[ "$?" == 23 ]]
+fi
+[[ -d "$sandbox/new" && -d "$sandbox/old" && ! -e "$sandbox/reopened" && ! -e "$sandbox/service" ]]
+grep -q "Old backend restart blocked" "$sandbox/diagnostic"
+echo "production recovery guard passed"

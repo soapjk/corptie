@@ -29,7 +29,7 @@ export function handleBackendRestartHttpRequest({
 
 export function handleBackendHealthHttpRequest({
   request, response, url, developmentPreview, now, backendStoreReady, historyReadable, stateReadable, store,
-  schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
+  databaseSchemaVersion, schemaUpgradeId, schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
   deviceGatewayReady = false, upgradeMaintenance = false,
   projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
 }) {
@@ -45,6 +45,8 @@ export function handleBackendHealthHttpRequest({
       historyReadable: historyReadable ?? backendStoreReady,
       stateReadable: stateReadable ?? backendStoreReady,
       maintenance: Boolean(store.migrationInProgress || upgradeMaintenance),
+      databaseSchemaVersion: databaseSchemaVersion ?? null,
+      schemaUpgradeId: schemaUpgradeId ?? null,
       schemaMigration: schemaMigration ?? null,
       dataRootMigration: dataRootMigrationCoordinator.status(),
       projectCode: (() => {

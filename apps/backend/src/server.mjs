@@ -391,6 +391,8 @@ let stateReadable = false;
 // App can show a real progress bar instead of a frozen-looking launch screen.
 // Null when no migration is running (the steady-state case).
 let schemaMigrationStatus = null;
+let databaseSchemaVersion = null;
+let schemaUpgradeId = null;
 const startupBegin = performance.now();
 // The stage line alone cannot distinguish "slow" from "never returned": when an
 // await stalls the log simply stops. Remembering the open stage lets the
@@ -2766,6 +2768,8 @@ const backendHttpPorts = Object.freeze({
   get stateReadable() { return stateReadable; },
   get backendStoreReady() { return backendStoreReady; },
   get schemaMigration() { return schemaMigrationStatus; },
+  get databaseSchemaVersion() { return databaseSchemaVersion; },
+  get schemaUpgradeId() { return schemaUpgradeId; },
   get store() { return domainStore; },
   get storeSettings() { return storeSettings; },
   get dataLocation() { return dataLocation; },
@@ -3018,14 +3022,17 @@ startupStage("ownership");
 // to the ownership handshake that already finished.
 startupStage("migration");
 let lastMigrationStep = null;
-await migrateStoreOffMainThread({
+const migratedDatabase = await migrateStoreOffMainThread({
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
 }, progress => {
+  if (progress.operationId) schemaUpgradeId = progress.operationId;
   if (!developmentPreview) schemaMigrationStatus = {
     active: true,
     phase: progress.phase,
+    sourceVersion: progress.sourceVersion,
+    targetVersion: progress.targetVersion,
     completed: progress.completed,
     total: progress.total,
     // `step` and `progressSeq` exist so an observer can prove the pass is still
@@ -3047,6 +3054,8 @@ await migrateStoreOffMainThread({
   }
 });
 // Any state left here means the worker emitted progress; the pass is over now.
+databaseSchemaVersion = migratedDatabase.schemaVersion;
+schemaUpgradeId = migratedDatabase.operationId ?? null;
 schemaMigrationStatus = null;
 startupStage("migrated");
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,

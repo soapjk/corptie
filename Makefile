@@ -23,7 +23,25 @@ restart: ## 重新编译 + 重启 Development
 build: ## 只编译 macOS app（debug）
 	cd apps/macos && swift build --build-system native --sdk "$$(xcrun --sdk macosx --show-sdk-path)"
 
-test: ## 跑后端测试
+.PHONY: db-new db-manifest db-check db-test-upgrade db-verify-release
+db-new: ## 新增数据库迁移（ID=英文短名）
+	node scripts/database-upgrades/registry.mjs --new "$(ID)"
+
+db-manifest: ## 按迁移文件生成版本清单
+	node scripts/database-upgrades/registry.mjs --write
+
+db-check: ## 核对数据库访问边界和升级路径
+	node scripts/check-database-boundary.mjs
+	node scripts/check-database-upgrades.mjs
+
+db-test-upgrade: ## 验证迁移事务、备份和错误拦截
+	node --test --test-concurrency=1 scripts/tests/database-upgrades.test.mjs apps/backend/tests/versionedMigrations.test.mjs
+
+db-verify-release: ## 用暂存后端验证升级（BACKEND=暂存目录，NODE=配套运行时）
+	@test -n "$(BACKEND)" || { echo "Set BACKEND to the staged backend directory"; exit 1; }
+	"$(if $(NODE),$(NODE),node)" scripts/check-database-upgrades.mjs --package "$(BACKEND)"
+
+test: db-check ## 跑后端测试
 	cd apps/backend && npm test
 
 # Re-plan the selected targets while retaining the development object cache.
@@ -45,14 +63,13 @@ backend-dev: ## 单独启动 Development 后端
 backend-prod: ## 单独启动正式版后端
 	./scripts/start-backend-production.sh
 
-production: ## 重建 + 安装 + 重启正式版
-	node scripts/check-database-boundary.mjs
+production: db-check ## 重建 + 安装 + 重启正式版
 	CORPTIE_ALLOW_ADHOC_PACKAGE="$${CORPTIE_ALLOW_ADHOC_PACKAGE:-1}" ./scripts/rebuild-install-restart-production.sh
 
 check-production: ## 只检查正式版是否有未完成会话
 	./scripts/rebuild-install-restart-production.sh --check-only
 
-package: ## 打包正式版安装包（PKG + DMG）
+package: db-check ## 打包正式版安装包（PKG + DMG）
 	./scripts/package-macos-installer.sh
 
 help: ## 显示帮助

@@ -202,7 +202,9 @@ export async function routeBackendHttpRequest(request, response, ports) {
   if (handleBackendHealthHttpRequest({
     deviceGatewayReady: Boolean(clientDeviceGateway), upgradeMaintenance: ports.maintenance?.active,
     request, response, url, developmentPreview, now, backendStoreReady, historyReadable: ports.historyReadable, stateReadable: ports.stateReadable, store: ports.dataLocation ?? store,
-    schemaMigration: ports.schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
+    databaseSchemaVersion: ports.databaseSchemaVersion, schemaUpgradeId: ports.schemaUpgradeId,
+    schemaMigration: ports.schemaMigration,
+    dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
     projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
   })) return;
 

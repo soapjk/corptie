@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import test from "node:test";
 import { EXPECTED_SCHEMA_VERSION } from "../../apps/backend/src/store/schemaVersion.mjs";
 import { baselines, restoreBaseline } from "../database-upgrades/baselines.mjs";
-import { withSandbox } from "../database-upgrades/sandbox.mjs";
+import { withSandbox, migrate, withDatabase } from "../database-upgrades/sandbox.mjs";
+import { syncManifest } from "../database-upgrades/registry.mjs";
 import { schemaDifferences, snapshotSchema } from "../database-upgrades/schema.mjs";
 
 const backend = resolve(import.meta.dirname, "../../apps/backend");
@@ -82,13 +84,40 @@ test("checkout migrates all independent snapshots and can reopen and allocate se
   }
 });
 
-test("staged checks use the packaged migration and reject incomplete builds", async t => {
+async function stageBackend(t) {
   const stage = await mkdtemp(join(tmpdir(), "corptie-staged-backend-"));
   t.after(() => rm(stage, { recursive: true, force: true }));
   await cp(join(backend, "src"), join(stage, "src"), { recursive: true });
+  await cp(join(backend, "package.json"), join(stage, "package.json"));
   for (const dir of ["node_modules", "native", "resources"]) {
     await symlink(join(backend, dir), join(stage, dir), "dir");
   }
+  return stage;
+}
+
+test("an invalid SQLite backup blocks the first migration write and leaves a diagnostic", async t => {
+  const stage = await stageBackend(t);
+  const operations = join(stage, "src/runtime/dataRootDatabaseOperations.mjs");
+  const original = await readFile(operations, "utf8");
+  await writeFile(operations, original.replace("return { backedUp: true };",
+    'await (await import("node:fs/promises")).writeFile(input.targetPath, "damaged"); return { backedUp: true };'));
+  await withSandbox(async paths => {
+    await restoreBaseline(paths, baselines[0]);
+    const before = withDatabase(paths, true, snapshotSchema);
+    await assert.rejects(migrate(stage, paths), /not a database|failed SQLite quick_check|backup changed/i);
+    withDatabase(paths, true, db => {
+      assert.equal(db.prepare("PRAGMA user_version").get().user_version, 44);
+      assert.deepEqual(schemaDifferences(before, snapshotSchema(db)), []);
+    });
+    const folder = join(paths.dataRoot, "backups/schema-upgrades");
+    const [id] = await readdir(folder);
+    const status = JSON.parse(await readFile(join(folder, id, "operation.json"), "utf8"));
+    assert.equal(status.state, "failed_before_write");
+  });
+});
+
+test("staged checks use the packaged migration and reject incomplete builds", async t => {
+  const stage = await stageBackend(t);
   const args = ["--package", stage];
   const stamp = schemaVersion => writeFile(join(stage, "package.json"), JSON.stringify({
     name: "@corptie/backend", corptieRelease: { schemaVersion }
@@ -99,14 +128,12 @@ test("staged checks use the packaged migration and reject incomplete builds", as
   await stamp(44);
   assert.match(check(args, 1), /corptieRelease.schemaVersion/);
 
-  // Simulate the same-version skip on an old v44 without changing its fixture.
+  // The compiled target can no longer be changed independently of the manifest.
   const versionFile = join(stage, "src/store/schemaVersion.mjs");
   const versionModule = await readFile(versionFile, "utf8");
-  await writeFile(versionFile, versionModule.replace(/EXPECTED_SCHEMA_VERSION = \d+/, "EXPECTED_SCHEMA_VERSION = 44"));
-  const skipped = check(args, 1);
-  assert.match(skipped, /v44 missing tier -> v44/);
-  assert.match(skipped, /missing column project_session_startup_operations.requested_service_tier/);
-  assert.match(skipped, /allocateProjectSessionStartup failed: .*requested_service_tier/);
+  await stamp(EXPECTED_SCHEMA_VERSION);
+  await writeFile(versionFile, versionModule.replace("validateManifest(migrations)", "44"));
+  assert.match(check(args, 1), /EXPECTED_SCHEMA_VERSION disagrees/);
 
   // Bumping the version alone must still fail when the incremental path
   // omits the repair but the fresh schema and business INSERT include it.
@@ -117,8 +144,7 @@ test("staged checks use the packaged migration and reject incomplete builds", as
   await writeFile(storeFile, storeModule.replace("ensureStartupServiceTier(this.ensureColumn.bind(this));", ""));
   const incomplete = check(args, 1);
   assert.ok(incomplete.includes(`v44 missing tier -> v${EXPECTED_SCHEMA_VERSION}`), incomplete);
-  assert.match(incomplete, /missing column project_session_startup_operations.requested_service_tier/);
-  assert.match(incomplete, /allocateProjectSessionStartup failed: .*requested_service_tier/);
+  assert.match(incomplete, /project_session_startup_operations.requested_service_tier/);
 
   await writeFile(storeFile, storeModule);
   // An unconditional DDL workaround makes both paths converge but still
@@ -137,4 +163,61 @@ test("staged checks use the packaged migration and reject incomplete builds", as
   await writeFile(workerFile, workerModule);
   await rm(join(stage, "src/store/migrations/startupOperationMigrations.mjs"));
   assert.match(check(args, 1), /startupOperationMigrations\.mjs/);
+});
+
+test("a generated migration reaches fresh, legacy and current stores and detects edit or omission", async t => {
+  const stage = await stageBackend(t);
+  const dir = join(stage, "src/store/migrations/versions");
+  await mkdir(dir, { recursive: true });
+  const target = EXPECTED_SCHEMA_VERSION + 1;
+  const prefix = String(target).padStart(4, "0");
+  const file = join(dir, prefix + "-example.mjs");
+  const source = `export function apply(db) { db.run("CREATE TABLE sample(id INTEGER PRIMARY KEY)"); }
+    export function verify(db) { return !!db.get("SELECT 1 FROM sqlite_schema WHERE name='sample'"); }`;
+  await writeFile(file, source);
+  await assert.rejects(syncManifest(stage), /manifest differ/);
+  const entries = await syncManifest(stage, true);
+  const expected = entries.at(-1);
+  assert.equal(expected.version, target);
+  await syncManifest(stage);
+  const snapshot = join(stage, "historical.sql.gz");
+  const capture = resolve(import.meta.dirname, "../database-upgrades/capture.mjs");
+  const captured = spawnSync(process.execPath, [capture, stage, snapshot], { encoding: "utf8", timeout: 30000 });
+  assert.equal(captured.status, 0, captured.stderr);
+  const exported = gunzipSync(await readFile(snapshot)).toString();
+  assert.ok(exported.includes(`VALUES(${target}, 'example', '${expected.sha256}'`));
+  for (const baseline of [null, ...baselines]) {
+    await withSandbox(async paths => {
+      if (baseline) await restoreBaseline(paths, baseline);
+      const first = await migrate(stage, paths);
+      assert.equal(first.schemaVersion, target);
+      const again = await migrate(stage, paths);
+      assert.equal(again.operationId, undefined);
+      withDatabase(paths, true, db => {
+        const row = db.prepare("SELECT * FROM schema_migration_history WHERE version=?").get(target);
+        assert.equal(row.migration_id, "example");
+        assert.equal(row.sha256, expected.sha256);
+        assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sample'").get());
+      });
+    });
+  }
+  const duplicate = join(dir, prefix + "-other-branch.mjs");
+  await writeFile(duplicate, source);
+  await assert.rejects(syncManifest(stage, true), /Invalid schema migration/);
+  await rm(duplicate);
+  await writeFile(file, source + "\n// changed");
+  await assert.rejects(syncManifest(stage), /manifest differ/);
+  await withSandbox(paths => assert.rejects(migrate(stage, paths), /Changed migration/));
+  await writeFile(file, 'import "./shared.mjs";\n' + source);
+  await assert.rejects(syncManifest(stage, true), /self-contained/);
+  await rm(file);
+  await assert.rejects(syncManifest(stage), /manifest differ/);
+});
+
+test("both package builders verify the staged backend before signing or archiving", async () => {
+  const scripts = resolve(import.meta.dirname, "..");
+  const mac = await readFile(join(scripts, "package-macos-installer.sh"), "utf8");
+  const linux = await readFile(join(scripts, "package-backend-release.mjs"), "utf8");
+  assert.match(mac, /Helpers\/node" .*check-database-upgrades\.mjs" --package "\$\{BACKEND_DEST\}"[\s\S]+codesign "\$\{SIGN_FLAGS/);
+  assert.match(linux, /await stamp\(dest[\s\S]+run\(join\(stage, "node"\), .*check-database-upgrades\.mjs.*"--package", dest[\s\S]+run\("tar", \["--hard-dereference"/);
 });

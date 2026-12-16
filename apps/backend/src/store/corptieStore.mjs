@@ -24,7 +24,9 @@ import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
 import { migrateDispatchReceipts } from "./migrations/dispatchReadIndexes.mjs";
 import { ensureStartupServiceTier } from "./migrations/startupOperationMigrations.mjs";
 import { projectGitBindingSchemaSql } from "./migrations/projectTaskSchemaSql.mjs";
-import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
+import { EXPECTED_SCHEMA_VERSION, LEGACY_BASE_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
+import { runVersionedMigrations } from "./migrations/runVersionedMigrations.mjs";
+import { inspectSchemaSource, schemaError, verifyStartupSchema } from "./migrations/verifySchema.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
 import { StoreDataLocation, environmentName } from "./storeDataLocation.mjs";
 export { resolveRunIsolationStorePaths } from "./storeDataLocation.mjs";
@@ -196,6 +198,8 @@ export class CorptieStore {
     if (!readOnly) await prepareStoreDatabaseDirectory(this.dbPath, options);
     this.db = new NativeDatabase(this.dbPath, { readOnly });
     try {
+      // Reject incompatible files before setting persistent journal options.
+      if (!readOnly) inspectSchemaSource(this.db);
       configureStoreDatabase(this.db, options);
       if (!readOnly && options.performMigrations !== false) {
         this.migrate(options.onMigrationProgress);
@@ -413,15 +417,22 @@ export class CorptieStore {
   }
 
   migrate(onProgress) {
-    // Schema upgrade is a low-frequency event: only when the stored version
-    // differs from the version this build expects. A steady-state restart skips
-    // the entire migration pass (hundreds of idempotent DDL statements) and goes
-    // straight to serving reads. The version is written only after every step
-    // succeeds, so a failed upgrade is retried in full on the next start.
-    const version = readSchemaVersion(this.db);
-    if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 45) {
+    return runVersionedMigrations({
+      db: this.db,
+      runInTransaction: this.runInTransaction.bind(this),
+      migrateLegacy: this.migrateLegacy.bind(this),
+      onProgress
+    });
+  }
+
+  migrateLegacy(version, onProgress) {
+    const finish = () => {
+      if (EXPECTED_SCHEMA_VERSION === LEGACY_BASE_VERSION) verifyStartupSchema(this.db, LEGACY_BASE_VERSION);
+      writeSchemaVersion(this.db, LEGACY_BASE_VERSION);
+    };
+    if (version >= 31) {
       this.runInTransaction(() => {
+        if (readSchemaVersion(this.db) !== version) throw schemaError("SCHEMA_VERSION_MISMATCH", "Database changed before upgrade");
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
           dropCallbackTriggers(this.db);
@@ -448,7 +459,7 @@ export class CorptieStore {
         retireFirstContactPrompts(this.db);
         // Fresh v44 databases included the tier, but upgraded ones could lack it.
         ensureStartupServiceTier(this.ensureColumn.bind(this));
-        writeSchemaVersion(this.db);
+        finish();
       });
       return true;
     }
@@ -495,7 +506,7 @@ export class CorptieStore {
     });
     this.runInTransaction(() => {
       retireFirstContactPrompts(this.db);
-      writeSchemaVersion(this.db, EXPECTED_SCHEMA_VERSION);
+      finish();
     });
     return true;
   }

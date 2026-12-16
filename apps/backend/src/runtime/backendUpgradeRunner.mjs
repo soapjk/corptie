@@ -3,7 +3,7 @@
 // authenticated. Only the two fixed, per-user launcher layouts are supported.
 import { createHash, createPublicKey, verify, randomUUID } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
-import { access, chmod, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, stat, statfs } from "node:fs/promises";
+import { access, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, stat, statfs } from "node:fs/promises";
 import http from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -327,18 +327,22 @@ async function start(manager) {
   } finally { await output.close(); }
 }
 
-async function waitReady(expected, serverId, restoring = false) {
+async function waitReady(expected, serverId, restoring = false, onBackup) {
   let limit = Date.now() + 90000, lastProgress;
   const cap = Date.now() + 3600000;
   while (Date.now() < Math.min(cap, limit)) {
     const status = await health().catch(() => null);
+    if (onBackup && status?.buildId === expected.buildId && uuid.test(status.schemaUpgradeId)) {
+      await onBackup(status.schemaUpgradeId);
+    }
     if (status?.schemaMigration?.active && lastProgress !== status.schemaMigration.progressSeq) {
       lastProgress = status.schemaMigration.progressSeq;
       limit = Date.now() + 180000;
     }
     if (status?.storeReady && !status.maintenance && !status.schemaMigration?.active &&
         status.deviceGatewayReady && status.buildId === expected.buildId && status.commit === expected.commit &&
-        status.schemaVersion === expected.schemaVersion && status.channel === expected.channel &&
+        status.schemaVersion === expected.schemaVersion && (restoring || status.databaseSchemaVersion === expected.schemaVersion) &&
+        status.channel === expected.channel &&
         status.version === expected.version && status.arch === process.arch && status.platform === "linux") {
       const identity = await admin("identity", expected.buildId, serverId);
       const owner = JSON.parse(await readFile(ownerFile, "utf8"));
@@ -382,7 +386,7 @@ async function activate(input) {
   try {
     if (await lstat(destination).then(() => true, e => e.code === "ENOENT" ? false : Promise.reject(e))) fail("release_exists");
     if (!info.current.schemaVersion || info.current.schemaVersion < target.schemaVersion) {
-      await ensureCapacity(work, (await stat(db)).size);
+      await ensureCapacity(dataRoot, (await stat(db)).size * 3);
     }
     if (info.pid) {
       await stop(info, operationId);
@@ -393,35 +397,37 @@ async function activate(input) {
     if (blockers.length) fail("busy");
     if (!Number.isSafeInteger(schemaVersion) || schemaVersion < 1 || schemaVersion > target.schemaVersion) fail("schema_conflict");
     const schemaChanged = schemaVersion < target.schemaVersion;
-    if (schemaChanged) {
-      await record("backing_up");
-      const backup = join(work, operationId + ".sqlite");
-      await ensureCapacity(work, (await stat(db)).size);
-      try {
-        // Reserve the backup exclusively. A reused ID must never overwrite
-        // another attempt's recovery copy.
-        const reserved = await open(backup, "wx", 0o600);
-        await reserved.close();
-        await database("backup", { sourcePath: db, targetPath: backup });
-        await chmod(backup, 0o600);
-        const verified = await database("upgradeCheck", { sourcePath: backup, verifyBackup: true });
-        if (verified.schemaVersion !== schemaVersion) fail("backup_failed");
-      } catch { fail("backup_failed"); }
-      control.backup = basename(backup);
-    }
+    // The candidate migration worker holds data-root ownership through
+    // backup, verification and upgrade, including on direct restarts.
+    const sourceFile = await stat(db);
+    if (schemaChanged) await ensureCapacity(dataRoot, sourceFile.size * 3);
     await close();
     if (await readFile(launcher, "utf8") !== source || await optional(ownerFile) || await health()) fail("inspection_changed");
     await record("switching");
     await rename(next, destination);
     moved = true;
     await atomic(launcher, replacement, originalMode);
-    await record(schemaChanged ? "migrating" : "starting");
+    await record(schemaChanged ? "backing_up" : "starting");
     // systemctl may time out after accepting the start. A local spawn
     // failure before the spawn event, on the other hand, started no process.
     launched = info.manager === "systemd";
     await start(info.manager);
     launched = true;
-    control.serverId = await waitReady(target, info.serverId || expectedServerId);
+    control.serverId = await waitReady(target, info.serverId || expectedServerId, false, async id => {
+      if (control.schemaUpgradeId === id) return;
+      control.schemaUpgradeId = id;
+      control.backup = join(dataRoot, "backups", "schema-upgrades", id, "before.sqlite");
+      await record("migrating");
+    });
+    if (schemaChanged) {
+      if (!control.schemaUpgradeId) fail("backup_failed");
+      const backup = await privatePath(control.backup);
+      const operation = JSON.parse(await readFile(join(dirname(control.backup), "operation.json"), "utf8"));
+      if (operation.operationId !== control.schemaUpgradeId || operation.state !== "completed" ||
+          operation.sourceVersion !== schemaVersion || operation.actualVersion !== target.schemaVersion ||
+          operation.source.dev !== sourceFile.dev || operation.source.ino !== sourceFile.ino ||
+          operation.backup !== control.backup || !backup.size || (backup.mode & 0o077)) fail("backup_failed");
+    }
     await record("completed", true);
   } catch (error) {
     const reason = error.upgradeCode ?? "installation_failed";

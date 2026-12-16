@@ -4,7 +4,7 @@ import { stat } from "node:fs/promises";
 import { safeDescendant, migrationError } from "./dataRootMigrationPaths.mjs";
 import { readDataRootMigrationBlockers } from "../store/dataRootMigrationBlockers.mjs";
 
-export async function executeDataRootDatabaseOperation(method, input) {
+export async function executeDataRootDatabaseOperation(method, input, onBackupProgress) {
   if (isMainThread) throw migrationError("DATABASE_THREAD_BOUNDARY", "Data-root database work requires a Worker.");
   const source = new DatabaseSync(input.sourcePath, { readOnly: method !== "checkpoint" });
   let target;
@@ -19,7 +19,7 @@ export async function executeDataRootDatabaseOperation(method, input) {
       return { schemaVersion, blockers };
     }
     if (method === "backup") {
-      await backup(source, input.targetPath);
+      await backup(source, input.targetPath, onBackupProgress ? { rate: 1024, progress: onBackupProgress } : {});
       return { backedUp: true };
     }
     if (method === "checkpoint") {

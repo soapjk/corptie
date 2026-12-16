@@ -7,6 +7,8 @@ import { NativeDatabase } from "./nativeDatabase.mjs";
 import { configureStoreDatabase } from "./storeDatabaseConnection.mjs";
 import { verifyProjectIdentityReferences } from "./migrations/projectIdentityMigration.mjs";
 import { pruneStoreWriteReceipts } from "./storeWriteReceipts.mjs";
+import { withSchemaBackup } from "./migrations/schemaBackup.mjs";
+import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "./schemaVersion.mjs";
 
 const store = new CorptieStore({
   dbPath: workerData.dbPath,
@@ -37,6 +39,7 @@ function identityUpgradePending(dbPath) {
 }
 
 let verifyReferences = false;
+let result;
 
 try {
   if (workerData.operation === "optimize") {
@@ -59,19 +62,22 @@ try {
     await repairDuplicateCoordinationSummaries(store);
     await store.close({ checkpoint: false });
   } else {
-    verifyReferences = identityUpgradePending(workerData.dbPath);
-    // The migration owns schema setup for a managed data root. Report coarse
-    // phase progress to the parent so the App can show a real progress bar
-    // during the (rare) upgrade instead of a frozen-looking startup. Callbacks
-    // cannot cross workerData, so progress travels as postMessage events.
-    await store.initialize({
-      initializeRuntimeIndexes: false,
-      deferHistoryBackfill: true,
-      onMigrationProgress: progress => parentPort?.postMessage({ type: "migration-progress", ...progress })
+    let progressSeq = 0;
+    const report = progress => parentPort?.postMessage({
+      type: "migration-progress", ...progress, progressSeq: ++progressSeq
     });
-    await store.close({ checkpoint: false });
+    result = await withSchemaBackup(workerData, async () => {
+      verifyReferences = identityUpgradePending(workerData.dbPath);
+      await store.initialize({
+        initializeRuntimeIndexes: false, deferHistoryBackfill: true, onMigrationProgress: report
+      });
+      const schemaVersion = readSchemaVersion(store.db);
+      if (schemaVersion !== EXPECTED_SCHEMA_VERSION) throw new Error(`Unexpected migrated database v${schemaVersion}`);
+      await store.close({ checkpoint: false });
+      return { schemaVersion };
+    }, report);
   }
-  parentPort?.postMessage({ ok: true });
+  parentPort?.postMessage({ ok: true, ...result });
   if (workerData.operation === "migrate") {
     // The upgrade committed its whole result into the WAL (gigabytes of frames
     // on a large Store). Applying them back to the database file is real work,

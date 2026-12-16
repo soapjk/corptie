@@ -67,6 +67,7 @@ async function linux(output, metadata, keyPath) {
     }
     await copyFile(process.execPath, join(stage, "node"));
     await stamp(dest, { build: metadata.build });
+    run(join(stage, "node"), [join(root, "scripts/check-database-upgrades.mjs"), "--package", dest], dest);
     run(join(stage, "node"), ["-e", "require('./native/corptie_native.node'); require('node-pty'); require('node:sqlite')"], dest);
     const name = archiveName(metadata.build.buildId, process.arch);
     const archive = join(folder, name);

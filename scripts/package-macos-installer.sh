@@ -297,6 +297,9 @@ if [ -d "${BACKEND_SOURCE}/node_modules" ]; then
   cp -RL "${BACKEND_SOURCE}/node_modules" "${BACKEND_DEST}/"
 fi
 
+# Exercise the copied backend with its own Node before signing or saving a version.
+"${APP_DIR}/Contents/Helpers/node" "${ROOT}/scripts/check-database-upgrades.mjs" --package "${BACKEND_DEST}"
+
 # Runtime credentials must never enter an application distribution.
 /usr/bin/python3 - "${APP_DIR}" <<'CREDENTIAL_AUDIT'
 import os, sys

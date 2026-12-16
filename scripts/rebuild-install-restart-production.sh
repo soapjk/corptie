@@ -22,6 +22,7 @@ STAGED_APP=""
 OLD_APP=""
 BUILD_LOG=""
 STOPPED_PRODUCTION=false
+BACKEND_MAY_HAVE_WRITTEN=false
 FINISHED=false
 
 usage() {
@@ -271,10 +272,6 @@ reset_production_database() {
   delete_sqlite_family "${HOME}/Library/Application Support/Copets/copets.sqlite"
 }
 
-if [[ "${CORPTIE_PRODUCTION_SCRIPT_SOURCE_ONLY:-false}" == true ]]; then
-  return 0
-fi
-
 stop_pids() {
   local label="$1"
   shift
@@ -355,6 +352,8 @@ install_and_start_production_backend() {
   launchctl bootout "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1 \
     || launchctl bootout "gui/$(id -u)" "${LAUNCH_AGENT_PLIST}" >/dev/null 2>&1 \
     || true
+  # launchd can pick up the replacement before bootstrap returns.
+  BACKEND_MAY_HAVE_WRITTEN=true
   mv "${LAUNCH_AGENT_STAGED_PLIST}" "${LAUNCH_AGENT_PLIST}"
   LAUNCH_AGENT_STAGED_PLIST=""
   # Replacing a LaunchAgent plist can make launchd re-load the service
@@ -391,6 +390,11 @@ cleanup() {
       echo "Production upgrade failed (exit ${status}); combined stdout/stderr log retained at: ${BUILD_LOG}" >&2
     fi
   fi
+  if [[ "${FINISHED}" != true && "${BACKEND_MAY_HAVE_WRITTEN}" == true ]]; then
+    echo "Database state uncertain. Keeping the new app and any previous copy at ${OLD_APP}. Old backend restart blocked." >&2
+    echo "Check ${BACKEND_STDERR_LOG} and the data root's backups/schema-upgrades directory before recovery." >&2
+    exit "${status}"
+  fi
   if [[ "${FINISHED}" != true && -n "${OLD_APP}" && -d "${OLD_APP}" ]]; then
     local app_pids=() pid
     while IFS= read -r pid; do
@@ -401,7 +405,7 @@ cleanup() {
     fi
     launchctl bootout "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" >/dev/null 2>&1 || true
     rm -rf "${APP_PATH}" 2>/dev/null || true
-    mv "${OLD_APP}" "${APP_PATH}" 2>/dev/null || true
+    mv "${OLD_APP}" "${APP_PATH}" || exit "${status}"
   fi
   [[ -z "${OLD_APP}" ]] || rm -rf "${OLD_APP}" 2>/dev/null || true
 
@@ -411,6 +415,9 @@ cleanup() {
   fi
   exit "${status}"
 }
+if [[ "${CORPTIE_PRODUCTION_SCRIPT_SOURCE_ONLY:-false}" == true ]]; then
+  return 0
+fi
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -485,6 +492,11 @@ xattr -cr "${STAGED_APP}" 2>/dev/null || true
   echo "The staged app has an unexpected bundle identifier." >&2
   exit 1
 }
+EXPECTED_BACKEND_BUILD="$("${NODE_BIN}" -e '
+  const build = require(process.argv[1]).corptieRelease;
+  if (!build?.buildId || !Number.isSafeInteger(build.schemaVersion)) process.exit(1);
+  process.stdout.write(build.buildId + "/" + build.schemaVersion);
+' "${STAGED_APP}/Contents/Resources/backend/package.json")"
 
 if [[ -d "${APP_PATH}" ]]; then
   mv "${APP_PATH}" "${OLD_APP}"
@@ -527,7 +539,9 @@ while :; do
         let health;
         try { health = JSON.parse(input); } catch { process.exit(1); }
         if (health.service === "corptie-backend" && health.ok === true
-            && health.storeReady === true && health.maintenance === false) {
+            && health.storeReady === true && health.maintenance === false && !health.schemaMigration?.active
+            && health.databaseSchemaVersion === health.schemaVersion
+            && health.buildId + "/" + health.schemaVersion === process.argv[1]) {
           process.exit(0);
         }
         const migration = health.schemaMigration;
@@ -538,7 +552,7 @@ while :; do
         }
         process.exit(1);
       });
-      ' 2>/dev/null) || health_status=$?
+      ' "${EXPECTED_BACKEND_BUILD}" 2>/dev/null) || health_status=$?
 
   if (( health_status == 0 )); then
     echo "Opening the newly installed Corptie app..."

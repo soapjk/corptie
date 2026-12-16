@@ -71,11 +71,16 @@ test("health distinguishes Store, maintenance and indexing readiness", async () 
   const healthy = (await f.dispatch("/health", "GET").result).body;
   assert.equal(typeof healthy.version, "string");
   assert.ok(healthy.schemaVersion > 0);
+  assert.equal(healthy.databaseSchemaVersion, null);
+  f.dependencies.databaseSchemaVersion = healthy.schemaVersion;
+  f.dependencies.schemaUpgradeId = "upgrade-test";
   assert.equal(healthy.deviceGatewayReady, false);
   f.dependencies.upgradeMaintenance = true;
   f.dependencies.deviceGatewayReady = true;
   const draining = (await f.dispatch("/health", "GET").result).body;
   assert.equal(draining.maintenance, true);
+  assert.equal(draining.databaseSchemaVersion, healthy.schemaVersion);
+  assert.equal(draining.schemaUpgradeId, "upgrade-test");
   assert.equal(draining.deviceGatewayReady, true);
   f.dependencies.upgradeMaintenance = false;
   assert.equal(healthy.storeReady, true);
