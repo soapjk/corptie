@@ -60,7 +60,8 @@ test("development launcher clones the shared read-only preview per Worktree", as
   for (const contents of [restart, foreground]) {
     assert.match(contents, /SHARED_PREVIEW_ROOT=.*shared-preview-data/u);
     assert.match(contents, /-f "\$\{SHARED_PREVIEW_ROOT\}\/\.preview-only"/u);
-    assert.match(contents, /cp -c -R "\$\{SHARED_PREVIEW_ROOT\}" "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
+    assert.match(contents, /clone-development-preview-data\.mjs" clone "\$\{SHARED_PREVIEW_ROOT\}" "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
+    assert.match(contents, /clone-development-preview-data\.mjs" verify "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
     assert.match(contents, /CORPTIE_DEVELOPMENT_PREVIEW_SESSION_ID=/u);
   }
   assert.match(restart, /CORPTIE_DATA_ROOT="\$\{DEVELOPMENT_DATA_ROOT\}"/u);
