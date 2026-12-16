@@ -475,7 +475,7 @@ final class NativeTimelineLayoutCache {
         // Mixed replies still measure their prose on every sampled width.
         if rich.count == 1, case let .table(_, table, _) = rich[0], !table.exceedsDisplayBudget,
            row.nativeStyle == .agent, row.contentSurfaceRole == .assistant, skin.surface(for: .assistant) != .legacy,
-           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty, row.attachedFailures.isEmpty,
+           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty,
            row.scheduledTrigger == nil, row.executionPlan == nil, row.userInput == nil,
            row.coordinationProgress == nil, row.messageHandlers?.isEmpty != false {
             content.canClipTableToLane = true

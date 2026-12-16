@@ -122,6 +122,34 @@ struct PadTimelineProjectionTests {
         #expect(workspace.displayEntries.map(\.id) == ["message:u", "process:t", "message:a", "message:pending"])
     }
 
+    @Test func errorsBypassTheTranscriptLimitAndStayWithTheirSession() throws {
+        let workspace = PadWorkspace()
+        workspace.selection = "session:a"
+        let notices = try JSONDecoder().decode([ClientMessage].self, from: Data(#"""
+        [
+          {"id":"checklist-notice:old:failure:1","turnId":"checklist","type":"agentMessage","text":"核对结果","turnStatus":"completed","coordinationEvent":{"kind":"failure","batchId":"old"}},
+          {"id":"coordination:1:failure","turnId":"coordination:1","type":"system","status":"failed","text":"后台错误"},
+          {"id":"error","type":"error","text":"offline"}
+        ]
+        """#.utf8))
+        workspace.messages = notices + (0..<20).map { ClientMessage(id: "u\($0)", text: "hello") }
+        #expect(workspace.conversationErrors.map(\.text) == ["offline", "后台错误", "核对结果"])
+        #expect(workspace.displayEntries.count == 20)
+        #expect(!workspace.hasHiddenDisplayHistory)
+        #expect(workspace.displayEntryByID["message:error"] == nil)
+        workspace.messages.append(contentsOf: notices)
+        #expect(workspace.conversationErrors.count == 3)
+        workspace.reportNoticeError("import failed")
+        #expect(workspace.conversationErrors.first?.text == "import failed")
+        workspace.selection = "session:b"
+        #expect(workspace.conversationErrors.isEmpty)
+        workspace.messages = notices
+        #expect(workspace.displayEntries.isEmpty)
+        #expect(workspace.conversationErrors.count == 3)
+        workspace.messages = []
+        #expect(workspace.conversationErrors.isEmpty)
+    }
+
     @Test func terminalLocalInstructionsStayBeforeLaterSyncedTurns() {
         let workspace = PadWorkspace()
         workspace.selection = "session:ordering"
@@ -134,9 +162,11 @@ struct PadTimelineProjectionTests {
         ]
         workspace.messages.append(later)
         #expect(workspace.visibleMessages.map(\.id) == ["earlier", "failed", "stopped", "later"])
+        #expect(workspace.conversationErrors.map(\.id) == ["failed"])
         #expect(workspace.displayEntries.last?.id == "message:later")
         workspace.acknowledgeOutgoing(localID: "failed", messageID: "accepted", sessionID: "session:ordering")
         #expect(workspace.visibleMessages.map(\.id) == ["earlier", "stopped", "later"])
+        #expect(workspace.conversationErrors.isEmpty)
         workspace.messages.append(ClientMessage(id: "accepted", text: "second", createdAt: "2026-12-01T09:00:02Z"))
         #expect(workspace.visibleMessages.map(\.id) == ["earlier", "stopped", "later", "accepted"])
     }

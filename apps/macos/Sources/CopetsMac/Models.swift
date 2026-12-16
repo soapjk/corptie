@@ -1649,6 +1649,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
 typealias UserMessageProcessingState = CorptieClientCore.UserMessageProcessingState
 
 extension CodexThreadItem: CorptieClientCore.ConversationExecutionItem {
+    var timelineReplyToMessageID: String? { renderedReplyAssociation?.replyToMessageId }
     var timelineLegacyMessageStatus: String? { status }
     var timelineIsLocalSubmission: Bool { sourceType == "local_submission" }
     var timelineIsWithdrawn: Bool { syncWithdrawn == true || withdrawnMessage != nil }

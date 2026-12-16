@@ -10,6 +10,7 @@ typealias ChatDisplayEntry = ConversationEntry<CodexThreadItem>
 struct DetailDisplayCache: Sendable {
     let sessionId: String
     let displayItems: [CodexThreadItem]
+    let errors: ConversationErrorProjection
     let displayEntries: [ChatDisplayEntry]
     let totalDisplayEntryCount: Int
     let visibleMessageLimit: Int
@@ -19,6 +20,23 @@ struct DetailDisplayCache: Sendable {
     /// Non-nil only when the requested semantic viewport anchor was present
     /// in this bounded projection window.
     let restorationAnchorRowID: String?
+
+    /// Saved positions from older clients can point at an error that still
+    /// exists in history, but no longer has a row to restore or scroll to.
+    func hidesErrorRow(_ rowID: String) -> Bool {
+        if rowID.hasPrefix("message:") {
+            return errors.hidesMessage(id: String(rowID.dropFirst("message:".count)))
+        }
+        guard rowID.hasPrefix("process:"), !displayEntries.contains(where: { $0.id == rowID }) else { return false }
+        var turn = String(rowID.dropFirst("process:".count))
+        if turn.hasPrefix("input:") {
+            let input = turn.dropFirst("input:".count)
+            guard let owner = displayItems.first(where: { $0.id == input }) else { return false }
+            turn = owner.turnId
+        }
+        let items = displayItems.filter { $0.turnId == turn }
+        return !items.isEmpty && makeChatDisplayEntriesForTurn(items).contains { $0.id == rowID && errors.isErrorOnly($0) }
+    }
 
     func refreshesPreparedDisplay(currentSourceSignature: String,
                                   displayedSourceSignature: String,
@@ -33,6 +51,7 @@ struct DetailDisplayCache: Sendable {
     init(
         sessionId: String,
         displayItems: [CodexThreadItem],
+        errors: ConversationErrorProjection = .init(),
         displayEntries: [ChatDisplayEntry],
         totalDisplayEntryCount: Int,
         visibleMessageLimit: Int,
@@ -43,6 +62,7 @@ struct DetailDisplayCache: Sendable {
     ) {
         self.sessionId = sessionId
         self.displayItems = displayItems
+        self.errors = errors
         self.displayEntries = displayEntries
         self.totalDisplayEntryCount = totalDisplayEntryCount
         self.visibleMessageLimit = visibleMessageLimit
@@ -93,6 +113,7 @@ func makeDetailDisplayCache(
     return DetailDisplayCache(
         sessionId: sessionId,
         displayItems: preparedDisplay.displayItems,
+        errors: preparedDisplay.errors,
         displayEntries: preparedDisplay.visibleEntries,
         totalDisplayEntryCount: preparedDisplay.totalCount,
         visibleMessageLimit: visibleMessageLimit,
@@ -106,14 +127,15 @@ private func makeVisibleDetailDisplay(
     for detail: SessionTimelineSnapshot,
     visibleMessageLimit: Int,
     restorationAnchorRowID: String?, preparedSourceSignature: String?
-) -> (displayItems: [CodexThreadItem], visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String, resolvedRestorationAnchorRowID: String?) {
+) -> (displayItems: [CodexThreadItem], errors: ConversationErrorProjection, visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String, resolvedRestorationAnchorRowID: String?) {
     let displayItems = Array(detail.items.lazy.prefix { _ in !Task.isCancelled }
         .filter { !isLowSignalDetailProcessItem($0) })
+    let errors = ConversationErrorProjection(items: displayItems)
     let displayEntries = PerfStopwatch.measure("timeline.makeChatDisplayEntries") {
         ConversationTimeline.makeEntries(from: displayItems, showsPendingInputAsProcessing: true,
                                          isCancelled: { Task.isCancelled })
     }
-    let uniqueDisplayEntries = uniquedChatDisplayEntries(displayEntries)
+    let uniqueDisplayEntries = uniquedChatDisplayEntries(displayEntries.filter { !errors.isErrorOnly($0) })
     let anchoredWindow = restorationAnchorRowID.flatMap { anchorRowID in
         restorationDetailEntries(
             from: uniqueDisplayEntries,
@@ -125,6 +147,7 @@ private func makeVisibleDetailDisplay(
         ?? visibleDetailEntries(from: uniqueDisplayEntries, limit: visibleMessageLimit)
     return (
         displayItems: displayItems,
+        errors: errors,
         visibleEntries: visibleEntries,
         totalCount: uniqueDisplayEntries.reduce(0) { $0 + $1.displayWeight },
         signature: preparedSourceSignature ?? detailDisplaySignature(for: visibleEntries, visibleMessageLimit: visibleMessageLimit),
@@ -591,20 +614,14 @@ func nativeTimelineAllowsChoiceActions(type: String, status: String?) -> Bool {
 }
 
 func isLowSignalDetailProcessItem(_ item: CodexThreadItem) -> Bool {
-    // A completion event can carry the only explanation for a failed turn.
-    // Hide the empty success marker, never the failure diagnostic.
+    // Every suppressed marker has empty content. Stop at the first visible
+    // scalar, before scanning the title or decoding metadata on a stream tick.
+    guard item.text.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) else { return false }
+    if item.type == "agentMessage" { return item.coordinationEvent?.kind != "failure" }
     if item.type == "taskComplete" {
-        let failed = item.status == "failed" || item.turnStatus == "failed"
-        return !failed && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return item.status != "failed" && item.turnStatus != "failed"
     }
-    if item.title.localizedCaseInsensitiveContains("turn completed")
-        && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        return true
-    }
-    if item.type == "agentMessage" && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        return true
-    }
-    return false
+    return item.title.localizedCaseInsensitiveContains("turn completed")
 }
 
 private func detailDisplaySignature(for visibleEntries: [ChatDisplayEntry], visibleMessageLimit: Int) -> String {

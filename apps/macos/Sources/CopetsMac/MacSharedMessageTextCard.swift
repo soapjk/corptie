@@ -266,7 +266,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || !row.attachedFailures.isEmpty || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -305,14 +305,6 @@ struct MacSharedMessageTextCard: View {
                         .frame(width: layout.cardWidth, alignment: .leading)
                 } else if row.processStep != nil, let block = layout.processBlocks.first {
                     MacProcessBlockView(block: block, cardWidth: layout.cardWidth, baseDirectory: baseDirectory)
-                }
-                else if let detail = row.failureDetail {
-                    MacRequestFailureButton(details: [detail])
-                }
-                else if !row.coordinationFailures.isEmpty {
-                    CoordinationFailureCard(records: row.coordinationFailures, expanded: row.isExpanded, toggle: toggle)
-                        .environment(\.locale, AppLanguageController.shared.locale)
-                        .frame(width: layout.cardWidth, alignment: .leading)
                 }
                 else if let event = row.coordinationEvent {
                     MacCoordinationSummaryCard(event: event, text: row.nativeText,
@@ -367,7 +359,7 @@ struct MacSharedMessageTextCard: View {
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
                         source: row.scheduledMessageSource, handlers: row.messageHandlers, voice: row.voice,
-                        attachedFailures: row.attachedFailures, canCopy: row.canCopyMessage,
+                        canCopy: row.canCopyMessage,
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
                         resend: row.failedSubmissionID.flatMap { messageID in row.sessionID.map { sessionID in
                             { () -> Void in Task { await BackendClient.shared.messageController.resend(sessionID: sessionID, messageID: messageID) } }
@@ -375,12 +367,6 @@ struct MacSharedMessageTextCard: View {
                         copy: copy, performAction: performAction, selectText: selectText,
                         contextMenu: contextMenu, onImageGeometryChanged: onImageGeometryChanged,
                         resizeBinding: mountedLayout)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if row.nativeStyle != .user && !row.attachedFailures.isEmpty {
-                    MacRequestFailureButton(details: row.attachedFailures)
-
                 }
             }
             .frame(minWidth: layout.canClipTableToLane ? 0 : nil, maxWidth: .infinity, maxHeight: nil,
@@ -425,8 +411,6 @@ private struct MacOrdinaryMessageCardRegion: View {
     let source: String?
     let handlers: [MessageHandler]?
     let voice: (itemID: String, attachments: [ClientVoiceAttachment])?
-    let attachedFailures: [AppKitChatTimelineRow.FailureDetail]
-    @State private var showingFailure = false
     let canCopy: Bool
     let forkItemID: String?
     let scrollsUserContent: Bool
@@ -455,7 +439,7 @@ private struct MacOrdinaryMessageCardRegion: View {
         }
         let remaining = actions.dropFirst(reply == nil ? 0 : 1)
         return ConversationOrdinaryMessageCard(id: messageID, fromUser: style == .user, commentary: isCommentary,
-            width: cardWidth, status: presentedMessageStatus, resend: resend, showFailure: attachedFailures.isEmpty ? nil : { showingFailure = true }, surface: surfaceRole, scrollsContent: scrollsUserContent,
+            width: cardWidth, status: presentedMessageStatus, resend: resend, surface: surfaceRole, scrollsContent: scrollsUserContent,
             topInset: contentTopInset + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0),
             source: source, copy: copy) {
             if let reply { ConversationMessageReplySummary(label: reply.label) { performAction(reply) } }
@@ -476,7 +460,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                 baseDirectory: baseDirectory, contextMenu: contextMenu,
                 resizeBinding: !isStreamingReply && !scrollsUserContent && blocks.isEmpty &&
                     images.isEmpty && voice == nil && handlers?.isEmpty != false && actions.isEmpty &&
-                    source == nil && attachedFailures.isEmpty ? resizeBinding : nil)
+                    source == nil ? resizeBinding : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 // Configure the overflow scroller inside a tall card. A
                 // probe outside the card can only see the whole timeline.
@@ -501,7 +485,6 @@ private struct MacOrdinaryMessageCardRegion: View {
                     .padding(.top, 4)
                 }
         }
-        .conversationCard(isPresented: $showingFailure) { MacRequestFailureDetails(details: attachedFailures) }
         .accessibilityActions {
             if canCopy {
                 Button(L10n("Copy Message"), action: copy)
@@ -1081,7 +1064,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         isTextOnly(row) && !row.isStreamingReply && row.replyIdentity == nil && row.messageStatus == nil
             && row.failedSubmissionID == nil && row.scheduledTrigger == nil && row.userInput == nil
             && row.executionPlan == nil && !row.isCoordinationCard && row.coordinationProgress == nil
-            && row.failureDetail == nil && row.rawStatusText.isEmpty && layout.richBlocks.isEmpty
+            && row.rawStatusText.isEmpty && layout.richBlocks.isEmpty
             && layout.processBlocks.isEmpty && !layout.scrollsUserContent && layout.attributedText.length > 0
     }
 
@@ -1223,7 +1206,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             && row.images.isEmpty && row.actions.isEmpty && row.voice == nil
             && row.messageHandlers?.isEmpty != false && row.scheduledMessageSource == nil
             && row.phaseButtonTitle == nil && row.processStep == nil
-            && row.memoryMarkers.isEmpty && row.attachedFailures.isEmpty
+            && row.memoryMarkers.isEmpty
     }
 
     private func alignHost(_ host: NSView, row: AppKitChatTimelineRow, layout: NativeTimelineLayoutCache.Layout) {
@@ -1615,36 +1598,6 @@ private struct MacCoordinationProgressCard: View {
             ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
         }, openArtifact: { AppTabRouter.shared.openResource($0) }, openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
         .environment(\.locale, language.locale)
-    }
-}
-
-private struct MacRequestFailureButton: View {
-    private static let failureStatus = UserMessageStatusPresentation(authoritativeStatus: "failed", legacyStatus: nil)!
-    let details: [AppKitChatTimelineRow.FailureDetail]
-    @State private var showing = false
-    var body: some View {
-        Button { showing = true } label: {
-            UserMessageStatusIcon(status: Self.failureStatus)
-                .frame(width: 24, height: 24).contentShape(Rectangle())
-        }
-        .buttonStyle(.corptieInline)
-        .accessibilityLabel(L10n("请求未完成"))
-        .help(L10n("请求未完成"))
-        .conversationCard(isPresented: $showing) { MacRequestFailureDetails(details: details) }
-    }
-}
-
-private struct MacRequestFailureDetails: View {
-    let details: [AppKitChatTimelineRow.FailureDetail]
-    var body: some View {
-            ScrollView {
-                VStack {
-                    ForEach(details) { detail in
-                        MacCoordinationSummaryCard(event: detail.event, text: detail.text,
-                            expanded: true, occurredAt: detail.date, toggle: {}, dismiss: {})
-                    }
-                }.padding(8)
-            }.frame(width: 360).frame(maxHeight: 340).fixedSize(horizontal: false, vertical: true)
     }
 }
 

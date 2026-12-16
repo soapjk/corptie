@@ -25,7 +25,7 @@ extension DetailDisplayCache {
         let anchor = restorationAnchorRowID.map { rowID in
             ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)?.id ?? rowID
         }
-        return .init(sessionId: sessionId, displayItems: displayItems, displayEntries: projected,
+        return .init(sessionId: sessionId, displayItems: displayItems, errors: errors, displayEntries: projected,
             totalDisplayEntryCount: max(0, totalDisplayEntryCount - removedWeight),
             visibleMessageLimit: visibleMessageLimit, signature: signature, sourceSignature: sourceSignature,
             restorationAnchorRowID: anchor, isPresentationPrepared: true)

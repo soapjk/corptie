@@ -11,8 +11,23 @@ public struct ConversationQuickPanel {
     }
 }
 
+public struct ConversationErrorList {
+    let records: [ConversationErrorRecord]
+    let key: String
+    let defaults: UserDefaults
+    let api: (() async throws -> ClientDetailAPI)?
+
+    public init(records: [ConversationErrorRecord], host: String, device: String = "", sessionID: String,
+                defaults: UserDefaults = .standard, connected: Bool = true, api: (() async throws -> ClientDetailAPI)? = nil) {
+        self.records = records
+        key = ConversationErrorRecord.dismissalKey(host: host, device: device, sessionID: sessionID)
+        self.defaults = defaults
+        self.api = connected ? api : nil
+    }
+}
+
 public enum ConversationShortcut: String {
-    case queue = "消息队列", checklist = "清单", children = "子任务", schedules = "计划任务", quick = "快捷消息", notices = "通知"
+    case queue = "消息队列", checklist = "清单", children = "子任务", schedules = "计划任务", quick = "快捷消息", notices = "通知", errors = "错误"
 
     static func changeAnimation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.18)
@@ -26,6 +41,7 @@ public enum ConversationShortcut: String {
         case .schedules: "clock.badge"
         case .quick: "text.bubble"
         case .notices: "bell"
+        case .errors: "exclamationmark.circle.fill"
         }
     }
 }
@@ -35,6 +51,8 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     let count: Int
     let running: Bool
     let noticeCount: Int
+    let errors: ConversationErrorList?
+    @AppStorage private var clearedErrors: String
     let scheduledTaskCount: Int
     let showsQuickMessages: Bool
     let messageQueue: ConversationMessageQueue?
@@ -47,7 +65,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
 
     public init(checklistBadge: String?, childCount: Int, runningChildren: Bool, noticeCount: Int, showsQuickMessages: Bool,
                 scheduledTaskCount: Int = 0, messageQueue: ConversationMessageQueue? = nil,
-                childProgress: ConversationChildProgress? = nil,
+                childProgress: ConversationChildProgress? = nil, errors: ConversationErrorList? = nil,
                 @ViewBuilder quickMessages: @escaping (ConversationQuickPanel) -> Quick,
                 @ViewBuilder panel: @escaping (ConversationShortcut, @escaping () -> Void) -> Panel) {
         self.checklistBadge = checklistBadge
@@ -58,15 +76,33 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         self.showsQuickMessages = showsQuickMessages
         self.messageQueue = messageQueue
         self.childProgress = childProgress
+        self.errors = errors
+        _clearedErrors = AppStorage(wrappedValue: "", errors?.key ?? "conversation.clearedErrors.none", store: errors?.defaults)
         self.quickMessages = quickMessages
         self.panel = panel
     }
 
+    private var visibleErrors: [ConversationErrorRecord] {
+        guard let records = errors?.records, !records.isEmpty else { return [] }
+        guard !clearedErrors.isEmpty else { return records }
+        let dismissed = Set(clearedErrors.split(separator: "\n"))
+        return records.filter { !dismissed.contains(Substring($0.dismissalID)) }
+    }
+
+    private func clear(_ records: [ConversationErrorRecord]) {
+        var dismissed = Set(clearedErrors.split(separator: "\n").map(String.init))
+        dismissed.formUnion(records.map(\.dismissalID))
+        clearedErrors = dismissed.sorted().joined(separator: "\n")
+    }
+
     // Keep progress, counts and localized labels out of the buttons' identities.
-    var visibleShortcuts: [ConversationShortcut] {
+    var visibleShortcuts: [ConversationShortcut] { shortcuts(hasErrors: !visibleErrors.isEmpty) }
+
+    private func shortcuts(hasErrors: Bool) -> [ConversationShortcut] {
         var tools: [ConversationShortcut] = []
-        tools.reserveCapacity(6)
+        tools.reserveCapacity(7)
         if messageQueue?.state.summary?.isVisible == true { tools.append(.queue) }
+        if hasErrors { tools.append(.errors) }
         if checklistBadge != nil { tools.append(.checklist) }
         if count > 0 || childProgress != nil { tools.append(.children) }
         if scheduledTaskCount > 0 { tools.append(.schedules) }
@@ -76,14 +112,15 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     }
 
     public var body: some View {
-        let tools = visibleShortcuts
+        let records = visibleErrors
+        let tools = shortcuts(hasErrors: !records.isEmpty)
         VStack(alignment: .leading, spacing: 6) {
-            if let selected, tools.contains(selected) { card(selected) }
+            if let selected, tools.contains(selected) { card(selected, records: records) }
             if !tools.isEmpty {
                 // Leave the gaps and unused width available to the transcript underneath.
                 ViewThatFits(in: .horizontal) {
-                    buttons(tools)
-                    ScrollView(.horizontal, showsIndicators: false) { buttons(tools) }
+                    buttons(tools, errorCount: records.count)
+                    ScrollView(.horizontal, showsIndicators: false) { buttons(tools, errorCount: records.count) }
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         .fixedSize(horizontal: false, vertical: true)
                         .scrollClipDisabled()
@@ -106,10 +143,10 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         }
     }
 
-    private func buttons(_ tools: [ConversationShortcut]) -> some View {
+    private func buttons(_ tools: [ConversationShortcut], errorCount: Int) -> some View {
         HStack(spacing: 6) {
             ForEach(tools, id: \.self) { tool in
-                shortcutButton(tool)
+                shortcutButton(tool, errorCount: errorCount)
                     // Keep the capsule and its shadow fixed while the label responds to input.
                     .buttonStyle(.corptieShaped)
                     .shortcutCardBackground(Capsule())
@@ -121,13 +158,16 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
     }
 
     @ViewBuilder
-    private func shortcutButton(_ tool: ConversationShortcut) -> some View {
+    private func shortcutButton(_ tool: ConversationShortcut, errorCount: Int) -> some View {
         switch tool {
         case .queue:
             if let queue = messageQueue?.state.summary {
                 pill(tool, queue.count == 0 ? "" : "\(queue.count)", paused: queue.paused)
                     .accessibilityIdentifier("message-queue-shortcut")
             }
+        case .errors:
+            pill(tool, "\(errorCount)")
+                .accessibilityIdentifier("conversation-errors-shortcut")
         case .checklist: pill(tool, checklistBadge ?? "")
         case .children:
             // Progress can arrive before the task index. Keep one usable shortcut
@@ -173,6 +213,8 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 Image(systemName: "questionmark.circle.fill")
                     .foregroundStyle(.orange)
                     .accessibilityLabel(Text("等待补充", bundle: .module))
+            } else if tool == .errors {
+                Image(systemName: tool.symbol).imageScale(.small).foregroundStyle(.red).accessibilityHidden(true)
             } else {
                 Image(systemName: paused ? "pause.fill" : tool.symbol)
                     .imageScale(.small)
@@ -189,7 +231,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         #endif
     }
 
-    private func card(_ tool: ConversationShortcut) -> some View {
+    private func card(_ tool: ConversationShortcut, records: [ConversationErrorRecord]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         return VStack(alignment: .leading, spacing: 10) {
             if tool == .quick {
@@ -202,6 +244,12 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                 HStack {
                     Text(LocalizedStringKey(tool.rawValue), bundle: .module).font(.headline)
                     Spacer()
+                    if tool == .errors, records.count > 1 {
+                        Button { clear(records) } label: { Text("全部清除", bundle: .module) }
+                            .buttonStyle(.corptieInline)
+                            .font(.callout)
+                            .accessibilityIdentifier("conversation-errors-clear-all")
+                    }
                     if tool == .children, let childProgress {
                         ChildProgressButton(progress: childProgress) {
                             Text("查看进展", bundle: .module)
@@ -216,7 +264,17 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
                     closeButton
                 }
                 if tool == .queue, let messageQueue { messageQueue.id(ObjectIdentifier(messageQueue.state)) }
-                else { panel(tool, { selected = nil }) }
+                else if tool == .errors {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(records, id: \.dismissalID) { record in
+                                CoordinationSummaryCard(error: record, api: errors?.api) { clear([record]) }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("conversation-errors-list")
+                } else { panel(tool, { selected = nil }) }
             }
         }
         .padding(14)

@@ -176,6 +176,72 @@ struct ConversationStatusInteractionTests {
         #expect(ConversationShortcut.changeAnimation(reduceMotion: true) == nil)
     }
 
+    @Test func errorShortcutOnlyClearsTheDisplayedOccurrencesAndClosesWhenEmpty() async throws {
+        _ = NSApplication.shared
+        let name = "conversation-errors-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let errors = (1...3).map { ConversationErrorRecord(localMessage: "private error \($0)") }
+        func bar(_ records: [ConversationErrorRecord], session: String = "a") -> some View {
+            ConversationShortcutBar(checklistBadge: nil, childCount: 0, runningChildren: false,
+                noticeCount: 0, showsQuickMessages: false,
+                errors: ConversationErrorList(records: records, host: "test", sessionID: session, defaults: defaults),
+                quickMessages: { _ in EmptyView() }, panel: { _, _ in EmptyView() })
+                .id(session)
+                .frame(width: 320, height: 400, alignment: .bottomLeading)
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+                .environment(\.accessibilityEnabled, true)
+                .transaction { $0.disablesAnimations = true }
+        }
+        let host = NSHostingView(rootView: bar(errors))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        let key = ConversationErrorRecord.dismissalKey(host: "test", sessionID: "a")
+        let shortcut = "conversation-errors-shortcut"
+        func press(_ id: String) async throws {
+            let button: AnyObject = try #require(controls(host).first { $0.identifier == id }?.element)
+            try #require(button.accessibilityPerformPress?() == true)
+            try await settle(host)
+        }
+        try await settle(host)
+        #expect(controls(host).first { $0.identifier == shortcut }?.text.contains("3") == true)
+        try await press(shortcut)
+        #expect(controls(host).contains { $0.identifier == "conversation-errors-clear-all" })
+        try await press(shortcut)
+        #expect(defaults.string(forKey: key) == nil, "Closing must not clear")
+        try await press(shortcut)
+        let area = try #require(scroll(host))
+        let document = try #require(area.documentView)
+        let bounds = area.documentVisibleRect
+        #expect(bounds.height <= 260)
+        // The lazy document is outside the host's AX subtree. Exercise the
+        // first card's actual clear button through a local mouse event.
+        try click(document, in: window, point: .init(x: bounds.maxX - 26,
+            y: document.isFlipped ? bounds.minY + 22 : bounds.maxY - 22))
+        try await settle(host)
+        #expect(defaults.string(forKey: key) == errors[0].dismissalID)
+        #expect(controls(host).first { $0.identifier == shortcut }?.text.contains("2") == true)
+        try await press("conversation-errors-clear-all")
+        #expect(!controls(host).contains { $0.identifier == shortcut })
+        #expect(scroll(host) == nil)
+        #expect(defaults.string(forKey: key)?.contains("private") == false)
+        host.rootView = bar(errors, session: "b")
+        try await settle(host)
+        #expect(controls(host).first { $0.identifier == shortcut }?.text.contains("3") == true)
+        host.rootView = bar(errors)
+        try await settle(host)
+        #expect(!controls(host).contains { $0.identifier == shortcut })
+        host.rootView = bar([ConversationErrorRecord(localMessage: "private error 1")] + errors)
+        try await settle(host)
+        #expect(controls(host).first { $0.identifier == shortcut }?.text.contains("1") == true)
+        #expect(scroll(host) == nil, "New errors must not auto-open the panel")
+    }
+
     @Test func scheduledTaskQueryRequiresAnActiveTaskInTheExactSession() async throws {
         let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1:4311")!)
         let api = ClientControlAPI(transport: BackendTransport(endpoint: endpoint, data: { request in

@@ -162,7 +162,6 @@ public struct MessageTextCard<Content: View>: View {
     private let cardHeight: CGFloat?
     private let status: UserMessageStatusPresentation?
     private let scrollsContent: Bool
-    private var showFailure: (() -> Void)? = nil
     private var resend: (() -> Void)? = nil
     private let rendersStatusGlow: Bool
     private let copy: () -> Void
@@ -196,7 +195,7 @@ public struct MessageTextCard<Content: View>: View {
     /// user explicitly chooses the menu's text-selection action.
     public init(messageID: String, role: Role, timestamp: String, showsActions: Bool,
                 actionsAlwaysVisible: Bool, cardWidth: CGFloat? = nil, cardHeight: CGFloat? = nil,
-                status: UserMessageStatusPresentation? = nil, resend: (() -> Void)? = nil, showFailure: (() -> Void)? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
+                status: UserMessageStatusPresentation? = nil, resend: (() -> Void)? = nil, surfaceRole: ConversationSurfaceRole? = nil, scrollsContent: Bool = false,
                 contentTopInset: CGFloat = MessageCardMetrics.contentInset,
                 contextMenu: MessageTextCardMenuConfiguration?,
                 copy: @escaping () -> Void,
@@ -207,7 +206,6 @@ public struct MessageTextCard<Content: View>: View {
         self.status = status
         self.contentTopInset = max(0, contentTopInset)
         self.resend = resend
-        self.showFailure = showFailure
         self.contextMenu = contextMenu
         self.rendersStatusGlow = false
         self.surfaceRole = surfaceRole
@@ -308,8 +306,8 @@ public struct MessageTextCard<Content: View>: View {
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
-                    if role == .user, resend != nil || showFailure != nil || status?.kind == .processingFailed || status?.kind == .deliveryFailed {
-                        FailedMessageResendButton(resend: resend, showFailure: showFailure, reason: status?.failureReason).id(messageID)
+                    if role == .user, let resend {
+                        FailedMessageResendButton(resend: resend, reason: status?.failureReason).id(messageID)
                     } else if role == .user, let status { UserMessageStatusIcon(status: status) }
                 }
                 .accessibilityValue(status?.detail(languageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "")
@@ -559,39 +557,34 @@ public struct ConversationMessageActions<Items: RandomAccessCollection>: View wh
 
 
 private struct FailedMessageResendButton: View {
-    let resend: (() -> Void)?
-    let showFailure: (() -> Void)?
+    let resend: () -> Void
     let reason: String?
     private static let failureStatus = UserMessageStatusPresentation(authoritativeStatus: "failed", legacyStatus: nil)!
     @State private var confirming = false
 
     var body: some View {
-        Button {
-            if resend == nil, let showFailure { showFailure() } else { confirming = true }
-        } label: {
+        Button { confirming = true } label: {
             UserMessageStatusIcon(status: Self.failureStatus)
                 .contentShape(Rectangle().inset(by: -3))
         }
         .buttonStyle(.corptieInline)
-        .accessibilityLabel(resend == nil ? Text("请求未完成") : Text("发送失败，重发消息"))
+        .accessibilityLabel(Text("发送失败，重发消息"))
         #if os(macOS)
         .conversationCard(isPresented: $confirming) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(resend == nil ? "请求未完成" : "确认重发这条消息？").font(.headline)
+                Text("确认重发这条消息？").font(.headline)
                 if let reason { Text(reason).font(.caption).textSelection(.enabled) }
                 HStack {
                     Button("取消") { confirming = false }.buttonStyle(.corptieInline)
-                    if let showFailure { Button("查看详情") { confirming = false; showFailure() }.buttonStyle(.corptieAction) }
-                    if let resend { Button("重发") { confirming = false; resend() }.buttonStyle(.corptieAction) }
+                    Button("重发") { confirming = false; resend() }.buttonStyle(.corptieAction)
                 }
             }
             .padding(12)
         }
         #else
-        .alert(resend == nil ? "请求未完成" : "确认重发这条消息？", isPresented: $confirming) {
+        .alert("确认重发这条消息？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
-            if let showFailure { Button("查看详情", action: showFailure) }
-            if let resend { Button("重发", action: resend) }
+            Button("重发", action: resend)
         } message: {
             if let reason { Text(reason) }
         }

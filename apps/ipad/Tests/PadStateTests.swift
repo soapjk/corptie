@@ -710,6 +710,18 @@ struct PadStateTests {
         #expect(workspace.outgoingStates["client:a"]?.contains("待核对") == false)
         #expect(workspace.drafts["session:a"] == "/goal build something")
         #expect(workspace.messages.count == 1)
+        #expect(workspace.conversationErrors.map(\.text) == [workspace.status])
+
+        workspace.pending = PendingCommand(requestID: "request_456", sessionID: "session:a",
+            kind: "send", serverID: "server:a", address: "https://example.invalid")
+        workspace.outgoingMessages["session:a"] = [ClientMessage(id: "client:b", text: "input")]
+        workspace.outgoingRequestIDs["request_456"] = "client:b"
+        workspace.outgoingStates["client:b"] = "Sending"
+        #expect(workspace.rejectBeforeDispatch(ClientServiceFailure(statusCode: 400, code: "INVALID_MESSAGE"), requestID: "request_456"))
+        #expect(workspace.conversationErrors.map(\.id) == ["client:b"])
+        #expect(workspace.status.isEmpty)
+        workspace.outgoingStates["client:b"] = "Sending"
+        #expect(workspace.conversationErrors.isEmpty)
     }
 
     @Test func timeoutConflictAndUnstructuredHTTPFailureRetainRequestIdentity() {

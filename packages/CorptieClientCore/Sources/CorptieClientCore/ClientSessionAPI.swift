@@ -301,6 +301,7 @@ public struct ClientMessageImage: Codable, Sendable, Equatable, Identifiable {
     public var geometry: MessageImageGeometry? { .init(pixelWidth: pixelWidth, pixelHeight: pixelHeight) }
 }
 extension ClientMessage: ConversationExecutionItem {
+    public var timelineReplyToMessageID: String? { replyAssociation?.replyToMessageId }
     public var timelineLegacyMessageStatus: String? { status }
     public var timelineIsLocalSubmission: Bool { sourceType == "local_submission" }
     public var timelineIsWithdrawn: Bool { withdrawn == true }

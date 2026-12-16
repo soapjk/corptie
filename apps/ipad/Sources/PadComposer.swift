@@ -67,6 +67,18 @@ struct PadConversationShortcuts: View {
         })
     }
 
+    private var errorList: ConversationErrorList {
+        let server = connection.serverID
+        let device = connection.deviceID
+        return ConversationErrorList(records: workspace.selection == sessionID ? workspace.conversationErrors : [],
+                                     host: server, device: device ?? "", sessionID: sessionID,
+                                     connected: connection.connected) {
+            guard workspace.selection == sessionID, connection.serverID == server,
+                  connection.deviceID == device else { throw CancellationError() }
+            return ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
+        }
+    }
+
     private var shortcutBar: some View {
         let plan = workspace.pinnedChecklist
         let session = workspace.detailSession(sessionID)
@@ -76,20 +88,20 @@ struct PadConversationShortcuts: View {
         return ConversationShortcutBar(checklistBadge: plan.map { "\($0.completedCount ?? 0)/\($0.steps.count)" },
             childCount: max(parent?.hierarchy?.childCount ?? 0, children.count),
             runningChildren: (parent?.hierarchy?.runningChildCount ?? 0) > 0,
-            noticeCount: workspace.conversationNotice.isEmpty ? 0 : 1, showsQuickMessages: true,
+            noticeCount: workspace.conversationNotice.isEmpty || workspace.noticeError != nil ? 0 : 1, showsQuickMessages: true,
             scheduledTaskCount: scheduledTaskCount,
             messageQueue: ConversationMessageQueue(state: workspace.messageQueue,
                 enabled: connection.connected && workspace.capabilities?.messageQueue != false) {
                 guard workspace.selection == sessionID else { throw CancellationError() }
                 return ClientSessionAPI(transport: try await connection.transport())
-            }, childProgress: childProgress) { panel in
+            }, childProgress: childProgress, errors: errorList) { panel in
             panel.messages(items: quickMessages,
                 enabled: workspace.sendControlEnabled(connection, sessionID: sessionID)
                     && workspace.importingImagesForSession != sessionID,
                 interaction: .touch(scope: quickMessageDragScope, hint: quickMessageSingleTap), send: sendQuickMessage)
         } panel: { tool, close in
             switch tool {
-            case .quick, .queue: EmptyView()
+            case .quick, .queue, .errors: EmptyView()
             case .checklist:
                 if let plan, plan.isExecutionChecklist {
                     ScrollView {
@@ -146,7 +158,7 @@ struct PadConversationShortcuts: View {
             case .notices:
                 Text(workspace.conversationNotice).accessibilityIdentifier("conversation-notice")
             }
-        }.id(sessionID)
+        }.id([connection.serverID, connection.deviceID ?? "", sessionID])
     }
 
 }
@@ -528,7 +540,7 @@ struct PadComposer: View {
                     await addPreparedImage(data, name: "照片.\(photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")")
                 }
             } catch {
-                workspace.conversationNotice = "照片导入失败，请重试。"
+                workspace.reportNoticeError("照片导入失败，请重试。")
             }
         }
     }
@@ -565,7 +577,7 @@ struct PadComposer: View {
                 await addPreparedImage(data, name: url.lastPathComponent)
             }
         } catch {
-            workspace.conversationNotice = "图片文件读取失败。"
+            workspace.reportNoticeError("图片文件读取失败。")
         }
     }
 
@@ -578,7 +590,7 @@ struct PadComposer: View {
             return
         }
         guard CGImageSourceCreateWithData(data as CFData, nil) != nil else {
-            workspace.conversationNotice = "无法识别这个图片文件。"
+            workspace.reportNoticeError("无法识别这个图片文件。")
             return
         }
         workspace.draftImages[sessionID, default: []].append(ClientDraftImage(fileName: name, data: data))
@@ -592,7 +604,7 @@ struct PadComposer: View {
             guard !Task.isCancelled else { return }
             addImage(image.data, name: image.fileName)
         } catch {
-            workspace.conversationNotice = "图片无法处理或尺寸过大，请选择其他图片。"
+            workspace.reportNoticeError("图片无法处理或尺寸过大，请选择其他图片。")
         }
     }
 }
