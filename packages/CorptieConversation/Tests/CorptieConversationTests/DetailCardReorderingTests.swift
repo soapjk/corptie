@@ -24,35 +24,32 @@ import CorptieClientCore
         controller.cancel()
     }
 
-    @Test func providerDragPreviewUsesItsPublishedCellHeight() async throws {
+    @Test func referenceDragPreviewUsesItsMeasuredCellHeight() async throws {
         let fixture = try Fixture()
         defer { fixture.close() }
         try await fixture.settle()
         let controller = try fixture.controller()
-        let provider = try #require(fixture.views(DetailCardProbe.View.self).first {
-            abs($0.bounds.size.width - 300) <= 1 && abs($0.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1
-        })
-        let height = provider.bounds.height
-        #expect(abs(height - ConversationDetailWidgetMetrics.referenceUnit) <= 1)
-        controller.begin("provider", at: CGPoint(x: 40, y: 250))
-        #expect(controller.draft?.source == "provider")
+        let height = try fixture.referencesCell().bounds.height
+        #expect(height > 0)
+        controller.begin("references", at: CGPoint(x: 40, y: 150))
+        #expect(controller.draft?.source == "references")
         #expect(abs(controller.preview.frame.height - height) <= 1)
         controller.cancel()
         #expect(fixture.defaults.object(forKey: "corptie.detail.cardKindOrder.v1") == nil)
     }
 
     @Test func draftReconcilesLiveInsertionsAndDeletesWithoutMutatingSource() throws {
-        let source = ["summary", "references", "provider"]
+        let source = ["summary", "references", "hits"]
         var draft = try #require(DetailCardReorderDraft(source: "summary", order: source))
         draft.insert(at: nil)
-        #expect(source == ["summary", "references", "provider"])
-        #expect(draft.order == ["references", "provider", "summary"])
+        #expect(source == ["summary", "references", "hits"])
+        #expect(draft.order == ["references", "hits", "summary"])
         #expect(draft.successor == nil)
-        let retained = draft.reconcile(["summary", "provider", "new"])
+        let retained = draft.reconcile(["summary", "hits", "new"])
         #expect(retained)
-        #expect(draft.order == ["provider", "summary", "new"])
+        #expect(draft.order == ["hits", "summary", "new"])
         #expect(draft.successor == "new")
-        let removed = draft.reconcile(["provider", "new"])
+        let removed = draft.reconcile(["hits", "new"])
         #expect(!removed)
     }
 
@@ -64,35 +61,31 @@ import CorptieClientCore
         controller.begin("summary", at: CGPoint(x: 50, y: 20))
         #expect(controller.draft?.source == "summary")
         #expect(controller.preview.image != nil)
-        // Provider is the full-width published-size card; the old 144pt
-        // half-cell selector no longer identifies any card in this fixture.
-        let target = try #require(fixture.views(DetailCardProbe.View.self).first {
-            abs($0.bounds.size.width - 300) <= 1 && abs($0.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1
-        })
+        let target = try fixture.referencesCell()
         let container = try #require(fixture.views(DetailCardReorderContainerProbe.View.self).first)
         let nativePoint = target.convert(CGPoint(x: target.bounds.midX,
             y: target.isFlipped ? target.bounds.maxY - 4 : 4), to: container)
         let dropPoint = CGPoint(x: nativePoint.x, y: container.bounds.maxY - nativePoint.y)
         controller.move(to: dropPoint)
         try await fixture.settle()
-        #expect(controller.draft?.order == ["provider", "summary", "references"])
-        #expect(fixture.arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: fixture.handle.store, context: .init(sessionKind: "assistantChat", taskID: nil, projectID: nil))).map(\.id) == ["summary", "provider", "references"])
+        #expect(controller.draft?.order == ["references", "summary", "hits"])
+        #expect(fixture.arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: fixture.handle.store, context: .init(sessionKind: "assistantChat", taskID: nil, projectID: nil))).map(\.id) == ["summary", "references", "hits"])
         #expect(fixture.defaults.object(forKey: "corptie.detail.cardKindOrder.v1") == nil)
         let cells = fixture.views(DetailCardProbe.View.self)
         #expect(cells.count == 3)
-        #expect(cells.contains { abs($0.bounds.width - 300) <= 1 && abs($0.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1 })
+        #expect(Set(cells.map { $0.bounds.height }).count > 1)
         #expect(cells.allSatisfy { $0.bounds.width == 300 && $0.bounds.height > 0 })
         controller.end(at: dropPoint)
         for _ in 0..<50 {
             if controller.draft == nil { break }
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(fixture.defaults.stringArray(forKey: "corptie.detail.cardKindOrder.v1") == ["provider", "chatSummary", "contextReferences"])
+        #expect(fixture.defaults.stringArray(forKey: "corptie.detail.cardKindOrder.v1") == ["contextReferences", "chatSummary", "memoryHits"])
         #expect(controller.draft == nil)
         #expect(controller.preview.image == nil)
         // A late end/cancel cannot save a second move or resurrect the preview.
         controller.end(at: CGPoint(x: 50, y: 30)); controller.cancel()
-        #expect(fixture.defaults.stringArray(forKey: "corptie.detail.cardKindOrder.v1") == ["provider", "chatSummary", "contextReferences"])
+        #expect(fixture.defaults.stringArray(forKey: "corptie.detail.cardKindOrder.v1") == ["contextReferences", "chatSummary", "memoryHits"])
     }
 
     @Test func cursorMovementDoesNotInvalidateCardOrderOrRecapturePreview() async throws {
@@ -201,9 +194,7 @@ import CorptieClientCore
             let scope = ClientDetailBusinessScope(serverID: "test", ownerID: "test", principalID: "test",
                 sessionID: "session:test", taskID: nil, projectID: nil)
             handle = ClientDetailBusinessRepository().entry(for: scope)
-            let selection = ClientDetailConfiguration.Selection(id: "test", title: "Test", choices: [], canSelect: false)
-            let adapters = ConversationDetailAdapters(configuration: .init(provider: selection, model: selection, reasoning: selection),
-                selectConfiguration: { _, _ in throw ClientDetailConfigurationFailure.unavailable }, reloadConfiguration: {},
+            let adapters = ConversationDetailAdapters(
                 readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
                 readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
                 worktreeAPI: { _ in throw ClientDetailConfigurationFailure.unavailable }, onWorktreeJob: { _ in }, resident: .init())
@@ -225,7 +216,10 @@ import CorptieClientCore
             var cards: [[String: Any]] = [
                 ["id": "references", "kind": "contextReferences", "version": 1, "revision": "1", "loadState": "ready", "data": ["items": [], "hasMore": false], "actions": []],
                 ["id": "provider", "kind": "provider", "version": 1, "revision": "1", "loadState": "ready",
-                 "data": ["providerId": "test", "name": "Test", "model": "Test", "reasoning": "", "switching": false, "providers": []], "actions": []]
+                 "data": ["providerId": "test", "name": "Test", "model": "Test", "reasoning": "", "switching": false, "providers": []], "actions": []],
+                ["id": "hits", "kind": "memoryHits", "version": 1, "revision": "1", "loadState": "ready",
+                 "data": ["items": [["memoryId": "memory-1", "kind": "preference", "content": "Test",
+                                      "unavailable": false, "snapshotAtRecall": true]], "hasMore": false], "actions": []]
             ]
             if includeSummary { cards.insert(["id": "summary", "kind": "chatSummary", "version": 1, "revision": "1", "loadState": "ready", "data": ["text": "Summary"], "actions": []], at: 0) }
             try handle.store.receive(ClientDetailBusinessDocument.decode(JSONSerialization.data(withJSONObject: [
@@ -236,6 +230,14 @@ import CorptieClientCore
         func views<T: NSView>(_ type: T.Type) -> [T] {
             func collect(_ view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap(collect) }
             return collect(host)
+        }
+        func referencesCell() throws -> DetailCardProbe.View {
+            // Window coordinates grow upwards. The legacy Provider payload must not reserve a row.
+            let cells = views(DetailCardProbe.View.self).sorted {
+                $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY
+            }
+            #expect(cells.count == 3)
+            return try #require(cells.dropFirst().first)
         }
         func controller() throws -> DetailCardReorderController { try #require(views(DetailCardReorderContainerProbe.View.self).first?.controller) }
         func settle() async throws { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(220)); host.layoutSubtreeIfNeeded() }

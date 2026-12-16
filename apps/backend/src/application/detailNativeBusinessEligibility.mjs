@@ -1,5 +1,5 @@
 // Business resource eligibility only. Native clients own card layout/style.
-export const NATIVE_BUSINESS_MODULES = Object.freeze(["focusTasks", "references", "artifacts", "memories", "memoryHits", "schedules", "provider", "turn", "worktree"]);
+export const NATIVE_BUSINESS_MODULES = Object.freeze(["focusTasks", "references", "artifacts", "memories", "memoryHits", "schedules", "turn", "worktree"]);
 export function eligibleNativeBusinessModules(scope) {
   const kind = scope.session.sessionKind;
   if (!["assistantChat", "projectChat", "worker"].includes(kind)) return [];

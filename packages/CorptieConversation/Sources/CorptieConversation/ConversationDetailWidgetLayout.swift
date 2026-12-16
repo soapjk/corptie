@@ -7,7 +7,7 @@ public enum ConversationDetailWidgetMetrics {
 }
 
 enum DetailCardViewport {
-    case content, provider, pagedCollection
+    case content, pagedCollection
 }
 
 private struct DetailCardViewportKey: EnvironmentKey {

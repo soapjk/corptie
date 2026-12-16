@@ -28,7 +28,8 @@ struct ConversationLegacyServerDetail: View {
     private var presentsRichDocument: Bool? {
         guard let presentationAPI else { return nil }
         guard !presentationAPI.negotiation.isLegacy else { return false }
-        return store.documentID != nil && !store.orderedCards.isEmpty ? true : nil
+        guard store.documentID != nil else { return nil }
+        return store.orderedCards.contains { $0.id != ConversationDetailRenderer.retiredProviderID } ? true : nil
     }
 
     public var body: some View {
@@ -119,6 +120,7 @@ public struct ConversationDetailRenderer: View {
     private let refreshing: Bool
     private let perform: (ClientDetailAction) -> Void
     private let actions: ConversationDetailActions
+    static let retiredProviderID = "business-provider"
     private var excludingCardIDs: Set<String> = []
     public init(store: ClientDetailStore, refreshing: Bool = false, perform: @escaping (ClientDetailAction) -> Void = { _ in }) {
         self.store = store; self.refreshing = refreshing; self.perform = perform
@@ -129,8 +131,11 @@ public struct ConversationDetailRenderer: View {
         self.excludingCardIDs = excludingCardIDs
         self.perform = { action in actions.perform(action, [:]) }
     }
+    var visibleCards: [ClientDetailCardState] {
+        store.orderedCards.filter { $0.id != Self.retiredProviderID && !excludingCardIDs.contains($0.id) }
+    }
     public var body: some View {
-        ForEach(store.orderedCards.filter { !excludingCardIDs.contains($0.id) }) { state in
+        ForEach(visibleCards) { state in
             ConversationDetailRenderedCard(state: state, refreshing: refreshing, perform: perform, actions: actions, scope: store.renderingScope)
         }
     }

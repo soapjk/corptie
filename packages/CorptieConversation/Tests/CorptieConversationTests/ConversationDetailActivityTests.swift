@@ -26,9 +26,7 @@ import AppKit
                         activity: ConversationDetailPresentationActivity?,
                         api: @escaping @Sendable () async throws -> ClientDetailAPI = { throw CancellationError() },
                         coordinator: (@MainActor @Sendable (ClientDetailAPI, String) async throws -> ClientDetailActionCoordinator)? = nil) -> ConversationServerDetail {
-        let selection = ClientDetailConfiguration.Selection(id: "fixture", title: "Fixture", choices: [], canSelect: false)
-        let adapters = ConversationDetailAdapters(configuration: .init(provider: selection, model: selection, reasoning: selection),
-            selectConfiguration: { _, _ in }, reloadConfiguration: {},
+        let adapters = ConversationDetailAdapters(
             readTurnSummary: { _ in throw CancellationError() }, readTurnTrace: { _, _ in throw CancellationError() },
             worktreeAPI: { _ in throw CancellationError() }, onWorktreeJob: { _ in }, resident: .init())
         return ConversationServerDetail(scope: "fixture", sessionID: scope.sessionID, context: .init(sessionKind: "task", taskID: nil, projectID: nil), coordinator: coordinator,

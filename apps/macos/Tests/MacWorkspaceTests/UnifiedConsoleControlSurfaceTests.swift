@@ -1031,6 +1031,12 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(picker.contains("ConversationModelPicker(search:"))
         #expect(mobile.contains("ConversationModelPicker(search:"))
         #expect(mobile.contains("adapter.select(.provider, provider)"))
+        for name in ["PadConversationInspector", "PadInspectorResources"] {
+            let inspector = try source(named: "../../../ipad/Sources/\(name).swift")
+            #expect(!inspector.contains("ConversationDetailProviderCard("))
+            #expect(!inspector.contains("PadDetailConfigurationAdapter("))
+            #expect(!inspector.contains("providerManagementID"))
+        }
     }
 
     @Test

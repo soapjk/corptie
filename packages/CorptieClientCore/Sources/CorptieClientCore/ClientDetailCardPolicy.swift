@@ -14,14 +14,14 @@ public struct ClientDetailContext: Equatable, Sendable {
 
 public enum ClientDetailCardKind: String, Sendable {
     case coordinationProgress
-    case sessionInfo, chatSummary, projectOverview, taskInfo, focusTasks, provider, worktree
+    case sessionInfo, chatSummary, projectOverview, taskInfo, focusTasks, worktree
     case artifacts, contextReferences, memoryHits, memoryResources, schedules, turnMetrics
 }
 
 public enum ClientDetailCardPolicy {
-    private static let chat: [ClientDetailCardKind] = [.chatSummary, .provider, .worktree, .contextReferences, .memoryHits, .schedules, .turnMetrics]
-    private static let project: [ClientDetailCardKind] = [.projectOverview, .focusTasks, .provider, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
-    private static let task: [ClientDetailCardKind] = [.taskInfo, .coordinationProgress, .provider, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
+    private static let chat: [ClientDetailCardKind] = [.chatSummary, .worktree, .contextReferences, .memoryHits, .schedules, .turnMetrics]
+    private static let project: [ClientDetailCardKind] = [.projectOverview, .focusTasks, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
+    private static let task: [ClientDetailCardKind] = [.taskInfo, .coordinationProgress, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
     private static func order(_ context: ClientDetailContext) -> [ClientDetailCardKind] {
         switch context.kind { case .chat: chat; case .project: project; case .task: task; case .legacy: [] }
     }

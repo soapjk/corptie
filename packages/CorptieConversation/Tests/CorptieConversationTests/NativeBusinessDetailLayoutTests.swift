@@ -18,9 +18,7 @@ import AppKit
         if ProcessInfo.processInfo.environment["CORPTIE_DETAIL_LAYOUT_LIVE_PAGING"] == "1" {
             fixtureAPI = ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(URL(string: "http://127.0.0.1:47321")!)), route: .desktop).nativeBusinessPolicy
         }
-        let selection = ClientDetailConfiguration.Selection(id: "test", title: "Test", choices: [], canSelect: false)
-        let adapters = ConversationDetailAdapters(configuration: .init(provider: selection, model: selection, reasoning: selection),
-            selectConfiguration: { _, _ in }, reloadConfiguration: {},
+        let adapters = ConversationDetailAdapters(
             readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
             readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
             worktreeAPI: { _ in throw ClientDetailConfigurationFailure.unavailable }, onWorktreeJob: { _ in }, resident: .init())

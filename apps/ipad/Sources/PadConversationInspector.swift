@@ -32,11 +32,11 @@ struct PadConversationInspector: View {
         let scope: ClientDetailActionScope
     }
     @State private var detailTaskEditor: TaskEditorDestination?
-    private enum NativeManagement: Identifiable {
-        case provider(String), worktree(String, ClientDetailActionScope)
-        var id: String { switch self { case .provider(let id): "provider:\(id)"; case .worktree(let id, _): "worktree:\(id)" } }
+    private struct WorktreeDestination: Identifiable {
+        let id: String
+        let authority: ClientDetailActionScope
     }
-    @State private var nativeManagement: NativeManagement?
+    @State private var worktreeDestination: WorktreeDestination?
     @State private var detailOpeningGeneration = UUID()
     @State private var richDetailReady: Bool?
     let detailPresentation: ConversationDetailPresentationRepository
@@ -106,28 +106,20 @@ struct PadConversationInspector: View {
             PadEditTaskSheet(connection: connection, commands: entityCommands, task: destination.task,
                 detailDefinition: destination.definition, detailScope: destination.scope, detailSessionID: sessionID) { }
         }
-        .sheet(item: $nativeManagement) { destination in
+        .sheet(item: $worktreeDestination) { destination in
             NavigationStack {
                 ScrollView {
-                    switch destination {
-                    case .provider(let id):
-                        PadInspectorResources(store: inspector, connection: connection, sessionID: sessionID, workspace: workspace,
-                            kind: kind, onOpenAutomation: onOpenAutomation, providerManagementID: id) { _ in
-                            EmptyView()
-                        } secondary: { EmptyView() }
-                    case .worktree(let id, let authority):
-                        ConversationWorktreeCard(sessionID: sessionID, refreshID: worktreeRefreshID,
-                            api: { try await pinnedWorktreeAPI(expectedWorktreeID: id, authority: authority) },
-                            onJob: { job in
-                                if job.status != "awaiting_confirmation" {
-                                    PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
-                                    if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
-                                }
-                            },openParent:{ id in if let target=permittedDetailSession(id) { workspace.selection=target } })
-                    }
+                    ConversationWorktreeCard(sessionID: sessionID, refreshID: worktreeRefreshID,
+                        api: { try await pinnedWorktreeAPI(expectedWorktreeID: destination.id, authority: destination.authority) },
+                        onJob: { job in
+                            if job.status != "awaiting_confirmation" {
+                                PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
+                                if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
+                            }
+                        },openParent:{ id in if let target=permittedDetailSession(id) { workspace.selection=target } })
                 }.padding()
                 .navigationTitle("原生管理")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { nativeManagement = nil }.buttonStyle(.corptieInline) } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { worktreeDestination = nil }.buttonStyle(.corptieInline) } }
             }
         }
         .onChange(of: inspector.connected) { _, connected in if !connected { detailDocument = nil; detailTaskEditor = nil } }
@@ -136,7 +128,7 @@ struct PadConversationInspector: View {
         .onChange(of: activeDetailDocumentIsCurrent) { _, current in if !current { detailDocument = nil } }
         .task(id: resourceScope) {
             richDetailReady = nil
-            detailOpeningGeneration = UUID(); nativeManagement = nil
+            detailOpeningGeneration = UUID(); worktreeDestination = nil
             detailDocument = nil
             detailTaskEditor = nil
             await inspector.observe(sessionID: sessionID, connection: connection)
@@ -148,12 +140,11 @@ struct PadConversationInspector: View {
         .onDisappear { retireNativeManagement() }
     }
     private func detailAdapters(_ session: ClientSession, references: ConversationReferenceManagement) -> ConversationDetailAdapters {
-        let config = PadDetailConfigurationAdapter(store: inspector, workspace: workspace, connection: connection, sessionID: sessionID)
         let authority = try? connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)
         let task = workspace.tasks.first { $0.id == session.taskId }
         let project = workspace.projects.first { $0.id == session.projectId }
         let turn = PadDetailTurnAdapter(store: inspector, workspace: workspace, connection: connection, sessionID: sessionID)
-        return ConversationDetailAdapters(configuration: config.configuration, selectConfiguration: config.select, reloadConfiguration: config.reload,
+        return ConversationDetailAdapters(
             readTurnSummary: turn.summary, readTurnTrace: turn.trace,
             worktreeAPI: { try await pinnedWorktreeAPI(expectedWorktreeID: $0, authority: authority) }, onWorktreeJob: { job in
                 if job.status != "awaiting_confirmation" {
@@ -171,7 +162,6 @@ struct PadConversationInspector: View {
                   action.available, action.kind == "navigation",
                   let target = action.target else { return false }
             if action.operation == "editor.open" {
-                if target.resourceType == "provider" { return inspector.snapshot?.environment["provider"].text == target.id && !inspector.busy && inspector.pending == nil }
                 if target.resourceType == "worktree" { return !target.id.isEmpty && !inspector.busy }
                 return canOpenTaskEditor(action)
             }
@@ -190,9 +180,7 @@ struct PadConversationInspector: View {
                   action.available, action.kind == "navigation",
                   let target = action.target else { return }
             if action.operation == "editor.open" {
-                if target.resourceType == "provider", inspector.snapshot?.environment["provider"].text == target.id, !inspector.busy, inspector.pending == nil {
-                    nativeManagement = .provider(target.id)
-                } else if target.resourceType == "worktree" {
+                if target.resourceType == "worktree" {
                     let token = detailOpeningGeneration, expected = target.id
                     Task {
                         do {
@@ -200,7 +188,7 @@ struct PadConversationInspector: View {
                             _ = try await ClientSessionWorktreeAPI(transport: connection.transport(), route: .pairedDevice, expectedWorktreeID: expected).detail(sessionID: sessionID)
                             guard token == detailOpeningGeneration, inspector.connected, inspector.snapshot?.sessionId == sessionID,
                                   try connection.detailActionScope(sessionID: sessionID, negotiation: .legacy) == scope else { return }
-                            nativeManagement = .worktree(expected, scope)
+                            worktreeDestination = .init(id: expected, authority: scope)
                         } catch { if token == detailOpeningGeneration { inspector.error = "Worktree 绑定已变化或无权读取" } }
                     }
                 } else { openTaskEditor(action) }
@@ -242,7 +230,7 @@ struct PadConversationInspector: View {
     private func detailArtifact(_ id: String) -> ClientInspectorValue? {
         inspector.snapshot?.residentDetailResource(kind: "artifact", id: id)
     }
-    private func retireNativeManagement() { detailOpeningGeneration = UUID(); nativeManagement = nil }
+    private func retireNativeManagement() { detailOpeningGeneration = UUID(); worktreeDestination = nil }
     private func pinnedWorktreeAPI(expectedWorktreeID: String? = nil, authority: ClientDetailActionScope?) async throws -> ClientSessionWorktreeAPI {
         guard let authority, try connection.detailActionScope(sessionID: sessionID, negotiation: .legacy) == authority else {
             throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED")

@@ -44,13 +44,11 @@ import AppKit
         #expect(top >= 0 && top <= 4)
     }
 
-    @Test func narrowProviderUsesItsFixedCellAndOnlyTheRailScrollOwner() async throws {
-        let selection = ClientDetailConfiguration.Selection(id: "test", title: "Model", choices: [], canSelect: false)
+    @Test func narrowSummaryFitsItsContentAndOnlyUsesTheRailScrollOwner() async throws {
         let host = NSHostingView(rootView: ConversationDetailDashboard {
-            VStack {
-                ConversationDetailProviderCard(configuration: .init(provider: selection, model: selection, reasoning: selection),
-                    scope: "test", select: { _, _ in }, reload: {}).environment(\.detailCardViewport, .provider)
-            }
+            ConversationDetailModuleCard(title: "会话摘要", systemImage: "text.alignleft") {
+                Text("摘要")
+            }.environment(\.detailCardViewport, .content)
         })
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 244, height: 600),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -66,9 +64,8 @@ import AppKit
         }
         #expect(scrolls(host).count == 1)
         let card = try #require(probes(host).first)
-        print("PROVIDER_NARROW frame=\(card.bounds)")
         #expect(card.bounds.width == 220)
-        #expect(abs(card.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1)
+        #expect(card.bounds.height > 0 && card.bounds.height < ConversationDetailWidgetMetrics.referenceUnit)
     }
 
     @Test func nativeBusinessGridSettlesWhileReorderingResizingAndUpdatingContent() async throws {
@@ -80,11 +77,8 @@ import AppKit
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let arrangement = ConversationDetailCardArrangement(defaults: defaults)
-        let selection = ClientDetailConfiguration.Selection(id: "test", title: "Test", choices: [], canSelect: false)
         let adapters = ConversationDetailAdapters(
-            configuration: .init(provider: selection, model: selection, reasoning: selection),
-            selectConfiguration: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
-            reloadConfiguration: {}, readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
+            readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
             readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
             worktreeAPI: { _ in throw ClientDetailConfigurationFailure.unavailable }, onWorktreeJob: { _ in }, resident: .init())
         let context = ClientDetailContext(sessionKind: "assistantChat", taskID: nil, projectID: nil)

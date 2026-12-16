@@ -27,9 +27,7 @@ import AppKit
             let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "test", principalID: "test",
                 sessionID: "session:current", taskID: "task:current", projectID: "project:current")
             handle = repository.entry(for: scope)
-            let selection = ClientDetailConfiguration.Selection(id: "fixture", title: "Fixture", choices: [], canSelect: false)
-            let adapters = ConversationDetailAdapters(configuration: .init(provider: selection, model: selection, reasoning: selection),
-                selectConfiguration: { _, _ in }, reloadConfiguration: {},
+            let adapters = ConversationDetailAdapters(
                 readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
                 readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
                 worktreeAPI: { _ in throw ClientDetailConfigurationFailure.unavailable }, onWorktreeJob: { _ in }, resident: .init())

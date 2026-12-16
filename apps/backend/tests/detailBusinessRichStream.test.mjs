@@ -73,7 +73,7 @@ test("rich internal attach never downgrades wrapper profile and first subscriber
   const { service } = setup(); let reads = 0, title = "Before";
   service.configureBusinessPorts(ports(name => { reads++; return name === "references"
     ? { items: [{ resource: { resourceType: "contextReference", id: "ref" }, displayName: title }] } : { items: [] }; }));
-  await service.prepareRichSnapshot("session", { authenticate: () => identity, ...profile }); assert.equal(reads, 9);
+  await service.prepareRichSnapshot("session", { authenticate: () => identity, ...profile }); assert.equal(reads, 8);
   title = "After"; // no consumer was attached, and no explicit invalidation was delivered
   service.v2Events.snapshot = () => { throw new Error("global legacy fallback must not run"); };
   const response = new Response(), request = structuredClone(input);
@@ -81,7 +81,7 @@ test("rich internal attach never downgrades wrapper profile and first subscriber
   const client = [...service.v2Events.clients][0];
   assert.deepEqual(client.detailCacheScope, detailDocumentCacheScope(identity, "session", profile));
   request.catalog = "native-v2"; request.clientCapabilities = [];
-  await tick(); assert.equal(reads, 18);
+  await tick(); assert.equal(reads, 16);
   const initial = frame(response.frames[0]); assert.equal(initial.name, "detail-snapshot");
   validateDetailV2(initial.value, profile); assert.match(initial.value.instances["business-references"].fields.body, /After/);
   const journal = service.v2Journal("session", { identity, ...profile });
@@ -222,7 +222,8 @@ test("prepared real business state crosses internal loopback identity/gzip with 
     const compressed = result.headers["content-encoding"] === "gzip"; assert.equal(compressed, encoding === "gzip");
     const state = JSON.parse(compressed ? gunzipSync(result.body) : result.body);
     validateDetailV2(state, profile); assert.equal(canonicalDetailV2(state), canonicalDetailV2(expected));
-    assert.equal(state.manifest.order.length, 10);
+    assert.equal(state.manifest.order.length, 9);
+    assert.ok(!state.instances["business-provider"]);
     assert.equal(state.instances["business-schedules"].fields.date0, "2026-10-11T12:00:00+08:00");
     assert.equal(state.instances["business-schedules"].fields.scheduledDate0, "2026-10-10T04:00:00Z");
     assert.match(state.instances["business-turn"].fields.body, /totalMs: 12/);

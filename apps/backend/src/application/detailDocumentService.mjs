@@ -31,8 +31,10 @@ function validateNativeSourcePage(data) {
     || !data.hasMore && data.sourceCursor != null) throw failure("DETAIL_SOURCE_CURSOR_INVALID", 500);
 }
 const knownDependencies = new Set(DETAIL_RESOURCE_TYPES);
-const richHostModules = DETAIL_RICH_BUSINESS_MODULES;
-const modulesFor = profile => profile.catalog === DETAIL_COMPONENTS_PROFILE_2 ? DETAIL_PRESENTATION_BUSINESS_MODULES : richHostModules;
+// The older wire catalogs still describe provider cards, but live Detail no longer reads them.
+const richHostModules = DETAIL_RICH_BUSINESS_MODULES.filter(name => name !== "provider");
+const presentationHostModules = DETAIL_PRESENTATION_BUSINESS_MODULES.filter(name => name !== "provider");
+const modulesFor = profile => profile.catalog === DETAIL_COMPONENTS_PROFILE_2 ? presentationHostModules : richHostModules;
 export const DETAIL_CAPABILITIES_ACCEPT_V2 = "application/json; corptie-detail-capabilities=2";
 export function detailCapabilitiesVersion(accept) {
   if (accept === "application/json") return 1;
@@ -342,7 +344,7 @@ export class DetailDocumentService {
     if (version !== 2) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
     const catalogs = [{ id: "native-v2", requiredCapabilities: [], writes: false, pagination: false }];
     if (richRead) catalogs.push({ id: "native-v2-components-1", requiredCapabilities: legacy.requiredCapabilities, writes, pagination });
-    if (this.#richReadEnabled && this.businessReader && DETAIL_PRESENTATION_BUSINESS_MODULES.every(name => this.businessReader.ports[name])) {
+    if (this.#richReadEnabled && this.businessReader && presentationHostModules.every(name => this.businessReader.ports[name])) {
       catalogs.push({ id: DETAIL_COMPONENTS_PROFILE_2, requiredCapabilities: legacy.requiredCapabilities, writes, pagination });
     }
     return { schemaVersion: 2, catalogs };

@@ -63,10 +63,6 @@ public enum ConversationReferenceOperation: String, Identifiable {
             self.taskTitle = taskTitle; self.projectName = projectName; self.projectDescription = projectDescription
         }
     }
-    let providerIcon: Image?
-    let configuration: ClientDetailConfiguration?
-    let selectConfiguration: @MainActor (ClientDetailConfiguration.Field, String) async throws -> Void
-    let reloadConfiguration: @MainActor () async -> Void
     let readTurnSummary: @MainActor (String) async throws -> ClientTurnSummary
     let readTurnTrace: @MainActor (String, String?) async throws -> ClientTurnTrace
     let worktreeAPI: @MainActor (String?) async throws -> ClientSessionWorktreeAPI
@@ -77,10 +73,7 @@ public enum ConversationReferenceOperation: String, Identifiable {
     let manageMemory: (@MainActor () -> Void)?
     let openArtifact: ((ClientResourceFocus) -> Void)?
     let openSession: ((String) -> Void)?
-    public init(configuration: ClientDetailConfiguration? = nil, providerIcon: Image? = nil,
-                selectConfiguration: @escaping @MainActor (ClientDetailConfiguration.Field, String) async throws -> Void = { _, _ in throw ClientDetailConfigurationFailure.unavailable },
-                reloadConfiguration: @escaping @MainActor () async -> Void = {},
-                readTurnSummary: @escaping @MainActor (String) async throws -> ClientTurnSummary,
+    public init(readTurnSummary: @escaping @MainActor (String) async throws -> ClientTurnSummary,
                 readTurnTrace: @escaping @MainActor (String, String?) async throws -> ClientTurnTrace,
                 worktreeAPI: @escaping @MainActor (String?) async throws -> ClientSessionWorktreeAPI,
                 onWorktreeJob: @escaping @MainActor (ClientWorktreeJob) -> Void,
@@ -89,9 +82,7 @@ public enum ConversationReferenceOperation: String, Identifiable {
                 manageMemory: (@MainActor () -> Void)? = nil,
                 openArtifact: ((ClientResourceFocus) -> Void)? = nil,
                 openSession: ((String) -> Void)? = nil) {
-        self.providerIcon = providerIcon
-        self.configuration = configuration; self.selectConfiguration = selectConfiguration
-        self.reloadConfiguration = reloadConfiguration; self.readTurnSummary = readTurnSummary; self.readTurnTrace = readTurnTrace
+        self.readTurnSummary = readTurnSummary; self.readTurnTrace = readTurnTrace
         self.worktreeAPI = worktreeAPI; self.onWorktreeJob = onWorktreeJob; self.resident = resident
         self.turnSnapshot = turnSnapshot
         self.referenceManagement = referenceManagement
