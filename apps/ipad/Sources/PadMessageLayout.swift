@@ -25,6 +25,15 @@ enum PadMessageLayout {
             self.naturalWidth = naturalWidth
         }
 
+        func cachedSize(width: CGFloat, view: UITextView) -> CGSize? {
+            cachedSize(for: MeasurementKey(width: width, view: view))
+        }
+
+        func cachedSize(for key: MeasurementKey) -> CGSize? {
+            guard PadMessageLayout.reusesMeasurements else { return nil }
+            return sizes[key]
+        }
+
         func size(width: CGFloat, view: UITextView) -> CGSize {
             #if DEBUG
             PadMessageLayout.sizeQueries &+= 1
@@ -46,7 +55,8 @@ enum PadMessageLayout {
         }
     }
 
-    private struct MeasurementKey: Hashable {
+    // Also compare an in-flight result against exactly the same native configuration.
+    struct MeasurementKey: Hashable {
         let width: CGFloat
         let top: CGFloat
         let left: CGFloat
@@ -102,6 +112,14 @@ enum PadMessageLayout {
     }
 
     static func removeAllCachedEntries() { cache.removeAllObjects() }
+
+    static func fullLaneCardWidth(_ lane: CGFloat) -> CGFloat {
+        min(MessageBubbleWidthPolicy.maximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: lane))
+    }
+
+    static func fullLaneTextWidth(_ lane: CGFloat) -> CGFloat {
+        fullLaneCardWidth(lane) - MessageBubbleWidthPolicy.horizontalPadding
+    }
 
     /// Body width the shared policy clamps: full lane for rich Markdown, glyph bounds otherwise.
     static func bodyWidth(text: String, style: MessageMarkdown.Style) -> CGFloat {

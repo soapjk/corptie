@@ -305,8 +305,8 @@ final class NativeTimelineLayoutCache {
         let attributedText: NSAttributedString
         let richBlocks: [RichBlock]
         let processBlocks: [ProcessBlock]
-        let cardWidth: CGFloat
-        let textHeight: CGFloat
+        var cardWidth: CGFloat
+        var textHeight: CGFloat
         let rawStatusHeight: CGFloat
         var rowHeight: CGFloat
         /// Painted card height, excluding the separator and exterior row insets.
@@ -364,6 +364,16 @@ final class NativeTimelineLayoutCache {
         let identity = AppKitChatRowReuseIdentity(id: row.id, contentRevision: row.contentRevision)
         let reusable = previous.flatMap {
             $0.typography == typography && $0.sourceIdentity == identity && $0.sourceSessionID == row.sessionID ? $0 : nil
+        }
+        // The plan only attaches a baseline to an ordinary, already mounted text leaf.
+        // Keep its resolved content and metrics, without constructing empty image or block layouts.
+        if var layout = reusable, let resize, resize.baseline != nil, let index = resize.prose,
+           resolvedCardWidth == resize.cardWidth, heights.indices.contains(index),
+           heights[index] > 0, heights[index].isFinite, row.images.isEmpty,
+           layout.timeSeparatorHeight == (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0) {
+            layout.cardWidth = resize.cardWidth
+            layout.textHeight = heights[index]
+            return layout
         }
         let naturalWidthMetrics = ChatBubbleWidthPolicy.prepareWidth(for: row, typography: typography,
             reusing: reusable?.naturalWidthMetrics)

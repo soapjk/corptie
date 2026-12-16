@@ -40,6 +40,36 @@ final class PadNativeTimelineHandle {
     var presentationHandle: PadNativeTimelineHandle { get }
 }
 
+/// The collection owns data identity. Only this hosted row observes its lane.
+@MainActor @Observable final class PadTimelineLane {
+    let id: String
+    private(set) var width: CGFloat
+    let allowsPreview: Bool
+    @ObservationIgnored weak var target: PadMessageText.Coordinator?
+
+    init(id: String, width: CGFloat, allowsPreview: Bool) {
+        self.id = id
+        self.width = width
+        self.allowsPreview = allowsPreview
+    }
+
+    func apply(_ next: CGFloat) {
+        if width != next { width = next }
+    }
+}
+
+private struct PadHostedRow<Row: View>: View {
+    let lane: PadTimelineLane
+    let content: (String, CGFloat) -> Row?
+
+    var body: some View {
+        let width = lane.width
+        content(lane.id, width)
+            .frame(width: width)
+            .environment(\.padResizeLane, lane)
+    }
+}
+
 struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentable {
     let ids: [String]
     let versions: [String: PadNativeTimelineRowVersion]
@@ -52,6 +82,7 @@ struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentab
     var bottomOverlayHeight: CGFloat = 0
     var imageStore: PadMessageImageStore? = nil
     var tracksVisibleFrames = true
+    var resizeMode = ConversationTextMeasurement.ResizeMode.configured
     var rowAliases: [String: String] = [:]
     let row: (String, CGFloat) -> Row
     let composer: Composer
@@ -90,6 +121,20 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private var configuredWidth: CGFloat = 0
     private var needsRows = false
     private var rowsScheduled = false
+    private var needsVisibleRepair = false
+    private var suspended = false
+    private typealias Measurement = ConversationTextMeasurement
+    private var previewWorker: Measurement?
+    private var previewTask: Task<Void, Never>?
+    private weak var activeLane: PadTimelineLane?
+    private var latestLaneWidth: CGFloat?
+    private var previewGeneration: UInt64 = 0
+    private var interactiveResize = false
+    private var previewBlocked = false
+    private var previewDeadline: ContinuousClock.Instant?
+    private var resizeObservers: Set<AnyCancellable> = []
+    private(set) var snapshotCount = 0
+    private(set) var previewCommits = 0
     private var following = true
     private var userScrolling = false
     private var imageGeometryCommits: [@MainActor () -> Void] = []
@@ -171,23 +216,11 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         }
         dataSource = ChatLayoutDiffableDataSource(collectionView: collection) { [weak self] collection, path, id in
             guard let self else { return nil }
-            let cell = collection.dequeueReusableCell(withReuseIdentifier: "message", for: path)
-            (cell as? TimelineCell)?.allowsAnimatedLayout = { [weak self] in
-                guard let self else { return false }
-                return self.keyboardChanging || self.input.keyboard.isChanging
+            guard let cell = collection.dequeueReusableCell(withReuseIdentifier: "message", for: path) as? TimelineCell else {
+                return nil
             }
             let width = max(1, collection.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
-            let content = self.input.row(id, width)
-            let insertion = self.liveInsertion.flatMap { $0.id == id ? $0.time : nil }
-            cell.contentConfiguration = UIHostingConfiguration {
-                // Native reuse must not carry one message's SwiftUI state or
-                // render identity into another message. Same-ID updates keep
-                // their state; a reused cell gets the new row's identity.
-                content.frame(width: width).environment(\.conversationLiveInsertionTime, insertion).id(id)
-            }.margins(.all, 0)
-            cell.backgroundColor = .clear
-            cell.clipsToBounds = false
-            cell.contentView.clipsToBounds = false
+            self.configureCell(cell, id: id, laneWidth: width)
             return cell
         }
         collection.afterLayout = { [weak self] in
@@ -207,6 +240,77 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         }
     }
 
+    private func configureCell(_ cell: TimelineCell, id: String, laneWidth width: CGFloat) {
+        cell.allowsAnimatedLayout = { [weak self] in
+            guard let self else { return false }
+            return self.keyboardChanging || self.input.keyboard.isChanging
+        }
+        if let activeLane, cell.lane === activeLane {
+            finishVisiblePreview(discard: true)
+        }
+        let insertion = liveInsertion.flatMap { $0.id == id ? $0.time : nil }
+        if input.resizeMode == .baseline {
+            let content = input.row(id, width)
+            cell.contentConfiguration = UIHostingConfiguration {
+                content.frame(width: width).environment(\.conversationLiveInsertionTime, insertion).id(id)
+            }.margins(.all, 0)
+        } else {
+            let lane = cell.bindWidth(id: id, width: width, allowsPreview: input.resizeMode == .preview)
+            cell.contentConfiguration = UIHostingConfiguration {
+                PadHostedRow<Row>(lane: lane) { [weak self] id, width in
+                    self?.input.row(id, width)
+                }
+                .environment(\.conversationLiveInsertionTime, insertion).id(id)
+            }.margins(.all, 0)
+        }
+        cell.backgroundColor = .clear
+        cell.clipsToBounds = false
+        cell.contentView.clipsToBounds = false
+    }
+
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        guard let lane = (cell as? TimelineCell)?.lane, lane !== activeLane,
+              collectionView.bounds.width > 2 * PadTimelineLayoutMetrics.horizontalMargin else { return }
+        lane.apply(collectionView.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        if let activeLane, (cell as? TimelineCell)?.lane === activeLane {
+            finishVisiblePreview(discard: true)
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if suspended {
+            suspended = false
+            composerHost?.rootView = input.composer
+            if needsRows || needsVisibleRepair || configuredWidth != effectiveCollectionWidth {
+                scheduleRowsForWidthChange()
+            }
+        }
+        guard input.resizeMode != .baseline, let scene = view.window?.windowScene else { return }
+        resizeObservers.removeAll()
+        scene.publisher(for: \.effectiveGeometry, options: [.initial, .new])
+            .map(\.isInteractivelyResizing).removeDuplicates()
+            .sink { [weak self] active in self?.setInteractiveResize(active) }
+            .store(in: &resizeObservers)
+        NotificationCenter.default.publisher(for: UIScene.didEnterBackgroundNotification, object: scene)
+            .sink { [weak self] _ in self?.setInteractiveResize(false) }
+            .store(in: &resizeObservers)
+        NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)
+            .sink { [weak self] _ in self?.interruptPreview() }
+            .store(in: &resizeObservers)
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        interruptPreview()
+        previewWorker = nil
+    }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         layingOutContainer = true
@@ -221,6 +325,13 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        resizeObservers.removeAll()
+        interactiveResize = false
+        previewDeadline = nil
+        suspended = true
+        if activeLane != nil { needsVisibleRepair = true }
+        finishVisiblePreview(discard: true)
+        previewWorker = nil
         save()
     }
 
@@ -236,6 +347,10 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         let previous = input
         input = next
         guard isViewLoaded else { return }
+        if suspended {
+            needsRows = needsRows || previous.ids != next.ids || versions != next.versions
+            return
+        }
         composerHost?.rootView = next.composer
         // sizingOptions propagates actual intrinsic-size changes. Invalidating
         // again on every presentation update needlessly relayouts the timeline.
@@ -269,6 +384,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         input.handle.jump = { [weak self] in self?.jumpToLatest() }
         input.handle.scrollToEntry = { [weak self] id in
             guard let self else { return }
+            self.interruptPreview()
             let id = PadTimelineReadingPosition.resolve(id) { self.input.rowAliases[$0] } ?? id
             self.following = false
             self.intentRevision &+= 1
@@ -280,6 +396,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             guard let self else { return }
             self.userScrolling = active
             if active {
+                self.interruptPreview()
                 self.intentRevision &+= 1
                 self.input.onUserInteraction()
                 self.following = false
@@ -302,7 +419,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
 
     private func applyRows() {
         guard !applying else { return }
-        let width = collection.bounds.width.rounded(.down)
+        let width = effectiveCollectionWidth
         // Never create fixed-width card content before Auto Layout has given
         // the collection its real lane width.
         guard width > 2 * PadTimelineLayoutMetrics.horizontalMargin else {
@@ -310,13 +427,14 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             return
         }
         needsRows = false
-        let widthChanged = width != configuredWidth
+        let widthChanged = input.resizeMode == .baseline && width != configuredWidth
         let anchor = (placed && !following && !userScrolling ? position() : nil)?
             .resolvingRowID { input.rowAliases[$0] }
         pendingRestore = pendingRestore?.resolvingRowID { input.rowAliases[$0] }
         settledRestore = settledRestore?.resolvingRowID { input.rowAliases[$0] }
         resizeAnchor = resizeAnchor?.resolvingRowID { input.rowAliases[$0] }
         let anchorRevision = intentRevision
+        snapshotCount += 1
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(input.ids)
@@ -333,7 +451,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         // No row insertion/fade animation competing with keyboard animation.
         dataSource.apply(snapshot, animatingDifferences: false, commitAlongsideUpdates: {
             self.versions = nextVersions
-            self.configuredWidth = width
+            if self.configuredWidth == 0 || widthChanged { self.configuredWidth = width }
         }) { [weak self] in
             guard let self else { return }
             self.applying = false
@@ -358,6 +476,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
 
 
     private func jumpToLatest() {
+        interruptPreview()
         intentRevision &+= 1
         // Cancel inertia AND an active finger/scrollbar drag before taking ownership.
         collection.panGestureRecognizer.isEnabled = false
@@ -383,10 +502,10 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
 
     private func reconcileLayout() {
-        guard !reconciling, !updatingInsets else { return }
+        guard !detached, !suspended, !reconciling, !updatingInsets else { return }
         synchronizeReadingInsets()
         if !applying, collection.bounds.width > 2 * PadTimelineLayoutMetrics.horizontalMargin,
-           needsRows || configuredWidth != collection.bounds.width.rounded(.down) {
+           needsRows || configuredWidth != effectiveCollectionWidth {
             if placed, !following, !userScrolling, pendingRestore == nil {
                 pendingRestore = resizeAnchor ?? position()
             }
@@ -396,7 +515,13 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         guard !reconciling, !applying, input.ready, collection.bounds.height > 0,
               !input.ids.isEmpty else { publish(); return }
         reconciling = true
-        defer { reconciling = false; publish() }
+        defer {
+            reconciling = false
+            if let host = activeLane?.target?.host, host.hasUncoveredContent(in: visiblePart(of: host)) {
+                interruptPreview()
+            }
+            publish()
+        }
         let resized = lastViewport != collection.bounds.size || lastInsets != collection.contentInset
         lastViewport = collection.bounds.size
         lastInsets = collection.contentInset
@@ -487,8 +612,212 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.detached else { return }
             self.rowsScheduled = false
-            self.applyRows()
+            guard !self.applying, !self.suspended else { return }
+            if self.needsRows || self.input.resizeMode == .baseline {
+                self.applyRows()
+            } else {
+                self.applyVisibleWidth()
+            }
         }
+    }
+
+    private var effectiveCollectionWidth: CGFloat {
+        let width = collection.bounds.width
+        return input.resizeMode == .baseline ? width.rounded(.down) : width
+    }
+
+    private func visiblePart(of host: UIView) -> CGRect {
+        host.convert(collection.bounds, from: collection).intersection(host.bounds)
+    }
+
+    // A scene transition is a permission to sample, not a layout proposal.
+    // A rotation or a keyboard resize never starts a repeating clock.
+    func setInteractiveResize(_ active: Bool) {
+        guard input.resizeMode != .baseline, active != interactiveResize, !detached else { return }
+        interactiveResize = active
+        previewBlocked = false
+        if !active {
+            finishVisiblePreview()
+            previewWorker = nil
+            previewDeadline = nil
+        }
+    }
+
+    private func interruptPreview() {
+        if interactiveResize { previewBlocked = true }
+        if activeLane != nil || previewTask != nil { finishVisiblePreview(forInput: true) }
+    }
+
+    private func finishVisiblePreview(discard: Bool = false, forInput: Bool = false) {
+        previewGeneration &+= 1
+        previewTask?.cancel()
+        previewTask = nil
+        latestLaneWidth = nil
+        guard let lane = activeLane else { return }
+        activeLane = nil
+        let width = collection.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        let update = !discard && !detached && !suspended && width > 0 && lane.width != width
+        // Geometry-only rows have no layer host, but they still own a deferred lane width.
+        let host = lane.target?.host
+        let wasPresenting = host?.isPresenting == true
+        if discard { lane.target?.clearMeasuredSize() }
+        host?.finish(discard: discard || (update && !forInput))
+        if update { lane.apply(width) }
+        if !discard && !detached && (update || wasPresenting) { collection.setNeedsLayout() }
+    }
+
+    private func applyVisibleWidth() {
+        let width = effectiveCollectionWidth
+        let laneWidth = width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        guard laneWidth > 0, !detached else { return }
+        guard needsVisibleRepair || configuredWidth != width else { reconcileLayout(); return }
+        needsVisibleRepair = false
+        configuredWidth = width
+        let canSample = interactiveResize && !previewBlocked && !userScrolling && !keyboardChanging &&
+            !input.keyboard.isChanging && input.handle.owner == owner
+        let textWidth = canSample ? PadMessageLayout.fullLaneTextWidth(laneWidth) : 0
+        var selected: PadTimelineLane?
+        var visibleHeight: CGFloat = 0
+        // The selected row keeps its last accepted width while the worker runs.
+        // Every other visible row can accept the new lane immediately.
+        for cell in collection.visibleCells {
+            guard let lane = (cell as? TimelineCell)?.lane else { continue }
+            if canSample, let target = lane.target, activeLane == nil || activeLane === lane,
+               PadMessageLayout.fullLaneTextWidth(lane.width) != textWidth, target.canPrepare,
+               let surface = target.surface {
+                let height = visiblePart(of: surface).height
+                if height > visibleHeight {
+                    selected?.apply(laneWidth)
+                    selected = lane
+                    visibleHeight = height
+                    continue
+                }
+            }
+            lane.apply(laneWidth)
+        }
+        if let lane = selected {
+            if previewDeadline == nil {
+                // One discrete width change must never pay for a preview.
+                lane.apply(laneWidth)
+                previewDeadline = .now.advanced(by: Measurement.PreviewPolicy.interval)
+            } else {
+                activeLane = lane
+                latestLaneWidth = laneWidth
+                if let host = lane.target?.host, host.onInput == nil {
+                    host.onInput = { [weak self] in self?.interruptPreview() }
+                    host.onInstall = { [weak self] in self?.previewCommits += 1 }
+                }
+                schedulePreview()
+            }
+        } else if activeLane != nil || previewTask != nil {
+            finishVisiblePreview()
+        }
+        collection.setNeedsLayout()
+        reconcileLayout()
+    }
+
+    private struct PreviewSample {
+        let request: Measurement.Request
+        let preview: Measurement.PreviewRequest?
+        let key: PadMessageLayout.MeasurementKey
+        let laneWidth: CGFloat
+        weak var target: PadMessageText.Coordinator?
+        let revision: UInt64
+        let hostRevision: UInt64?
+        let oldLine: CGFloat?
+    }
+
+    private func prepareVisiblePreview() -> PreviewSample? {
+        guard let lane = activeLane, let target = lane.target, let surface = target.surface,
+              let native = target.native, let width = latestLaneWidth,
+              !detached, !suspended, interactiveResize, !previewBlocked, !applying, !userScrolling,
+              !keyboardChanging, !input.keyboard.isChanging, input.handle.owner == owner,
+              target.canPrepare else { return nil }
+        let visible = visiblePart(of: surface)
+        let bodyWidth = PadMessageLayout.fullLaneTextWidth(width)
+        guard !visible.isEmpty, bodyWidth != PadMessageLayout.fullLaneTextWidth(lane.width) else { return nil }
+        let key = PadMessageLayout.MeasurementKey(width: bodyWidth, view: native)
+        guard let source = target.prepareMeasurement(key: key) else { return nil }
+        let placement = target.placement(visible: visible, followsLatest: following)
+        let preview: Measurement.PreviewRequest?
+        var character: Int?
+        if let placement, let host = target.host, lane.allowsPreview,
+           Measurement.PreviewPolicy.allocation(width: bodyWidth, height: visible.height, scale: key.displayScale) != nil {
+            preview = Measurement.PreviewRequest(index: 0, placement: placement.0,
+                viewportHeight: collection.bounds.height, scale: key.displayScale, traits: host.traitCollection)
+        } else {
+            preview = nil
+            if let placement, case .line(let index, _) = placement.0 { character = index }
+        }
+        let request = Measurement.Request(source, width: bodyWidth, lineAnchor: character)
+        return PreviewSample(request: request, preview: preview, key: key, laneWidth: width, target: target,
+                             revision: target.revision, hostRevision: target.host?.revision, oldLine: placement?.1)
+    }
+
+    private func schedulePreview() {
+        guard previewTask == nil, latestLaneWidth != nil else { return }
+        let generation = previewGeneration
+        let deadline = previewDeadline
+        previewTask = Task(priority: .userInitiated) { [weak self] in
+            if let deadline, deadline > .now {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled, self?.previewGeneration == generation else { return }
+            guard let sample = self?.prepareVisiblePreview() else {
+                self?.finishVisiblePreview()
+                return
+            }
+            self?.latestLaneWidth = nil
+            self?.previewDeadline = .now.advanced(by: Measurement.PreviewPolicy.interval)
+            let worker = self?.previewWorker ?? Measurement()
+            self?.previewWorker = worker
+            let result = await worker.layoutBatch([sample.request], preview: sample.preview)
+            guard !Task.isCancelled, let self, self.previewGeneration == generation else { return }
+            self.previewTask = nil
+            self.commitVisiblePreview(result, sample: sample)
+        }
+    }
+
+    private func commitVisiblePreview(_ result: Measurement.BatchResult?, sample: PreviewSample) {
+        guard interactiveResize, !previewBlocked, !userScrolling, !detached, !applying, !suspended,
+              !keyboardChanging, !input.keyboard.isChanging, input.handle.owner == owner,
+              let lane = activeLane, let target = lane.target, target === sample.target,
+              target.revision == sample.revision, target.host?.revision == sample.hostRevision,
+              target.canPrepare, let surface = target.surface, !visiblePart(of: surface).isEmpty,
+              let result, let height = result.heights.first else {
+            finishVisiblePreview()
+            return
+        }
+        let actualWidth = collection.bounds.width - 2 * PadTimelineLayoutMetrics.horizontalMargin
+        let latest = PadMessageLayout.fullLaneTextWidth(actualWidth)
+        let displayed = PadMessageLayout.fullLaneTextWidth(lane.width)
+        let size = CGSize(width: sample.request.width, height: height)
+        guard Measurement.PreviewPolicy.accepts(width: size.width, displayed: displayed, latest: latest) else {
+            if latest == displayed { finishVisiblePreview() }
+            else { latestLaneWidth = actualWidth; schedulePreview() }
+            return
+        }
+        guard target.acceptMeasuredSize(size, key: sample.key) else {
+            finishVisiblePreview()
+            return
+        }
+        if !following, let oldLine = sample.oldLine, let newLine = result.linePosition?.top,
+           let anchor = pendingRestore ?? settledRestore ?? position(), anchor.entryID == lane.id {
+            pendingRestore = .init(followsLatest: false, entryID: lane.id,
+                minY: anchor.minY - Double(newLine - oldLine), updatedAt: anchor.updatedAt)
+        }
+        // Publish the exact size before SwiftUI can ask the native view for the new width.
+        // A failed raster does not invalidate the TextKit result.
+        if let host = target.host, case .ready(let band) = result.preview,
+           band.size == size, band.scale == sample.key.displayScale {
+            host.stage(band)
+        } else if let host = target.host, host.isPresenting {
+            host.finish(discard: true)
+        }
+        lane.apply(latest == size.width ? actualWidth : sample.laneWidth)
+        collection.setNeedsLayout()
+        latestLaneWidth = latest == size.width ? nil : actualWidth
+        schedulePreview()
     }
 
     private func position() -> PadTimelineReadingPosition? {
@@ -515,6 +844,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.detached, self.input.handle.owner == self.owner else { return }
             self.publishing = false
+            if self.suspended || (!self.userScrolling && self.rowsScheduled && self.input.resizeMode != .baseline) { return }
             if self.input.handle.hasNewMessagesBelow != self.unreadBelow {
                 self.input.handle.hasNewMessagesBelow = self.unreadBelow
             }
@@ -551,6 +881,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        interruptPreview()
         intentRevision &+= 1
         input.onUserInteraction()
         userScrolling = true
@@ -580,6 +911,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     func detach() {
         save()
         detached = true
+        resizeObservers.removeAll()
+        finishVisiblePreview(discard: true)
+        previewWorker = nil
         keyboardObservers.removeAll()
         collection.afterLayout = nil
         collection.allowsAnimatedLayout = nil
@@ -625,6 +959,25 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
 /// UIKit applies attributes outside layoutSubviews too. Prevent an ambient
 /// UIView transaction from interpolating different rows' positions/heights.
 @MainActor private final class TimelineCell: UICollectionViewCell {
+    private(set) var lane: PadTimelineLane?
+
+    func bindWidth(id: String, width: CGFloat, allowsPreview: Bool) -> PadTimelineLane {
+        if let lane, lane.id == id, lane.allowsPreview == allowsPreview {
+            lane.apply(width)
+            return lane
+        }
+        lane?.target?.unbind()
+        let next = PadTimelineLane(id: id, width: width, allowsPreview: allowsPreview)
+        lane = next
+        return next
+    }
+
+    override func prepareForReuse() {
+        lane?.target?.unbind()
+        lane = nil
+        super.prepareForReuse()
+    }
+
     var allowsAnimatedLayout: (() -> Bool)?
     override func action(for layer: CALayer, forKey event: String) -> (any CAAction)? {
         if layer === self.layer, (event == "position" || event == "bounds"),

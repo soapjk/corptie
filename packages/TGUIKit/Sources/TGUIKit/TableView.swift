@@ -1531,6 +1531,18 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     
     private var scrollUpdateScheduled: Bool = false
 
+    /// Only the publication is coalesced. Reading anchors and sticky rows
+    /// have already been resolved synchronously in the bounds observer.
+    open func scheduleScrollUpdate() {
+        guard !scrollUpdateScheduled else { return }
+        scrollUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.scrollUpdateScheduled = false
+            self.updateScroll()
+        }
+    }
+
     private func updateScroll() {
 
 
@@ -1704,19 +1716,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
                 if self.stickClass != nil, self.secondaryStickClass != nil {
                     self.updateStickAfterScroll(false)
                 }
-                // Coalesce a burst of bounds changes (a trackpad fling fires these
-                // at up to 120 Hz) into a single `updateScroll` per runloop turn.
-                // `updateScroll` reads the clip view's live position at execution
-                // time, so the collapsed call still observes the latest offset and
-                // never misses the final resting position.
-                if self.scrollUpdateScheduled {
-                    return
-                }
-                self.scrollUpdateScheduled = true
-                DispatchQueue.main.async {
-                    self.scrollUpdateScheduled = false
-                    self.updateScroll()
-                }
+                self.scheduleScrollUpdate()
             }))
             
         } else {
@@ -2582,6 +2582,10 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     
     public func index(of:TableRowItem) -> Int? {
         if let it = self.listhash[of.stableId] {
+            // Reading-space updates resolve the anchor on each viewport resize.
+            // During merges a cached index can still refer to the previous list.
+            let index = it.index
+            if list.indices.contains(index), list[index] === it { return index }
             return self.list.firstIndex(of: it)
         }
         return nil

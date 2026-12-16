@@ -746,7 +746,10 @@ struct ConversationView: View {
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var attachmentPreview: PadAttachmentPreview?
     @State private var quickMessageHintRevision = 0
-    @State private var quickMessageDropViewport: CGSize = .zero
+    // A drop reads the last viewport at event time. This geometry must not
+    // invalidate the message projection on every window-size notification.
+    private final class DropViewport { var size = CGSize.zero }
+    @State private var quickMessageDropViewport = DropViewport()
     @State private var composerSheet: ComposerSheet?
     private enum ComposerSheet: String, Identifiable {
         case schedule
@@ -815,11 +818,11 @@ struct ConversationView: View {
                 timeline
             }
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { quickMessageDropViewport = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { quickMessageDropViewport.size = $0 }
         .dropDestination(for: ConversationQuickMessageDrag.self) { items, location in
             guard items.count == 1, let text = items[0].acceptedText(
                 scope: quickMessageDragScope, enabled: canSendQuickMessage, location: location,
-                viewport: quickMessageDropViewport, topInset: 0,
+                viewport: quickMessageDropViewport.size, topInset: 0,
                 bottomInset: actionsHeight) else { return false }
             sendQuickMessage(text)
             return true
@@ -2290,7 +2293,7 @@ private struct PadExecutionPlanTimelineCard: View {
     }
 }
 
-private struct MobileMessageBubble: View {
+struct MobileMessageBubble: View {
     let message: ClientMessage
     let openHandlerSession: (String) -> Void
     @State private var decisionTarget: ConflictProcessingTarget?
@@ -2341,7 +2344,7 @@ private struct MobileMessageBubble: View {
         return MessageImageGalleryLayout.bodyText(ConversationMessageImageReference.removing(imageReferences, from: rawDisplayText),
             hasImages: !message.images.isEmpty)
     }
-    private var contentBlocks: [ConversationLocatedContentBlock] {
+    private func contentBlocks(_ displayText: String) -> [ConversationLocatedContentBlock] {
         guard displayText.contains("|") || (message.type == "agentMessage" && displayText.contains("```corptie-chart"))
         else { return [.init(messageID: message.id, startUTF16: 0, content: .markdown(displayText))] }
         return ConversationChartBlockCache.shared.locatedBlocks(
@@ -2371,29 +2374,33 @@ private struct MobileMessageBubble: View {
             processingError: message.processingError, executionBlock: message.executionBlock
         )
     }
-    private var cardWidth: CGFloat {
+    private var usesFullLane: Bool {
+        !fromUser && message.messageOrigin != "scheduled_task" && messageSkin.surface(for: .assistant) == .plain
+    }
+
+    private func resolvedCardWidth(_ displayText: String) -> CGFloat {
         let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260
             : message.audio != nil ? ConversationVoicePlayback.minimumWidth : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
-        if !fromUser && message.messageOrigin != "scheduled_task" && messageSkin.surface(for: .assistant) == .plain {
-            return min(MessageBubbleWidthPolicy.maximumWidth, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: availableLane))
-        }
+        if usesFullLane { return PadMessageLayout.fullLaneCardWidth(availableLane) }
         if !attachments.isEmpty || !galleryResources.isEmpty {
             return MessageImageGalleryLayout.cardWidth(
                 bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent)),
                 geometries: imageGeometries, laneWidth: availableLane)
         }
         return MessageBubbleWidthPolicy.cardWidth(
-            bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent),
-                attachments.isEmpty && galleryResources.isEmpty ? 0 : MessageImageGalleryLayout.preferredBodyWidth),
-            hasAttachments: !attachments.isEmpty || !galleryResources.isEmpty || !suggestedReplies.isEmpty,
+            bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent)),
+            hasAttachments: !suggestedReplies.isEmpty,
             laneWidth: availableLane)
     }
 
     var body: some View {
         let timestamp = ConversationTimestampText.messageLabel(createdAt: message.createdAt)
         let audio = fromUser && message.withdrawn != true ? message.audio : nil
-        let blocks = contentBlocks
+        let displayText = self.displayText
+        let blocks = contentBlocks(displayText)
+        let resourceLinks = localResources.filter { !$0.isImage }.prefix(8)
+        let cardWidth = resolvedCardWidth(displayText)
         let copyText = ConversationMessageDisplayText.copyText(
             type: message.type, authoritativeText: message.text,
             presentationText: message.presentationText, displayedText: displayText)
@@ -2450,7 +2457,13 @@ private struct MobileMessageBubble: View {
                             if text.contains(where: { !$0.isWhitespace }) {
                                 PadMessageText(text: text, fromUser: fromUser,
                                     isTextSelectionEnabled: isTextSelectionEnabled, openLink: openMessageLink,
-                                    boundary: boundary, animatedMessageID: fromUser ? nil : message.id)
+                                    boundary: boundary, animatedMessageID: fromUser ? nil : message.id,
+                                    completedProse: blocks.count == 1 && usesFullLane &&
+                                        message.type == "agentMessage" && message.presentationRole == "final_answer" &&
+                                        (message.turnStatus == "complete" || message.turnStatus == "completed") &&
+                                        message.audio == nil && message.replyAssociation == nil &&
+                                        message.messageHandlers?.isEmpty != false && message.options?.isEmpty != false &&
+                                        resourceLinks.isEmpty && attachments.isEmpty && imageReferences.isEmpty)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         case .chart(let spec, _):
@@ -2484,7 +2497,7 @@ private struct MobileMessageBubble: View {
                         .sheet(item: $decisionTarget) { PadConflictProcessingPanel(target: $0, connection: connection) }
                     }
                 } resources: {
-                    ForEach(localResources.filter { !$0.isImage }.prefix(8)) { resource in
+                    ForEach(resourceLinks) { resource in
                         Button { selectedResource = resource } label: {
                             HStack {
                                 Label(resource.fileName, systemImage: resource.isImage ? "photo" : "doc")

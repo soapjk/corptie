@@ -574,6 +574,33 @@ struct PadStateTests {
         #expect(rows.map(\.value) == [3, 2, 4])
     }
 
+    @Test func resizeDoesNotCreateHistoryRequestsOrConsumeTheNextCursor() {
+        func requests(geometryEvents: Int) -> [String] {
+            var gate = PadHistoryAutoLoadGate()
+            var issued: [String] = []
+            func publish(_ cursor: String, top: Bool = true, user: Bool = false, short: Bool = false,
+                         loading: Bool = false, busy: Bool = false) {
+                if let request = gate.requestCursor(scope: "conversation", before: cursor,
+                    nearTop: top, userInitiated: user, underfilled: short, isLoading: loading, connectionBusy: busy) {
+                    issued.append(request)
+                }
+            }
+            for _ in 0..<geometryEvents { publish("p0") }
+            publish("p0", user: true)
+            publish("p1", short: true, loading: true)
+            publish("p1", short: true)
+            for _ in 0..<geometryEvents { publish("p1", short: true) }
+            publish("p2", top: false)
+            publish("p2", user: true, busy: true)
+            for _ in 0..<geometryEvents { publish("p2") }
+            publish("p2", user: true)
+            return issued
+        }
+        let expected = requests(geometryEvents: 0)
+        #expect(expected == ["p0", "p1", "p2"])
+        #expect(requests(geometryEvents: 64) == expected)
+    }
+
     @Test func historyAutoLoadRequiresReaderPositionAndRearmsForNewCursor() {
         var gate = PadHistoryAutoLoadGate()
         #expect(gate.requestCursor(scope: "s1", before: "p1", nearTop: false, userInitiated: true, underfilled: false,

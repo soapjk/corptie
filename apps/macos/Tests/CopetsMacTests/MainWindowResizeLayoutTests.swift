@@ -492,7 +492,7 @@ struct MainWindowResizeLayoutTests {
         #expect(coordinator.contains("evicted.releaseRenderingResources()"))
 
         #expect(sharedCell.contains("func releaseRenderingResources()"))
-        #expect(sharedCell.contains("NSLayoutConstraint.deactivate(hostConstraints)"))
+        #expect(sharedCell.contains("NSLayoutConstraint.deactivate(hostEdges)"))
         #expect(sharedCell.contains("guard window == nil, superview == nil else { return }"))
     }
 }
