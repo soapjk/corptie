@@ -1,5 +1,5 @@
 import { isMainThread } from "node:worker_threads";
-import { ProviderEventIngestionService } from "../application/providerEventIngestionService.mjs";
+import { ProviderEventIngestionService, probeProviderReplay } from "../application/providerEventIngestionService.mjs";
 import { ProviderEventProjector } from "../application/providerEventProjector.mjs";
 import { isProviderToolItem } from "../application/providerEventEnvelope.mjs";
 import { ProjectCodeStartupReceiptRepository } from "../project-code/projectCodeStartupReceiptRepository.mjs";
@@ -32,7 +32,7 @@ export function createProviderEventDomain(store, { terminal }) {
         ...(toolHostAppliedReceipt ? { toolHostAppliedReceipt } : {}) } };
   }
 
-  function ingestProviderEvent(input) {
+  function historyDecision(input) {
     // A live completion can win the race with the history read. Only repair
     // the original placeholder, under the same writer transaction as projection.
     if (input.rawPayload?.source === "provider_history" && input.type === "assistant.message.completed") {
@@ -43,6 +43,13 @@ export function createProviderEventDomain(store, { terminal }) {
         || row.presentationRole !== "final_answer" || row.type !== "agentMessage") return { status: "stale", event: input };
       if (row.text?.trim()) return { status: "duplicate", event: input };
     }
+  }
+  function probeProviderEvent(input) {
+    return historyDecision(input) ?? probeProviderReplay(store, input, readProviderEventBinding);
+  }
+  function ingestProviderEvent(input) {
+    const decision = historyDecision(input);
+    if (decision) return decision;
     let binding;
     const startedAtMs = performance.timeOrigin + performance.now();
     const ingestion = new ProviderEventIngestionService({ store,
@@ -72,7 +79,7 @@ export function createProviderEventDomain(store, { terminal }) {
   // The host's activity cache is only a hint. Verify ownership again in the
   // writer transaction. No inbox, cursor, Session or notification outbox is
   // needed: timeline triggers and the existing commit listener publish changes.
-  function saveProviderToolResults(entry, items) {
+  function toolResults(entry, items, probe) {
     if (!Array.isArray(items) || !items.length || items.length > 32 || items.some(item =>
       !isProviderToolItem(item) || !item.id || item.turnId !== entry.turnId ||
       !["completed", "failed", "cancelled"].includes(item.status))) {
@@ -95,6 +102,7 @@ export function createProviderEventDomain(store, { terminal }) {
       const row = existing.get(item.id);
       if (row && (row.binding_id !== entry.bindingId || row.turn_id !== entry.turnId || row.type !== item.type
           || ["completed", "failed", "cancelled"].includes(row.status))) continue;
+      if (probe) return;
       const settled = ["completed", "failed", "cancelled"].includes(turn.execution_status);
       if (projector.persistItem(entry.sessionId, { ...item, turnStatus: settled ? turn.execution_status : "inProgress" },
         entry.bindingId, null, null, entry.logicalSessionId)) saved++;
@@ -194,7 +202,7 @@ export function createProviderEventDomain(store, { terminal }) {
     return { entries, nextCursor: rows.length === count ? [last.binding_id,last.turn_id,last.session_id] : null };
   }
 
-  function ingestProviderObservation({ entry, event }) {
+  function observation({ entry, event }, probe) {
     const current = store.selectOne(`SELECT 1 FROM provider_thread_bindings b
       JOIN logical_sessions l ON l.logical_session_id=b.logical_session_id AND l.active_thread_id=b.provider_thread_id
       JOIN session_turns t ON t.session_id=l.legacy_session_id AND t.binding_id=b.binding_id
@@ -207,10 +215,15 @@ export function createProviderEventDomain(store, { terminal }) {
       || event.routingVersion !== entry.routingVersion) {
       throw Object.assign(new Error("Provider observation does not match its execution probe."), { code: "PROVIDER_OBSERVATION_SCOPE_INVALID", statusCode: 409 });
     }
-    return ingestProviderEvent(event);
+    return probe ? probeProviderEvent(event) : ingestProviderEvent(event);
   }
 
-  return Object.freeze({ ingestProviderEvent, ingestProviderObservation, saveProviderToolResults, readProviderEventBinding, readPendingProviderOutboxPage,
+  return Object.freeze({ ingestProviderEvent, probeProviderEvent,
+    ingestProviderObservation: input => observation(input, false),
+    probeProviderObservation: input => observation(input, true),
+    saveProviderToolResults: (entry, items) => toolResults(entry, items, false),
+    probeProviderToolResults: (entry, items) => toolResults(entry, items, true),
+    readProviderEventBinding, readPendingProviderOutboxPage,
     acknowledgeProviderOutbox, readProviderEventReceipt, readProviderIngressContext, readProviderWorkspaceContext,
     readProviderTurnContext, readUnfinishedProviderTurnPage, markProviderIngressDegraded });
 }

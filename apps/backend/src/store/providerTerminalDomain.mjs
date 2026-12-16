@@ -14,12 +14,13 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
       createdAt: new Date().toISOString(), options: { sessionId, source } });
   }
 
-  function settleTaskSessionExecution(sessionId) {
+  function settleTaskSessionExecution(sessionId, probe = false) {
     const session = store.getSession(sessionId);
     const task = session ? store.getTaskBySessionId(sessionId) : null;
     if (!task || task.current_session_id !== sessionId) return { task, changed: false, current: !task };
     const patch = taskExecutionPatch(task, session.status);
     if (!patch || patch.executionStatus === (task.execution_status ?? "idle")) return { task, changed: false };
+    if (probe) return null;
     store.updateTask(task.id, patch);
     const updated = store.getTask(task.id);
     record("TaskChanged", { action: "execution-status-updated", entity: updated },
@@ -27,19 +28,23 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     return { task: updated, changed: true };
   }
 
-  function settleTaskWorkspaceContinuation(transitionId) {
+  function settleTaskWorkspaceContinuation(transitionId, probe = false) {
     const transition = store.getWorkspaceTransition(transitionId);
     const logical = transition ? store.getLogicalSession(transition.logicalSessionId) : null;
-    return logical?.legacySessionId ? settleTaskSessionExecution(logical.legacySessionId) : { task: null, changed: false };
+    return logical?.legacySessionId ? settleTaskSessionExecution(logical.legacySessionId, probe) : { task: null, changed: false };
   }
 
-  function reconcileTaskExecutionPage({ afterId = "", limit = 100 } = {}) {
+  function reconcileTaskExecutionPage({ afterId = "", limit = 100 } = {}, probe = false) {
     const count = Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 100));
     // A stable primary-key cursor is unaffected by the status/update time writes.
     const rows = store.selectAll(`SELECT id,current_session_id FROM tasks WHERE id>?
       AND lifecycle_state<>'done' AND current_session_id IS NOT NULL ORDER BY id LIMIT ?`, [afterId, count]);
     let aligned = 0;
-    for (const row of rows) if (settleTaskSessionExecution(row.current_session_id).changed) aligned++;
+    for (const row of rows) {
+      const result = settleTaskSessionExecution(row.current_session_id, probe);
+      if (!result) return null;
+      if (result.changed) aligned++;
+    }
     return { aligned, nextCursor: rows.length === count ? rows.at(-1).id : null };
   }
 
@@ -140,7 +145,13 @@ export function createProviderTerminalDomain(store, { productEvents, mailbox }) 
     return { recovered: rows.length };
   }
 
-  return { settleProviderTerminal, handlers: { settleTaskSessionExecution, settleTaskWorkspaceContinuation,
-    reconcileTaskExecutionPage, readPendingProviderTerminalEffects, readProviderTerminalEffectContext,
+  return { settleProviderTerminal, handlers: {
+    settleTaskSessionExecution: id => settleTaskSessionExecution(id),
+    settleTaskWorkspaceContinuation: id => settleTaskWorkspaceContinuation(id),
+    reconcileTaskExecutionPage: page => reconcileTaskExecutionPage(page),
+    probeTaskSessionExecution: id => settleTaskSessionExecution(id, true),
+    probeTaskWorkspaceContinuation: id => settleTaskWorkspaceContinuation(id, true),
+    probeTaskExecutionPage: page => reconcileTaskExecutionPage(page, true),
+    readPendingProviderTerminalEffects, readProviderTerminalEffectContext,
     claimProviderTerminalEffect, settleProviderTerminalEffect, recoverProviderTerminalEffects } };
 }

@@ -23,13 +23,20 @@ export function authorizeWorktreeAutoFollow(store, job) {
       && plan.items.some(item => item.worktreeId === entry.mainWorktreeId && item.branchName === entry.targetBranch));
   }
 
-export function changeWorktreeAutoFollow(store, id, expected, fields, replace) {
+export function planWorktreeAutoFollow(store, id, expected, fields, replace) {
   const entries = store.getRuntimeState(STATE_KEY) ?? {};
   const current = entries[id] ?? null;
   if (replace ? !isDeepStrictEqual(current, expected) : !current || current.revision !== expected)
     return { changed: false, entry: current, conflict: true };
   const entry = replace ? fields : { ...current, ...fields };
   if (isDeepStrictEqual(entry, current)) return { changed: false, entry };
+  return { changed: true, entries, entry };
+}
+
+export function changeWorktreeAutoFollow(store, id, expected, fields, replace) {
+  const plan = planWorktreeAutoFollow(store, id, expected, fields, replace);
+  if (!plan.changed) return plan;
+  const { entries, entry } = plan;
   store.setRuntimeState(STATE_KEY, { ...entries, [id]: entry });
   return { changed: true, entry };
 }

@@ -51,7 +51,7 @@ export class NativeDatabase {
       error.statusCode = 503;
       throw error;
     }
-    const result = this.measure(sql, queryCallerSource(), "run", () => {
+    const result = this.measure(sql, this.commandSource ?? queryCallerSource(), "run", () => {
       const bindings = normalizeSqliteBindings(params);
       if (bindings.length > 0) {
         const result = this.database.prepare(sql).run(...bindings);
@@ -60,6 +60,9 @@ export class NativeDatabase {
       }
 
       this.database.exec(sql);
+      // Transaction control does not modify SQLite's changes() count.
+      // Match only our standalone statements, never a multi-statement batch.
+      if (sql === "BEGIN IMMEDIATE" || sql === "BEGIN DEFERRED" || sql === "COMMIT" || sql === "ROLLBACK") return;
       const result = this.database.prepare("SELECT changes() AS changes").get();
       this.rowsModified = Number(result?.changes ?? 0);
     });

@@ -268,3 +268,20 @@ test("Super Mode cannot replay a failed request through a Stop or recover a canc
   assert.equal(await prepare(),null);
   assert.deepEqual((await f.port.readSessionSync(sessionId,null)).page.items,[]);
 });
+
+test('non-channel authorization and an aligned shadow mailbox stay readable while another writer holds the lock', async t => {
+  const { seed, port } = await fixture(t);
+  await port.command("sessionMailboxEnqueueExternalOperation", mailInput("operation:validate"));
+  const row = seed.selectOne("SELECT * FROM session_mailbox_messages WHERE operation_id=?", ["operation:validate"]);
+  const task = seed.getAgentTask(row.operation_id);
+  const count = () => seed.selectOne("SELECT count(*) n FROM store_write_receipts").n;
+  const before = count();
+  seed.db.run("BEGIN IMMEDIATE");
+  try {
+    await port.sessionMailboxValidate(row);
+    await port.sessionMailboxValidateOperation(task);
+    await port.coordinationShadowReconcileMailbox("logical:one");
+    assert.equal((await port.decideRuntimeQueueOperation(task)).task.taskId, task.taskId);
+  } finally { seed.db.run("ROLLBACK"); }
+  assert.equal(count(), before);
+});

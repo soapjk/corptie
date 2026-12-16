@@ -58,8 +58,7 @@ export function fenceErasedBindings(store, ids) {
   store.db.run(`INSERT OR IGNORE INTO erased_provider_event_bindings ${ownerBindings}`, ids);
 }
 
-// Each invocation owns one writer transaction. Persist the stage with the job.
-export function eraseSessionRowsPage(store, job) {
+function cleanupPages(job) {
   const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
   const owned = "IN (?,?)";
   const operations = "SELECT task_id FROM agent_operations WHERE session_id IN (?,?)";
@@ -99,29 +98,57 @@ export function eraseSessionRowsPage(store, job) {
   add("logical_sessions","logical_session_id IN (?,?)");
   add("sessions","id=?",[job.sessionId]);
   add("history_tool_candidates","session_id IN (?,?)",ids,null,true);
+  return pages;
+}
+
+// Derive the stage from the same ordered plan used by resumable cleanups.
+// Keep completed publish receipts and their idempotency/ownership constraints.
+export const logicalSessionCleanupStage = cleanupPages({}).findIndex(page => page.table === "logical_sessions");
+
+// Each invocation owns one writer transaction. Persist the stage with the job.
+export function eraseSessionRowsPage(store, job) {
+  const pages = cleanupPages(job);
+  // Sparse sessions used to commit a cursor and a receipt for each empty
+  // table. Only fold consecutive empty steps into one short transaction.
+  // Checkpoint before deleting the logical session (RESTRICT may reject it).
+  const started = performance.now();
+  for (let step = 0; step < 6; step++) {
+    const index = job.cleanupStage ?? 0;
+    if (step && (index === logicalSessionCleanupStage || performance.now() - started >= 2)) return false;
+    const page = pages[index];
+    if (!page) return true;
+    const changed = erasePage(store, job, page);
+    if (job.cleanupStage === pages.length) return true;
+    if (changed) return false;
+  }
+  return false;
+}
+
+function erasePage(store, job, page) {
+  let changes = 0;
   const index = job.cleanupStage ?? 0;
-  const page = pages[index];
-  if (!page) return true;
   if (page.snapshot) {
+    const ids = [job.sessionId, job.logicalSessionId ?? job.sessionId];
     const snapshot = job.cleanupSnapshot ?? store.selectOne("SELECT snapshot_id FROM memory_dispatch_audits WHERE session_id IN (?,?) LIMIT 1",ids)?.snapshot_id;
     if (snapshot != null) {
       job.cleanupSnapshot = snapshot;
       store.db.run("DELETE FROM memory_dispatch_audits WHERE rowid IN (SELECT rowid FROM memory_dispatch_audits WHERE snapshot_id=? AND session_id IN (?,?) LIMIT 128)",[snapshot,...ids]);
-      if (store.db.getRowsModified() === 128) return false;
+      if (store.db.getRowsModified() === 128) return true;
       if (!store.selectOne("SELECT 1 FROM memory_dispatch_audits WHERE snapshot_id=? LIMIT 1",[snapshot])) {
         store.db.run("DELETE FROM memory_recall_audit_entries WHERE (audit_id,role,memory_id) IN (SELECT audit_id,role,memory_id FROM memory_recall_audit_entries WHERE audit_id=? LIMIT 128)",[snapshot]);
-        if (store.db.getRowsModified() === 128) return false;
+        if (store.db.getRowsModified() === 128) return true;
         store.db.run("DELETE FROM memory_dispatch_snapshots WHERE id=?",[snapshot]);
       }
       delete job.cleanupSnapshot;
-      return false;
+      return true;
     }
   } else if (!page.optional || store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",[page.table])) {
     const command = page.update ? `UPDATE ${page.table} SET ${page.update}` : `DELETE FROM ${page.table}`;
     const key = page.table === "memory_recall_audit_entries" ? "audit_id,role,memory_id" : "rowid";
     store.db.run(`${command} WHERE (${key}) IN (SELECT ${key} FROM ${page.table} WHERE ${page.predicate} LIMIT 128)`,page.args);
-    if (store.db.getRowsModified() === 128) return false;
+    changes = store.db.getRowsModified();
+    if (changes === 128) return true;
   }
   job.cleanupStage = index + 1;
-  return job.cleanupStage === pages.length;
+  return changes > 0;
 }

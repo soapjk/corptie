@@ -30,6 +30,8 @@ const writes = {
   drainArtifactIndex: ["artifacts"], drainArtifactIndexJobs: ["artifacts"]
 };
 const freshReads = new Set([
+  "listSessionErasures", "pollAutomationNotifications", "channelMailboxShouldWake",
+  "coordinationShadowCaptureAutomationOwner", "prepareStartupSessionInventory", "taskCoordinationValidateMailbox",
   // A shutdown decision must never be based on a cached idle snapshot.
   "readDataRootMigrationBlockers",
   "getSessionOwnership", "readSessionToolInvocation", "readSessionToolBinding",

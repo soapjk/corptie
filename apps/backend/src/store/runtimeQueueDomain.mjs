@@ -49,16 +49,21 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     mailbox?.reportDispatchBlock?.(task);
     if (task.source?.mailboxMessageId) mailbox.notify(mailbox.logical(task.sessionId));
   }
-  function block(task, reason) {
-    if (!task || reason.allowed || reason.kind === 'settled' || terminalStatuses.has(task.status)) return task;
+  function blockChange(task, reason) {
+    if (!task || reason.allowed || reason.kind === 'settled' || terminalStatuses.has(task.status)) return null;
     // The queue switch is independent of dispatchBlock (including budget,
     // provider and workspace holds). Never rewrite every pending operation.
-    if (reason.code === "MESSAGE_QUEUE_PAUSED" || reason.code === "MESSAGE_QUEUE_PREDECESSOR") return task;
+    if (reason.code === "MESSAGE_QUEUE_PAUSED" || reason.code === "MESSAGE_QUEUE_PREDECESSOR") return null;
     const reasonDTO = { code: reason.code, kind: reason.kind,
       message: redactInlineSecrets(String(reason.message ?? reason.code)).slice(0, 1200),
       ...(reason.instructionId ? { instructionId: reason.instructionId } : {}),
       ...(reason.sessionId ? { sessionId: reason.sessionId } : {}) };
-    if (JSON.stringify(task.source?.dispatchBlock) === JSON.stringify(reasonDTO)) { notify(task); return task; }
+    if (reason.kind !== "rejected" && isDeepStrictEqual(task.source?.dispatchBlock, reasonDTO)) return null;
+    return reasonDTO;
+  }
+  function block(task, reason) {
+    const reasonDTO = blockChange(task, reason);
+    if (!reasonDTO) return task;
     task = store.updateAgentTask(task.taskId, { ...(reason.kind === 'rejected' ? { status: 'failed' } : {}),
       lastError: reasonDTO.message, source: { ...task.source, dispatchBlock: reasonDTO } });
     if (task.status === 'failed') {
@@ -74,7 +79,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     return task;
   }
   function policy(task, supportsNoTools = false, session = store.getSession(task.sessionId),
-      logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole) {
+      logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole, probe = false) {
     if (awaitingDispatchReceipt(task) || task.source?.liveDispatchReserved || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
     if (session.taskId && childReclamationActive(store, session.taskId))
@@ -94,7 +99,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     const blocker = conversationWorktreeBlocker(store, registry, { sessionId: task.sessionId,
       providerId: logical?.activeBinding?.providerId }, task);
     if (blocker) return dispatchBlocked(blocker.reason, 'waiting', blocker.message);
-    return mailbox?.dispatchDecision(task) ?? dispatchReady();
+    if (!mailbox) return dispatchReady();
+    return mailbox.dispatchDecision(task, probe);
   }
   function markDispatchIntent(task) {
     // Pre-upgrade queued mail may have the mailbox ID but no dispatch receipt.
@@ -305,9 +311,21 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         queuePaused: Boolean(head?.paused), queueHead:head?.task_id ?? null,
         runIdentity: runtimeQueueRunIdentity(session, logical) };
     },
+    // Internal to the worker. A null decision means the mailbox may need to
+    // reroute work. Re-read and authorize it inside the normal write command.
+    probeRuntimeQueueDecision(expected, supportsNoTools = false) {
+      const task = match(expected);
+      if (!task) return { task: null, decision: dispatchBlocked('OPERATION_CHANGED') };
+      const decision = policy(task, supportsNoTools, undefined, undefined, undefined, true);
+      return decision ? { task, decision } : null;
+    },
     decideRuntimeQueueOperation(expected, supportsNoTools = false) {
       const task = match(expected);
       return task ? { task, decision: policy(task, supportsNoTools) } : { task: null, decision: dispatchBlocked('OPERATION_CHANGED') };
+    },
+    probeRuntimeQueueBlock(expected, reason) {
+      const task = match(expected);
+      if (!blockChange(task, reason)) return { value: task };
     },
     recordRuntimeQueueBlock(expected, reason) { return block(match(expected), reason); },
     rerouteRuntimeQueueOperation(expected, target) {

@@ -378,11 +378,27 @@ function completionCommand(store,context,method,args) {
  try{const value=domain[method](...args);store.db.run("RELEASE completion_domain_attempt");return {value};}
  catch(error){store.db.run("ROLLBACK TO completion_domain_attempt");store.db.run("RELEASE completion_domain_attempt");domain.commitRejection(error);return {refusal:refusal(error)};}
 }
+const preparationMethods = Object.freeze({
+  issueTaskCompletionUserIntent: "issueUserIntent", completeTaskFromUserIntent: "completeFromUser",
+  completeTaskFromSessionIntent: "completeFromSession"
+});
+function preparationMethod(action) {
+  if (!Object.hasOwn(preparationMethods, action)) throw completionError("COMPLETION_ACTION_INVALID","Unknown completion action.",400);
+  return preparationMethods[action];
+}
+export function probeTaskCompletionPreparation(store, context, action, args) {
+  const domain = new TaskCompletionDatabase(store, { ...context, preflight: true });
+  const method = preparationMethod(action);
+  try { return { value: { value: domain[method](...args) } }; }
+  catch (error) {
+    // Rejections may need a durable audit. Let the command decide again
+    // under its savepoint so no rejection record can be lost.
+    if (!domain.rejectionInput && error instanceof TaskCompletionError) return { value: { refusal: refusal(error) } };
+  }
+}
 export const taskCompletionDomainHandlers=Object.freeze({
  authorizeTaskCompletionPreparation(store,context,action,args){
-  const methods={issueTaskCompletionUserIntent:"issueUserIntent",completeTaskFromUserIntent:"completeFromUser",completeTaskFromSessionIntent:"completeFromSession"};
-  const method=methods[action];if(!method)throw completionError("COMPLETION_ACTION_INVALID","Unknown completion action.",400);
-  return completionCommand(store,{...context,preflight:true},method,args);
+  return completionCommand(store,{...context,preflight:true},preparationMethod(action),args);
  },
  issueTaskCompletionUserIntent:(store,context,...args)=>completionCommand(store,context,'issueUserIntent',args),
  completeTaskFromUserIntent:(store,context,...args)=>completionCommand(store,context,'completeFromUser',args),

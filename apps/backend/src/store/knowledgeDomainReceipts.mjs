@@ -19,22 +19,44 @@ export function readKnowledgeOperationReceipt(store, operationId) {
   return row ? { method: row.method, value: JSON.parse(row.result_json) } : null;
 }
 
-export function runKnowledgeCommand(store, method, request, execute) {
+function requestFingerprint(method, request) {
   assertWorker();
   if (!/^[A-Za-z0-9:_-]{1,128}$/.test(request?.operationId ?? "") || !Array.isArray(request.args)) {
     throw Object.assign(new Error("A stable operation identity and arguments are required."), { code: "KNOWLEDGE_COMMAND_INVALID", statusCode: 400 });
   }
-  store.db.run(`CREATE TABLE IF NOT EXISTS knowledge_command_receipts (
-    operation_id TEXT PRIMARY KEY, method TEXT NOT NULL, request_hash TEXT NOT NULL,
-    result_json TEXT NOT NULL, created_at TEXT NOT NULL)`);
-  const fingerprint = request[preparedFingerprint] ?? fingerprintFor(method, request.args);
-  const previous = store.selectOne("SELECT * FROM knowledge_command_receipts WHERE operation_id=?", [request.operationId]);
-  if (previous) {
-    if (previous.method !== method || previous.request_hash !== fingerprint) {
-      throw Object.assign(new Error("Operation identity belongs to another intent."), { code: "IDEMPOTENCY_CONFLICT", statusCode: 409 });
-    }
-    return JSON.parse(previous.result_json);
+  return request[preparedFingerprint] ?? fingerprintFor(method, request.args);
+}
+
+function previousResult(store, method, operationId, fingerprint) {
+  const previous = store.selectOne("SELECT method,request_hash,result_json FROM knowledge_command_receipts WHERE operation_id=?", [operationId]);
+  if (!previous) return;
+  if (previous.method !== method || previous.request_hash !== fingerprint) {
+    throw Object.assign(new Error("Operation identity belongs to another intent."), { code: "IDEMPOTENCY_CONFLICT", statusCode: 409 });
   }
+  return { value: JSON.parse(previous.result_json) };
+}
+
+export function probeKnowledgeCommand(store, method, request) {
+  const fingerprint = requestFingerprint(method, request);
+  // Only memoize an existing table observed in a committed snapshot. A first
+  // command may create the table and then roll back in the same transaction.
+  if (!receiptTables.has(store.db)) {
+    if (!store.selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_command_receipts'")) return;
+    receiptTables.add(store.db);
+  }
+  return previousResult(store, method, request.operationId, fingerprint);
+}
+const receiptTables = new WeakSet();
+
+export function runKnowledgeCommand(store, method, request, execute) {
+  const fingerprint = requestFingerprint(method, request);
+  if (!receiptTables.has(store.db)) {
+    store.db.run(`CREATE TABLE IF NOT EXISTS knowledge_command_receipts (
+      operation_id TEXT PRIMARY KEY, method TEXT NOT NULL, request_hash TEXT NOT NULL,
+      result_json TEXT NOT NULL, created_at TEXT NOT NULL)`);
+  }
+  const previous = previousResult(store, method, request.operationId, fingerprint);
+  if (previous) return previous.value;
   const value = execute(...request.args) ?? null;
   if (value && typeof value.then === "function") throw new TypeError("Knowledge commands must execute synchronously.");
   store.db.run("INSERT INTO knowledge_command_receipts VALUES (?,?,?,?,?)", [request.operationId, method, fingerprint,

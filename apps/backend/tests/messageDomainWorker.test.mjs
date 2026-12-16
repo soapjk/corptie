@@ -1060,8 +1060,11 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
     let blocking;
     if (!rollback) {
       Atomics.store(writerGate,0,4);
-      blocking = f.store.drainSessionErasurePage("unrelated-deleted-session");
-      while (Atomics.load(writerGate,0) === 4) await new Promise(resolve => setTimeout(resolve,5));
+      // An absent erasure job completes without a writer. Block a real update.
+      blocking = f.store.setRuntimeState("test:unrelated-writer", { active: true });
+      const gateDeadline = Date.now() + 5000;
+      while (Atomics.load(writerGate,0) === 4 && Date.now() < gateDeadline) await new Promise(resolve => setTimeout(resolve,5));
+      assert.equal(Atomics.load(writerGate,0), 1);
     }
     const commandId = native ? "00000000-0000-4000-8000-000000000001" : "direct-test";
     const command = { type: "command", operation: "send", commandId, sessionId: "logical",

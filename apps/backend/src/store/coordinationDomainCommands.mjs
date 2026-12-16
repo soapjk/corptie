@@ -208,7 +208,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   shadow.deliverChild = taskId => effect("shadow.deliver_child", { taskId }, {taskId,reportId:store.selectOne("SELECT report_id FROM coordination_shadow_reclamation WHERE task_id=?",[taskId])?.report_id??null});
   budget.cancelProcess = instructionId => effect("verification.cancel_process", { instructionId });
   channels.resolveDelegatedRecipient = envelope => shadow.channelRecipient(envelope);
-  mailbox.resolveAutomationRecipient = operation => {
+  mailbox.resolveAutomationRecipient = (operation, probe = false) => {
     const task = store.getScheduledSessionTask(operation.source?.scheduledTaskId);
     // Use the already loaded summary only for a matching run. The dispatch
     // transaction validates the exact run even if a newer cycle has started.
@@ -218,14 +218,17 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     const owner = shadow.automationOwner(task);
     if (!owner) return null;
     const target = shadow.resolveRecipient(owner);
-    if (target.status !== "ready") { shadow.requestRecovery(owner); fail("SHADOW_SESSION_PREPARING"); }
+    if (target.status !== "ready") {
+      if (!probe) shadow.requestRecovery(owner);
+      fail("SHADOW_SESSION_PREPARING");
+    }
     return target.sessionId;
   };
-  mailbox.reconcileCoordination = operation => {
+  mailbox.reconcileCoordination = (operation, probe) => {
     if (!["shadow_request", "shadow_requirement", "shadow_report", "parent_report", "shadow_decision", "shadow_delivery_blocked"].includes(operation.source?.coordinationPurpose)) return;
     const session = store.getSession(operation.sessionId), task = session?.taskId && store.getTask(session.taskId);
     const main = task?.current_session_id && store.getLogicalSessionByLegacySessionId(task.current_session_id);
-    if (main) shadow.reconcileMailbox(mailbox, main.logicalSessionId);
+    if (main) return shadow.reconcileMailbox(mailbox, main.logicalSessionId, probe);
   };
   mailbox.validateExternal = (row, authorization) => validateExternal(store,
     { core, budget, continuations, decisions, shadow, dispatch }, row, authorization);

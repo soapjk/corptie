@@ -281,20 +281,23 @@ export class SessionMailboxService {
     // a question or a result and must never create a parent mailbox operation.
   }
 
-  dispatchDecision(operation) {
+  dispatchDecision(operation, probe = false) {
     const userHold = manualChildHold(this.store, this.store.getSession(operation.sessionId)?.taskId);
     if (userHold && (!isDirectUserOperation(operation) || operation.createdAt < userHold.stoppedAt)) {
       return dispatchBlocked(MANUAL_CHILD_STOP, "paused");
     }
+    if (probe && operation.source?.type === "session_channel") return null;
     if (operation.source?.type === "scheduled_session_task" && this.resolveAutomationRecipient) {
       try {
-        const target = this.resolveAutomationRecipient(operation);
+        const target = this.resolveAutomationRecipient(operation, probe);
         const row = operation.source.mailboxMessageId && this.store.records.sessionMailbox.byId(operation.source.mailboxMessageId);
         if (target && row && target !== row.recipient_session_id) {
           if (!this.canRetarget(row)) return dispatchBlocked("SHADOW_HANDOFF_PENDING", "waiting");
+          if (probe) return null;
           this.retargetUnstarted(row.message_id, target, {});
         }
       } catch (error) {
+        if (probe && error.code !== "AUTOMATION_RUN_TIMEOUT") return null;
         if (error.code === "AUTOMATION_RUN_TIMEOUT") return dispatchBlocked(error.code, "rejected");
         return dispatchBlocked(error.code ?? "SHADOW_SESSION_PREPARING", "waiting");
       }
@@ -313,7 +316,7 @@ export class SessionMailboxService {
         }
       }
     }
-    this.reconcileCoordination?.(operation);
+    if (this.reconcileCoordination?.(operation, probe) && probe) return null;
     const current = this.store.getAgentTask(operation.taskId);
     if (current && current.sessionId !== operation.sessionId) return dispatchBlocked("MAILBOX_ROUTE_CHANGED", "waiting");
     const row = operation.source?.mailboxMessageId ? this.store.records.sessionMailbox.byId(operation.source.mailboxMessageId)

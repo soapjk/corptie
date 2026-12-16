@@ -88,7 +88,10 @@ export class StoreTransactionCoordinator {
       if (observation) observation.timings.beginImmediateMs = Math.round(performance.now() - beginAt);
     }
     const acquiredAt = observation && performance.now();
-    if (statement) Atomics.store(statement, 1, 2n);
+    if (statement) {
+      if (statement.length > 2) Atomics.store(statement, 2, BigInt(Math.trunc(acquiredAt * 1000)));
+      Atomics.store(statement, 1, 2n);
+    }
     this.transactionDepth = 1;
     let result;
     try {
@@ -97,7 +100,11 @@ export class StoreTransactionCoordinator {
         Promise.resolve(result).catch(() => {});
         throw new TypeError("Store transactions cannot return a Promise.");
       }
-      this.readDatabase().run("COMMIT");
+      const commitStart = observation && performance.now();
+      try { this.readDatabase().run("COMMIT"); }
+      finally {
+        if (observation) observation.timings.commitMs = Math.round(performance.now() - commitStart);
+      }
     } catch (error) {
       try { this.readDatabase().run("ROLLBACK"); }
       catch {

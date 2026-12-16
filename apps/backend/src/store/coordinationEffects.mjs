@@ -63,13 +63,29 @@ export function resetDeliveryWake(store, effectId) {
 }
 
 // A completion can predate a subscription or its startup reconciliation.
-export function releaseCompletedChildWaits(store, after = "") {
-  const rows = store.selectAll(`SELECT w.effect_id FROM coordination_waits w
+function completedChildWaits(store, after = "") {
+  return store.selectAll(`SELECT w.effect_id FROM coordination_waits w
     JOIN child_reclamation_receipts r ON r.task_id=w.subject
     WHERE w.condition='child_reclaimed' AND r.completed_at IS NOT NULL
       AND w.effect_id>? ORDER BY w.effect_id LIMIT 10`, [after]);
+}
+
+export function releaseCompletedChildWaits(store, after = "") {
+  const rows = completedChildWaits(store, after);
   for (const {effect_id} of rows) store.db.run("DELETE FROM coordination_waits WHERE effect_id=?", [effect_id]);
   return rows;
+}
+
+function expiredCleanupClaims(store, hostId, now) {
+  return store.selectAll(`SELECT * FROM coordination_effect_queue WHERE topic=? AND status='pending'
+      AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing'
+      AND json_extract(payload_json,'$.hostId')=? AND json_extract(payload_json,'$.leaseUntil')<=? LIMIT 100`,
+      [COORDINATION_EFFECT_TOPIC,hostId,now]);
+}
+
+export function needsCleanupMaintenance(store, hostId, liveClaims) {
+  return liveClaims.length > 0 || expiredCleanupClaims(store, hostId, Date.now()).length > 0
+    || completedChildWaits(store).length > 0;
 }
 
 export const coordinationEffectHandlers = {
@@ -139,10 +155,7 @@ export const coordinationEffectHandlers = {
         WHERE outbox_id=? AND status='pending' AND json_extract(payload_json,'$.claimId')=?
         AND json_extract(payload_json,'$.hostId')=?`,[now+60_000,claim.effectId,claim.claimId,hostId]);
     }
-    const orphans=store.selectAll(`SELECT * FROM coordination_effect_queue WHERE topic=? AND status='pending'
-      AND event_type='child.delivery' AND json_extract(payload_json,'$.phase')='executing'
-      AND json_extract(payload_json,'$.hostId')=? AND json_extract(payload_json,'$.leaseUntil')<=? LIMIT 100`,
-      [COORDINATION_EFFECT_TOPIC,hostId,now]);
+    const orphans = expiredCleanupClaims(store, hostId, now);
     for (const row of orphans) reconcileCleanupClaim(store,row);
     releaseCompletedChildWaits(store);
   },

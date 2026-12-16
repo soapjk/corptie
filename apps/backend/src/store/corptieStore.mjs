@@ -77,6 +77,7 @@ import { createdAtFrom, createdAtFromOrNow } from "../utils/timestamps.mjs";
 import {
   associationError
 } from "../domain/projectTaskValidation.mjs";
+import { ensureAutomationNotificationClock } from "./automationNotificationFeed.mjs";
 import { queryCallerSource } from "./queryObservability.mjs";
 import { SshWorkspaceRepository } from "./sshWorkspaceRepository.mjs";
 import { migrateSceneDomain } from "./migrations/sceneSchema.mjs";
@@ -201,6 +202,7 @@ export class CorptieStore {
       configureStoreDatabase(this.db, options, inspectSchemaSource);
       if (!readOnly && options.performMigrations !== false) {
         this.migrate(options.onMigrationProgress);
+        ensureAutomationNotificationClock(this);
         initializeUnifiedSearch(this);
         if (!options.deferHistoryBackfill) await backfillStoreHistory(this.db);
       }
@@ -941,15 +943,15 @@ export class CorptieStore {
   }
 
   selectAll(sql, params = [], source) {
-    return this.db.all(sql, params, source ?? queryCallerSource());
+    return this.db.all(sql, params, source ?? this.db.commandSource ?? queryCallerSource());
   }
 
   selectOne(sql, params = []) {
-    return this.db.get(sql, params, queryCallerSource());
+    return this.db.get(sql, params, this.db.commandSource ?? queryCallerSource());
   }
 
   iterate(sql, params = []) {
-    return this.db.iterate(sql, params, queryCallerSource());
+    return this.db.iterate(sql, params, this.db.commandSource ?? queryCallerSource());
   }
 
   queryMetrics(options = {}) {
