@@ -38,7 +38,12 @@ import AppKit
         defer { harness.close() }
         await harness.settle()
         try harness.scrollToBottom()
-        await harness.settle()
+        // The request can begin on a later layout pass when the main actor is busy.
+        for _ in 0..<20 {
+            harness.host.layoutSubtreeIfNeeded()
+            if harness.handle.store.orderedCards.first?.pageError != nil { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
         let visibleCursors = await fixture.cursors
         #expect(visibleCursors == ["1"], "requested cursors: \(visibleCursors)")
         #expect(harness.rowCount == 20)
