@@ -33,7 +33,7 @@ final class ComposerConfigurationTests: XCTestCase {
     }
 
     func testReasoningSliderOnlyCommitsTheFinalStepAndSupportsKeyboardInput() {
-        let steps = ReasoningSliderSteps(levels: ["low", "high", "max"], current: "high", allowsDefault: false)
+        let steps = ReasoningSliderSteps(levels: ["low", "high", "max"], current: "high")
         var edit = ReasoningSliderEdit()
         XCTAssertEqual(edit.displayed(in: steps), 1)
         edit.begin(steps)
@@ -53,24 +53,37 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertNil(edit.end(steps))
     }
 
-    func testReasoningSliderHandlesDraftDefaultAndChangedCatalog() {
-        let draft = ReasoningSliderSteps(levels: ["medium", "max"], current: "max", allowsDefault: true)
-        XCTAssertEqual(draft.values, [nil, "medium", "max"])
-        XCTAssertEqual(draft.selected, 2)
+    func testReasoningSliderSelectsTheModelsActualDefaultWithoutAnExtraStop() {
+        let levels = ["low", "medium", "high", "max"]
+        for (index, preset) in levels.enumerated() {
+            let draft = ReasoningSliderSteps(levels: levels, current: nil, defaultLevel: preset)
+            XCTAssertEqual(draft.values, levels)
+            XCTAssertEqual(draft.selected, index)
+        }
+        let explicit = ReasoningSliderSteps(levels: levels, current: "max", defaultLevel: "medium")
+        XCTAssertEqual(explicit.selected, 3)
+        var edit = ReasoningSliderEdit()
+        edit.begin(explicit)
+        XCTAssertNil(edit.move(to: 1, in: explicit))
+        XCTAssertEqual(edit.end(explicit), 1)
+    }
+
+    func testReasoningSliderHandlesChangedCatalogAndMissingSelections() {
+        let draft = ReasoningSliderSteps(levels: ["low", "medium", "high"], current: nil, defaultLevel: "medium")
         var edit = ReasoningSliderEdit()
         edit.begin(draft)
-        XCTAssertNil(edit.move(to: 0, in: draft))
-        XCTAssertEqual(edit.end(draft), 0)
-        let single = ReasoningSliderSteps(levels: ["high"], current: "high", allowsDefault: false)
+        XCTAssertNil(edit.move(to: 2, in: draft))
+        let single = ReasoningSliderSteps(levels: ["high"], current: nil, defaultLevel: "high")
         XCTAssertEqual(single.values, ["high"])
-        edit.begin(draft)
-        XCTAssertNil(edit.move(to: 1, in: draft))
         XCTAssertEqual(edit.displayed(in: single), 0)
         XCTAssertNil(edit.end(single))
-        let stale = ReasoningSliderSteps(levels: ["high"], current: "other", allowsDefault: false)
-        XCTAssertEqual(stale.values, ["other", "high"])
-        XCTAssertNil(edit.move(to: 0, in: stale))
-        XCTAssertEqual(edit.move(to: 1, in: stale), 1)
+        let stale = ReasoningSliderSteps(levels: ["low", "high"], current: "other", defaultLevel: "high")
+        XCTAssertEqual(stale.values, ["low", "high"])
+        XCTAssertEqual(stale.selected, 1)
+        XCTAssertEqual(edit.move(to: 0, in: stale), 0)
+        XCTAssertEqual(ReasoningSliderSteps(levels: ["low", "medium"], current: "").selected, 1)
+        XCTAssertEqual(ReasoningSliderSteps(levels: ["low", "high"], current: nil).selected, 0)
+        XCTAssertTrue(ReasoningSliderSteps(levels: [], current: nil).values.isEmpty)
     }
 
     func testModelControlsFitWithoutResizingOnSelection() throws {
@@ -82,7 +95,7 @@ final class ComposerConfigurationTests: XCTestCase {
                     let control = HStack(alignment: .bottom, spacing: 8) {
                         ConversationFastModeToggle(mode: mode, hint: "Fast") { _ in XCTFail("Unexpected tier change") }
                         ConversationReasoningSlider(title, levels: ["low", "xhigh", "max", "long provider-specific level"],
-                            current: level, label: { ComposerModelLabel.reasoningTitle($0 ?? "") }) { _ in
+                            current: level, label: ComposerModelLabel.reasoningTitle) { _ in
                             XCTFail("Unexpected reasoning change")
                         }
                     }
@@ -105,8 +118,8 @@ final class ComposerConfigurationTests: XCTestCase {
         var requests: [String] = []
         let host = NSHostingView(rootView: HStack(alignment: .bottom, spacing: 8) {
             ConversationFastModeToggle(mode: mode, hint: "Fast") { requests.append($0) }
-            ConversationReasoningSlider("Reasoning", levels: ["low", "high"], current: "low",
-                label: { $0 ?? "" }) { requests.append($0 ?? "default") }
+            ConversationReasoningSlider("Reasoning", levels: ["low", "medium", "high"], current: nil,
+                defaultLevel: "medium", label: { $0 }) { requests.append($0) }
         }.frame(width: 216).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 216, height: 64),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -131,6 +144,38 @@ final class ComposerConfigurationTests: XCTestCase {
         let slider = try XCTUnwrap(find("composer-reasoning-slider", in: host))
         XCTAssertTrue(slider.accessibilityPerformIncrement?() == true)
         XCTAssertEqual(requests, ["priority", "high"])
+        XCTAssertTrue(slider.accessibilityPerformDecrement?() == true)
+        XCTAssertEqual(requests, ["priority", "high", "low"])
+
+        // Exercise the real slider's tracking loop without moving the system pointer.
+        let frame = window.convertFromScreen(try XCTUnwrap(slider.accessibilityFrame?()))
+        XCTAssertGreaterThan(frame.width, 50)
+        func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .init(x: x, y: frame.midY),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
+        let down = try event(.leftMouseDown, x: frame.midX)
+        XCTAssertTrue(host.bounds.contains(host.convert(down.locationInWindow, from: nil)), "\(frame)")
+        NSApp.postEvent(try event(.leftMouseUp, x: frame.maxX - 6), atStart: true)
+        for step in (1...8).reversed() {
+            let x = frame.midX + (frame.width / 2 - 6) * CGFloat(step) / 8
+            NSApp.postEvent(try event(.leftMouseDragged, x: x), atStart: true)
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        window.sendEvent(down)
+        // SwiftUI may return from mouseDown before processing the drag. XCTest
+        // has no application event loop to deliver the remaining window events.
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
+                                           until: .distantPast, inMode: .default, dequeue: true) {
+            window.sendEvent(next)
+            if next.type == .leftMouseUp { break }
+        }
+        window.displayIfNeeded()
+        let dispatchMS = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(requests, ["priority", "high", "low", "high"], "Slider frame \(frame)")
+        print("Reasoning slider drag dispatch and displayIfNeeded ms=\(dispatchMS)")
     }
 
     func testTransitionReleasesSnapshotAndRevealsDestination() async throws {

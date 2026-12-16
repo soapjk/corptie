@@ -42,22 +42,15 @@ public struct ConversationFastModeToggle: View {
 }
 
 struct ReasoningSliderSteps: Equatable {
-    let values: [String?]
+    let values: [String]
     let selected: Int
 
-    init(levels: [String], current: String?, allowsDefault: Bool) {
-        let current = current?.isEmpty == true ? nil : current
-        var steps: [String?] = levels.map { $0 }
-        // A draft can return to the provider default. A session with a stale
-        // selection needs a starting position from which even step one is reachable.
-        if allowsDefault { steps.insert(nil, at: 0) }
-        if let index = steps.firstIndex(of: current) {
-            selected = index
-        } else {
-            steps.insert(current, at: 0)
-            selected = 0
-        }
-        values = steps
+    init(levels: [String], current: String?, defaultLevel: String? = nil) {
+        // A default selects an existing position, never an extra slider stop.
+        values = levels
+        selected = current.flatMap { levels.firstIndex(of: $0) }
+            ?? defaultLevel.flatMap { levels.firstIndex(of: $0) }
+            ?? levels.firstIndex(of: "medium") ?? 0
     }
 }
 
@@ -94,22 +87,26 @@ struct ReasoningSliderEdit {
 public struct ConversationReasoningSlider: View {
     private let title: String
     private let steps: ReasoningSliderSteps
-    private let label: (String?) -> String
-    private let select: (String?) -> Void
+    private let label: (String) -> String
+    private let select: (String) -> Void
     @Environment(\.isEnabled) private var enabled
     @State private var edit = ReasoningSliderEdit()
 
-    public init(_ title: String, levels: [String], current: String?, allowsDefault: Bool = false,
-                label: @escaping (String?) -> String, select: @escaping (String?) -> Void) {
+    public init(_ title: String, levels: [String], current: String?, defaultLevel: String? = nil,
+                label: @escaping (String) -> String, select: @escaping (String) -> Void) {
         self.title = title
-        self.steps = ReasoningSliderSteps(levels: levels, current: current, allowsDefault: allowsDefault)
+        self.steps = ReasoningSliderSteps(levels: levels, current: current, defaultLevel: defaultLevel)
         self.label = label
         self.select = select
     }
 
     public var body: some View {
+        if !steps.values.isEmpty { control }
+    }
+
+    private var control: some View {
         let value = label(steps.values[edit.displayed(in: steps)])
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             HStack(spacing: 4) {
                 Text(title).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
