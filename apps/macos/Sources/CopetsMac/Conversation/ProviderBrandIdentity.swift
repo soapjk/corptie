@@ -5,7 +5,7 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One provider badge for the session header, sidebar rows and reply headers.
+/// Shared provider badge for reply headers and settings.
 /// Inputs are value-only, so native timeline cells never observe the catalog.
 struct ProviderBrandLabel: View {
     let iconAsset: String?
