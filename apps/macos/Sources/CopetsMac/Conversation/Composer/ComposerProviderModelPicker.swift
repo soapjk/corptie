@@ -128,10 +128,14 @@ struct ComposerProviderModelPicker: View {
     }
 
     @ViewBuilder private var reasoning: some View {
-        let model = list.first { $0.id == selectedID }
-        let levels = SessionReasoningSelection.availableLevels(modelID: selectedID, models: list, supportsSwitch: supportsReasoning)
+        let id = selectedID
+        let model = list.first { $0.id == id }
+        let levels = model?.reasoningLevels ?? []
         let draft = context.session == nil
-        let level = draft ? draftLevel : (context.session?.external?.currentReasoningLevel ?? model?.defaultReasoningLevel)
+        let level = draft ? draftLevel : context.session?.external?.currentReasoningLevel
+        let preset = SessionReasoningSelection.currentLevel(sessionLevel: nil,
+            providerDefaultLevel: id == catalog.defaultModel(for: target) ? catalog.defaultReasoning(for: target) : nil,
+            model: model)
         if loading {
             Text(L10n("Loading models")).font(.caption)
         } else if loadError == nil {
@@ -142,15 +146,12 @@ struct ComposerProviderModelPicker: View {
                 Button(L10n("No reasoning options") + " · " + L10n("Reload models")) { reload += 1 }
                     .buttonStyle(.corptieLink).font(.caption)
             } else {
-                ConversationReasoningSlider(L10n("Reasoning"), levels: levels, current: level, allowsDefault: draft,
+                ConversationReasoningSlider(L10n("Reasoning"), levels: levels, current: level, defaultLevel: preset,
                     label: { value in
-                        if let value { return L10n(ComposerModelLabel.reasoningTitle(value)) }
-                        if let preset = model?.defaultReasoningLevel {
-                            return L10n("Default") + " · " + L10n(ComposerModelLabel.reasoningTitle(preset))
-                        }
-                        return L10n("Default")
-                    }, select: selectReasoning)
-                    .id(selectedID)
+                        let title = L10n(ComposerModelLabel.reasoningTitle(value))
+                        return draft && value == preset ? L10n("Default") + " · " + title : title
+                    }, select: { value in selectReasoning(value, modelID: id, defaultLevel: preset) })
+                    .id(id)
             }
         }
     }
@@ -169,14 +170,14 @@ struct ComposerProviderModelPicker: View {
         return nil
     }
 
-    private func selectReasoning(_ value: String?) {
-        guard canAct(), current, !applying, !loading, supportsReasoning else { return }
-        if let value, list.first(where: { $0.id == selectedID })?.reasoningLevels?.contains(value) != true { return }
+    private func selectReasoning(_ value: String, modelID: String, defaultLevel: String) {
+        // The slider only emits advertised levels. Discard edits for a model that was switched mid-drag.
+        guard canAct(), current, !applying, !loading, supportsReasoning, modelID == selectedID else { return }
         if case .draft(_, let binding, _, _) = context {
-            binding.wrappedValue = value
+            binding.wrappedValue = value == defaultLevel ? nil : value
             return
         }
-        guard let value, let session = context.session, session.external?.currentReasoningLevel != value else { return }
+        guard let session = context.session, session.external?.currentReasoningLevel != value else { return }
         applying = true
         note = nil
         Task { @MainActor in

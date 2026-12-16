@@ -245,7 +245,7 @@ final class ClientControlPerformanceTests: XCTestCase {
                         ConversationFastModeToggle(mode: mode, hint: "Fast") { _ in XCTFail("Unexpected Fast change") }
                     }
                     ConversationReasoningSlider("Reasoning", levels: ["low", "medium", "high", "max"],
-                        current: "high", label: { $0 ?? "" }) { _ in XCTFail("Unexpected reasoning change") }
+                        current: nil, defaultLevel: "high", label: { $0 }) { _ in XCTFail("Unexpected reasoning change") }
                 }
             }
             .frame(width: 363, height: 285)

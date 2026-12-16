@@ -772,8 +772,7 @@ private struct PadModelMenu: View {
     @ViewBuilder private var reasoning: some View {
         if !reasoningLevels.isEmpty {
             ConversationReasoningSlider("推理强度", levels: reasoningLevels, current: currentReasoningLevel,
-                label: { $0.map(ComposerModelLabel.reasoningTitle) ?? "默认" }) { level in
-                guard let level else { return }
+                defaultLevel: currentModel?.defaultReasoningLevel, label: ComposerModelLabel.reasoningTitle) { level in
                 configure { try await adapter.select(.reasoning, level) }
             }
             .id(currentModelID)
