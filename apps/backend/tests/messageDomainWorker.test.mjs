@@ -730,6 +730,57 @@ test("paused reliable retries, direct claims and provider holds do not block ano
   assert.deepEqual((await store.readSessionSync(id,null)).page.items.map(item=>item.id),[c.messageId]);
 });
 
+for (const live of [false, true]) {
+  test(`message dispatch SQL budget: ${live ? "live" : "queued"}`, async t => {
+    const sqlCounts = new Int32Array(new SharedArrayBuffer(8));
+    const writerGate = new Int32Array(new SharedArrayBuffer(12));
+    writerGate[0] = 2; // Measure commits without delaying admission.
+    const f = await fixture({ bindRole: true, sqlCounts, writerGate });
+    t.after(f.close);
+    const { store, reference } = f;
+    const input = { ...reliableInput(f), createdAt: new Date().toISOString() };
+    const { sessionId, deliveryId } = input;
+    const timestamp = input.createdAt;
+    sqlCounts.fill(0);
+    writerGate[2] = 0;
+    let { task } = await store.admitUserMessage(input, live ? { dispatchStartedAt: timestamp } : {});
+    if (!live) {
+      const state = await store.readRuntimeQueueSnapshot(sessionId, [task.taskId]);
+      task = await store.claimIdleUserDispatch(state.queued[0], state.runIdentity);
+      assert.equal((await claim(f, input)).allowed, true);
+    }
+    const result = { delivery: "accepted", turnId: "turn:A" };
+    const receipt = await store.recordMessageDispatchReceipt({ sessionId, deliveryId, reference, result, timestamp });
+    assert.equal(receipt.operationBound, true);
+    await store.settleRuntimeQueueDispatch(task, { state: "started", turnId: result.turnId });
+    const cost = [...sqlCounts, writerGate[2]];
+    t.diagnostic(`Dispatch SQL [reads, writes, writer transactions]: ${JSON.stringify(cost)}`);
+    const limit = live ? [57, 26, 3] : [125, 46, 5];
+    assert.ok(cost.every((n, i) => n > 0 && n <= limit[i]), JSON.stringify(cost));
+    assert.equal((await store.getAgentTask(task.taskId)).targetTurnId, result.turnId);
+  });
+}
+
+test("a late turn cannot adopt a message claimed before dispatch", async t => {
+  const f = await fixture({ bindRole: true });
+  t.after(f.close);
+  const input = f.input("new");
+  const { task } = await f.store.admitUserMessage(input);
+  const claimed = await f.store.claimRuntimeQueueOperation(task);
+  assert.ok(claimed.startedAt);
+  assert.equal(await f.store.settleRuntimeQueueDispatch(claimed, { state: "started", turnId: "unrelated" }), null);
+  assert.equal(await f.store.settleRuntimeQueueDispatch(claimed, { state: "unknown" }), null);
+  await f.store.ingestProviderEvent(dispatchEvent(f, "turn.completed", "turn:previous"));
+  assert.equal((await f.store.getAgentTask(task.taskId)).targetTurnId, null);
+  assert.equal((await f.store.getMessageDelivery(input.deliveryId)).attemptCount, 0);
+  const state = await f.store.readRuntimeQueueSnapshot(input.sessionId);
+  const prepared = await f.store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity });
+  assert.equal(prepared.prepared, true);
+  assert.equal((await claim(f, input)).allowed, true);
+  await f.store.ingestProviderEvent(dispatchEvent(f, "turn.started", "turn:current"));
+  assert.equal((await f.store.getAgentTask(task.taskId)).targetTurnId, "turn:current");
+});
+
 test("queue SQL costs stay bounded across page sizes and parked recovery ticks", async t => {
   const sqlCounts = new Int32Array(new SharedArrayBuffer(8));
   const f = await fixture({bindRole:true, sqlCounts});

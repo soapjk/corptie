@@ -1,5 +1,6 @@
+import { scheduledRunRejection } from "./scheduledSessionEventDomain.mjs";
 import { refreshMessageContribution } from "./quickMessageIndex.mjs";
-import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
+import { awaitingDispatchReceipt, dispatchPhase } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { ExecutionChecklistService } from "../application/executionChecklistService.mjs";
@@ -103,6 +104,23 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   const continuations = new ExecutionChecklistContinuationDatabaseService({ store,
     checklists: new ExecutionChecklistService({ store }), readOnly: true });
   function retiredReason(operation, source) {
+    if (source.type === "scheduled_session_task") {
+      // Only read the run linked to this unadopted mailbox item. Avoid
+      // loading message bodies, action results and trigger payloads at boot.
+      const run = store.selectOne(`SELECT r.run_id AS runId, r.task_id AS taskId, r.agent_task_id AS agentTaskId,
+          r.target_turn_id AS targetTurnId, r.status, r.error_code AS errorCode, r.deadline_at AS deadlineAt
+        FROM session_mailbox_messages m JOIN scheduled_session_runs r ON r.task_id=m.source_id
+        WHERE m.message_id=? AND m.operation_id=? AND m.source_type='automation'
+          AND m.disposition='pending' AND m.adopted_turn_id IS NULL AND r.run_id=?`,
+        [source.mailboxMessageId, operation.task_id, source.scheduledRunId ?? null]);
+      const rejection = scheduledRunRejection(run, operation.task_id, source);
+      // An interrupted, unsubmitted automation follows the same no-replay
+      // rule as queued automation. It cannot receive a Provider receipt.
+      if (!rejection && operation.status === "running" && run?.status === "queued" && !run.targetTurnId
+          && run.agentTaskId === operation.task_id && run.taskId === source.scheduledTaskId)
+        return { code: "PROCESS_RESTART_NOT_DISPATCHED", kind: "rejected", message: RESTART_INTERRUPTION };
+      return rejection;
+    }
     const row = store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=? AND operation_id=?",
       [source.mailboxMessageId, operation.task_id]);
     const authorization = parseJson(row?.authorization_json, {});
@@ -301,7 +319,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           && operation.last_error === "The operation expired before submission to SQLite."
           && delivery?.last_error === operation.last_error && delivery.status === "failed"
           && delivery.message_id === (source.messageId ?? operation.task_id) && delivery.attempt_count === 0
-          && !turnId && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
+          && !turnId && !delivery.pending_provider_turn_id && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
         const error = operation.last_error;
         const { dispatchBlock, ...failedSource } = source;
         const resolved = { ...evidence, restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } };
@@ -314,11 +332,20 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         continue;
       }
       const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
-        || delivery.provider_turn_id || delivery.provider_acknowledged_at
+        || delivery.provider_turn_id || delivery.pending_provider_turn_id || delivery.provider_acknowledged_at
         || ["dispatching", "accepted", "processing"].includes(delivery.status));
-      if (operation.status === "running" && source.checklistContinuation && source.mailboxMessageId
-          && !turnId && !source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
-          && !deliveryAttempted && (!delivery || delivery.message_id === operation.task_id)) {
+      // A claim may have committed before mailbox authorization rejected an expired run.
+      // Only undo the synthetic receipt wait written by an earlier startup sweep.
+      const claimOnly = dispatchPhase(source, turnId) === "claimed" && !deliveryAttempted;
+      const recovery = evidence.restartRecovery;
+      const unsentAutomation = source.type === "scheduled_session_task" && operation.kind === "user"
+        && delivery?.attempt_count === 0 && (!recovery && delivery.status === "queued"
+          || recovery?.state === "awaiting_provider_receipt" && !recovery.reason
+            && recovery.code === "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"
+            && recovery.deliveryId === delivery.delivery_id && delivery.status === "failed"
+            && delivery.last_error === RESTART_RECEIPT_MESSAGE);
+      if ((unsentAutomation || operation.status === "running" && source.checklistContinuation) && source.mailboxMessageId
+          && claimOnly && (!delivery || delivery.message_id === operation.task_id)) {
         const reason = retiredReason?.(operation, source);
         if (reason) {
           db.run(`UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, last_error=?,
@@ -331,16 +358,22 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
               [reason.message, timestamp, delivery.delivery_id]);
             counts.deliveries += db.getRowsModified();
           }
+          if (unsentAutomation) {
+            db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
+              WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
+              [timestamp, source.mailboxMessageId, operation.task_id]);
+          }
           projectRecoveryState(operation, source, "failed", reason.message, reason);
           continue;
         }
       }
       const awaitingReceipt = awaitingDispatchReceipt({executionEvidence: evidence});
       // A live-owned successor can reach the Provider before its start projection commits.
-      const externallyAttempted = Boolean(turnId || source.liveDispatchReserved || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
-      const ordinaryMessage = isDirectUserMessageSource(source.type)
-        || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
+      const externallyAttempted = !claimOnly || awaitingReceipt;
+      const ordinaryMessage = !source.mailboxMessageId && (isDirectUserMessageSource(source.type)
+        || source.type == null && !source.coordinationContinuation);
       const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
+        && (!delivery || delivery.message_id === (source.messageId ?? operation.task_id))
         && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
           || operation.status === "running" && operation.started_at && delivery?.status === "queued");
       if (provenUnsent || operation.status === "queued" && retained.has(operation.task_id) && !externallyAttempted) {

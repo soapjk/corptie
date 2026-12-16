@@ -86,7 +86,7 @@ export function userMessageStatusForAgentWork(status, targetTurnId = undefined, 
   if(status==='queued' && (block?.kind==='paused' || block?.code==='VERIFICATION_BUDGET_EXHAUSTED'))return 'paused';
   switch (status) {
     case "queued": return "queued";
-    case "running": return targetTurnId === null ? "preparing" : "processing";
+    case "running": return targetTurnId ? "processing" : "preparing";
     case "completed": return "consumed";
     case "failed": return "failed";
     case "cancelled": return "cancelled";

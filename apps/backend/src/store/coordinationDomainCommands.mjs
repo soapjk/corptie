@@ -1,3 +1,4 @@
+import { scheduledRunRejection } from "./scheduledSessionEventDomain.mjs";
 import { recoverRejectedInstruction } from "./coordinationReassignment.mjs";
 import { withdrawReclamation } from "./childRework.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
@@ -202,6 +203,11 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   channels.resolveDelegatedRecipient = envelope => shadow.channelRecipient(envelope);
   mailbox.resolveAutomationRecipient = operation => {
     const task = store.getScheduledSessionTask(operation.source?.scheduledTaskId);
+    // Use the already loaded summary only for a matching run. The dispatch
+    // transaction validates the exact run even if a newer cycle has started.
+    if (task?.lastRunId && task.lastRunId === operation.source.scheduledRunId
+        && task.lastRunStatus === "failed" && task.lastErrorCode === "AUTOMATION_RUN_TIMEOUT")
+      fail("AUTOMATION_RUN_TIMEOUT");
     const owner = shadow.automationOwner(task);
     if (!owner) return null;
     const target = shadow.resolveRecipient(owner);
@@ -477,6 +483,8 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
     const task = store.getScheduledSessionTask(row.source_id);
     const operation = row.operation_id ? store.getAgentTask(row.operation_id) : null;
     const run = operation?.source?.scheduledRunId ? store.getScheduledSessionRun(operation.source.scheduledRunId) : null;
+    const rejection = operation && scheduledRunRejection(run, operation.taskId, operation.source);
+    if (rejection) fail(rejection.code);
     const ownerId = shadow.automationOwner(task), recipient = ownerId ? shadow.resolveRecipient(ownerId) : null;
     const expected = ownerId ? recipient?.status === "ready" ? recipient.sessionId : null : task?.logicalSessionId;
     if (!task || expected !== row.recipient_session_id || task.status === "cancelled" || !run

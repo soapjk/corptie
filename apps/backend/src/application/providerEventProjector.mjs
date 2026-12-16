@@ -74,7 +74,7 @@ export class ProviderEventProjector {
         ))
       : null;
     const correlatedProject = event.turnId
-      ? exactTask ?? (!ambiguous && this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId))
+      ? exactTask ?? (!ambiguous && this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId, correlatedDelivery?.messageId))
       : null;
     let timelineChanged = false;
     let usage = null;

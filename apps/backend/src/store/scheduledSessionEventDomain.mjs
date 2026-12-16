@@ -1,3 +1,19 @@
+import { dispatchBlocked } from "../utils/dispatchDecision.mjs";
+
+// The run may be older than the schedule's latest summary. Use the exact
+// operation association for both final mailbox validation and restart repair.
+export function scheduledRunRejection(run, taskId, source) {
+  if (!run || run.agentTaskId !== taskId || run.taskId !== source.scheduledTaskId
+      || run.runId !== source.scheduledRunId || run.targetTurnId) return null;
+  // The scheduler may not have published the timeout yet.
+  if (run.status === "failed" && run.errorCode === "AUTOMATION_RUN_TIMEOUT"
+      || run.deadlineAt && ["claimed", "queued"].includes(run.status) && Date.parse(run.deadlineAt) <= Date.now())
+    return dispatchBlocked("AUTOMATION_RUN_TIMEOUT", "rejected");
+  if (["cancelled", "failed", "skipped", "missed"].includes(run.status))
+    return dispatchBlocked("MAILBOX_AUTOMATION_AUTHORIZATION_REVOKED", "rejected");
+  return null;
+}
+
 export function commitScheduledWorkEvent(store, type, operation, environment, actorId, timestamp) {
     const run = operation?.taskId
       ? store.getScheduledSessionRunForAgentTask(operation.taskId)

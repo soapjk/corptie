@@ -5,7 +5,7 @@ import { messageDomainHandlers } from "./messageDomainCommands.mjs";
 import { runtimeQueueRunIdentity } from "../utils/agentWorkQueue.mjs";
 import { isInteractiveClientMessage } from "../application/conversationMessage.mjs";
 import { sessionDispatchBusy } from './messageDomainCommands.mjs';
-import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
+import { awaitingDispatchReceipt, dispatchPhase } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { isMainThread } from 'node:worker_threads';
@@ -97,7 +97,6 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     return mailbox?.dispatchDecision(task) ?? dispatchReady();
   }
   function markDispatchIntent(task) {
-    mailbox?.validateOperation(task);
     // Pre-upgrade queued mail may have the mailbox ID but no dispatch receipt.
     if (task.source?.mailboxMessageId) mailbox.ensureMailboxDelivery(task, mailbox.logical(task.sessionId));
     noteContinuation('assertWorkspaceContinuationTarget', task);
@@ -339,7 +338,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
         return task;
       }
       if (observedRun !== runtimeQueueRunIdentity(store.getSession(task.sessionId), store.getLogicalSessionByLegacySessionId(task.sessionId))) return null;
-      if (attempted(task) || task.source?.batchId) return holdForProviderReceipt(task);
+      if (dispatchPhase(task.source, task.targetTurnId, task.executionEvidence) !== "claimed")
+        return holdForProviderReceipt(task);
       task = store.updateAgentTask(task.taskId, { status: 'queued', startedAt: null, targetTurnId: null,
         lastError: 'Provider stopped before dispatch; work was requeued.' });
       emit('AgentWorkQueued', task, { queuePosition: null }); noteContinuation('recordWorkspaceContinuationRequeued', task); return task;
@@ -368,31 +368,46 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
     },
     prepareRuntimeQueueDispatch(expected, { observedRun, reconciledIdle = false, hostDecision = null, supportsNoTools = false } = {}) {
       let task = match(expected);
-      if (!task || task.status !== 'running' || attempted(task)) return null;
-      const decision = policy(task, supportsNoTools), session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
+      if (!task || task.status !== 'running'
+          || dispatchPhase(task.source, task.targetTurnId, task.executionEvidence) !== "claimed") return null;
+      const session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
+      const decision = policy(task, supportsNoTools, session, logical);
       const changed = runtimeQueueRunIdentity(session, logical) !== observedRun;
       if (changed || !decision.allowed || hostDecision?.allowed === false || (sessionHasActiveRun(session) && !reconciledIdle)) {
-        // No external intent was issued: this specific claim can safely wait.
-        task = store.updateAgentTask(task.taskId, { status: 'queued', startedAt: null });
-        return { prepared: false, task: block(task, hostDecision?.allowed === false ? hostDecision
-          : decision.allowed ? dispatchBlocked('SESSION_STATE_CHANGED') : decision) };
+        const reason = decision.kind === "rejected" ? decision : hostDecision?.allowed === false
+          ? hostDecision : decision.allowed ? dispatchBlocked("SESSION_STATE_CHANGED") : decision;
+        // A terminal rejection releases the claim in one update. Only a
+        // temporary hold should put this operation back into the queue.
+        if (reason.kind !== "rejected") task = store.updateAgentTask(task.taskId, { status: 'queued', startedAt: null });
+        return { prepared: false, task: block(task, reason) };
       }
       task = match(expected);
       if (!task) return null;
+      // Only classify errors before the intent write. A store failure or a
+      // lost acknowledgement must still roll back or follow receipt recovery.
       try {
-        return { prepared: true, task: markDispatchIntent(task) };
+        mailbox?.validateOperation(task);
       } catch (error) {
-        if (!task.source?.checklistContinuation || error.code !== 'CHECKLIST_CONTINUATION_RETIRED') throw error;
-        return { prepared: false, task: block(task, dispatchBlocked(error.code, 'rejected', error.message)) };
+        const retired = task.source?.checklistContinuation && error.code === "CHECKLIST_CONTINUATION_RETIRED";
+        const revoked = task.source?.type === "scheduled_session_task" &&
+          ["AUTOMATION_RUN_TIMEOUT", "MAILBOX_AUTOMATION_AUTHORIZATION_REVOKED", "AUTHORIZATION_REVOKED"].includes(error.code);
+        if (!retired && !revoked) throw error;
+        return { prepared: false, task: block(task, dispatchBlocked(error.code, "rejected", retired ? error.message : null)) };
       }
+      return { prepared: true, task: markDispatchIntent(task) };
     },
     settleRuntimeQueueDispatch(expected, outcome) {
       let task = match(expected, false);
       if (!task || task.status !== 'running') return null;
+      const phase = dispatchPhase(task.source, task.targetTurnId, task.executionEvidence);
+      if (phase === "claimed" && (outcome.state === "unknown" || outcome.state === "started")) return null;
       if (outcome.state === 'unknown') return holdForProviderReceipt(task, outcome.message, outcome);
       if (outcome.state === 'started') {
+        if (!outcome.turnId) return null;
         if (task.targetTurnId && task.targetTurnId !== outcome.turnId) return null;
-        task = store.updateAgentTask(task.taskId, { targetTurnId: outcome.turnId ?? task.targetTurnId, lastError: null });
+        // A receipt or an early Provider event usually bound this Turn already.
+        if (!task.targetTurnId || task.lastError != null || awaitingDispatchReceipt(task))
+          task = store.updateAgentTask(task.taskId, { targetTurnId: outcome.turnId, lastError: null });
         emit('AgentWorkStarted', task); noteContinuation('recordWorkspaceContinuationStarted', task); notify(task); return task;
       }
       if (task.targetTurnId || awaitingDispatchReceipt(task)) return null;
