@@ -29,7 +29,7 @@ extension BackendClient {
         // Publish a cache hit in the same event turn as the row selection. If
         // this waits for the selection Task below, SwiftUI briefly enters the
         // empty/loading branch even though the messages are already resident.
-        isLoadingDetail = cachedDetail == nil
+        isLoadingDetail = !session.awaitingStartupBinding && cachedDetail == nil
         usageController.publishCachedUsage(for: session.id)
         usageController.stopRefreshing()
         selectedRepositoryWorktreeStatus = nil
@@ -39,6 +39,9 @@ extension BackendClient {
         workspaceRecoveryStatus = nil
         workspaceStatusController.stopRefreshing()
         reconcileVisibleConversation(session)
+        // A reserved Worker has no Provider thread yet. Only an explicit
+        // startup retry can create the binding, never a sidebar selection.
+        guard !session.awaitingStartupBinding else { return }
         if ClientWorkspaceScope.isScoped(session.id) {
             Task { [weak self] in
                 await Task.yield()

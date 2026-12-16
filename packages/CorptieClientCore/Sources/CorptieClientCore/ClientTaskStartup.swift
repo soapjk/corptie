@@ -66,8 +66,8 @@ public struct ClientTaskStartupAPI: Sendable {
     private let transport: BackendTransport
     private let route: Route
     private let logicalSessionID: String?
-    private let sourceSessionId: String
-    public init(transport: BackendTransport, route: Route, sourceSessionId: String, logicalSessionID: String? = nil) {
+    private let sourceSessionId: String?
+    public init(transport: BackendTransport, route: Route, sourceSessionId: String? = nil, logicalSessionID: String? = nil) {
         self.transport = transport; self.route = route; self.sourceSessionId = sourceSessionId; self.logicalSessionID = logicalSessionID
     }
     public func status(taskId: String) async throws -> ClientTaskStartup {
@@ -94,7 +94,11 @@ public struct ClientTaskStartupAPI: Sendable {
     private func request(taskId: String, operation: String?) async throws -> ClientTaskStartup {
         let path = try ClientSessionOwnershipContract.path(logicalSessionID, operation: "startup-recovery", paired: route == .paired)
         var request = try transport.endpoint.request(path: path)
-        request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
+        // Desktop recovery authenticates the local user. Supplying a Session
+        // header would identify an agent request and fail that check.
+        if route == .paired {
+            request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
+        }
         if let operation {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

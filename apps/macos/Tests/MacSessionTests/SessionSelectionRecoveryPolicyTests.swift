@@ -3,6 +3,23 @@ import Testing
 @testable import CorptieMac
 
 struct SessionSelectionRecoveryPolicyTests {
+    @Test func unboundWorkerUsesStartupStatusUntilTheProviderBinds() throws {
+        var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(session("session:reserved"))) as? [String: Any])
+        fields["status"] = "failed"
+        fields["executionStatus"] = "complete"
+        fields["readiness"] = "ready"
+        fields["awaitingStartupBinding"] = true
+        let failed = try JSONDecoder().decode(TaskSession.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(failed.awaitingStartupBinding)
+        #expect(failed.executionTaskStatus == .failed)
+        #expect(!failed.isReady)
+        fields.removeValue(forKey: "awaitingStartupBinding")
+        let bound = try JSONDecoder().decode(TaskSession.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(!bound.awaitingStartupBinding)
+        #expect(bound.executionTaskStatus == .complete)
+        #expect(bound.isReady)
+    }
+
     @Test func recordsMostRecentlyOpenedSessionWithoutDuplicates() {
         #expect(SessionSelectionRecoveryPolicy.recording(
             "session:two",

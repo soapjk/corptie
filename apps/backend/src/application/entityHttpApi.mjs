@@ -277,7 +277,14 @@ export function handleEntityHttpRequest({
     .then(async () => {
       if (ownerRoute) {
         desktopUserIdentity(request);
-        routeOwner = await requireSessionOwner(projectService.store,decodeURIComponent(ownerRoute[1]));
+        const selectedId = decodeURIComponent(ownerRoute[1]);
+        // Before binding, only startup recovery can use a reservation. Keep
+        // every other action on the normal current-owner check.
+        const reservation = ownerRoute[2] === "startup-recovery" && selectedId.startsWith("session:")
+          ? await projectService.store.readStartupReservation(selectedId) : null;
+        routeOwner = reservation
+          ? { ...reservation, logicalSessionId: selectedId, parentLogicalSessionId: null }
+          : await requireSessionOwner(projectService.store, selectedId);
         if (!routeOwner.taskId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
         // This is a command on an existing resource, not an old-ID ownership
         // resolver. Preserve every option and receipt in the existing service.
@@ -1203,7 +1210,8 @@ export function handleEntityHttpRequest({
       if (taskRecoveryMatch && ["GET", "POST"].includes(request.method)) {
         if (!taskStartupRecovery) throw apiError("CAPABILITY_UNAVAILABLE", "Startup recovery is unavailable.", 503);
         if (desktopRecovery) desktopUserIdentity(request);
-        const sourceSessionId = desktopRecovery ? DESKTOP_TASK_CREATOR : boundedHeaderText(request, "x-corptie-logical-session-id");
+        const sourceSessionId = desktopRecovery || ownerRoute
+          ? DESKTOP_TASK_CREATOR : boundedHeaderText(request, "x-corptie-logical-session-id");
         const input = request.method === "POST" ? await readJson(request) : {};
         rejectUnknownFields(input, new Set(["startupOperationId"]));
         return sendJson(response, 200, await taskStartupRecovery({ taskId: decodeURIComponent(taskRecoveryMatch[1]),

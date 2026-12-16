@@ -1,5 +1,5 @@
 import { startupAllocationSql } from "./startupAllocationSql.mjs";
-import { reserveStartupSession, failReservedSession } from "./startupSessionIdentity.mjs";
+import { reserveStartupSession, failReservedSession, readStartupReservation } from "./startupSessionIdentity.mjs";
 import { taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -981,6 +981,7 @@ function requireSingleRowChange(store, message) {
 }
 
 export const projectSessionStartupDomainHandlers = Object.freeze({
+  readStartupReservation,
   readProjectSessionStartupOperation(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).readOperation(...args); },
   readProjectSessionStartupBinding(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).readBinding(...args); },
   readProjectSessionStartupReceipt(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).getReceipt(...args); },

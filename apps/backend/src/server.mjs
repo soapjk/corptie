@@ -2817,6 +2817,7 @@ const backendHttpPorts = Object.freeze({
   get handleEntityRoutes() { return handleEntityRoutes; },
   get handleDshHttpRequest() { return handleDshHttpRequest; },
   get sessionApplicationService() { return sessionApplicationService; },
+  get taskDeletionService() { return taskDeletionService; },
   get listGatewaySessions() { return listGatewaySessions; },
   get readStoredSessionConversation() { return readStoredSessionConversation; },
   get readStoredSessionTimeline() { return readStoredSessionTimeline; },

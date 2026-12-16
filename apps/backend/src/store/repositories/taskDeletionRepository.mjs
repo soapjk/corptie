@@ -1,4 +1,5 @@
 import { retireArtifactReferenceTarget } from "./artifactRetention.mjs";
+import { emptyFailedStartup } from "../startupSessionIdentity.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
@@ -52,6 +53,15 @@ export class TaskDeletionRepository {
       }
       // The selected row can move while the worktree is being inspected.
       // Validate its mapping again in the transaction that freezes deletion.
+      const reservation = existing ? parseJson(existing.input_json, {}).reservation : input.reservation;
+      if (reservation || input.reservation) {
+        const current = reservation && emptyFailedStartup(this, id, reservation.sessionId, { retired: !!existing });
+        if (!current || current.sessionId !== input.reservation?.sessionId || current.projectId !== reservation.projectId
+            || current.startupOperationId !== reservation.startupOperationId
+            || input.deleteWorktree !== false || input.deleteAssociatedTasks || input.artifactDisposition !== "retain") {
+          throw Object.assign(new Error("启动状态已变化，请重新检查会话。"), { code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409 });
+        }
+      }
       if (selectedSession && (selectedSession.projectId !== task.project_id
           || selectedSession.id !== task.current_session_id || !this.selectOne(
         `SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id

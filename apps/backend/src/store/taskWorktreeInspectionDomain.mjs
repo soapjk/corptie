@@ -1,4 +1,5 @@
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
+import { emptyFailedStartup } from "./startupSessionIdentity.mjs";
 import { sessionCleanupReason, cleanupRuntimeOptions } from "../domain/sessionActivityPolicy.mjs";
 
 export function cleanupSessionBlocker(store, session, options = cleanupRuntimeOptions) {
@@ -33,6 +34,10 @@ export function readTaskStartupWorktree(store, taskId, repositoryId) {
 
 export function readFailedStartupAllocation(store, task, session) {
   const blocked = (blocker = "NO_WORKSPACE_ROUTE") => ({blocker});
+  if (session?.awaitingStartupBinding && task.creation_state === "failed") {
+    const reservation = emptyFailedStartup(store, task.id, session.id);
+    if (reservation) return { reservation };
+  }
   const operations = store.selectAll(
     "SELECT * FROM project_session_startup_operations WHERE task_id=? AND worktree_id IS NOT NULL",
     [task.id]

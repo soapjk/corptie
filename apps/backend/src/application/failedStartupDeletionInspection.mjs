@@ -4,8 +4,10 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
   const blocked = (blocker = "NO_WORKSPACE_ROUTE", detail = null) => ({
     status: "unavailable", sessionId: session?.id ?? null, worktree: null, canReclaim: false, blocker, detail
   });
-  const {repositoryId, target, owner, allocation, blocker} = await store.readFailedStartupAllocation(task, session);
+  const {repositoryId, target, owner, allocation, blocker, reservation} = await store.readFailedStartupAllocation(task, session);
   if (blocker) return blocked(blocker);
+  if (reservation) return { status: "none", sessionId: reservation.sessionId, reservation,
+    worktree: null, canReclaim: false, blocker: null };
   try {
     const inventory = await gitWorkspaces.taskDeletionStatusForWorktree(repositoryId, target.worktreeId, null, task.project_id);
     const worktree = inventory.worktrees.find(row => row.worktreeId === target.worktreeId);

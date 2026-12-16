@@ -1,5 +1,6 @@
 // Fixed startup commands share the central Store writer.
 export const projectSessionStartupDomainOperations = Object.freeze({
+  readStartupReservation: Object.freeze({method:"readStartupReservation",kind:"read"}),
   readProjectSessionStartupOperation: Object.freeze({method:"readProjectSessionStartupOperation",kind:"read"}),
   readProjectSessionStartupBinding: Object.freeze({method:"readProjectSessionStartupBinding",kind:"read"}),
   readProjectSessionStartupReceipt: Object.freeze({method:"readProjectSessionStartupReceipt",kind:"read"}),
