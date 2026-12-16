@@ -124,7 +124,6 @@ struct SessionMessageComposerSurface: View {
     @State private var isShowingPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var selectedMentions: [ConversationMention] = []
-    @State private var localQuickMessagePresentation = ComposerQuickMessagePresentation()
     /// Driven by the toolbar's own width with hysteresis so a live resize
     /// cannot flap between the two densities near the threshold.
     @State private var toolbarCompact = false
@@ -471,12 +470,7 @@ struct SessionMessageComposerSurface: View {
     }
 
     private var moreMenu: some View {
-        @Bindable var quickMessages = quickMessagePresentation ?? localQuickMessagePresentation
-        return Menu {
-            if !compact {
-                Toggle(L10n("显示快捷指令"), isOn: $quickMessages.showsMessages)
-                Divider()
-            }
+        Menu {
             Button {
                 guard allowsActions else { return }
                 isShowingPhotoPicker = true
@@ -831,6 +825,5 @@ enum ComposerSendPolicy {
 /// Shared only by the editor and its floating actions; no geometry or transcript state.
 @MainActor @Observable
 final class ComposerQuickMessagePresentation {
-    var showsMessages = true
     var refreshRevision = 0
 }

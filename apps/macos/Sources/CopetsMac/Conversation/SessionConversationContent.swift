@@ -139,13 +139,6 @@ struct SessionConversationSurface: View {
         !showsWelcome && ((currentChecklist != nil && currentChecklist?.closed != true)
             || deliveries.last.map { $0.id != dismissedLatestDeliveryID } == true)
     }
-    /// Eligibility is independent of visibility and quick-message availability.
-    private var usesJumpControlSlot: Bool {
-        usesComposerJumpToLatest && !showsWelcome
-    }
-    private var showsDockQuickMessages: Bool {
-        usesJumpControlSlot && quickMessagePresentation.showsMessages
-    }
     @State private var displayProjectionTask: Task<Void, Never>?
     @State private var projectionWorker = SessionTimelineProjectionWorker()
     @State private var displayProjectionGeneration = 0
@@ -644,6 +637,7 @@ struct SessionConversationSurface: View {
                                 .modifier(WorkbenchReadingLane(compact: false))
                                 .padding(.vertical, WorkbenchStyle.readingInset)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .padding(.bottom, bottomClearance)
                             } else if shouldRenderDetailMessages {
                                 appKitDetailMessages(bottomClearance: bottomClearance)
                             } else {
@@ -713,22 +707,17 @@ struct SessionConversationSurface: View {
     }
 
     private var floatingDock: some View {
-        let scheduledTaskCount = selectedSession?.activeScheduledTaskCount ?? 0
-        return VStack(spacing: 0) {
-            if !showsWelcome || timelineState.messageQueue.summary?.isVisible == true || scheduledTaskCount > 0 {
-                ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
-                    scheduledTaskCount: scheduledTaskCount,
-                    connected: displayedOnline && acceptsPresentationUpdates,
-                    messageQueue: timelineState.messageQueue,
-                    childProgress: childProgress,
-                    plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
-                    showsQuickMessages: showsDockQuickMessages, delivery: deliveryControl) { panel in
-                        dockQuickMessages(panel)
-                    }
-                    .id(sessionId)
-                    .modifier(WorkbenchReadingLane(compact: compactComposer))
-            }
+        ConversationToolStrip(sessionID: sessionId, taskID: selectedSession?.taskId,
+            scheduledTaskCount: selectedSession?.activeScheduledTaskCount ?? 0,
+            connected: displayedOnline && acceptsPresentationUpdates,
+            messageQueue: timelineState.messageQueue,
+            childProgress: childProgress,
+            plan: currentChecklist, hasDeliveries: hasPinnedChecklist && !deliveries.isEmpty,
+            delivery: deliveryControl) { panel in
+            dockQuickMessages(panel)
         }
+        .id(sessionId)
+        .modifier(WorkbenchReadingLane(compact: compactComposer))
     }
 
     private var childProgress: ConversationChildProgress? {
@@ -781,19 +770,23 @@ struct SessionConversationSurface: View {
 
     private var floatingJumpGap: CGFloat { hasPinnedChecklist ? 8 : 0 }
 
+    private var quickMessageTarget: TaskSession? {
+        guard pageWorkspaceRecovery?.blocksSessionInput != true,
+              let session = selectedSession, session.archived != true,
+              !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage),
+              ComposerSendPolicy.canSend(session: session, sessionId: sessionId,
+                  backendClient: backendClient, renderInputs: renderInputs) else { return nil }
+        return session
+    }
+
     private func dockQuickMessages(_ panel: ConversationQuickPanel) -> some View {
         MacComposerQuickMessages(panel: panel, host: backendClient.baseURL.absoluteString, sessionID: sessionId,
             taskID: selectedSession?.taskId, online: displayedOnline,
             refreshRevision: renderInputs?.quickMessageRevision ?? quickMessagePresentation.refreshRevision,
-            enabled: ComposerSendPolicy.canSend(session: selectedSession, sessionId: sessionId,
-                backendClient: backendClient, renderInputs: renderInputs)
-                && !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage) && selectedSession?.archived != true,
+            enabled: quickMessageTarget != nil,
             cache: quickMessageCache,
             activity: renderInputs?.activity, load: { try await backendClient.quickMessages(for: sessionId) }) { text in
-            guard ComposerSendPolicy.canSend(session: selectedSession, sessionId: sessionId,
-                backendClient: backendClient, renderInputs: renderInputs),
-                !(renderInputs?.sendingMessage ?? backendClient.isSendingMessage),
-                let session = selectedSession, session.archived != true else { return }
+            guard let session = quickMessageTarget else { return }
             if backendClient.sendMessage(text, to: session, onSuccess: {
                 if let renderInputs { renderInputs.didSendMessage() }
                 else { quickMessagePresentation.refreshRevision &+= 1 }

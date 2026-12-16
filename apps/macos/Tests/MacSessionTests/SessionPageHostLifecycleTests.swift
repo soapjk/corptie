@@ -87,27 +87,28 @@ import class TGUIKit.TableView
         return subviews.flatMap { $0.dockViews(type) }
     }
 
-    // A fitting row has no NSScrollView. Measure the same accessibility group
-    // in both layouts without materializing the transcript's accessibility tree.
-    func dockStrip() -> NSRect? {
-        guard let window else { return nil }
-        func find(_ node: NSObject) -> NSRect? {
+    // Skip the transcript's accessibility tree when looking for dock controls.
+    func dockElement(_ id: String) -> AnyObject? {
+        func find(_ node: NSObject) -> NSObject? {
             guard !(node is NSTableView), !(node is NSTextView) else { return nil }
             let identifier = #selector(NSAccessibilityProtocol.accessibilityIdentifier)
             if node.responds(to: identifier),
-               node.perform(identifier)?.takeUnretainedValue() as? String == "conversation-shortcut-strip",
-               let frame = (node as AnyObject).accessibilityFrame?() {
-                return window.convertFromScreen(frame)
-            }
+               node.perform(identifier)?.takeUnretainedValue() as? String == id { return node }
             let children = #selector(NSAccessibilityProtocol.accessibilityChildren)
             guard node.responds(to: children),
                   let items = node.perform(children)?.takeUnretainedValue() as? [NSObject] else { return nil }
             for item in items.reversed() {
-                if let frame = find(item) { return frame }
+                if let match = find(item) { return match }
             }
             return nil
         }
         return find(self)
+    }
+
+    // A fitting row has no NSScrollView. Measure the same accessibility group in both layouts.
+    func dockStrip() -> NSRect? {
+        guard let frame = dockElement("conversation-shortcut-strip")?.accessibilityFrame?() else { return nil }
+        return window?.convertFromScreen(frame)
     }
 }
 
@@ -703,7 +704,7 @@ import class TGUIKit.TableView
         let id = UUID().uuidString
         let bar = ConversationToolStrip(sessionID: id, taskID: nil, scheduledTaskCount: 2, connected: false,
             messageQueue: .init(sessionID: id),
-            childProgress: nil, plan: nil, hasDeliveries: true, showsQuickMessages: true, delivery: nil) { _ in EmptyView() }
+            childProgress: nil, plan: nil, hasDeliveries: true, delivery: nil) { _ in EmptyView() }
         let host = NSHostingView(rootView: bar.environment(\.locale, Locale(identifier: "en")))
         // Keep both translations wider than the viewport so the document measures the actual labels.
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 100, height: 34),
@@ -860,6 +861,38 @@ import class TGUIKit.TableView
         try assertDockBoundary()
     }
 
+    func testCompactOfflineSessionKeepsQuickMessagesVisibleButDisablesSending() async throws {
+        _ = NSApplication.shared
+        let id = UUID().uuidString
+        let (inputs, _, client, timeline) = makeInputs(sessionID: id)
+        timeline.apply(detail(1))
+        inputs.resume(); await settle()
+        let host = NSHostingView(rootView: SessionConversationSurface(sessionId: id,
+            presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
+            backendClient: client, showsHeader: false, compactComposer: true,
+            renderInputs: inputs).environment(\.accessibilityEnabled, true).environment(\.layoutDirection, .leftToRight))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 320, height: 480),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
+        defer {
+            inputs.retire(); window.contentView = nil; window.close()
+            SessionTimelineRepository.shared.remove(id)
+        }
+        await settle(); host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(inputs.online)
+        let existingScrollViews = host.dockViews(NSScrollView.self)
+        let quick = try XCTUnwrap(host.dockElement("quick-messages-shortcut"))
+        XCTAssertTrue(quick.accessibilityPerformPress?() == true)
+        await settle(); host.layoutSubtreeIfNeeded()
+        // SwiftUI's scroll area can omit its children from the AppKit accessibility tree.
+        // Hit-test the first command inside the panel without sending it.
+        let panel = try XCTUnwrap(host.dockViews(NSScrollView.self).first { !existingScrollViews.contains($0) })
+        let point = window.convertPoint(toScreen: panel.convert(NSPoint(x: 20, y: 15), to: nil))
+        let command = try XCTUnwrap(host.accessibilityHitTest(point) as AnyObject?)
+        XCTAssertTrue(command.accessibilityIdentifier?()?.hasPrefix("quick-message-") == true)
+        XCTAssertEqual(command.isAccessibilityEnabled?(), false)
+    }
+
     func testQueueStripVisibilityPreservesTheNativeEditorAndReadingLane() async throws {
         _ = NSApplication.shared
         let id = "queue-dock-" + UUID().uuidString
@@ -888,8 +921,7 @@ import class TGUIKit.TableView
         await settle(); host.layoutSubtreeIfNeeded()
         let fixed = chrome.dockFrame
         var revision = 0
-        // Welcome has no other shortcuts. With history, the quick-message
-        // shortcut shares this row. Never open the network-backed queue panel.
+        // Quick messages stay in the same row before and after the first message.
         for welcome in [true, false] {
             if !welcome { timeline.apply(detail(15)); await settle(); host.layoutSubtreeIfNeeded(); await settle() }
             let probe: TranscriptProbe? = welcome ? nil : try transcript(in: host)
@@ -901,21 +933,20 @@ import class TGUIKit.TableView
                 ] as [String: Any])
                 queue.accept(try JSONDecoder().decode(ClientMessageQueueSummary.self, from: data))
                 await settle(); host.layoutSubtreeIfNeeded(); await settle()
-                if !welcome { try await Task.sleep(for: .milliseconds(200)) }
+                try await Task.sleep(for: .milliseconds(200))
                 XCTAssertEqual(queue.summary?.isVisible, visible)
-                let strip = host.dockStrip()
-                XCTAssertEqual(strip != nil, !welcome || visible)
-                if let strip {
-                    XCTAssertEqual(strip.height, 26, accuracy: 0.5)
-                    XCTAssertEqual(strip.minX, fixed.minX, accuracy: 1)
-                    XCTAssertLessThanOrEqual(strip.maxX, fixed.maxX + 1)
-                    XCTAssertEqual(strip.minY - fixed.maxY, 4, accuracy: 0.5)
-                }
+                XCTAssertNotNil(host.dockElement("quick-messages-shortcut"))
+                XCTAssertEqual(host.dockElement("message-queue-shortcut") != nil, visible)
+                let strip = try XCTUnwrap(host.dockStrip())
+                XCTAssertEqual(strip.height, 26, accuracy: 0.5)
+                XCTAssertEqual(strip.minX, fixed.minX, accuracy: 1)
+                XCTAssertLessThanOrEqual(strip.maxX, fixed.maxX + 1)
+                XCTAssertEqual(strip.minY - fixed.maxY, 4, accuracy: 0.5)
                 if let probe, let height {
                     try probe.assertLatestGlyphBoundary()
                     XCTAssertEqual(probe.viewport.height, height, accuracy: 0.5)
                     XCTAssertEqual(probe.viewport.minY, fixed.maxY, accuracy: 0.5)
-                    XCTAssertEqual(probe.latestFrame.minY, try XCTUnwrap(strip).maxY + 4, accuracy: 1)
+                    XCTAssertEqual(probe.latestFrame.minY, strip.maxY + 4, accuracy: 1)
                 }
                 XCTAssertEqual(chrome.dockFrame, fixed)
                 XCTAssertEqual(chrome.dockFrame.minY - host.dockFrame.minY, 6, accuracy: 0.5)

@@ -145,7 +145,7 @@ public struct ConversationShortcutBar<Quick: View, Panel: View>: View {
         case .schedules:
             pill(tool, "\(scheduledTaskCount)")
                 .accessibilityIdentifier("scheduled-tasks-shortcut")
-        case .quick: pill(tool)
+        case .quick: pill(tool).accessibilityIdentifier("quick-messages-shortcut")
         case .notices: pill(tool, "\(noticeCount)")
         }
     }
