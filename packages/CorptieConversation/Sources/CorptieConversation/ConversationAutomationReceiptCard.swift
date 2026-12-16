@@ -3,9 +3,13 @@ import SwiftUI
 
 /// Shared across the native desktop timeline and both mobile layouts.
 public struct ConversationAutomationReceiptCard: View {
+    public nonisolated static let maximumWidth: CGFloat = 420
+
     private let receipt: ConversationAutomationReceipt.Presentation
     private let messageExpanded: Binding<Bool>?
+    @State private var localExpansion = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     public init(_ receipt: ConversationAutomationReceipt.Presentation, messageExpanded: Binding<Bool>? = nil) {
@@ -19,70 +23,111 @@ public struct ConversationAutomationReceiptCard: View {
             conditionInterval: conditionInterval, processInterval: processInterval))
     }
 
+    private var expanded: Bool { messageExpanded?.wrappedValue ?? localExpansion }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 5) {
             header
-            if let schedule = receipt.schedule {
-                ViewThatFits(in: .horizontal) {
-                    scheduleRow(schedule, compact: false)
-                    scheduleRow(schedule, compact: true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        badge(schedule, compact: false)
-                        scheduleValue(schedule, compact: false)
-                        if let note = schedule.note { Text(verbatim: note).foregroundStyle(.secondary) }
-                    }
+            if receipt.schedule != nil || receipt.summary.timeZone != nil {
+                scheduleRow
+            }
+            if let expiry = receipt.summary.expiry {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    symbol("hourglass")
+                    Text(verbatim: "\(expiry.label)  \(expiry.value)").monospacedDigit()
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("automation-receipt.schedule")
+                .accessibilityIdentifier("automation-receipt.expiry")
             }
-            ViewThatFits(in: .horizontal) {
-                metadata(columns: 3, stacked: false)
-                metadata(columns: 3, stacked: true)
-                metadata(columns: 2, stacked: true)
+            if let action = receipt.summary.action {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    symbol("macwindow")
+                    Text(verbatim: action.value)
+                }
             }
-            if let error = receipt.error {
+            if expanded, let error = receipt.error {
                 ReceiptLiteralText(value: error).foregroundStyle(.red)
+            } else if let error = receipt.errorPreview {
+                Text(verbatim: error).lineLimit(2).foregroundStyle(.red)
             }
-            ForEach(receipt.messages.indices, id: \.self) { index in
-                let message = receipt.messages[index]
-                ReceiptMessageRow(message: message, expansion: index == 0 ? messageExpanded : nil)
+            if receipt.hasDetails {
+                disclosure
+                if expanded { details }
             }
         }
-        .font(.system(size: 11.5 * scale))
+        .font(.system(size: 12 * scale))
         .lineLimit(nil)
         .textSelection(.enabled)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, MessageCardMetrics.contentInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(ConversationContentSurface(cornerRadius: 15, tint: .secondary, tintOpacity: 0.045,
+        .modifier(ConversationContentSurface(cornerRadius: 12, tint: .secondary, tintOpacity: 0.045,
                                              isMessage: true, role: .interaction))
         .accessibilityElement(children: .contain)
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Label {
-                Text(verbatim: receipt.title)
-            } icon: {
-                Image(systemName: "calendar")
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 11 * scale))
+            .foregroundStyle(.secondary)
+            .frame(width: 15 * scale)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var header: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            title
+            status
+        } else {
+            ViewThatFits(in: .horizontal) {
+                if let time = receipt.summary.eventTime, !expanded {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        title
+                        Spacer(minLength: 0)
+                        Text(verbatim: time.value)
+                            .font(.system(size: 11 * scale)).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Text(verbatim: "\(time.label) \(time.value)"))
+                        status
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title
+                    Spacer(minLength: 0)
+                    status.layoutPriority(1)
+                }
             }
-            .font(.system(size: 17 * scale, weight: .bold))
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            HStack(spacing: 4) {
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var title: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            symbol("calendar")
+            Text(verbatim: receipt.title)
+                .font(.system(size: 14 * scale, weight: .semibold))
+                .lineLimit(expanded || !receipt.hasDetails ? nil : 2)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var status: some View {
+        HStack(spacing: 4) {
+            Group {
                 switch receipt.executionStatus {
                 case nil, "completed": Image(systemName: "checkmark.circle.fill")
                 case "failed": Image(systemName: "exclamationmark.circle.fill")
+                case "queued": Image(systemName: "clock")
+                case "retry_wait": Image(systemName: "arrow.clockwise")
                 default: EmptyView()
                 }
-                Text(verbatim: receipt.status)
             }
-            .font(.system(size: 12 * scale, weight: .semibold))
-            .foregroundStyle(statusColor)
-            .layoutPriority(1)
-            .accessibilityElement(children: .combine)
+            .accessibilityHidden(true)
+            Text(verbatim: receipt.status)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .font(.system(size: 11.5 * scale, weight: .medium))
+        .foregroundStyle(statusColor)
+        .accessibilityElement(children: .combine)
     }
 
     private var statusColor: Color {
@@ -94,120 +139,109 @@ public struct ConversationAutomationReceiptCard: View {
         }
     }
 
-    private func badge(_ schedule: ConversationAutomationReceipt.Schedule, compact: Bool) -> some View {
-        let symbol = switch schedule.kind {
-        case .condition: "bolt.fill"
-        case .time: "clock"
-        case .interval: "repeat"
-        }
-        return HStack(spacing: 3) {
-            Image(systemName: symbol).accessibilityHidden(true)
-            Text(verbatim: schedule.label)
-        }
-        .font(.system(size: (compact ? 10.5 : 11.5) * scale, weight: .semibold))
-        .foregroundStyle(scheme == .dark ? Color(red: 0.65, green: 0.81, blue: 0.97)
-                                         : Color(red: 0.20, green: 0.37, blue: 0.56))
-        .padding(.horizontal, 5)
-        .padding(.vertical, 3)
-        .background(.blue.opacity(scheme == .dark ? 0.17 : 0.085), in: RoundedRectangle(cornerRadius: 6))
-    }
-
-    private func scheduleValue(_ schedule: ConversationAutomationReceipt.Schedule, compact: Bool) -> some View {
-        Text(verbatim: schedule.value)
-            .font(.system(size: (compact ? 13 : 14.5) * scale, weight: .medium))
-            .foregroundStyle(scheme == .dark ? Color(red: 0.82, green: 0.90, blue: 0.96)
-                                             : Color(red: 0.16, green: 0.28, blue: 0.38))
-    }
-
-    private func scheduleRow(_ schedule: ConversationAutomationReceipt.Schedule, compact: Bool) -> some View {
-        HStack(spacing: compact ? 5 : 9) {
-            badge(schedule, compact: compact)
-            scheduleValue(schedule, compact: compact)
-            if let note = schedule.note {
-                Spacer(minLength: 0)
-                Text(verbatim: note)
-                    .font(.system(size: (compact ? 10.5 : 11.5) * scale))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func metadata(columns: Int, stacked: Bool) -> some View {
-        let fields = receipt.metadata
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 7))
-        return Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 5) {
-            ForEach(0..<((fields.count + columns - 1) / columns), id: \.self) { row in
-                GridRow(alignment: .top) {
-                    ForEach(0..<columns, id: \.self) { column in
-                        let index = row * columns + column
-                        if index < fields.count {
-                            let field = fields[index]
-                            if column > 0 { Spacer(minLength: stacked ? 7 : 12) }
-                            layout {
-                                Text(verbatim: field.label).foregroundStyle(.secondary)
-                                Text(verbatim: field.value)
-                                    .fontWeight(field.secondary ? .regular : .medium)
-                                    .foregroundStyle(field.secondary ? Color.secondary : Color.primary)
-                                    .monospacedDigit()
+    private var scheduleRow: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return layout {
+            if let schedule = receipt.schedule {
+                let icon = switch schedule.kind {
+                case .condition: "bolt.fill"
+                case .time: "clock"
+                case .interval: "repeat"
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    symbol(icon)
+                    let value = Text(verbatim: schedule.value)
+                    if let note = schedule.note {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                value
+                                Text(verbatim: "·  \(note)").foregroundStyle(.secondary)
                             }
-                            .accessibilityElement(children: .combine)
+                            VStack(alignment: .leading, spacing: 2) {
+                                value
+                                Text(verbatim: note).foregroundStyle(.secondary)
+                            }
                         }
+                    } else {
+                        value
                     }
                 }
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: "\(schedule.label) \(schedule.description)"))
+                .accessibilityIdentifier("automation-receipt.schedule")
+            }
+            if let zone = receipt.summary.timeZone {
+                Text(verbatim: zone.value)
+                    .font(.system(size: 10.5 * scale, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                    .accessibilityLabel(Text(verbatim: "\(zone.label) \(zone.value)"))
+                    .accessibilityIdentifier("automation-receipt.time-zone")
             }
         }
-        .font(.system(size: (stacked ? 11 : 11.5) * scale))
         .fixedSize(horizontal: false, vertical: true)
     }
-}
 
-private struct ReceiptMessageRow: View {
-    let message: ConversationAutomationReceipt.Field
-    let expansion: Binding<Bool>?
-    @State private var localExpansion = false
-
-    var body: some View {
-        let expanded = expansion ?? $localExpansion
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                expanded.wrappedValue.toggle()
-            } label: {
-                HStack(spacing: 8) {
-                    Text(verbatim: message.label).lineLimit(expanded.wrappedValue ? nil : 1).layoutPriority(1)
-                    if !expanded.wrappedValue {
-                        Text(verbatim: message.preview).lineLimit(1)
+    private var disclosure: some View {
+        Button {
+            let binding = messageExpanded ?? $localExpansion
+            binding.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                if let message = receipt.messages.first {
+                    symbol("text.bubble")
+                    if expanded {
+                        Text(verbatim: message.label)
+                    } else {
+                        let preview = message.preview
+                        Text(verbatim: preview)
+                            .lineLimit(1)
+                            .accessibilityLabel(Text(verbatim: "\(message.label) \(preview)"))
+                        if receipt.messages.count > 1 {
+                            Text(verbatim: "+\(receipt.messages.count - 1)").monospacedDigit()
+                        }
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: expanded.wrappedValue ? "chevron.up" : "chevron.down")
-                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                #if os(iOS)
-                .frame(minHeight: 44)
-                #endif
-                .contentShape(Rectangle())
+                Text("详情", bundle: .module).fontWeight(.medium).layoutPriority(1)
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .imageScale(.small).accessibilityHidden(true)
             }
-            .buttonStyle(ReceiptDisclosureStyle())
-            .textSelection(.disabled)
-            .focusEffectDisabled()
-            .accessibilityIdentifier("chat.timeline.scheduled-trigger-toggle")
-            .accessibilityValue(Text(expanded.wrappedValue ? "已展开" : "已收起", bundle: .module))
-            if expanded.wrappedValue {
+            .foregroundStyle(.secondary)
+            .font(.system(size: 11.5 * scale))
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
+        }
+        .buttonStyle(.corptieRow)
+        .textSelection(.disabled)
+        .accessibilityIdentifier("chat.timeline.scheduled-trigger-toggle")
+        .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
+    }
+
+    @ViewBuilder private var details: some View {
+        ForEach(receipt.messages.indices, id: \.self) { index in
+            let message = receipt.messages[index]
+            VStack(alignment: .leading, spacing: 0) {
+                if index > 0 { Text(verbatim: message.label).foregroundStyle(.secondary) }
                 ReceiptLiteralText(value: message.value)
             }
         }
-    }
-}
-
-private struct ReceiptDisclosureStyle: ButtonStyle {
-    @Environment(\.isFocused) private var focused
-
-    func makeBody(configuration: Configuration) -> some View {
-        let highlighted = focused || configuration.isPressed
-        configuration.label
-            .foregroundStyle(highlighted ? Color.primary : Color.secondary)
-            .background(highlighted ? Color.primary.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        if !receipt.details.isEmpty { Divider() }
+        ForEach(receipt.details.indices, id: \.self) { index in
+            let field = receipt.details[index]
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(verbatim: field.label).foregroundStyle(.secondary)
+                Text(verbatim: field.value).monospacedDigit()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 

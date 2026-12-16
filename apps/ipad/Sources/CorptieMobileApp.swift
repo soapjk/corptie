@@ -2156,7 +2156,7 @@ private struct PadSpecialEventCard: View {
             ConversationAutomationReceiptCard(title: title, receipt: receipt, languageCode: locale.identifier,
                 conditionInterval: message.automationConditionCheckIntervalSeconds,
                 processInterval: message.automationProcessPollIntervalSeconds)
-                .frame(maxWidth: 560, alignment: .leading)
+                .frame(maxWidth: ConversationAutomationReceiptCard.maximumWidth, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("conversation-special-event")
         } else {
