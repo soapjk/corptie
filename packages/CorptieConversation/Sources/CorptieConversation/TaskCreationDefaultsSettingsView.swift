@@ -221,9 +221,13 @@ private struct PairedDefaultsPicker: View {
                     }
                     if provider?.supportsReasoning == true && !model.reasoningLevels.isEmpty {
                         ConversationReasoningSlider("推理强度", levels: model.reasoningLevels,
-                            current: selection.reasoningLevel, allowsDefault: true,
-                            label: { $0.map(ComposerModelLabel.reasoningTitle) ?? "默认" },
-                            select: { selection.reasoningLevel = $0 })
+                            current: selection.reasoningLevel, defaultLevel: model.defaultReasoningLevel,
+                            label: { level in
+                                let title = ComposerModelLabel.reasoningTitle(level)
+                                return level == model.defaultReasoningLevel ? "默认 · " + title : title
+                            }, select: { level in
+                                selection.reasoningLevel = level == model.defaultReasoningLevel ? nil : level
+                            })
                             .id(model.id)
                     }
                 }
