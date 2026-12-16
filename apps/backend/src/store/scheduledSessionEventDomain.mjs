@@ -1,3 +1,13 @@
+import { dispatchBlocked } from "../utils/dispatchDecision.mjs";
+
+export function scheduledTimeoutBlock(store, taskId, source) {
+  if (source?.type !== "scheduled_session_task" || !source.scheduledRunId) return null;
+  const run = store.getScheduledSessionRun(source.scheduledRunId);
+  if (run?.agentTaskId !== taskId || run.taskId !== source.scheduledTaskId || run.targetTurnId
+      || run.status !== "failed" || run.errorCode !== "AUTOMATION_RUN_TIMEOUT") return null;
+  return dispatchBlocked(run.errorCode, "rejected", "自动任务已超时，未发送。");
+}
+
 export function commitScheduledWorkEvent(store, type, operation, environment, actorId, timestamp) {
     const run = operation?.taskId
       ? store.getScheduledSessionRunForAgentTask(operation.taskId)

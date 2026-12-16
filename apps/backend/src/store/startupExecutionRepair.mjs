@@ -1,3 +1,4 @@
+import { scheduledTimeoutBlock } from "./scheduledSessionEventDomain.mjs";
 import { refreshMessageContribution } from "./quickMessageIndex.mjs";
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
@@ -105,6 +106,11 @@ export function reconcileStartupExecution(store, coordinationTurns) {
   function retiredReason(operation, source) {
     const row = store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=? AND operation_id=?",
       [source.mailboxMessageId, operation.task_id]);
+    if (source.type === "scheduled_session_task") {
+      if (row?.source_type !== "automation" || row.source_id !== source.scheduledTaskId
+          || row.disposition !== "pending" || row.adopted_turn_id) return null;
+      return scheduledTimeoutBlock(store, operation.task_id, source);
+    }
     const authorization = parseJson(row?.authorization_json, {});
     if (!row || authorization?.purpose !== "checklist_continuation") return null;
     try {
@@ -316,7 +322,17 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
         || delivery.provider_turn_id || delivery.provider_acknowledged_at
         || ["dispatching", "accepted", "processing"].includes(delivery.status));
-      if (operation.status === "running" && source.checklistContinuation && source.mailboxMessageId
+      // A claim may have committed before mailbox authorization rejected an expired run.
+      // Only undo the synthetic receipt wait written by an earlier startup sweep.
+      const recovery = evidence.restartRecovery;
+      const unsentAutomation = source.type === "scheduled_session_task" && operation.kind === "user"
+        && !source.liveDispatchReserved && !delivery?.pending_provider_turn_id
+        && delivery?.attempt_count === 0 && (!recovery && delivery.status === "queued"
+          || recovery?.state === "awaiting_provider_receipt" && !recovery.reason
+            && recovery.code === "PROVIDER_RECEIPT_PENDING_AFTER_RESTART"
+            && recovery.deliveryId === delivery.delivery_id && delivery.status === "failed"
+            && delivery.last_error === RESTART_RECEIPT_MESSAGE);
+      if ((unsentAutomation || operation.status === "running" && source.checklistContinuation) && source.mailboxMessageId
           && !turnId && !source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
           && !deliveryAttempted && (!delivery || delivery.message_id === operation.task_id)) {
         const reason = retiredReason?.(operation, source);
@@ -330,6 +346,11 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
             db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
               [reason.message, timestamp, delivery.delivery_id]);
             counts.deliveries += db.getRowsModified();
+          }
+          if (unsentAutomation) {
+            db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
+              WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
+              [timestamp, source.mailboxMessageId, operation.task_id]);
           }
           projectRecoveryState(operation, source, "failed", reason.message, reason);
           continue;

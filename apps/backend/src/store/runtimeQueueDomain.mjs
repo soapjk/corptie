@@ -1,3 +1,4 @@
+import { scheduledTimeoutBlock } from "./scheduledSessionEventDomain.mjs";
 import { sessionInterruptTarget } from "./sessionInteractionDomain.mjs";
 import { queueBlock, queueHead, queueSummary, readMessageQueue, startQueueMessage } from "./messageQueue.mjs";
 import { agentTaskFromRow } from "./repositories/agentWorkQueueRepository.mjs";
@@ -76,6 +77,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
   function policy(task, supportsNoTools = false, session = store.getSession(task.sessionId),
       logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole) {
     if (awaitingDispatchReceipt(task) || task.source?.liveDispatchReserved || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
+    const timeout = scheduledTimeoutBlock(store, task.taskId, task.source);
+    if (timeout) return timeout;
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
     if (session.taskId && childReclamationActive(store, session.taskId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');

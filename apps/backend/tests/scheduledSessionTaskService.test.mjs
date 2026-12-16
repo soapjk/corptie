@@ -1,3 +1,6 @@
+import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
+import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
+import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -587,6 +590,8 @@ test("a committed one-time delivery timing out downstream never reactivates or r
     assert.equal(stored.retryCount, 0);
     assert.equal(f.queued.length, 1);
     assert.equal(f.store.listScheduledSessionRuns(task.taskId).length, 1);
+    // The scheduler persists audit events asynchronously after tick returns.
+    await f.service.eventWrites.get(task.taskId);
     const timeoutEvent = f.store.listScheduledSessionEvents(task.taskId)
       .find((event) => event.payload.retrySuppressed === "delivery_already_committed");
     assert.ok(timeoutEvent);
@@ -600,6 +605,69 @@ test("a committed one-time delivery timing out downstream never reactivates or r
     await cleanup(f);
   }
 });
+
+for (const scenario of ["queued", "claimed", "legacy wait", "attempted"]) {
+  test(`expired automation before a manual message: ${scenario}`, async t => {
+    const f = await fixture({ enqueue: work => new SessionMailboxService({ store: f.store }).enqueueExternalOperation(work) });
+    t.after(() => cleanup(f));
+    const paths = { dbPath: f.dbPath, configPath: join(f.directory, "config.json"), dataRoot: f.directory };
+    const task = await f.service.create({ logicalSessionId: "logical:stable", message: "check",
+      scheduleType: "once", runAt: "2026-08-22T12:00:01Z", timeoutSeconds: 1, timezone: "UTC" }, f.actor);
+    f.advance(1000);
+    await f.service.tick();
+    f.advance(1001);
+    await f.service.tick();
+    const [run] = f.store.listScheduledSessionRuns(task.taskId);
+    assert.equal(run.errorCode, "AUTOMATION_RUN_TIMEOUT");
+    const id = run.agentTaskId;
+    const work = f.store.getAgentTask(id);
+    const { deliveryId, mailboxMessageId } = work.source;
+    if (scenario === "queued") {
+      const worker = new AsyncCorptieStore({ ...paths, readConcurrency: 1 });
+      try {
+        await worker.initialize();
+        assert.equal(await worker.claimRuntimeQueueOperation(work), null);
+        assert.equal((await worker.getAgentTask(id)).source.dispatchBlock.code, "AUTOMATION_RUN_TIMEOUT");
+      } finally { await worker.close(); }
+      return;
+    }
+    f.store.claimAgentTask(id);
+    if (scenario === "attempted") f.store.updateMessageDelivery(deliveryId, { attemptCount: 1 });
+    if (scenario === "legacy wait") {
+      f.store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
+        [JSON.stringify({ restartRecovery: { state: "awaiting_provider_receipt",
+          code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", deliveryId } }), id]);
+      f.store.updateMessageDelivery(deliveryId, { status: "failed",
+        lastError: "PROVIDER_RECEIPT_MISSING: awaiting Provider receipt after restart." });
+    }
+    f.store.createUserMessageDelivery({ deliveryId: "next", messageId: "manual", sessionId: work.sessionId,
+      agentId: work.agentId, binding: f.store.getLogicalSession("logical:stable").activeBinding,
+      text: "continue", source: { type: "remote-client", liveDispatchReserved: true } });
+    const worker = new AsyncCorptieStore({ ...paths, readConcurrency: 1 });
+    try {
+      await worker.initialize();
+      const pause = await worker.setMessageQueuePaused(work.sessionId, true, 0);
+      assert.equal(pause.paused, true);
+      assert.equal(pause.count, 1);
+    } finally { await worker.close(); }
+    for (let boot = 0; boot < 2; boot++) {
+      const { queued } = await recoverStartupExecutionOffMainThread(paths);
+      assert.deepEqual(queued.map(([key]) => key), ["manual"]);
+      assert.equal(f.store.getAgentTask("manual").status, "queued");
+      assert.equal(f.store.getMessageDelivery("next").attemptCount, 0);
+      const recovered = f.store.getAgentTask(id);
+      if (scenario === "attempted") {
+        assert.equal(recovered.executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
+        assert.equal(recovered.status, "running");
+      } else {
+        assert.equal(recovered.executionEvidence.restartRecovery.state, "not_sent");
+        assert.equal(f.store.getRunningAgentTaskForSession(work.sessionId), null);
+        assert.equal(f.store.getMessageDelivery(deliveryId).status, "failed");
+        assert.equal(f.store.records.sessionMailbox.byId(mailboxMessageId).disposition, "withdrawn");
+      }
+    }
+  });
+}
 
 test("concurrent dispatch after a lease expires commits one delivery and records the duplicate", async () => {
   const f = await fixture({ leaseMs: 100 });
