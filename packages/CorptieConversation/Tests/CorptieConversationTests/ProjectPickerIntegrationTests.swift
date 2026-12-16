@@ -134,6 +134,38 @@ final class ProjectPickerIntegrationTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testFloatingCardHasOpaqueBackingAndClearCorners() throws {
+        _ = NSApplication.shared
+        let owner = NSWindow(contentRect: CGRect(x: 50, y: 50, width: 400, height: 300),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        defer { owner.close() }
+        let anchor = try XCTUnwrap(owner.contentView)
+        // Leave the entire checklist-sized content clear to sample the card's own backing.
+        let content = Color.clear.frame(width: 460, height: 360)
+        for (appearance, white) in [(NSAppearance.Name.aqua, false), (.darkAqua, false), (.darkAqua, true)] {
+            let panel = ConversationCardPanel()
+            defer { panel.close() }
+            panel.appearance = try XCTUnwrap(NSAppearance(named: appearance))
+            if white { panel.show(content, at: anchor, point: .center, surface: .solidWhite) }
+            else { panel.show(content, at: anchor, point: .center) }
+
+            let host = try XCTUnwrap(panel.contentView)
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let y = bitmap.pixelsHigh / 2
+            for x in [2, bitmap.pixelsWide / 2, bitmap.pixelsWide - 3] {
+                let fill = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                XCTAssertEqual(fill.alphaComponent, 1)
+                if white { XCTAssertEqual(fill.redComponent, 1, accuracy: 0.01) }
+                else if appearance == .darkAqua { XCTAssertLessThan(fill.redComponent, 0.3) }
+                else { XCTAssertGreaterThan(fill.redComponent, 0.8) }
+            }
+            XCTAssertEqual(try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0)
+        }
+    }
+
     func testCardBoundsAndRepeatedUpdatesReleaseContent() async throws {
         _ = NSApplication.shared
         let area = CGRect(x: -900, y: 70, width: 820, height: 520)

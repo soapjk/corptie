@@ -10,14 +10,10 @@ private struct CardBody<Content: View>: View {
     let surface: ConversationCardSurface
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        switch surface {
-        case .message:
-            content.clipShape(shape)
-                .modifier(ConversationContentSurface(cornerRadius: 14, isMessage: true))
-        case .solidWhite:
-            content.background(Color.white).clipShape(shape)
-        }
+        // Floating cards cover transcript text. Only the area outside the corners may show through.
+        content
+            .background(surface == .solidWhite ? Color.white : WorkbenchCanvasSurface.defaultColor)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
