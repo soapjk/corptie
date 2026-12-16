@@ -807,7 +807,7 @@ private struct PadModelMenu: View {
 }
 
 /// Draft image chip: a small thumbnail decoded off the main actor, never the full raster.
-private struct PadDraftImageChip: View {
+struct PadDraftImageChip: View {
     let image: ClientDraftImage
     let onRemove: () -> Void
     @State private var thumbnail: UIImage?

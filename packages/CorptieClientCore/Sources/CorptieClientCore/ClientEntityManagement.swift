@@ -229,7 +229,13 @@ public struct ClientChatCreationOptions: Decodable, Sendable {
         public let id: String
         public let name: String
         public let available: Bool
+        public let supportsModels: Bool?
+        public let supportsReasoning: Bool?
+        public let supportsServiceTier: Bool?
+        public let supportsAccountUsage: Bool?
+        public let supportsPermissions: Bool?
     }
+    public let permissionDefaults: ComposerPermissionChoice?
     public let schemaVersion: Int
     public let roles: [ClientTaskCreationOptions.Resource]
     public let providers: [Provider]
@@ -243,7 +249,7 @@ public struct ClientChatCreationOptions: Decodable, Sendable {
         case schemaVersion
         case roles = "agents"
         case providers
-        case defaultProviderId
+        case defaultProviderId, permissionDefaults
     }
 }
 public struct ClientChatCreation: Encodable, Sendable {

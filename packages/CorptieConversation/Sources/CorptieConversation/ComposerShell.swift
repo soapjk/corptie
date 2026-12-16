@@ -434,7 +434,6 @@ public struct ConversationComposerEditorRow<Attachments: View, Editor: View, Sen
     }
 }
 
-#if os(macOS)
 /// Repositions the same editor and model views; unlike switching two view
 /// trees, crossing the breakpoint cannot recreate NSTextView or lose its focus.
 public struct ComposerEditorRowLayout: Layout {
@@ -481,7 +480,6 @@ public struct ComposerEditorRowLayout: Layout {
         }
     }
 }
-#endif
 
 /// 24pt tinted circle inside a 28pt slot: the send / more glyphs of the composer.
 public struct ComposerActionGlyph: View {

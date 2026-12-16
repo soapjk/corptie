@@ -17,8 +17,9 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     f.taskCreation.options = async (source, providerId) => {
       requests.push([source, providerId]);
       return { defaultProviderId: "provider:test", providers: [{ id: "provider:test", name: "Test", available: true, supportsModels: true,
-        supportsReasoning: false, supportsServiceTier: true, supportsAccountUsage: true, token: "PRIVATE" },
+        supportsReasoning: false, supportsServiceTier: true, supportsAccountUsage: true, supportsPermissions: true, token: "PRIVATE" },
         { id: "provider:unsupported", name: "Unsupported", available: false, reason: "PRIVATE" }],
+        permissionDefaults: { sandbox: "read-only", approvalPolicy: "on-request", token: "PRIVATE" },
         models: providerId ? [{ id: "model", name: "Model", reasoningLevels: ["high", { secret: "PRIVATE" }],
           serviceTiers: [{ id: "fast", name: "Fast", details: "PRIVATE" }, null, { name: "PRIVATE" }],
           defaultReasoningLevel: "high", path: "PRIVATE" }] : [], currentModel: "model", secret: "PRIVATE" };
@@ -37,6 +38,11 @@ test("creation options are Project-scoped, read-only and explicitly projected", 
     assert.equal(choices.providers[0].supportsServiceTier, true);
     assert.equal(choices.providers[0].supportsAccountUsage, true);
     assert.equal(choices.providers[1].supportsAccountUsage, false);
+    assert.equal(choices.providers[0].supportsPermissions, undefined);
+    const direct = await api.projectTaskOptions(identity, "work:test", new URLSearchParams());
+    assert.equal(direct.providers[0].supportsPermissions, true);
+    assert.deepEqual(direct.permissionDefaults, { sandbox: "read-only", approvalPolicy: "on-request" });
+    assert.equal(JSON.stringify(direct).includes("PRIVATE"), false);
     assert.equal(selected.providers[1].reason, "PROVIDER_CAPABILITY_UNAVAILABLE");
     assert.equal(JSON.stringify(selected).includes("PRIVATE"), false);
     assert.equal(f.calls(), 0);

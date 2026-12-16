@@ -51,7 +51,8 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query, 
     supportsModels: row.supportsModels === true,
     supportsReasoning: row.supportsReasoning === true,
     supportsServiceTier: row.supportsServiceTier === true,
-    supportsAccountUsage: row.supportsAccountUsage === true
+    supportsAccountUsage: row.supportsAccountUsage === true,
+    ...(projectID !== null && row.supportsPermissions === true && { supportsPermissions: true })
   }));
   if (providerId !== null && !providers.some(row => row.id === providerId && row.available)) {
     throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
@@ -68,6 +69,9 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query, 
     .map(agent => ({ id: agent.agentId ?? agent.id, name: agent.name }));
   const result = { schemaVersion: 1, sourceSessionId: sessionId, taskHierarchyCapabilities,
     project: { id: currentProject.id, name: currentProject.name }, agents, providers, providerId,
+    ...(projectID !== null && options.permissionDefaults && { permissionDefaults: {
+      sandbox: options.permissionDefaults.sandbox, approvalPolicy: options.permissionDefaults.approvalPolicy
+    } }),
     ...(options.taskDefaults && { taskDefaults: normalizeSelection(options.taskDefaults) }),
     ...(options.childTaskDefaults && { childTaskDefaults: normalizeSelection(options.childTaskDefaults) }),
     defaultProviderId: options.configuredDefaultProviderId

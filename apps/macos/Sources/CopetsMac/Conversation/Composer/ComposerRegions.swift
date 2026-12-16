@@ -186,6 +186,11 @@ enum DraftComposerUsageSource {
         let model: String?
     }
 
+    var hostID: String {
+        if case .workspace(let route) = self, let scope = route.workspaceScope { return scope.hostID.uuidString }
+        return "local"
+    }
+
     func identity(provider: String, model: String?) -> Identity {
         if case .workspace(let route) = self {
             return Identity(route: ObjectIdentifier(route), provider: provider, model: model)
@@ -201,12 +206,8 @@ enum DraftComposerUsageSource {
             return snapshot.matching(provider: provider, model: model)
         case .workspace(let route):
             guard let scope = route.workspaceScope else { throw ClientConnectionError.invalidCredential }
-            let overview = try await ClientProviderSettingsAPI(transport: route, expectedHost: scope.hostID.uuidString)
-                .readQuotaOverview()
-            guard let group = overview.groups.first(where: { $0.id == provider }),
-                  let usage = group.accounts.first(where: { $0.current })?.usage,
-                  usage.provider == provider, usage.model == nil || usage.model == model else { return nil }
-            return .init(account: usage, context: nil, accountFresh: false)
+            return try await ClientProviderSettingsAPI(transport: route, expectedHost: scope.hostID.uuidString)
+                .draftUsage(provider: provider, model: model)
         }
     }
 }
@@ -217,23 +218,14 @@ struct DraftComposerUsageSurface: View {
     let model: String?
     let supported: Bool?
     let source: DraftComposerUsageSource
-    @State private var usage: SessionUsageResponse?
-    @State private var loadState: UsageLoadState = .loading
 
     var body: some View {
-        ChatUsageBar(sessionID: "", usage: usage, loadState: loadState,
-                     isDraft: true, inline: true, accountSupported: supported)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .task {
-                guard !provider.isEmpty, supported != false else { loadState = .ready; return }
-                do {
-                    let snapshot = try await source.read(provider: provider, model: model)
-                    guard !Task.isCancelled else { return }
-                    usage = snapshot
-                    loadState = .ready
-                } catch {
-                    if !Task.isCancelled { loadState = .failed }
-                }
-            }
+        if !provider.isEmpty {
+            CreationComposerUsage(supported: supported != false, read: {
+                try await source.read(provider: provider, model: model)
+            }, open: {
+                AppTabRouter.shared.openProviderQuota(provider, hostID: source.hostID)
+            })
+        }
     }
 }

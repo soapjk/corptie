@@ -35,51 +35,14 @@ struct ComposerModelPickerButton<Picker: View>: View {
     let maxWidth: CGFloat
     var compact = false
     @ViewBuilder let picker: () -> Picker
-    @State private var showsPicker = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        trigger(highlighted: showsPicker)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
-            .conversationCard(isPresented: $showsPicker, above: true, surface: .solidWhite, content: picker)
+    private var button: ConversationModelButton<Picker> {
+        let logo = ProviderBrandIcon.image(for: currentProvider, providers: providers).map { Image(nsImage: $0) }
+        return ConversationModelButton(logo: logo, model: currentModelLabel, reasoning: reasoning, serviceTier: serviceTier,
+                                       busy: busy, maxWidth: maxWidth, compact: compact, picker: picker)
     }
 
-    func trigger(highlighted: Bool) -> some View {
-        Button { showsPicker.toggle() } label: {
-            HStack(spacing: 3) {
-                if ComposerServiceTier.isFast(serviceTier) {
-                    Image(systemName: "bolt.fill").accessibilityLabel("Fast")
-                }
-                providerLogo
-                    .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
-                    .accessibilityHidden(true)
-                if !compact {
-                    ComposerModelMenuLabel(
-                        modelLabel: currentModelLabel,
-                        reasoningShortLabel: reasoning,
-                        isBusy: busy,
-                        maxWidth: maxWidth,
-                        showsSurface: false, presentation: .regular
-                    )
-                    .transition(.opacity)
-                }
-            }
-            .padding(.horizontal, compact ? 0 : 3)
-            .frame(minWidth: compact ? ComposerShellMetrics.actionGlyphEdge : nil, maxWidth: maxWidth)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(height: ComposerShellMetrics.modelMenuHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(CorptieInlineButtonStyle(selected: highlighted))
-    }
-
-    @ViewBuilder private var providerLogo: some View {
-        if let icon = ProviderBrandIcon.image(for: currentProvider, providers: providers) {
-            Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
-        } else {
-            Image(systemName: "cpu")
-        }
-    }
+    var body: some View { button }
+    func trigger(highlighted: Bool) -> some View { button.trigger(highlighted: highlighted) }
 }
 
 struct SessionModelMenuSurface: View {

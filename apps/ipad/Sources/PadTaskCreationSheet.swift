@@ -211,9 +211,15 @@ struct PadConversationCreationPage: View {
     @State private var taskState: PadTaskCreationState?
     @State private var chat: ClientChatCreationOptions?
     @State private var chatRole = ""
-    @State private var chatProvider = ""
-    @State private var chatModel = ""
-    @State private var chatModels: [TaskCreationSettings.Model] = []
+    @State private var chatSettings: TaskCreationSettings?
+    @State private var selection = SessionModelSelection()
+    @State private var models: ClientProviderModels?
+    @State private var permission: ComposerPermissionChoice?
+    @State private var configuration: ClientCreationConfiguration?
+    @State private var configurationFailed = false
+    @State private var loading = false
+    @State private var loadedScope: String?
+    @Environment(\.openProviderQuota) private var openQuota
     @State private var issue = ""
     @State private var busy = false
     @State private var creationAlert: String?
@@ -222,7 +228,9 @@ struct PadConversationCreationPage: View {
     @State private var pickingImages = false
     @State private var addingProject = false
     @State private var recoveryTask: PadTaskStartupRecoveryRoute?
-    @State private var sendingTo: String?
+    @State private var chatRequestID: String?
+    @State private var receipt: PadConversationCreationReceipt?
+    private var sendingTo: String? { receipt?.sessionID }
     @State private var loadRevision = 0
 
     private var project: ClientProject? {
@@ -246,75 +254,63 @@ struct PadConversationCreationPage: View {
         taskState == nil ? chat?.roles ?? [] : taskState?.options?.roles ?? []
     }
     private var roleID: String { taskState == nil ? chatRole : taskState?.draft.roleID ?? "" }
-    private var providerID: String { taskState == nil ? chatProvider : taskState?.draft.providerID ?? "" }
+    private var scope: String { connection.automationNotificationScope + "|" + connection.address }
+    private var providers: [ClientCatalogProvider] {
+        if let state = taskState {
+            return state.options?.providers.filter(\.available).map { .init(task: $0) } ?? []
+        }
+        return chat?.providers.filter(\.available).map { item in
+            .init(chat: item, settings: chatSettings?.providers.first { $0.id == item.id })
+        } ?? []
+    }
+    private var provider: ClientCatalogProvider? { providers.first { $0.id == selection.providerId } }
+    private var hostPermission: ComposerPermissionChoice? {
+        taskState?.options?.permissionDefaults ?? chat?.permissionDefaults
+    }
     private var canSubmit: Bool {
-        guard !busy, !importing, !submitted, connection.connected, commands.matches(connection),
+        guard !loading, loadedScope == scope, provider != nil,
+              !busy, !importing, !submitted, connection.connected, commands.matches(connection),
               !commands.isBusy, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
         if taskState != nil {
             return taskState?.projectID == projectID && taskState?.matches(connection) == true && taskState?.canSubmit == true
         }
         return projectID == nil && chat?.roles.contains { $0.id == chatRole } == true
-            && chat?.providers.contains { $0.id == chatProvider && $0.available } == true
+            && chat?.providers.contains { $0.id == selection.providerId && $0.available } == true
     }
 
     var body: some View {
         VStack(alignment: .leading) {
             Button(action: close) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .buttonStyle(.corptieInline)
-                .accessibilityLabel("返回").disabled(busy || sendingTo != nil)
+                .accessibilityLabel("返回").disabled(busy || (sendingTo != nil && !configurationFailed))
             ScrollView {
                 VStack {
                     if submitted {
                         Text(prompt).frame(maxWidth: .infinity, alignment: .trailing)
-                        if busy { ProgressView(sendingTo == nil ? "正在创建会话…" : "正在发送首条消息…") }
+                        if busy { ProgressView(sendingTo == nil ? "正在创建会话…" : "正在应用设置并发送首条消息…") }
                         notices
                     } else {
                         ConversationCreationSurface {
                             creationTitle
                         } composer: {
-                            ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
-                                toolbar
-                            } content: {
-                                PadComposerTextView(text: $prompt, placeholder: "输入一些文字", editor: editor,
-                                    onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
-                                    onKey: { _, _, _ in false }, onSubmit: submit,
-                                    allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: pasteImage)
-                                    .frame(height: 112).padding(.horizontal, 10)
-                                ForEach(images) { image in
-                                    Button { images.removeAll { $0.id == image.id } } label: {
-                                        Label(image.fileName, systemImage: "xmark.circle").lineLimit(1)
-                                    }
-                                    .buttonStyle(.corptieInline)
-                                }
-                            }
+                            creationComposer
                         } destination: {
-                            HStack(spacing: 18) {
-                                Button { choosingProject.toggle() } label: {
-                                    Label([remote?.address, project?.displayName ?? selectedName ?? "选择项目"]
-                                        .compactMap { $0 }.joined(separator: " · "), systemImage: "folder")
-                                        .lineLimit(1).truncationMode(.middle)
-                                        .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
-                                }
-                                .buttonStyle(ProjectPickerButtonStyle(active: choosingProject))
-                                .disabled(busy || submitted)
-                                .accessibilityIdentifier("creation-project-button")
-                                .popover(isPresented: $choosingProject, arrowEdge: .bottom) {
-                                    projectChoices
-                                        .disabled(busy || submitted)
-                                        .presentationDetents([.medium, .large])
-                                        .presentationDragIndicator(.visible)
-                                }
-                                Menu {
-                                    ForEach(roles) { role in
-                                        Button(role.name) {
-                                            if taskState == nil { chatRole = role.id } else { taskState?.draft.roleID = role.id }
+                            ConversationCreationDestination(roles: roles, id: \.id, name: \.name, selected: roleID,
+                                select: { id in
+                                    if taskState == nil { chatRole = id } else { taskState?.draft.roleID = id }
+                                }) { role, size in
+                                    ObjectiveAvatarView(objectiveID: role.id, name: role.name, size: size)
+                                } project: {
+                                    CreationProjectButton([remote?.address, project?.displayName ?? selectedName ?? "选择项目"]
+                                        .compactMap { $0 }.joined(separator: " / "), presented: $choosingProject)
+                                        .conversationCard(isPresented: $choosingProject, above: true, alignLeading: true) {
+                                            projectChoices.disabled(busy || submitted)
+                                                .frame(idealWidth: 360, maxWidth: 360, idealHeight: 420, maxHeight: 420)
                                         }
-                                    }
-                                } label: { Label(roles.first { $0.id == roleID }?.name ?? "选择角色", systemImage: "person.crop.circle").lineLimit(1) }
-                                .corptieMenuStyle()
-                                Spacer(minLength: 0)
-                            }
+                                }
+                                .id(loadRevision)
+                                .disabled(busy || submitted)
                         } notice: { notices }
                     }
                 }
@@ -324,48 +320,23 @@ struct PadConversationCreationPage: View {
             .defaultScrollAnchor(.center, for: .alignment)
             .scrollDismissesKeyboard(.interactively)
         }
-        .task(id: "\(projectID ?? "")|\(loadRevision)|\(connection.serverID)|\(connection.deviceID ?? "")") { await load() }
-        .task(id: "\(taskState?.projectID ?? "")|\(taskState?.draft.providerID ?? "")|\(loadRevision)") {
-            guard !submitted, let state = taskState, !state.draft.providerID.isEmpty else { return }
-            await state.loadOptions(connection)
-        }
-        .task(id: [chat == nil ? "" : chatProvider, String(loadRevision)]) {
-            let provider = chatProvider
-            chatModels = []; chatModel = ""
-            guard chat != nil, !provider.isEmpty else { return }
-            do {
-                let settings = try await ClientSessionAPI(transport: connection.transport()).taskCreationSettings(providerId: provider)
-                guard !Task.isCancelled, !submitted, chat != nil, provider == chatProvider else { return }
-                chatModels = settings.models
-                let selection = settings.value[.chat]
-                if selection.providerId == provider, let id = selection.model, chatModels.contains(where: { $0.id == id }) {
-                    chatModel = id
-                }
-            } catch {
-                guard !Task.isCancelled, !submitted else { return }
-                issue = PadConnection.explain(error)
-            }
-        }
+        .task(id: [projectID ?? "", String(loadRevision), scope]) { await load() }
         .onChange(of: workspace.pushedReceiptRevision) {
             if let receipt = workspace.pushedReceipt { taskState?.acceptPushed(receipt) }
         }
         .onChange(of: taskState?.pending?.input.requestId) { _, pending in
             if submitted, pending == nil, !busy, taskState?.result == nil { submitted = false }
         }
-        .onChange(of: taskState?.result?.sessionId) { _, id in completed(id) }
+        .onChange(of: taskState?.result?.sessionId) {
+            if let taskState, let target = PadConversationCreationReceipt(task: taskState) { completed(target) }
+        }
         .alert("会话创建未完成", isPresented: Binding(get: { creationAlert != nil }, set: { if !$0 { creationAlert = nil } })) {
             Button("好") { creationAlert = nil }
         } message: {
             Text(creationAlert ?? "")
         }
         .onChange(of: commands.outcome) { _, outcome in
-            if projectID == nil, outcome?.pending.kind == "chat_create" {
-                if outcome?.status != "completed" {
-                    submitted = false
-                    creationAlert = commands.notice
-                }
-                else { completed(outcome?.result?.sessionId) }
-            }
+            if let outcome { acceptChat(outcome) }
         }
         .sheet(isPresented: $addingProject) {
             PadCreateProjectSheet(connection: primary, commands: primaryCommands) { device, id, name in
@@ -409,48 +380,71 @@ struct PadConversationCreationPage: View {
         }
     }
 
-    private var toolbar: some View {
-        HStack {
-            Button { pickingImages = true } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
-                .buttonStyle(.corptieInline)
-                .accessibilityLabel("添加图片").disabled(importing)
-            Spacer()
-            Menu {
-                if let state = taskState, projectID != nil {
-                    ForEach(state.options?.providers.filter(\.available) ?? []) { provider in
-                        Button(provider.name) { state.selectProvider(provider.id) }
+    private var creationComposer: some View {
+        let revision = loadRevision
+        let device = connection
+        let state = taskState
+        let model = selection.effectiveModel(in: models)
+        let current = provider
+        return ConversationCreationComposer(destinationID: revision, locked: submitted,
+            providers: loading ? [] : providers, selection: selection, catalog: models, permission: permission ?? hostPermission,
+            selectPermission: { choice in
+                guard revision == loadRevision, device === connection, !submitted else { return }
+                permission = choice
+            }, load: { id, _ in
+                guard revision == loadRevision, device === connection, !submitted else { throw CancellationError() }
+                if let state { return try await state.previewModels(device, provider: id) }
+                let settings = try await ClientSessionAPI(transport: device.transport()).taskCreationSettings(providerId: id)
+                guard settings.selectedProviderId == id, settings.modelError == nil else { throw ClientConnectionError.invalidResponse }
+                return .init(settings: settings, scene: .chat)
+            }, select: { value, catalog in
+                guard revision == loadRevision, device === connection, !submitted, state === taskState,
+                      loadedScope == scope, state?.chooseConversationModel(value) != false else { return }
+                selection = value
+                models = catalog
+            }, logo: { id in ConversationProviderIcon(provider: id).map { Image($0.mobileAsset) } },
+            addImages: { pickingImages = true }, importing: importing, canSend: canSubmit, busy: busy, submit: submit) {
+                ConversationCreationEditor {
+                    PadComposerTextView(text: $prompt, placeholder: "输入一些文字", editor: editor,
+                        onHeightChange: { _ in }, onFocusChange: { _ in }, onSelectionChange: { _, _ in },
+                        onKey: { _, _, _ in false }, onSubmit: submit,
+                        allowsEmptyTextSubmission: !images.isEmpty, onPasteImages: pasteImage)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                } attachments: {
+                    if !images.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
+                                ForEach(images) { image in
+                                    PadDraftImageChip(image: image) { images.removeAll { $0.id == image.id } }
+                                }
+                            }
+                            .padding(.horizontal, 9).padding(.top, 8).padding(.bottom, 4)
+                        }
+                        .frame(height: ComposerShellMetrics.attachmentStripHeight)
                     }
-                    Divider()
-                    Button("默认模型") { state.draft.model = ""; state.draft.reasoning = "" }
-                    ForEach(state.options?.models ?? []) { model in
-                        Button(model.name) { state.draft.model = model.id; state.draft.reasoning = model.defaultReasoningLevel ?? "" }
-                    }
-                } else {
-                    ForEach(chat?.providers.filter(\.available) ?? []) { provider in Button(provider.name) { chatModel = ""; chatModels = []; chatProvider = provider.id } }
                 }
-                if taskState == nil, !chatModels.isEmpty {
-                    Divider()
-                    Button("默认模型") { chatModel = "" }
-                    ForEach(chatModels) { model in Button(model.name) { chatModel = model.id } }
+            } usage: {
+                if let current {
+                    CreationComposerUsage(supported: current.supports("usage.account.read"), read: {
+                        let transport = try await device.transport()
+                        return try await ClientProviderSettingsAPI(transport: transport,
+                            expectedHost: transport.workspaceScope?.hostID.uuidString ?? device.serverID)
+                            .draftUsage(provider: current.id, model: model)
+                    }, open: { openQuota(.init(hostID: device.serverID, providerID: current.id)) })
+                    .id([scope, current.id, model ?? ""])
                 }
-            } label: {
-                let label = taskState?.options?.models.first { $0.id == taskState?.draft.model }?.name
-                    ?? taskState?.options?.providers.first { $0.id == providerID }?.name
-                    ?? chatModels.first { $0.id == chatModel }?.name
-                    ?? chat?.providers.first { $0.id == providerID }?.name
-                Label(label ?? "默认模型", systemImage: "chevron.up.chevron.down").lineLimit(1)
             }
-            .corptieMenuStyle()
-            Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title).frame(width: 44, height: 44) }
-                .buttonStyle(.corptieShaped)
-                .accessibilityLabel("发送").disabled(!canSubmit)
-        }
     }
 
     @ViewBuilder private var notices: some View {
         let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
-        if !submitted, let id = taskState?.result?.sessionId {
+        if configurationFailed {
+            Button(configuration == nil ? "重试发送" : "重试应用设置并发送") { sendFirstMessage() }.buttonStyle(.corptieAction)
+                .disabled(busy || loadedScope != scope || !connection.connected)
+        } else if loading {
+            ProgressView()
+        } else if !submitted, let id = taskState?.result?.sessionId {
             Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieAction)
         } else if let id = taskState?.failedTaskID {
             Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieAction)
@@ -492,8 +486,10 @@ struct PadConversationCreationPage: View {
         choosingProject = false
         taskState = nil
         chat = nil
-        chatModels = []
-        chatModel = ""
+        loadedScope = nil
+        selection = .init()
+        models = nil
+        permission = nil
         remote = device === primary ? nil : device
         remoteWorkspace = remote == nil ? nil : PadWorkspace()
         remoteAvatars = remote == nil ? nil : PadProjectAvatarStore()
@@ -505,7 +501,22 @@ struct PadConversationCreationPage: View {
 
     private func load() async {
         guard !submitted else { return }
-        issue = ""; taskState = nil; chat = nil
+        let device = connection, revision = loadRevision, target = scope
+        loading = true
+        loadedScope = nil
+        issue = ""
+        taskState = nil
+        chat = nil
+        chatSettings = nil
+        selection = .init()
+        models = nil
+        permission = nil
+        defer {
+            if !Task.isCancelled, device === connection, revision == loadRevision, target == scope {
+                loadedScope = target
+                loading = false
+            }
+        }
         do {
             if let projectID {
                 let state = PadTaskCreationState(projectID: projectID, sourceSessionID: "", connection: connection,
@@ -520,37 +531,78 @@ struct PadConversationCreationPage: View {
                     if state.result != nil { state.startAnother(); state.draft.title = "新任务_" + UUID().uuidString.prefix(6) }
                 }
                 taskState = state
-                if state.draft.providerID.isEmpty { await state.loadOptions(connection) }
+                await state.loadOptions(device)
+                guard !Task.isCancelled, state === taskState, state.matches(device) else { return }
+                let id = state.draft.providerID
+                guard !id.isEmpty else { return }
+                if state.options?.providerId != id,
+                   state.options?.providers.first(where: { $0.id == id })?.supportsModels == true {
+                    await state.loadOptions(device)
+                }
+                guard !Task.isCancelled, state === taskState, state.matches(device), let options = state.options else { return }
+                let saved = options.taskDefaults
+                if options.providerId == id {
+                    models = .init(task: options)
+                } else if options.defaultProviderId == id {
+                    models = .init(currentModel: (saved?.providerId == id ? saved?.model : nil) ?? options.currentModel,
+                                   currentReasoningLevel: options.currentReasoningLevel, catalog: [])
+                }
+                let selected = options.providers.first { $0.id == id }
+                let tier = saved?.providerId == id && selected?.supportsServiceTier == true ? saved?.serviceTier : nil
+                selection = .init(providerId: id, model: state.draft.model.isEmpty ? nil : state.draft.model,
+                    reasoningLevel: state.draft.reasoning.isEmpty ? nil : state.draft.reasoning, serviceTier: tier)
+                if options.roles.isEmpty { issue = "此项目没有可用角色。" }
             } else {
-                let api = ClientSessionAPI(transport: try await connection.transport())
+                let api = ClientSessionAPI(transport: try await device.transport())
                 let options = try await api.chatCreationOptions()
-                guard !Task.isCancelled else { return }
-                chat = options; chatRole = options.roles.first?.id ?? ""
-                chatProvider = options.preferredProvider ?? ""
-                if chatRole.isEmpty || chatProvider.isEmpty { issue = "没有可用的角色或 Provider。" }
+                guard !Task.isCancelled, target == scope else { return }
+                chat = options
+                chatRole = options.roles.first?.id ?? ""
+                guard let id = options.preferredProvider, !chatRole.isEmpty else {
+                    issue = "没有可用的角色或执行引擎。"
+                    return
+                }
+                selection = .init(providerId: id)
+                let settings = try await api.taskCreationSettings(providerId: id)
+                guard !Task.isCancelled, target == scope, !submitted else { return }
+                guard settings.selectedProviderId == id else { throw ClientConnectionError.invalidResponse }
+                chatSettings = settings
+                let saved = settings.value[.chat]
+                if saved.providerId == id { selection = saved }
+                models = .init(settings: settings, scene: .chat)
+                if settings.modelError != nil { issue = "模型列表暂不可用，请刷新重试。" }
             }
         } catch { if !Task.isCancelled { issue = PadConnection.explain(error) } }
     }
 
     private func submit() {
-        guard canSubmit else { return }
-        submitted = true; busy = true; issue = ""
+        guard canSubmit, let provider else { return }
+        chatRequestID = nil
+        configuration = .init(provider: provider, permission: permission, selection: selection)
+        submitted = true
+        busy = true
+        issue = ""
+        let device = connection, command = commands
+        let role = chatRole, model = selection.model
         Task {
             if let state = taskState {
-                await state.submit(connection)
+                await state.submit(device)
+                guard sendingTo == nil else { return }
                 busy = false
-                if let id = state.result?.sessionId { completed(id) }
+                if let target = PadConversationCreationReceipt(task: state) { completed(target) }
                 else if state.pending == nil { submitted = false }
             } else {
-                let role = chatRole, provider = chatProvider, model = chatModel.isEmpty ? nil : chatModel
-                let receipt = await commands.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, request in
-                    try await api.createChat(.init(requestId: request, title: "新对话", roleId: role, providerId: provider, model: model))
+                await command.run(device, target: .chats, kind: "chat_create", label: "新建 Chat") { api, request in
+                    chatRequestID = request
+                    return try await api.createChat(.init(requestId: request, title: "新对话", roleId: role,
+                                                  providerId: provider.id, model: model))
                 }
+                guard sendingTo == nil else { return }
                 busy = false
-                if let id = receipt?.entityResult?.sessionId { completed(id) }
-                else if commands.pending == nil {
+                if let outcome = command.outcome, outcome.pending.requestID == chatRequestID { acceptChat(outcome) }
+                else if command.pending == nil {
                     submitted = false
-                    if !commands.notice.isEmpty { creationAlert = commands.notice }
+                    if !command.notice.isEmpty { creationAlert = command.notice }
                 }
             }
         }
@@ -577,16 +629,57 @@ struct PadConversationCreationPage: View {
         images.append(image)
     }
 
-    private func completed(_ id: String?) {
-        guard submitted, sendingTo == nil, let id, commands.matches(connection) else { return }
-        sendingTo = id
-        let destination = taskState?.result?.deliverySessionID ?? id
-        workspace.drafts[id] = prompt
-        workspace.draftImages[id] = images
+    private func acceptChat(_ outcome: PadEntityCommandState.Outcome) {
+        guard submitted, taskState == nil, receipt == nil, outcome.pending.requestID == chatRequestID,
+              outcome.pending.kind == "chat_create", commands.matches(connection), loadedScope == scope else { return }
+        if let target = PadConversationCreationReceipt(chat: outcome, matching: chatRequestID) {
+            completed(target)
+        } else if outcome.status == "completed" {
+            issue = "创建回执缺少会话信息，请核对会话列表。首条消息未发送。"
+        } else {
+            submitted = false
+            creationAlert = commands.notice
+        }
+    }
+
+    private func completed(_ target: PadConversationCreationReceipt) {
+        guard submitted, receipt == nil, commands.matches(connection), loadedScope == scope else { return }
+        receipt = target
+        sendFirstMessage()
+    }
+
+    private func sendFirstMessage() {
+        guard let receipt, commands.matches(connection), loadedScope == scope else { return }
+        let device = connection, output = workspace
+        let id = receipt.sessionID, owner = receipt.owner
+        busy = true
+        issue = ""
+        configurationFailed = false
+        if output.drafts[id]?.isEmpty != false, output.draftImages[id]?.isEmpty != false {
+            output.drafts[id] = prompt
+            output.draftImages[id] = images
+        }
         Task {
-            await workspace.enqueueReliableMessage(connection, sessionID: destination, displaySessionID: id, text: prompt,
-                images: images, mentions: [], clearsDraft: true)
-            if remote != nil { showingRemote = true } else { open(id) }
+            defer { busy = false }
+            do {
+                if let settings = configuration {
+                    let api = ClientSessionAPI(transport: try await device.transport())
+                    guard loadedScope == scope, commands.matches(device) else { throw ClientConnectionError.invalidCredential }
+                    try await settings.apply(api: api, requestID: receipt.requestID, sessionID: id, owner: owner)
+                    configuration = nil
+                }
+                guard loadedScope == scope, commands.matches(device) else { throw ClientConnectionError.invalidCredential }
+                guard await output.enqueueReliableMessage(device, sessionID: owner ?? id, displaySessionID: id, text: prompt,
+                    images: images, mentions: [], clearsDraft: true) else {
+                    configurationFailed = true
+                    issue = output.status
+                    return
+                }
+                if remote != nil { showingRemote = true } else { open(id) }
+            } catch {
+                configurationFailed = true
+                issue = "会话已创建，设置尚未确认，首条消息未发送。\(PadConnection.explain(error))"
+            }
         }
     }
 }

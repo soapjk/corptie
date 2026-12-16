@@ -298,16 +298,7 @@ struct DesktopProjectPicker: View {
 
     var body: some View {
         let label = selected.map { $0.host.label + " / " + $0.name } ?? projectName ?? L10n("选择项目")
-        Button { presented.toggle() } label: {
-            Label(label, systemImage: "folder")
-                .lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, 9).frame(height: 27).contentShape(Rectangle())
-        }
-        .buttonStyle(ProjectPickerButtonStyle(active: presented))
-        .frame(maxWidth: 220, alignment: .leading)
-        .fixedSize(horizontal: true, vertical: true)
-        .help(L10n("选择项目"))
-        .accessibilityIdentifier("creation-project-button")
+        CreationProjectButton(label, presented: $presented)
         .conversationCard(isPresented: $presented, above: true, alignLeading: true) {
             ConversationProjectPicker(devices: devices,
                 selectedDevice: selected?.host.id ?? "local",

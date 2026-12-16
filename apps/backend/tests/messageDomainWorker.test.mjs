@@ -193,6 +193,28 @@ async function holdDispatch(f, input, task) {
     providerTurnId: "turn:A", message: "Waiting for receipt"});
 }
 
+test("a paired creation receipt only configures its empty session before the first queued message", async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const { store } = f;
+  const device = { deviceId: "phone" }, requestId = "chat-request-1";
+  const permissions = { sandbox: "workspace-write", approvalPolicy: "on-request" };
+  const calls = [];
+  const api = new ClientSessionAPI({ store, messageStore: store, imageUploads: {},
+    readSession: (id, options) => store.getSessionReferenceData(id, options),
+    actions: () => ({ updatePermissions: { available: true } }),
+    composer: { writable: true, updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; } } });
+  await store.claimClientCommandReceipt({ principal: device.deviceId, requestId, sessionId: "", kind: "chat_create", fingerprint: "example" });
+  await store.settleClientCommandReceipt(device.deviceId, requestId, "completed", null, { sessionId: "session" });
+  const edit = () => api.configuration(device, "logical", {
+    initialPermissions: { requestId, providerId: "provider:test", ...permissions }
+  }, () => device);
+  assert.equal((await edit()).sandbox, "workspace-write");
+  await store.admitUserMessage(f.input("first"));
+  await assert.rejects(edit(), { code: "STALE_SESSION_ROUTE" });
+  assert.deepEqual(calls, [["session", permissions, f.reference.routingVersion]]);
+});
+
 test("workspace capabilities opt into a role label without enlarging normal message reads", async t => {
   const f = await fixture({ bindRole: true });
   t.after(f.close);

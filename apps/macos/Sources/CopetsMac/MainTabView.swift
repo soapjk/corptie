@@ -647,8 +647,8 @@ final class AppTabRouter: ObservableObject {
     @Published var pendingSettingsTab: SettingsTab?
     @Published var pendingQuota: ProviderQuotaDestination?
 
-    func openProviderQuota(_ providerID: String?) {
-        pendingQuota = ProviderQuotaDestination(hostID: "local", providerID: providerID)
+    func openProviderQuota(_ providerID: String?, hostID: String = "local") {
+        pendingQuota = ProviderQuotaDestination(hostID: hostID, providerID: providerID)
         pendingSettingsTab = .provider
         selectTab(.settings)
     }

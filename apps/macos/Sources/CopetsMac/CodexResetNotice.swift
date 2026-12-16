@@ -287,22 +287,3 @@ enum SessionUsagePresentation {
         }
     }
 }
-
-private extension CodexRateLimitWindow {
-    var shared: SessionUsagePolicy.Window {
-        .init(usedPercent: usedPercent, windowDurationMins: windowDurationMins, resetsAt: resetsAt)
-    }
-}
-
-private extension CodexRateLimitSnapshot {
-    var shared: SessionUsagePolicy.Snapshot {
-        .init(limitName: limitName, primary: primary?.shared, secondary: secondary?.shared)
-    }
-}
-
-private extension CodexAccountUsage {
-    var shared: SessionUsagePolicy.Account {
-        .init(provider: provider, model: model, rateLimits: rateLimits?.shared,
-              rateLimitsByLimitId: rateLimitsByLimitId?.mapValues(\.shared))
-    }
-}

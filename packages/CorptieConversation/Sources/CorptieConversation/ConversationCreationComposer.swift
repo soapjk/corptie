@@ -1,0 +1,487 @@
+import SwiftUI
+import CorptieClientCore
+
+#if os(iOS)
+private let creationControlHeight: CGFloat = 44
+#else
+private let creationControlHeight: CGFloat = 28
+#endif
+
+/// Both app bundles ship the same provider icons under platform-specific names.
+public struct ConversationProviderIcon {
+    public let desktopAsset: String
+    public let mobileAsset: String
+
+    public init?(provider: String?) {
+        switch provider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "codex-app-server", "codex": (desktopAsset, mobileAsset) = ("codex", "ProviderCodex")
+        case "claude-sdk", "claude", "claude-code", "claude_code", "claude code":
+            (desktopAsset, mobileAsset) = ("claude-code", "ProviderClaudeCode")
+        case "openclacky", "clacky", "open-clacky": (desktopAsset, mobileAsset) = ("openclacky", "ProviderOpenClacky")
+        default: return nil
+        }
+    }
+}
+
+public struct ComposerPermissionMenu: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let selection: ComposerPermissionChoice?
+    private let disabled: Bool
+    private let compact: Bool
+    private let unavailableReason: String?
+    private let select: (ComposerPermissionChoice) -> Void
+
+    public init(selection: ComposerPermissionChoice?, disabled: Bool, compact: Bool = false,
+                unavailableReason: String? = nil, select: @escaping (ComposerPermissionChoice) -> Void) {
+        self.selection = selection
+        self.disabled = disabled
+        self.compact = compact
+        self.unavailableReason = unavailableReason
+        self.select = select
+    }
+
+    private func title(_ choice: ComposerPermissionChoice?) -> Text {
+        switch choice?.sandbox {
+        case "read-only": Text("只读", bundle: .module)
+        case "workspace-write": Text("工作区可写", bundle: .module)
+        case "danger-full-access": Text("完全访问", bundle: .module)
+        default: Text("权限", bundle: .module)
+        }
+    }
+
+    public var body: some View {
+        let label = title(selection)
+        let description = unavailableReason.map { Text(verbatim: $0) } ?? label
+        Menu {
+            if let unavailableReason { Text(verbatim: unavailableReason) }
+            ForEach(ComposerPermissionChoice.choices, id: \.sandbox) { choice in
+                Button { select(choice) } label: {
+                    HStack {
+                        title(choice)
+                        if choice == selection { Image(systemName: "checkmark") }
+                    }
+                }.disabled(unavailableReason != nil)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: unavailableReason == nil ? "shield" : "lock.shield")
+                if !compact { label.lineLimit(1).transition(.opacity) }
+            }
+            .font(.system(size: 12))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
+            #if os(iOS)
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            #endif
+        }
+        .corptieIconMenuStyle().menuIndicator(.hidden)
+        .fixedSize().disabled(disabled)
+        .help(description)
+        .accessibilityLabel(Text("权限", bundle: .module))
+        .accessibilityValue(description)
+    }
+}
+
+public struct ConversationModelButton<Picker: View>: View {
+    let logo: Image?
+    let model: String
+    let reasoning: String
+    let serviceTier: String?
+    let busy: Bool
+    let maxWidth: CGFloat
+    let compact: Bool
+    @ViewBuilder let picker: () -> Picker
+    @State private var showsPicker = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(logo: Image?, model: String, reasoning: String, serviceTier: String?, busy: Bool = false,
+                maxWidth: CGFloat, compact: Bool = false, @ViewBuilder picker: @escaping () -> Picker) {
+        self.logo = logo
+        self.model = model
+        self.reasoning = reasoning
+        self.serviceTier = serviceTier
+        self.busy = busy
+        self.maxWidth = maxWidth
+        self.compact = compact
+        self.picker = picker
+    }
+
+    public var body: some View {
+        trigger(highlighted: showsPicker)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
+            .conversationCard(isPresented: $showsPicker, above: true, surface: .solidWhite, content: picker)
+    }
+
+    public func trigger(highlighted: Bool) -> some View {
+        Button { showsPicker.toggle() } label: {
+            HStack(spacing: 3) {
+                if ComposerServiceTier.isFast(serviceTier) {
+                    Image(systemName: "bolt.fill").accessibilityLabel("Fast")
+                }
+                Group {
+                    if let logo { logo.resizable().interpolation(.high).scaledToFit() }
+                    else { Image(systemName: "cpu") }
+                }
+                .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
+                .accessibilityHidden(true)
+                if !compact {
+                    ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy,
+                        maxWidth: maxWidth, showsSurface: false, presentation: .regular)
+                        .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, compact ? 0 : 3)
+            .frame(minWidth: compact ? ComposerShellMetrics.actionGlyphEdge : nil, maxWidth: maxWidth)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(height: max(ComposerShellMetrics.modelMenuHeight, creationControlHeight))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CorptieInlineButtonStyle(selected: highlighted))
+    }
+}
+
+/// Native text input and attachment decoding stay with the platform. The
+/// editor keeps the same identity and height as controls wrap or images arrive.
+public struct ConversationCreationEditor<Editor: View, Attachments: View>: View {
+    let editor: Editor
+    let attachments: Attachments
+
+    public init(@ViewBuilder editor: () -> Editor, @ViewBuilder attachments: () -> Attachments) {
+        self.editor = editor()
+        self.attachments = attachments()
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            editor.frame(maxHeight: .infinity)
+            attachments
+        }
+        .frame(height: 112)
+        .padding(.horizontal, 10)
+    }
+}
+
+public struct ConversationCreationComposer<Content: View, Usage: View>: View {
+    let providers: [ClientCatalogProvider]
+    let selection: SessionModelSelection
+    let catalog: ClientProviderModels?
+    let permission: ComposerPermissionChoice?
+    let selectPermission: (ComposerPermissionChoice) -> Void
+    let load: @MainActor (String, Bool) async throws -> ClientProviderModels
+    let select: (SessionModelSelection, ClientProviderModels?) -> Void
+    let logo: (String) -> Image?
+    let addImages: () -> Void
+    let importing: Bool
+    let canSend: Bool
+    let busy: Bool
+    let submit: () -> Void
+    let content: Content
+    let usage: Usage
+    let destinationID: Int
+    let locked: Bool
+    @Environment(\.locale) private var locale
+
+    public init(destinationID: Int, locked: Bool = false, providers: [ClientCatalogProvider], selection: SessionModelSelection, catalog: ClientProviderModels?,
+                permission: ComposerPermissionChoice?, selectPermission: @escaping (ComposerPermissionChoice) -> Void,
+                load: @escaping @MainActor (String, Bool) async throws -> ClientProviderModels,
+                select: @escaping (SessionModelSelection, ClientProviderModels?) -> Void,
+                logo: @escaping (String) -> Image? = { _ in nil },
+                addImages: @escaping () -> Void, importing: Bool, canSend: Bool, busy: Bool, submit: @escaping () -> Void,
+                @ViewBuilder content: () -> Content, @ViewBuilder usage: () -> Usage) {
+        self.destinationID = destinationID
+        self.locked = locked
+        self.providers = providers
+        self.selection = selection
+        self.catalog = catalog
+        self.permission = permission
+        self.selectPermission = selectPermission
+        self.load = load
+        self.select = select
+        self.logo = logo
+        self.addImages = addImages
+        self.importing = importing
+        self.canSend = canSend
+        self.busy = busy
+        self.submit = submit
+        self.content = content()
+        self.usage = usage()
+    }
+
+    private var provider: ClientCatalogProvider? { providers.first { $0.id == selection.providerId } }
+
+    public var body: some View {
+        SessionComposerLayout {
+            content
+        } toolbar: {
+            // Move the whole model and send group down when space runs out.
+            ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true) {
+                HStack(spacing: 8) {
+                    Button(action: addImages) {
+                        Image(systemName: "plus").font(.system(size: 16))
+                            .frame(width: creationControlHeight, height: creationControlHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline).disabled(importing)
+                    .accessibilityLabel(Text("添加图片", bundle: .module))
+                    .help(Text("添加图片", bundle: .module))
+                    usage
+                    Spacer(minLength: 0)
+                    let editable = provider?.supports("configuration.permissions.update") == true
+                    ComposerPermissionMenu(selection: editable ? permission : nil, disabled: provider == nil,
+                        unavailableReason: editable ? nil : String(localized: "当前设备或执行引擎不支持更改权限。", bundle: .module, locale: locale),
+                        select: selectPermission)
+                        .accessibilityIdentifier("creation-permission-menu")
+                }
+                HStack(spacing: 8) {
+                    modelButton
+                    ComposerSendControl(disabled: !canSend, busy: busy, action: submit)
+                        .keyboardShortcut(.return, modifiers: .command)
+                }
+            }
+            .disabled(locked)
+            .id(destinationID)
+            .accessibilityIdentifier("creation-composer-toolbar")
+        }
+    }
+
+    private var modelButton: some View {
+        let model = selection.modelName(in: catalog) ?? String(localized: "默认模型", bundle: .module, locale: locale)
+        let title = String(localized: "选择执行引擎和模型", bundle: .module, locale: locale)
+        let reasoning = selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? ""
+        return ConversationModelButton(logo: logo(provider?.id ?? ""), model: model, reasoning: reasoning,
+                                serviceTier: selection.serviceTier, maxWidth: 194) {
+            DraftModelPicker(providers: providers, selection: selection, active: catalog, logo: logo,
+                             load: load, select: select)
+        }
+        .disabled(providers.isEmpty)
+        .help(title)
+        .accessibilityLabel([title, provider?.displayName, model, selection.reasoningLevel].compactMap { $0 }.joined(separator: " · "))
+        .accessibilityIdentifier("creation-provider-model-menu")
+        .accessibilityValue(ComposerServiceTier.isFast(selection.serviceTier) ? "Fast" : "")
+    }
+}
+
+/// Browsing another provider never changes the draft until a row is chosen.
+/// Settings can reset the provider, a new conversation always keeps one selected.
+struct DraftModelPicker: View {
+    let providers: [ClientCatalogProvider]
+    let selection: SessionModelSelection
+    let active: ClientProviderModels?
+    let logo: (String) -> Image?
+    let load: @MainActor (String, Bool) async throws -> ClientProviderModels
+    let select: (SessionModelSelection, ClientProviderModels?) -> Void
+    var resetTitle: String?
+    var fallbackProvider: String?
+    @State private var browsed: String?
+    @State private var search = ""
+    @State private var revision = 0
+    @State private var selectionRevision = 0
+    @State private var downloaded: (id: String, catalog: ClientProviderModels)?
+    @State private var failure: String?
+    @Environment(\.locale) private var locale
+
+    private var target: String { browsed ?? selection.providerId ?? fallbackProvider ?? "" }
+    private var provider: ClientCatalogProvider? { providers.first { $0.id == target } }
+    private var current: Bool { target == selection.providerId }
+    private var catalog: ClientProviderModels? {
+        if downloaded?.id == target { return downloaded?.catalog }
+        return current ? active : nil
+    }
+
+    var body: some View {
+        ConversationModelPicker(search: $search,
+            searchTitle: String(localized: "搜索模型", bundle: .module, locale: locale),
+            refreshTitle: String(localized: "刷新模型", bundle: .module, locale: locale),
+            refresh: { revision += 1 }) {
+            if let resetTitle {
+                Button(resetTitle) { select(.init(), nil); browsed = nil; search = "" }
+                    .buttonStyle(.corptieLink).font(.caption).padding(6)
+            }
+            ForEach(providers) { item in
+                Button { browsed = item.id; search = "" } label: {
+                    HStack {
+                        if let image = logo(item.id) {
+                            image.resizable().scaledToFit().frame(width: 16, height: 16)
+                        }
+                        Text(item.displayName).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(6).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieRow(selected: target == item.id))
+                .accessibilityAddTraits(target == item.id ? .isSelected : [])
+                .disabled(!item.isExecutionEnabled)
+            }
+        } models: {
+            if provider?.isExecutionEnabled == true {
+                let matches = (catalog?.models ?? []).filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+                    || $0.id.localizedCaseInsensitiveContains(search) }
+                Button { choose(nil) } label: { Text("默认模型", bundle: .module) }.buttonStyle(.corptieLink)
+                ForEach(matches) { model in
+                    ConversationModelRow(model.name, selected: current && selection.model == model.id) { choose(model.id) }
+                }
+                if provider?.supports("configuration.model.list") != true {
+                    Text("此执行引擎仅支持默认模型。", bundle: .module).font(.caption)
+                } else if let failure {
+                    Text(failure).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                } else if catalog == nil {
+                    ProgressView().controlSize(.small)
+                } else if matches.isEmpty {
+                    Text("没有匹配的模型", bundle: .module).foregroundStyle(.secondary)
+                }
+            } else { Text("此执行引擎暂不可用。", bundle: .module).font(.caption) }
+        } options: {
+            if current, let provider, let catalog, let id = selection.effectiveModel(in: catalog),
+               let model = catalog.models.first(where: { $0.id == id }), resetTitle == nil || selection.model != nil {
+                options(provider, model: model, catalog: catalog)
+            }
+        }
+        .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
+        .task(id: [target, String(revision)]) {
+            let id = target, previousSelection = selectionRevision
+            failure = nil
+            downloaded = nil
+            guard provider?.isExecutionEnabled == true, provider?.supports("configuration.model.list") == true,
+                  !current || active?.models.isEmpty != false || revision > 0 else { return }
+            do {
+                let result = try await load(id, revision > 0)
+                guard !Task.isCancelled, id == target else { return }
+                downloaded = (id, result)
+                // A delayed refresh must not undo a choice made while it was in flight.
+                if current, resetTitle == nil, selectionRevision == previousSelection { select(selection, result) }
+            } catch {
+                if !Task.isCancelled { failure = String(localized: "模型列表暂不可用，请刷新重试。", bundle: .module, locale: locale) }
+            }
+        }
+    }
+
+    private func choose(_ id: String?) {
+        guard provider?.isExecutionEnabled == true else { return }
+        commit(selection.choosing(provider: target, model: id), catalog)
+    }
+
+    private func commit(_ value: SessionModelSelection, _ catalog: ClientProviderModels?) {
+        selectionRevision += 1
+        select(value, catalog)
+    }
+
+    @ViewBuilder private func options(_ provider: ClientCatalogProvider, model: ClientCatalogModel,
+                                      catalog: ClientProviderModels) -> some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if provider.supports("configuration.serviceTier.switch"),
+               let mode = ComposerServiceTier(tiers: model.serviceTiers, current: selection.serviceTier, available: true) {
+                ConversationFastModeToggle(mode: mode,
+                    hint: String(localized: "可能消耗更多额度或产生更高费用。", bundle: .module, locale: locale)) { value in
+                    var updated = selection
+                    updated.serviceTier = value
+                    commit(updated, catalog)
+                }
+            }
+            if provider.supports("configuration.reasoning.switch"), let levels = model.reasoningLevels, !levels.isEmpty {
+                let preset = (model.id == catalog.currentModel ? catalog.currentReasoningLevel : nil) ?? model.defaultReasoningLevel
+                ConversationReasoningSlider(String(localized: "推理强度", bundle: .module, locale: locale),
+                    levels: levels, current: selection.reasoningLevel, defaultLevel: preset,
+                    label: { level in
+                        let title = ComposerModelLabel.reasoningTitle(level)
+                        return level == preset ? String(localized: "默认", bundle: .module, locale: locale) + " · " + title : title
+                    }, select: { level in
+                        var updated = selection
+                        updated.reasoningLevel = level == preset && resetTitle != nil ? nil : level
+                        commit(updated, catalog)
+                    })
+                    .id([provider.id, model.id])
+            }
+        }
+    }
+}
+
+public struct CreationProjectButton: View {
+    let label: String
+    @Binding var presented: Bool
+
+    public init(_ label: String, presented: Binding<Bool>) {
+        self.label = label
+        _presented = presented
+    }
+
+    public var body: some View {
+        Button { presented.toggle() } label: {
+            Label(label, systemImage: "folder")
+                .lineLimit(1).truncationMode(.middle)
+                .padding(.horizontal, 9).frame(height: creationControlHeight).contentShape(Rectangle())
+        }
+        .buttonStyle(ProjectPickerButtonStyle(active: presented))
+        .help(label)
+        .accessibilityIdentifier("creation-project-button")
+    }
+}
+
+public struct ConversationCreationDestination<Role, Avatar: View, Project: View>: View {
+    let roles: [Role]
+    let id: KeyPath<Role, String>
+    let name: KeyPath<Role, String>
+    let selected: String?
+    let select: (String) -> Void
+    let avatar: (Role, CGFloat) -> Avatar
+    let project: Project
+    @State private var choosingRole = false
+
+    public init(roles: [Role], id: KeyPath<Role, String>, name: KeyPath<Role, String>, selected: String?,
+                select: @escaping (String) -> Void, @ViewBuilder avatar: @escaping (Role, CGFloat) -> Avatar,
+                @ViewBuilder project: () -> Project) {
+        self.roles = roles
+        self.id = id
+        self.name = name
+        self.selected = selected
+        self.select = select
+        self.avatar = avatar
+        self.project = project()
+    }
+
+    public var body: some View {
+        HStack(spacing: 12) {
+            project
+            Button { choosingRole = true } label: {
+                HStack(spacing: 6) {
+                    if let role = roles.first(where: { $0[keyPath: id] == selected }) {
+                        avatar(role, 20)
+                        Text(role[keyPath: name]).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        Image(systemName: "person.crop.circle")
+                        Text("角色", bundle: .module)
+                    }
+                }
+                .frame(minHeight: creationControlHeight).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieAttribute)
+            .accessibilityLabel(Text("角色", bundle: .module))
+            .disabled(roles.isEmpty)
+            .conversationCard(isPresented: $choosingRole) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(roles, id: id) { role in
+                            Button {
+                                select(role[keyPath: id])
+                                choosingRole = false
+                            } label: {
+                                HStack(spacing: 8) {
+                                    avatar(role, 24)
+                                    Text(role[keyPath: name]).lineLimit(1)
+                                    Spacer(minLength: 12)
+                                    if role[keyPath: id] == selected { Image(systemName: "checkmark") }
+                                }
+                                .padding(8).frame(minHeight: 40).contentShape(Rectangle())
+                            }.buttonStyle(.corptieInline)
+                        }
+                    }
+                }
+                .frame(width: 240, height: min(320, CGFloat(roles.count) * 44))
+                .padding(8)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 412, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.system(size: 12)).foregroundStyle(.secondary)
+        .accessibilityIdentifier("creation-destination")
+    }
+}

@@ -1,4 +1,5 @@
 import AppKit
+import CorptieClientCore
 import SwiftUI
 import XCTest
 import CorptieConversation
@@ -6,6 +7,29 @@ import CorptieConversation
 
 @MainActor
 final class ComposerToolbarLayoutTests: XCTestCase {
+    func testCreationLayoutReflowsWithoutLosingModelOrPermissionCaptions() throws {
+        let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
+            models: true, serviceTier: true, permissions: true)
+        for scheme in [ColorScheme.light, .dark] {
+            func size(_ width: CGFloat) -> CGSize {
+                let composer = ConversationCreationComposer(destinationID: 0, providers: [provider],
+                    selection: .init(providerId: provider.id, model: String(repeating: "Long model ", count: 10),
+                                     reasoningLevel: "xhigh", serviceTier: "fast"),
+                    catalog: nil, permission: .init(sandbox: "workspace-write", approval: "on-request"),
+                    selectPermission: { _ in }, load: { _, _ in throw CancellationError() }, select: { _, _ in },
+                    addImages: {}, importing: false, canSend: true, busy: false, submit: {}) {
+                        ConversationCreationEditor { Color.clear } attachments: { EmptyView() }
+                    } usage: { Text("96%") }
+                return NSHostingView(rootView: composer.frame(width: width).environment(\.colorScheme, scheme)).fittingSize
+            }
+            let narrow = size(300), wide = size(704)
+            XCTAssertEqual(narrow.width, 300, accuracy: 1)
+            XCTAssertEqual(wide.width, 704, accuracy: 1)
+            XCTAssertGreaterThan(narrow.height, wide.height + 20)
+            XCTAssertLessThan(narrow.height, 240)
+        }
+    }
+
     private func resources() throws -> Bundle {
         try XCTUnwrap(Bundle(url: Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
             .appendingPathComponent("CorptieMac_CorptieMac.bundle")))

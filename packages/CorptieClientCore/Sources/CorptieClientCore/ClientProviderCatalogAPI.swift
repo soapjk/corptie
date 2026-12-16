@@ -1,6 +1,12 @@
 import Foundation
 
 public struct ClientProviderModels: Decodable, Sendable {
+    public init(currentModel: String?, currentReasoningLevel: String?, catalog: [ClientCatalogModel]) {
+        self.currentModel = currentModel
+        self.currentReasoningLevel = currentReasoningLevel
+        models = catalog
+    }
+
     public init(currentModel: String?, currentReasoningLevel: String?, models: [ClientComposerConfiguration.Model]) {
         self.currentModel = currentModel
         self.currentReasoningLevel = currentReasoningLevel
@@ -86,7 +92,8 @@ public struct ClientCatalogProvider: Identifiable, Decodable, Equatable, Sendabl
     }
 
     public init(workspaceProvider id: String, name: String, available: Bool, models: Bool,
-                reasoning: Bool? = nil, serviceTier: Bool = false, accountUsage: Bool = false) {
+                reasoning: Bool? = nil, serviceTier: Bool = false, accountUsage: Bool = false,
+                permissions: Bool = false) {
         self.id = id
         displayName = name
         executionEnabled = available
@@ -97,6 +104,7 @@ public struct ClientCatalogProvider: Identifiable, Decodable, Equatable, Sendabl
         if reasoning ?? models { features.append("configuration.reasoning.switch") }
         if serviceTier { features.append("configuration.serviceTier.switch") }
         if accountUsage { features.append("usage.account.read") }
+        if permissions { features.append("configuration.permissions.update") }
         capabilities = features
         runtime = .init(lifecycle: "managed")
         configuration = .init(fields: [])

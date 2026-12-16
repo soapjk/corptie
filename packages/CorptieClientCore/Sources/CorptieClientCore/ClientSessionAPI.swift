@@ -899,6 +899,18 @@ public struct ClientSessionAPI: Sendable {
         return status
     }
 
+    func setInitialPermissions(_ permission: ComposerPermissionChoice, requestID: String, owner: String,
+                               sessionID: String, provider: String) async throws {
+        guard transport.workspaceScope == nil else { throw ClientConnectionError.outsideEndpoint }
+        let fields = ["initialPermissions": ["requestId": requestID, "providerId": provider,
+            "sandbox": permission.sandbox, "approvalPolicy": permission.approval]]
+        let result: WorkspaceUpdate = try await read(postRequest(path: ["client", "v1", "sessions", owner, "composer"], body: fields))
+        guard result.logicalSessionId == owner, result.sessionId == sessionID,
+              result.sandbox == permission.sandbox, result.approvalPolicy == permission.approval else {
+            throw ClientConnectionError.invalidResponse
+        }
+    }
+
     public func setWorkspacePermissions(owner: String, sessionID: String, version: Int,
                                          sandbox: String, approvalPolicy: String) async throws {
         let result = try await workspaceUpdate(owner: owner, sessionID: sessionID, version: version,

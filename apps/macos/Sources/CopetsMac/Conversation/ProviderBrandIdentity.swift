@@ -101,14 +101,7 @@ enum ProviderBrandIcon {
     }
 
     static func assetName(for identity: String?, providers: [AgentProviderDescriptor]) -> String? {
-        let canonical = providers.canonicalProviderId(for: identity)
-            ?? identity?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch canonical?.lowercased() {
-        case "codex-app-server", "codex": return "codex"
-        case "claude-sdk", "claude", "claude-code", "claude_code", "claude code": return "claude-code"
-        case "openclacky", "clacky", "open-clacky": return "openclacky"
-        default: return nil
-        }
+        ConversationProviderIcon(provider: providers.canonicalProviderId(for: identity) ?? identity)?.desktopAsset
     }
 
     static func image(for identity: String?, providers: [AgentProviderDescriptor], resourceBundle: Bundle? = nil) -> NSImage? {

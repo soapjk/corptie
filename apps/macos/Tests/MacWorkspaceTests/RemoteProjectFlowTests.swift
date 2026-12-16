@@ -10,6 +10,8 @@ private actor RemoteRequests {
     var principals: [String?] = []
     private var denied = false
     private var switched = false
+    private var editable = false
+    func enableCreationPermissions() { editable = true }
 
     func setDenied(_ value: Bool) { denied = value }
 
@@ -35,7 +37,8 @@ private actor RemoteRequests {
              "agents":[{"id":"remote-agent","name":"Remote role"}],"priorities":["medium"],
              "providers":[{"id":"disabled","name":"Disabled","available":false,"supportsModels":false},
                           {"id":"engine","name":"Engine","available":true,"supportsModels":true,
-                           "supportsReasoning":false,"supportsServiceTier":true,"supportsAccountUsage":true}],
+                           "supportsReasoning":false,"supportsServiceTier":true,"supportsAccountUsage":true,"supportsPermissions":\(editable)}],
+             "permissionDefaults":{"sandbox":"read-only","approvalPolicy":"on-request"},
              "defaultProviderId":"engine","providerId":\(selected ? "\"engine\"" : "null"),"currentModel":"remote-model",
              "models":\(selected ? #"[{"id":"remote-model","name":"Model","reasoningLevels":[],"serviceTiers":[{"id":"fast","name":"Fast"}]}]"# : "[]")}
             """)
@@ -259,6 +262,33 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertEqual(draft.modelID, "local-model")
         XCTAssertEqual(draft.reasoningLevel, "high")
         XCTAssertEqual(draft.serviceTier, "fast")
+    }
+
+    @MainActor func testCreationLoadsActualModelLabelAndKeepsPermissionsOnTheirOwnDevice() async throws {
+        let log = RemoteRequests()
+        await log.enableCreationPermissions()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Other", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: host)
+        let directory = DesktopProjectDirectory()
+        let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Remote"))
+        let draft = UnifiedCreationDraft()
+        draft.permissionInitialized = true
+        draft.permission = .init(sandbox: "danger-full-access", approval: "never")
+        draft.selectProject(project.id)
+        await draft.loadWorkspaceOptions(directory: directory, baseURL: base.endpoint.baseURL)
+        let catalog = try XCTUnwrap(draft.projectCatalog)
+        draft.applyDefaults(.init(providerId: "engine"))
+        draft.reconcile(roles: catalog.roles, catalog: catalog)
+        XCTAssertTrue(catalog.creationProviders.first?.supports("configuration.permissions.update") == true)
+        XCTAssertEqual(draft.permission.sandbox, "read-only")
+        await draft.loadDraftModels(from: catalog)
+        XCTAssertEqual(draft.modelSelection.modelName(in: draft.draftModels), "Model")
+        XCTAssertNil(draft.modelSelection.model, "Showing the default does not pin an override")
+        draft.selectProject(nil)
+        XCTAssertNil(draft.draftModels)
+        XCTAssertEqual(draft.permission.sandbox, "danger-full-access")
     }
 
     @MainActor func testAccessDeniedDoesNotFallBackToLocalOrRetryUntilReload() async throws {
