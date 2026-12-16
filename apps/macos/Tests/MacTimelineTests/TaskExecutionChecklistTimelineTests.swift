@@ -90,7 +90,9 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             region.floatingClearanceDidLayout = { clearances.append($0) }
             func clickDisclosure() throws {
                 let document = try XCTUnwrap(scroll.documentView)
-                let point = document.convert(.init(x: document.bounds.width - 43,
+                // This historical plan has no logical session owner. The read-only
+                // header ends with the 18-point disclosure and 10 points of padding.
+                let point = document.convert(.init(x: document.bounds.width - 10 - 9,
                     y: document.isFlipped ? 18 : document.bounds.height - 18), to: nil)
                 print("Disclosure document=\(document.frame) visible=\(scroll.documentVisibleRect) point=\(point)")
                 for (number, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp].enumerated() {
