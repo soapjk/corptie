@@ -6,10 +6,9 @@ import QuartzCore
 import SwiftUI
 import UserNotifications
 
-@main
-enum CorptieMacLauncher {
+package enum CorptieMacLauncher {
     @MainActor
-    static func main() {
+    package static func main() {
         if CorptieAppEnvironment.canManageProductionBackend {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             do {

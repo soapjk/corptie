@@ -26,6 +26,19 @@ build: ## 只编译 macOS app（debug）
 test: ## 跑后端测试
 	cd apps/backend && npm test
 
+# Re-plan the selected targets while retaining the development object cache.
+.PHONY: test-macos benchmark-resize
+MAC_TEST = swift test --package-path apps/macos --build-system native --disable-build-manifest-caching --sdk "$$(xcrun --sdk macosx --show-sdk-path)"
+
+test-macos: ## Debug 增量测试（SUITE=all/app/timeline/resize/session/workspace/composer/computer，FILTER=用例正则）
+	@CORPTIE_MAC_TEST_SUITE="$${SUITE:-all}" CORPTIE_RESIZE_BENCHMARK=0 $(MAC_TEST) -c debug $${FILTER:+--filter "$$FILTER"}
+
+benchmark-resize: ## Release 离线缩放基准（默认会话缩放，可用 FILTER 指定分段或新会话基准）
+	@CORPTIE_MAC_TEST_SUITE=resize CORPTIE_ENV=development CORPTIE_BACKEND_PORT=1 \
+		CORPTIE_DEVELOPMENT_LAUNCH_MODE=background CORPTIE_RESIZE_BENCHMARK=1 \
+		$(MAC_TEST) -c release -Xswiftc -DCORPTIE_RESIZE_PROFILE \
+		--filter "$${FILTER:-ConversationResizeBenchmarkTests/testConversationResizeCosts}"
+
 backend-dev: ## 单独启动 Development 后端
 	./scripts/start-backend-development.sh
 

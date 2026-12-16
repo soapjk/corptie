@@ -5,6 +5,23 @@ import Foundation
 
 let developmentInfo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("DevelopmentInfo.plist").path
+
+// --filter selects cases after compilation. Narrow the graph first for focused runs.
+let suite = ProcessInfo.processInfo.environment["CORPTIE_MAC_TEST_SUITE"] ?? "all"
+let suites: [(String, Target)] = [
+    ("app", .testTarget(name: "CorptieMacTests", dependencies: ["CorptieMac"], path: "Tests/CopetsMacTests")),
+    ("composer", .testTarget(name: "MacComposerTests", dependencies: ["CorptieMac"])),
+    ("resize", .testTarget(name: "MacResizeTests", dependencies: ["CorptieMac", "MacTestSupport"])),
+    ("session", .testTarget(name: "MacSessionTests", dependencies: ["CorptieMac", "MacTestSupport"])),
+    ("timeline", .testTarget(name: "MacTimelineTests", dependencies: ["CorptieMac", "MacTestSupport"])),
+    ("workspace", .testTarget(name: "MacWorkspaceTests", dependencies: ["CorptieMac", "WorktreeDiagnosticInteractionHarness"])),
+    ("computer", .testTarget(name: "CorptieComputerUseTests", dependencies: ["CorptieComputerUse"]))
+]
+let selectedTests = suites.filter { suite == "all" || $0.0 == suite }.map { $0.1 }
+guard !selectedTests.isEmpty else {
+    fatalError("Invalid CORPTIE_MAC_TEST_SUITE '\(suite)'. Use all or " + suites.map { $0.0 }.joined(separator: ", "))
+}
+
 let package = Package(
     name: "CorptieMac",
     defaultLocalization: "en",
@@ -12,7 +29,7 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "CorptieMac", targets: ["CorptieMac"]),
+        .executable(name: "CorptieMac", targets: ["CorptieMacEntry"]),
         .executable(name: "CorptieComputerUse", targets: ["CorptieComputerUse"])
     ],
     dependencies: [
@@ -29,7 +46,6 @@ let package = Package(
             path: "Sources/CorptieComputerUse",
             linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("ApplicationServices"), .linkedFramework("ScreenCaptureKit")]
         ),
-        .testTarget(name: "CorptieComputerUseTests", dependencies: ["CorptieComputerUse"], path: "Tests/CorptieComputerUseTests"),
         .target(
             name: "RectanglePacking",
             path: "Sources/RectanglePacking",
@@ -40,6 +56,15 @@ let package = Package(
             cxxSettings: [.unsafeFlags(["-O2"])]
         ),
         .executableTarget(
+            name: "CorptieMacEntry",
+            dependencies: ["CorptieMac"],
+            linkerSettings: [
+                // Development launches the SwiftPM executable without an .app bundle.
+                .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                              "-Xlinker", developmentInfo], .when(configuration: .debug))
+            ]
+        ),
+        .target(
             name: "CorptieMac",
             dependencies: [
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -64,24 +89,22 @@ let package = Package(
                 .process("Resources/zh-Hans.lproj")
             ],
             linkerSettings: [
-                // Development launches the SwiftPM executable without an .app bundle.
-                .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
-                              "-Xlinker", developmentInfo], .when(configuration: .debug)),
                 .linkedFramework("WebKit"),
                 .linkedFramework("UserNotifications"),
                 .linkedLibrary("sqlite3")
             ]
-        ),
-        .executableTarget(
-            name: "WorktreeDiagnosticInteractionHarness",
-            dependencies: [.product(name: "CorptieConversation", package: "CorptieConversation")],
-            path: "Tests/WorktreeDiagnosticInteractionHarness"
-        ),
-        .testTarget(
-            name: "CorptieMacTests",
-            dependencies: ["CorptieMac", "WorktreeDiagnosticInteractionHarness"],
-            path: "Tests/CopetsMacTests"
         )
-    ],
+    ] + selectedTests,
     cxxLanguageStandard: .cxx11
 )
+
+if ["all", "timeline", "resize", "session"].contains(suite) {
+    package.targets.append(.target(name: "MacTestSupport", path: "Tests/MacTestSupport"))
+}
+if suite == "all" || suite == "workspace" {
+    package.targets.append(.executableTarget(
+        name: "WorktreeDiagnosticInteractionHarness",
+        dependencies: [.product(name: "CorptieConversation", package: "CorptieConversation")],
+        path: "Tests/WorktreeDiagnosticInteractionHarness"
+    ))
+}

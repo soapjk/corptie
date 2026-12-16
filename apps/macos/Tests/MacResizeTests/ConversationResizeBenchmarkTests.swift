@@ -1,3 +1,4 @@
+import MacTestSupport
 import AppKit
 import CorptieClientCore
 import CorptieConversation

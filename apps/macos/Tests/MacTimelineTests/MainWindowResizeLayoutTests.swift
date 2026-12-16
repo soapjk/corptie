@@ -190,11 +190,7 @@ struct MainWindowResizeLayoutTests {
     @Test
     func processClockTimerStaysOutOfEventTrackingModes() throws {
         let here = URL(fileURLWithPath: #filePath)
-        let macos = here.deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let file = macos.appendingPathComponent(
-            "Tests/CopetsMacTests/LegacyTimelineHarness.swift")
+        let file = here.deletingLastPathComponent().appendingPathComponent("LegacyTimelineHarness.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         // .common contains NSEventTrackingRunLoopMode: a repeating timer
         // registered there fires on every window drag / live resize frame and
