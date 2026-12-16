@@ -1,4 +1,5 @@
 import CorptieClientCore
+import CorptieConversation
 import AppKit
 import Combine
 import SwiftUI
@@ -319,6 +320,223 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(attempts.first, attempts.last)
     }
 
+    func testDiscardPreservesTextImagesAndFollowupOnlyAfterMatchingReceipt() async throws {
+        let session = makeTransport()
+        defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
+        let draft = UnifiedCreationDraft()
+        let url = URL(fileURLWithPath: "/tmp/creation-test.png")
+        let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: url, thumbnailURL: url, byteLength: 17))
+        let intent = input(images: [url])
+        draft.requestID = intent.requestID
+        draft.messageID = intent.messageID
+        draft.deliveryID = intent.deliveryID
+        draft.prompt = intent.text
+        draft.localDraftImages = [image]
+        draft.imageURLs = intent.imageURLs
+        draft.editor.draft.images = [image]
+        var deletes = 0
+        CreationURLProtocol.handler = { request in
+            if request.url?.path == "/desktop/tasks/create" {
+                return (409, #"{"taskId":"task:stable-request","startupOperationId":"startup:one","creationState":"failed","code":"START_WORKTREE_PREPARATION_FAILED","error":"Task was saved, but its Session did not start."}"#)
+            }
+            XCTAssertEqual(request.url?.path, "/desktop/creation-operations/task:stable-request")
+            if request.httpMethod == "GET" { return (200, failedCreationJSON) }
+            let body = try CreationURLProtocol.body(request)
+            XCTAssertEqual(body["action"] as? String, "discard")
+            XCTAssertEqual(body["reservedSessionId"] as? String, "session:reserved")
+            XCTAssertEqual(body["startupOperationId"] as? String, "startup:one")
+            XCTAssertEqual(body["projectId"] as? String, "project:one")
+            deletes += 1
+            if deletes == 1 { throw URLError(.timedOut) }
+            let confirmedID = deletes == 2 ? "session:other" : "session:reserved"
+            return (200, #"{"taskId":"task:stable-request","projectId":"project:one","reservedSessionId":"\#(confirmedID)","startupOperationId":"startup:one","deleted":true}"#)
+        }
+        let backend = BackendClient()
+        let service = UnifiedCreationService(backend: backend, urlSession: session)
+        let api = try ClientDesktopCreationAPI(transport: BackendTransport(endpoint: BackendEndpoint(backend.baseURL),
+                                                                           configuration: session.configuration))
+        draft.start(intent, service: service)
+        await draft.operationTask?.value
+        XCTAssertTrue(draft.failedCreation?.allowsDiscard == true)
+        XCTAssertFalse(draft.error?.contains("Task was saved") ?? true)
+        let stale = failedCreationJSON.replacingOccurrences(of: "session:reserved", with: "session:other")
+        draft.restoreAfterDiscard(try JSONDecoder().decode(ClientDesktopCreation.self, from: Data(stale.utf8)))
+        XCTAssertTrue(draft.submissionStarted)
+        draft.followupEditor.draft.updateFromEditor("One more thing")
+        for attempt in 1...3 {
+            draft.discardFailedCreation { try await api.discard($0) }
+            draft.discardFailedCreation { _ in XCTFail("Duplicate discard") }
+            draft.start(intent, service: service)
+            await draft.operationTask?.value
+            XCTAssertEqual(deletes, attempt)
+            XCTAssertEqual(draft.localDraftImages, [image])
+            XCTAssertEqual(draft.editor.draft.images, [image])
+            XCTAssertEqual(draft.imageURLs, [url])
+            if attempt < 3 {
+                XCTAssertTrue(draft.discardPending)
+                draft.start(intent, service: service)
+                XCTAssertNil(draft.operationTask)
+                XCTAssertTrue(draft.submissionStarted)
+                XCTAssertEqual(draft.submission?.requestID, intent.requestID)
+                XCTAssertEqual(draft.followupEditor.draft.text, "One more thing")
+                XCTAssertNotNil(draft.error)
+            }
+        }
+        XCTAssertFalse(draft.submissionStarted)
+        XCTAssertFalse(draft.discardPending)
+        XCTAssertEqual(draft.stage, .idle)
+        XCTAssertNil(draft.submission)
+        XCTAssertNil(draft.error)
+        XCTAssertNil(draft.creationService)
+        XCTAssertEqual(draft.prompt, intent.text + "\n\nOne more thing")
+        XCTAssertTrue(draft.followupEditor.draft.text.isEmpty)
+        XCTAssertNotEqual(draft.requestID, intent.requestID)
+        XCTAssertNotEqual(draft.messageID, intent.messageID)
+        XCTAssertNotEqual(draft.deliveryID, intent.deliveryID)
+    }
+
+    func testFailedBeforeStartupReturnsToEditableDraft() async throws {
+        let session = makeTransport()
+        defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
+        let draft = UnifiedCreationDraft()
+        let intent = input()
+        draft.requestID = intent.requestID
+        CreationURLProtocol.handler = { request in
+            if request.url?.path == "/desktop/tasks/create" {
+                return (409, #"{"taskId":"task:stable-request","creationState":"failed","code":"PROVIDER_CAPABILITY_UNAVAILABLE"}"#)
+            }
+            XCTAssertEqual(request.httpMethod, "GET")
+            return (200, #"{"taskId":"task:stable-request","projectId":"project:one","unstarted":true,"status":"failed","canRetry":false,"errorCode":"PROVIDER_CAPABILITY_UNAVAILABLE"}"#)
+        }
+        draft.start(intent, service: UnifiedCreationService(backend: BackendClient(), urlSession: session))
+        await draft.operationTask?.value
+        XCTAssertEqual(draft.prompt, intent.text)
+        XCTAssertNotEqual(draft.requestID, intent.requestID)
+        XCTAssertFalse(draft.submissionStarted)
+        XCTAssertNil(draft.failedCreation)
+        XCTAssertNil(draft.submission)
+        XCTAssertTrue(draft.error?.contains(L10n("请选择可用执行引擎。")) == true)
+    }
+
+    func testFailedRetryCanDiscardOnlyTheLatestAttempt() async throws {
+        let session = makeTransport()
+        defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
+        let draft = UnifiedCreationDraft()
+        let service = UnifiedCreationService(backend: BackendClient(), urlSession: session)
+        let latest = failedCreationJSON.replacingOccurrences(of: "startup:one", with: "startup:two")
+            .replacingOccurrences(of: #""canRetry":true"#, with: #""canRetry":false"#)
+        var creates = 0, retries = 0
+        CreationURLProtocol.handler = { request in
+            if request.url?.path == "/desktop/tasks/create" {
+                creates += 1
+                return (409, #"{"taskId":"task:stable-request","startupOperationId":"startup:one","creationState":"failed"}"#)
+            }
+            if request.httpMethod == "GET" { return (200, retries == 0 ? failedCreationJSON : latest) }
+            let body = try CreationURLProtocol.body(request)
+            XCTAssertEqual(body["action"] as? String, "retry")
+            XCTAssertEqual(body["startupOperationId"] as? String, "startup:one")
+            retries += 1
+            return (200, latest)
+        }
+        draft.start(input(), service: service)
+        await draft.operationTask?.value
+        let first = try XCTUnwrap(draft.failedCreation)
+        for _ in 1...2 {
+            draft.start(input(), service: service)
+            await draft.operationTask?.value
+            XCTAssertEqual(draft.failedCreation?.startupOperationId, "startup:two")
+            XCTAssertTrue(draft.failedCreation?.allowsDiscard == true)
+        }
+        draft.restoreAfterDiscard(first)
+        XCTAssertTrue(draft.submissionStarted)
+        XCTAssertEqual(creates, 1)
+        XCTAssertEqual(retries, 1)
+    }
+
+    func testUnconfirmedCreationAndSuccessfulCreationNeverOfferDiscard() async throws {
+        let session = makeTransport()
+        defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
+        for state in ["pending", "outcome_unknown", "binding_ready"] {
+            let draft = UnifiedCreationDraft()
+            CreationURLProtocol.handler = { request in
+                XCTAssertEqual(request.url?.path, "/desktop/tasks/create")
+                return (409, #"{"taskId":"task:stable-request","creationState":"\#(state)","code":"START_NOT_READY"}"#)
+            }
+            draft.start(input(), service: UnifiedCreationService(backend: BackendClient(), urlSession: session))
+            await draft.operationTask?.value
+            XCTAssertNil(draft.failedCreation)
+            draft.discardFailedCreation { _ in XCTFail("Unknown receipt must not be discarded") }
+            XCTAssertNil(draft.operationTask)
+        }
+        let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
+        service.failOnce = "send"
+        draft.start(input(), service: service)
+        await draft.operationTask?.value
+        XCTAssertNotNil(draft.createdSession)
+        XCTAssertNil(draft.failedCreation)
+        draft.discardFailedCreation { _ in XCTFail("Never discard a created session") }
+        XCTAssertNil(draft.operationTask)
+    }
+
+    func testCreationFooterStaysAtBottomAcrossFailureAndResize() async throws {
+        _ = NSApplication.shared
+        let draft = UnifiedCreationDraft()
+        draft.submission = input()
+        draft.projectID = draft.submission?.projectID
+        draft.requestID = try XCTUnwrap(draft.submission?.requestID)
+        draft.submissionStarted = true
+        let host = NSHostingView(rootView: UnifiedConversationCreateView(draft: draft) { _, _ in
+            XCTFail("Layout must not submit the draft")
+        }.background(Color(nsColor: .windowBackgroundColor)))
+        func composer(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView,
+               scroll.documentView is ComposerInputTextView.ComposerSubmitTextView { return scroll }
+            for child in view.subviews {
+                if let found = composer(in: child) { return found }
+            }
+            return nil
+        }
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: 60, y: 80, width: 610, height: 986),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        var bottomOffset: CGFloat?
+        for (index, size) in [NSSize(width: 610, height: 986), NSSize(width: 610, height: 986),
+                              NSSize(width: 430, height: 496), NSSize(width: 980, height: 900)].enumerated() {
+            if index == 1 {
+                draft.failedCreation = try JSONDecoder().decode(ClientDesktopCreation.self, from: Data(failedCreationJSON.utf8))
+                draft.error = L10n("会话创建失败，首条消息尚未发送。") + "\n" + L10n(ClientTaskStartup.failureReasonKey("START_WORKTREE_PREPARATION_FAILED"))
+            }
+            if index == 2 {
+                window.appearance = NSAppearance(named: .darkAqua)
+                draft.error = String(repeating: "Workspace preparation failed. ", count: 40)
+            }
+            if index == 3 { draft.error = nil }
+            window.setContentSize(size)
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let editor = try XCTUnwrap(composer(in: host))
+            let rect = editor.convert(editor.bounds, to: nil)
+            XCTAssertEqual(rect.height, 60, accuracy: 1)
+            // The toolbar and the composer's bottom padding sit below the text.
+            XCTAssertGreaterThan(rect.minY, 28)
+            XCTAssertLessThan(rect.minY, 80)
+            if let bottomOffset {
+                XCTAssertEqual(rect.minY, bottomOffset, accuracy: 1, "Layout \(index), \(size)")
+            } else { bottomOffset = rect.minY }
+            if [1, 2].contains(index), let directory = ProcessInfo.processInfo.environment["CORPTIE_CREATION_CAPTURE_DIR"],
+               let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?.write(
+                    to: URL(fileURLWithPath: directory).appending(path: index == 1 ? "failed-creation.png" : "failed-creation-dark.png"))
+            }
+        }
+    }
+
     private func makeTransport() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CreationURLProtocol.self]
@@ -365,6 +583,8 @@ final class UnifiedCreationOperationTests: XCTestCase {
         return view.subviews.lazy.compactMap(findButton).first
     }
 }
+
+private let failedCreationJSON = #"{"taskId":"task:stable-request","projectId":"project:one","reservedSessionId":"session:reserved","startupOperationId":"startup:one","status":"failed","canRetry":true,"canDiscard":true,"error":{"code":"START_WORKTREE_PREPARATION_FAILED","retryable":true}}"#
 
 private let creationSessionJSON = #"{"id":"session:created","title":"Created","agent":"Fixture","status":"complete","progress":1,"summary":"","updatedAt":"2026-11-13","accent":"cyan","external":{"provider":"provider:fixture","currentModel":"model:one"},"capabilities":{"canSwitchReasoning":true}}"#
 

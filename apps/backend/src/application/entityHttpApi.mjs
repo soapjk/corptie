@@ -129,6 +129,7 @@ export function handleEntityHttpRequest({
   reclaimTaskWorktree,
   inspectTaskDeletion,
   deleteTaskSafely,
+  deleteFailedStartupSession,
   getTaskDeletionOperation,
   restartTask,
   setTaskArchived,
@@ -201,8 +202,9 @@ export function handleEntityHttpRequest({
   };
 
   const desktopCreate = path === "/desktop/tasks/create";
+  const desktopOperation = path.match(/^\/desktop\/creation-operations\/([^/]+)$/);
   const desktopRecovery = path.match(/^\/desktop\/tasks\/([^/]+)\/startup-recovery$/);
-  const isEntityApi = ownerRoute || historyRoute || desktopCreate || desktopRecovery ||
+  const isEntityApi = ownerRoute || historyRoute || desktopCreate || desktopRecovery || desktopOperation ||
     path === "/projects" || path.startsWith("/projects/") ||
     path === "/tasks" || path.startsWith("/tasks/") ||
     path === "/child-progress/notices" || path.startsWith("/child-deliveries/") ||
@@ -938,6 +940,38 @@ export function handleEntityHttpRequest({
       if (request.method === "GET" && hierarchyMatch) {
         return sendJson(response, 200, await projectService.store.readEntityTaskHierarchyPage(decodeURIComponent(hierarchyMatch[1]), [...url.searchParams]));
       }
+      if (desktopOperation && ["GET", "POST"].includes(request.method)) {
+        desktopUserIdentity(request);
+        const id = decodeURIComponent(desktopOperation[1]);
+        const receipt = await projectService.store.readDesktopCreationOperation(id);
+        if (!receipt) throw apiError("CREATION_NOT_FOUND", "未找到本机的创建记录。", 404);
+        const input = request.method === "POST" ? await readJson(request) : null;
+        if (input?.action === "discard") {
+          rejectUnknownFields(input, new Set(["action", "projectId", "startupOperationId", "reservedSessionId"]));
+          const { projectId, startupOperationId, reservedSessionId } = receipt;
+          if (!startupOperationId || !reservedSessionId || input.projectId !== projectId || input.startupOperationId !== startupOperationId
+              || (input.reservedSessionId ?? null) !== reservedSessionId || (!receipt.canDiscard && !receipt.deletionStatus)) {
+            throw apiError("TASK_DELETE_SCOPE_INVALID", "启动状态已变化，请重新检查会话。", 409);
+          }
+          const result = await deleteFailedStartupSession(reservedSessionId, localMacUserActor(),
+            { taskId: id, projectId, startupOperationId });
+          return sendJson(response, 200, { taskId: id, projectId, startupOperationId, reservedSessionId, deleted: result.deleted });
+        }
+        if (input) {
+          rejectUnknownFields(input, new Set(["action", "projectId", "startupOperationId"]));
+          if (input.action !== "retry" || input.projectId !== receipt.projectId || !input.startupOperationId) {
+            throw apiError("START_REFERENCE_INVALID", "无法确认原启动操作。", 409);
+          }
+        }
+        if (receipt.deletionStatus || !receipt.startupOperationId || receipt.startupOperationId.startsWith("execution-space:")) {
+          return sendJson(response, 200, { ...receipt, status: receipt.deletionStatus ?? receipt.status, canRetry: false });
+        }
+        const startup = await taskStartupRecovery({ taskId: id, sourceSessionId: DESKTOP_TASK_CREATOR,
+          startupOperationId: input?.startupOperationId }, Boolean(input));
+        const current = input ? await projectService.store.readDesktopCreationOperation(id) : receipt;
+        return sendJson(response, 200, { ...startup, reservedSessionId: current.reservedSessionId,
+          canDiscard: current.canDiscard && startup.startupOperationId === current.startupOperationId });
+      }
       if (request.method === "POST" && (path === "/tasks" || desktopCreate)) {
         if (desktopCreate) desktopUserIdentity(request);
         const timing = beginTaskTiming("task.create");
@@ -1505,6 +1539,9 @@ export function handleEntityHttpRequest({
       sendJson(response, error.statusCode ?? statusForCode(code), {
         error: error.code ? safeApiErrorMessage(error) : "Entity operation failed.",
         code,
+        ...(desktopCreate && error.creationRecovery && {
+          taskId: error.creationRecovery.taskId, creationState: error.creationRecovery.status
+        }),
         ...(typeof error.stage === "string" ? { stage: error.stage } : {}),
         ...(typeof error.taskId === "string" ? { taskId: error.taskId } : {}),
         ...(typeof error.startupOperationId === "string" ? { startupOperationId: error.startupOperationId } : {}),

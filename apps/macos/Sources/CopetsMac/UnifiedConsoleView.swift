@@ -95,6 +95,7 @@ struct UnifiedConsoleView: View {
         let id: String
         let parentTaskId: String?
         let projectId: String
+        var reservedSessionId: String? = nil
     }
     @State var taskStartupRecoveryTarget: StartupRecoveryTarget?
     @State var expandedParentTaskIDs: Set<String> = []
@@ -171,6 +172,10 @@ struct UnifiedConsoleView: View {
             if sidebarState.isSelected && backendClient.isOnline { await deviceProjects.discover() }
         }
         .task(id: outlinePreparationKey) { await prepareOutline() }
+        .onReceive(NotificationCenter.default.publisher(for: FailedCreationCleanup.didDelete)) { note in
+            guard let receipt = note.object as? ClientDesktopCreation else { return }
+            creationDraft.restoreAfterDiscard(receipt)
+        }
         .onAppear {
             sessionIndexStore.updateProjectTasks(entityClient.tasks)
             PerfStopwatch.event("UnifiedConsoleView·onAppear", value: 1)
@@ -223,7 +228,9 @@ struct UnifiedConsoleView: View {
             guard let sessionID,
                   let session = backendClient.appState.session(sessionID)
                     ?? backendClient.archivedSessions.first(where: { $0.id == sessionID }) else { return }
-            if showNewSessionCreation { backgroundSubmittedCreation() }
+            // Keep the failed editor available for deletion from the sidebar.
+            // Only a different creation needs to take its place.
+            if showNewSessionCreation && creationDraft.failedCreation?.allowsDiscard != true { backgroundSubmittedCreation() }
             showNewSessionCreation = false
             synchronizeConsoleSelection(with: session)
             Self.recordSessionId(session.id, category: SessionCategory(session: session))
@@ -266,6 +273,10 @@ struct UnifiedConsoleView: View {
         }
         .sheet(item: $taskStartupRecoveryTarget) { task in
             ConversationTaskStartupRecovery(taskId: task.id, api: {
+                if let reserved = task.reservedSessionId {
+                    return ClientTaskStartupAPI(transport: try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL)),
+                        route: .desktop, logicalSessionID: reserved)
+                }
                 let preferred = backendClient.sessions.first { $0.projectId == task.projectId && $0.sessionKind == .projectChat }
                     ?? backendClient.sessions.first { $0.projectId == task.projectId && $0.taskId == (task.parentTaskId ?? task.id) }
                 guard let source = CorptieTaskSessionSourcePolicy.resolve(projectId: task.projectId,
@@ -976,7 +987,7 @@ struct UnifiedConsoleView: View {
     }
 
     private func backgroundSubmittedCreation() {
-        guard creationDraft.submissionStarted, !creationDraft.completionClaimed else { return }
+        guard creationDraft.submissionStarted, !creationDraft.completionClaimed, !creationDraft.discardPending else { return }
         creationDraft.moveToBackground(center: .shared, drafts: composerDraftRepository)
         creationDraft = UnifiedCreationDraft()
     }

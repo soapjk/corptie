@@ -121,6 +121,13 @@ struct SessionNotReadyComposerSurface: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Button(L10n("删除失败的会话…"), role: .destructive) {
+                        guard allowsActions else { return }
+                        backendClient.delete(session: session)
+                    }
+                    .buttonStyle(.corptieAction)
+                    .controlSize(.small)
+                    .disabled(!allowsActions || ClientWorkspaceScope.isScoped(session.id))
                     Button(L10n("启动状态与恢复")) { showingStartupRecovery = true }
                         .buttonStyle(.corptieAction)
                         .controlSize(.small)

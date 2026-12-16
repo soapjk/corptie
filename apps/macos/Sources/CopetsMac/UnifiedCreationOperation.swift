@@ -56,17 +56,22 @@ protocol UnifiedCreationServing {
 
 extension UnifiedCreationServing { var sendsLocalImages: Bool { false } }
 
+struct TaskCreationFailure: Error {
+    let receipt: ClientDesktopCreation
+}
+
 extension UnifiedCreationDraft {
     /// Publish the conversation presentation synchronously, before any I/O.
     /// The Task belongs to the retained draft, not to a view's appearance task.
     func start(_ input: UnifiedCreationSubmission, service: any UnifiedCreationServing) {
-        guard !busy, stage != .completed else { return }
+        guard !busy, !discardPending, stage != .completed else { return }
         if submission == nil { submission = input }
         if creationService == nil { creationService = service }
         guard let submission, let service = creationService else { return }
         submissionStarted = true
         busy = true
         error = nil
+        failedCreation = nil
         stage = createdSession == nil ? (submission.projectID == nil ? .creatingChat : .creatingTask) : stage
         operationTask = Task { @MainActor in
             defer { busy = false; operationTask = nil }
@@ -127,13 +132,76 @@ extension UnifiedCreationDraft {
             } catch {
                 // Keep the real stage, frozen intent, completed preparation and
                 // all identities. An uncertain receipt must never start a new operation.
-                if ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
+                if let failure = error as? TaskCreationFailure, createdSession == nil,
+                   failure.receipt.taskId == "task:\(submission.requestID)",
+                   failure.receipt.projectId == submission.projectID, failure.receipt.status == "failed" {
+                    if failure.receipt.failedBeforeStartup {
+                        restoreUnsentDraft(submission)
+                    } else {
+                        failedCreation = failure.receipt
+                    }
+                    let code = failure.receipt.error?.code ?? failure.receipt.errorCode
+                    let reason: String? = switch code {
+                    case "START_WORKTREE_PREPARATION_FAILED": L10n(ClientTaskStartup.failureReasonKey(code))
+                    case "PROVIDER_CAPABILITY_UNAVAILABLE": L10n("请选择可用执行引擎。")
+                    default: nil
+                    }
+                    self.error = [L10n("会话创建失败，首条消息尚未发送。"), reason].compactMap { $0 }.joined(separator: "\n")
+                } else if ClientWorkspaceScope.isScoped(submission.projectID), let issue = ProjectAccessIssue(error) {
                     self.error = issue.message
                 } else {
                     self.error = error.localizedDescription
                 }
             }
         }
+    }
+
+    func discardFailedCreation(perform: @escaping (ClientDesktopCreation) async throws -> Void) {
+        guard !busy, createdSession == nil, let failedCreation, failedCreation.allowsDiscard else { return }
+        busy = true
+        discardPending = true
+        operationTask = Task { @MainActor in
+            defer { busy = false; operationTask = nil }
+            do {
+                try await perform(failedCreation)
+                restoreAfterDiscard(failedCreation)
+            } catch let failure as ClientServiceFailure where ["TASK_DELETE_SCOPE_INVALID", "SESSION_NOT_READY"].contains(failure.code) {
+                discardPending = false
+                self.failedCreation = nil
+                self.error = L10n("启动状态已变化，请重新检查会话。")
+            } catch {
+                // The delete may already have committed. Only repeat that
+                // exact delete until the backend confirms its outcome.
+                self.error = L10n("未能确认删除结果，请重试删除。")
+            }
+        }
+    }
+
+    func restoreAfterDiscard(_ receipt: ClientDesktopCreation) {
+        guard let submission, let failedCreation, createdSession == nil, receipt.allowsDiscard,
+              receipt.taskId == "task:\(submission.requestID)", receipt.projectId == submission.projectID,
+              receipt.reservedSessionId == failedCreation.reservedSessionId,
+              receipt.startupOperationId == failedCreation.startupOperationId else { return }
+        restoreUnsentDraft(submission)
+    }
+
+    private func restoreUnsentDraft(_ submission: UnifiedCreationSubmission) {
+        // The first message never left this editor. Keep its images and any
+        // follow-up text, but never submit with the discarded operation's IDs.
+        let followup = followupEditor.draft.text
+        prompt = [submission.text, followup].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        followupEditor.draft.updateFromEditor("")
+        self.submission = nil
+        creationService = nil
+        onDelivery = nil
+        self.failedCreation = nil
+        discardPending = false
+        error = nil
+        requestID = UUID().uuidString.lowercased()
+        messageID = "message:\(UUID().uuidString.lowercased())"
+        deliveryID = "delivery:\(UUID().uuidString.lowercased())"
+        stage = .idle
+        submissionStarted = false
     }
 
     func claimVisibleCompletion() -> TaskSession? {
@@ -171,6 +239,7 @@ extension UnifiedCreationDraft {
             if isRetry { start(submission, service: service) }
             isRetry = true
             await operationTask?.value
+            if self.submission == nil { return .silentSuccess }
             guard stage == .completed else {
                 let fallback = L10n("操作未确认，请重试原操作。")
                 return .failure(preferences.hideDetails ? fallback : (error ?? fallback))
@@ -186,6 +255,12 @@ final class UnifiedCreationService: UnifiedCreationServing {
     let sendsLocalImages = true
     let backend: BackendClient
     let urlSession: URLSession
+    private var desktopCreations: ClientDesktopCreationAPI {
+        get throws {
+            try ClientDesktopCreationAPI(transport: BackendTransport(endpoint: BackendEndpoint(backend.baseURL),
+                configuration: urlSession.configuration))
+        }
+    }
     private var taskCreationAttempted = false
     private var recoveryOperationID: String?
     private var recoveryLogicalSessionID: String?
@@ -214,8 +289,20 @@ final class UnifiedCreationService: UnifiedCreationServing {
                 inputBody.parentTaskId = parent
                 inputBody.parentLogicalSessionId = EntityAPIClient.shared.task(parent)?.logicalSessionId
             }
-            data = try await post("desktop/tasks/create", fields: inputBody.directUserRequest,
-                headers: ["X-Corptie-Operation-Id": inputBody.requestId])
+            do {
+                data = try await post("desktop/tasks/create", fields: inputBody.directUserRequest,
+                    headers: ["X-Corptie-Operation-Id": inputBody.requestId])
+            } catch let failure as CreationError {
+                guard failure.taskId == inputBody.requestId, failure.creationState == "failed" else {
+                    throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
+                }
+                if let receipt = try? await desktopCreations.status(operationId: inputBody.requestId, projectId: projectID),
+                   receipt.status == "failed", receipt.taskId == inputBody.requestId,
+                   failure.startupOperationId == nil || receipt.startupOperationId == failure.startupOperationId {
+                    throw TaskCreationFailure(receipt: receipt)
+                }
+                throw BackendError.message(L10n(ClientTaskStartup.failureReasonKey(failure.code)))
+            }
             // The response already contains the committed Session. Waiting for
             // a full application snapshot here added a needless serial round trip.
             let result = try JSONDecoder().decode(CreatedTask.self, from: data)
@@ -303,27 +390,39 @@ final class UnifiedCreationService: UnifiedCreationServing {
     /// Only an explicit retry enters recovery. Reuse the existing compensation
     /// and exact-operation gate; a lost recovery response retains its identity.
     private func recoverTaskIfSafe(_ input: UnifiedCreationSubmission) async throws {
-        let receiptPath = "desktop/creation-operations/task:\(input.requestID)"
+        guard let projectID = input.projectID else { throw ClientConnectionError.invalidResponse }
+        let id = "task:\(input.requestID)"
+        let api = try desktopCreations
         if recoveryOperationID == nil {
-            // Creation may have failed before persistence. In that case replay
-            // the original create command, which revalidates its authorization.
-            if let data = try? await request(receiptPath, fields: nil, headers: [:]),
-               let state = try? JSONDecoder().decode(TaskRecovery.self, from: data), state.canRetry {
-                recoveryLogicalSessionID = try ClientSessionOwnershipContract.requireLogicalID(state.logicalSessionId)
+            // Before persistence there may be no receipt. Only the original
+            // idempotent create is allowed to resolve an unknown result.
+            if let state = try? await api.status(operationId: id, projectId: projectID) {
+                if !state.canRetry && (state.allowsDiscard || state.failedBeforeStartup) {
+                    throw TaskCreationFailure(receipt: state)
+                }
+                guard state.canRetry else { return }
+                recoveryLogicalSessionID = try state.logicalSessionId.map { try ClientSessionOwnershipContract.requireLogicalID($0) }
                 recoveryOperationID = state.startupOperationId
             }
         }
         guard let operationID = recoveryOperationID else { return }
-        let owner = try ClientSessionOwnershipContract.requireLogicalID(recoveryLogicalSessionID)
-        let data = try await post("sessions/\(owner)/startup-recovery", fields: ["startupOperationId": operationID])
-        let state = try JSONDecoder().decode(TaskRecovery.self, from: data)
+        let state: ClientDesktopCreation
+        if let owner = recoveryLogicalSessionID {
+            let data = try await post("sessions/\(owner)/startup-recovery", fields: ["startupOperationId": operationID])
+            state = try JSONDecoder().decode(ClientDesktopCreation.self, from: data)
+        } else {
+            state = try await api.status(operationId: id, projectId: projectID, retrying: operationID)
+        }
         if state.status == "ready" {
             recoveryOperationID = nil
             return // Read the committed Session through the original creation receipt.
         }
         // A confirmed failure may be retried by a later click. Pending or lost
         // responses must continue to refer to this same recovery attempt.
-        if state.status == "failed" { recoveryOperationID = nil }
+        if state.status == "failed" {
+            recoveryOperationID = nil
+            if state.taskId == id { throw TaskCreationFailure(receipt: state) }
+        }
         throw BackendError.message(state.error?.code ?? L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))
     }
 
@@ -336,6 +435,9 @@ final class UnifiedCreationService: UnifiedCreationServing {
         request.httpBody = fields
         let (data, response) = try await urlSession.data(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+            if path == "desktop/tasks/create", let failure = try? JSONDecoder().decode(CreationError.self, from: data) {
+                throw failure
+            }
             throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("操作未确认，请重试原操作。"))
         }
         return data
@@ -343,13 +445,11 @@ final class UnifiedCreationService: UnifiedCreationServing {
 
     private struct CreatedTask: Decodable { let session: TaskSession }
     private struct CreatedChat: Decodable { let receipt: ClientCommandReceipt; let session: TaskSession? }
-    private struct TaskRecovery: Decodable {
-        let logicalSessionId: String?
-        let status: String
-        let canRetry: Bool
+    private struct CreationError: Decodable, Error {
+        let taskId: String
+        let creationState: String
         let startupOperationId: String?
-        let error: Failure?
-        struct Failure: Decodable { let code: String }
+        let code: String?
     }
 }
 

@@ -181,6 +181,28 @@ final class SessionOrganizationController {
     func delete(session: TaskSession) {
         Task {
             do {
+                if session.awaitingStartupBinding {
+                    guard session.status == .failed, let taskID = session.taskId, let projectID = session.projectId,
+                          !ClientWorkspaceScope.isScoped(session.id) else {
+                        throw BackendError.message(L10n("正在准备工作区与会话"))
+                    }
+                    let receipt: ClientDesktopCreation?
+                    do {
+                        receipt = try await FailedCreationCleanup.api(baseURL).status(operationId: taskID, projectId: projectID)
+                    } catch let failure as ClientServiceFailure where failure.code == "CREATION_NOT_FOUND" {
+                        // Paired-device reservations use the existing Session deletion flow.
+                        receipt = nil
+                    }
+                    if let receipt {
+                        guard receipt.allowsDiscard, receipt.reservedSessionId == session.id else {
+                            throw BackendError.message(L10n("启动状态已变化，请重新检查会话。"))
+                        }
+                        guard FailedCreationCleanup.confirm(receipt, title: session.title, restoringDraft: false) else { return }
+                        try await FailedCreationCleanup.delete(receipt, baseURL: baseURL)
+                        if selectedSession?.id == session.id { closeDetail() }
+                        return
+                    }
+                }
                 let planURL = baseURL.appending(path: "sessions/\(session.id)/deletion-plan")
                 let (planData, planResponse) = try await URLSession.shared.data(from: planURL)
                 guard let planHTTPResponse = planResponse as? HTTPURLResponse else {

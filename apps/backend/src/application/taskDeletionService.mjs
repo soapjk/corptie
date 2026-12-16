@@ -89,15 +89,22 @@ export class TaskDeletionService {
     }, { type: "startup_cleanup", id: operation.startup_operation_id });
   }
 
-  async deleteFailedStartupSession(sessionId, actor) {
+  async deleteFailedStartupSession(sessionId, actor, expected = null) {
     const session = await this.store.getSession(sessionId);
-    if (!session?.awaitingStartupBinding || session.status !== "failed" || !session.taskId) {
+    const key = `discard-startup:${sessionId}`;
+    // After a lost response the reservation may already be retired. Only
+    // the matching persisted deletion can resume or confirm that operation.
+    const prior = !session && expected && await this.store.getTaskDeletionOperationByKey(expected.taskId, key);
+    if (!prior && (!session?.awaitingStartupBinding || session.status !== "failed" || !session.taskId)) {
       throw coded("SESSION_NOT_READY", "会话尚未准备好，请刷新启动状态。", 409);
     }
-    const { operation } = await this.request(session.taskId, {
-      deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain",
-      idempotencyKey: `discard-startup:${sessionId}`
-    }, { ...actor, selectedReservationId: sessionId });
+    const taskId = session?.taskId ?? prior.taskId;
+    if (expected && (expected.taskId !== taskId || expected.projectId !== (session?.projectId ?? prior?.input.reservation?.projectId))) {
+      throw coded("TASK_DELETE_SCOPE_INVALID", "删除目标已变更，请重新检查。", 409);
+    }
+    const { operation } = await this.request(taskId, {
+      deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain", idempotencyKey: key
+    }, { ...actor, selectedReservationId: sessionId, selectedStartupId: expected?.startupOperationId });
     const result = ["queued", "running"].includes(operation.state)
       ? await this.#schedule(operation.operationId) : operation;
     if (result.state !== "succeeded") {
@@ -165,7 +172,8 @@ export class TaskDeletionService {
     if (requestedKey) {
       const replay = (await this.store.getTaskDeletionOperationByKey(taskId, requestedKey));
       if (replay) {
-        if (actor?.selectedReservationId && replay.input.reservation?.sessionId !== actor.selectedReservationId) {
+        if (actor?.selectedReservationId && (replay.input.reservation?.sessionId !== actor.selectedReservationId
+            || actor.selectedStartupId && replay.input.reservation?.startupOperationId !== actor.selectedStartupId)) {
           throw coded("TASK_DELETE_SCOPE_INVALID", "原删除操作与所选会话不匹配。", 409);
         }
         if (replay.state === "queued" && replay.input.actor?.type === actor?.type && replay.input.actor?.id === actor?.id) {
@@ -192,8 +200,9 @@ export class TaskDeletionService {
     }
     const plan = await this.inspect(taskId, actor, null, input.deleteWorktree);
     const reservation = plan.inspection?.reservation;
-    if (actor?.selectedReservationId && reservation?.sessionId !== actor.selectedReservationId) {
-      throw coded("TASK_DELETE_SCOPE_INVALID", "无法确认这是未创建工作区的空会话，请刷新启动状态。", 409);
+    if (actor?.selectedReservationId && (reservation?.sessionId !== actor.selectedReservationId
+        || actor.selectedStartupId && reservation?.startupOperationId !== actor.selectedStartupId)) {
+      throw coded("TASK_DELETE_SCOPE_INVALID", "无法确认这是启动失败的空会话，请刷新启动状态。", 409);
     }
     if (actor?.type !== "startup_cleanup") this.#assertDeletionAllowed(plan, input, true);
     const operation = (await this.store.beginAuthorizedTaskDeletion(

@@ -4,6 +4,7 @@ import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
+import { readDesktopCreationOperation } from "./desktopCreationOperation.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
 import * as queries from './projectWorkspaceDataQueries.mjs';
@@ -113,6 +114,7 @@ export const projectWorkspaceDataHandlers={
  },
  readRecoverableIntegrationStartup(store,taskId,key){return store.selectOne("SELECT source_session_id,provider_id FROM project_session_startup_operations WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1",[taskId,key]);},
  readTaskCreationPair:verifiedTaskCreationPair,
+ readDesktopCreationOperation,
  markTaskCreationPending(store,taskId,target){
   const task=store.getTask(taskId);
   if(!task)fail('TASK_NOT_FOUND');

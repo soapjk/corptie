@@ -22,6 +22,7 @@ class ManagedSandboxDatabase {
  pendingEffect(id){return this.store.selectOne("SELECT outbox_id FROM host_effect_outbox WHERE topic='sandbox-startup-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[id]);}
  claim(id,phase){if(!['create-session','activate-session','compensate-session'].includes(phase))throw coded('START_EFFECT_PHASE_INVALID','Unknown sandbox phase.',409);
   const row=this.#row(id);if(!row||row.status==='ready'||row.status==='released')throw coded('START_READY_COMMIT_CONFLICT','Sandbox changed.',409);
+  if(phase==='create-session')this.#assertNotDeleting(row.task_id);
   if(this.pendingEffect(id))throw Object.assign(coded('WORKSPACE_EFFECT_OUTCOME_UNKNOWN','A previous Sandbox effect has no receipt.',409),{outcome:'unknown'});
   const effect={effectId:`sandbox-effect:${randomUUID()}`,claimId:randomUUID(),owner:id,phase};
   this.store.enqueueEventOutbox({outboxId:effect.effectId,topic:'sandbox-startup-effects',eventType:phase,createdAt:this.clock(),payload:{...effect,outcome:'executing'}});return effect;
