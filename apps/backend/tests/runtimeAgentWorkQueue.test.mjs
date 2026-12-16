@@ -476,10 +476,14 @@ test("a failed Channel resume leaves the next mailbox operation dispatchable exa
     },
     dispatchSessionChannelDelivery: operation.dispatchSessionChannelDelivery
   });
-  f.add("work", { kind: "collaboration", deliveryId: "delivery", source: { type: "session_channel" } });
-  f.add("next", { source: { type: "mailbox_event", mailboxMessageId: "mail:next" } });
+  // Equal timestamps sort by task ID, which would put "next" before "work".
+  f.add("work", { createdAt: "2026-01-01T00:00:00.000Z", kind: "collaboration", deliveryId: "delivery",
+    source: { type: "session_channel" } });
+  f.add("next", { createdAt: "2026-01-01T00:00:01.000Z", source: { type: "mailbox_event", mailboxMessageId: "mail:next" } });
   await assert.rejects(f.queue.drainAgentWork("session"), { code: "CHANNEL_PREPARATION_FAILED" });
   assert.equal(f.tasks.get("work").status, "failed");
+  assert.equal(f.tasks.get("next").status, "queued");
+  assert.equal(f.sends.length, 0);
   for (let i = 0; i < 3; i++) await f.queue.drainAgentWork("session");
   assert.equal(resumes, 1);
   assert.equal(f.tasks.get("next").targetTurnId, "turn");
