@@ -1,3 +1,7 @@
+export function ensureStartupServiceTier(ensureColumn) {
+  ensureColumn("project_session_startup_operations", "requested_service_tier", "TEXT");
+}
+
 export function migrateStartupOperations({ ensureColumn, selectAll, db, runDataMigrationOnce, dropColumnIfExists }) {
     ensureColumn("git_worktrees", "dedicated", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn("git_worktrees", "created_by_startup_operation_id", "TEXT");
@@ -19,7 +23,7 @@ export function migrateStartupOperations({ ensureColumn, selectAll, db, runDataM
     ensureColumn("project_session_startup_operations", "error_stage", "TEXT");
     ensureColumn("project_session_startup_operations", "requested_model", "TEXT");
     ensureColumn("project_session_startup_operations", "requested_reasoning_level", "TEXT");
-    ensureColumn("project_session_startup_operations", "requested_service_tier", "TEXT");
+    ensureStartupServiceTier(ensureColumn);
     ensureColumn("project_session_startup_operations", "initial_prompt", "TEXT");
     ensureColumn(
       "project_session_startup_operations",

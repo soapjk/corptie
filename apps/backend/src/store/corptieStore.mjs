@@ -22,6 +22,7 @@ import { disableNavigationMessages } from "./migrations/navigationMessages.mjs";
 import { retireFirstContactPrompts } from "./migrations/channelMailboxMigrations.mjs";
 import { migrateMessageQueue } from "./migrations/messageQueue.mjs";
 import { migrateDispatchReceipts } from "./migrations/dispatchReadIndexes.mjs";
+import { ensureStartupServiceTier } from "./migrations/startupOperationMigrations.mjs";
 import { projectGitBindingSchemaSql } from "./migrations/projectTaskSchemaSql.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
@@ -419,7 +420,7 @@ export class CorptieStore {
     // succeeds, so a failed upgrade is retried in full on the next start.
     const version = readSchemaVersion(this.db);
     if (version >= EXPECTED_SCHEMA_VERSION) return false;
-    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 44) {
+    if (version >= 31 && EXPECTED_SCHEMA_VERSION === 45) {
       this.runInTransaction(() => {
         if (version === 31) this.db.run(artifactAuditPageIndexSql);
         if (version < 33) {
@@ -445,6 +446,8 @@ export class CorptieStore {
         migrateDispatchReceipts(this.db, this.ensureColumn.bind(this));
         if (version < 43) this.db.run(projectGitBindingSchemaSql);
         retireFirstContactPrompts(this.db);
+        // Fresh v44 databases included the tier, but upgraded ones could lack it.
+        ensureStartupServiceTier(this.ensureColumn.bind(this));
         writeSchemaVersion(this.db);
       });
       return true;

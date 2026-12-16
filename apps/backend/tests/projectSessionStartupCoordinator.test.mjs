@@ -275,6 +275,38 @@ function input(key = "start:one") {
   };
 }
 
+test("upgrading v44 adds the missing service tier before starting a project session", async () => {
+  const f = await fixture();
+  try {
+    f.store.db.run("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier");
+    f.store.db.run("PRAGMA user_version = 44");
+
+    assert.equal(f.store.migrate(), true);
+    assert.equal(f.store.migrate(), false);
+    const result = await f.service.start({ ...input(), serviceTier: "priority" });
+    assert.equal(result.status, "ready");
+    assert.equal(f.store.selectOne(
+      "SELECT requested_service_tier FROM project_session_startup_operations WHERE task_id=?", [f.task.id]
+    ).requested_service_tier, "priority");
+  } finally { await cleanup(f); }
+});
+
+test("upgrading v44 preserves service tiers already recorded by fresh installs", async () => {
+  const f = await fixture();
+  try {
+    const command = { ...input(), serviceTier: "priority" };
+    await f.service.start(command);
+    f.store.db.run("PRAGMA user_version = 44");
+
+    assert.equal(f.store.migrate(), true);
+    assert.equal(f.store.selectOne(
+      "SELECT requested_service_tier FROM project_session_startup_operations WHERE task_id=?", [f.task.id]
+    ).requested_service_tier, "priority");
+    assert.equal((await f.service.start(command)).status, "ready");
+    assert.equal(f.calls.create, 1);
+  } finally { await cleanup(f); }
+});
+
 test("upgrading v20 removes the required task version and allows child session startup", async () => {
   const f = await fixture({ child: true });
   try {
