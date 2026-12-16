@@ -271,7 +271,7 @@ struct SessionMessageComposerSurface: View {
             if acceptsPresentationUpdates { editorController.draft.mentions = mentions }
         }
         .task(id: renderInputs?.activity.isActive) {
-            guard acceptsPresentationUpdates, allowsActions, allowsModelSwitch,
+            guard !ClientWorkspaceScope.isScoped(sessionId), acceptsPresentationUpdates, allowsActions, allowsModelSwitch,
                   backendClient.selectedSession?.id == sessionId else { return }
             let provider = backendClient.selectedSession?.external?.provider ?? "codex-pty"
             if modelCatalog.codexModels.isEmpty || modelCatalog.loadedModelProvider != provider {
@@ -349,6 +349,12 @@ struct SessionMessageComposerSurface: View {
                         compact: toolbarCompact, available: ownerID != nil && session.superAgentEnabled != nil
                             && online && allowsActions && !viewsHistoricalThread && session.archived != true,
                         isActive: renderInputs?.activity.isActive ?? true, localize: L10n) { value, ownerID in
+                            if ClientWorkspaceScope.isScoped(ownerID) {
+                                do {
+                                    try await backendClient.setWorkspaceSuperMode(value, session: session)
+                                    return nil
+                                } catch { return error.localizedDescription }
+                            }
                             let client = EntityAPIClient.shared
                             guard await client.setComposerSuperMode(value, logicalSessionID: ownerID) else {
                                 return client.errorMessage ?? L10n("模式切换失败")

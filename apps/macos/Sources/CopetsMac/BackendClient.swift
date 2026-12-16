@@ -926,12 +926,42 @@ final class BackendClient: ObservableObject {
     }
 
     @discardableResult
-    func switchComposerProvider(session: TaskSession, to providerId: String) async -> ComposerProviderSwitchResult {
-        await sessionLifecycleController.switchComposerProvider(session: session, to: providerId)
+    func switchComposerProvider(session: TaskSession, to providerId: String, selectingModel: Bool = false) async -> ComposerProviderSwitchResult {
+        guard ClientWorkspaceScope.isScoped(session.id) else {
+            return await sessionLifecycleController.switchComposerProvider(session: session, to: providerId)
+        }
+        do {
+            let route = try DesktopSessionSync.workspace(session.id, directory: appState.deviceProjects)
+            guard let current = appState.session(session.id), let resolved = current.workspaceSessionID,
+                  let version = current.external?.routingVersion, session.external?.routingVersion == version,
+                  current.workspaceSessionID == session.workspaceSessionID, current.external?.providerSwitchInFlight != true,
+                  current.canSwitchProviderNow, providerId != current.external?.provider,
+                  current.workspaceConfiguration?.providers.contains(where: { $0.id == providerId && $0.available }) == true
+            else { throw ClientConnectionError.invalidResponse }
+            let status = try await ClientSessionAPI(transport: route.transport).switchWorkspaceProvider(
+                owner: route.owner, sessionID: resolved, version: version, to: providerId)
+            guard try appState.deviceProjects.route(for: session.id) === route.transport else { throw ClientConnectionError.invalidCredential }
+            if status == .waitingForTurn {
+                if var waiting = appState.session(session.id), waiting.external?.routingVersion == version {
+                    waiting.external?.providerSwitchInFlight = true
+                    appState.deviceProjects.accept(waiting)
+                }
+                return .queued
+            }
+            let updated = try await loadWorkspaceConfiguration(session: current, route: route)
+            guard updated.external?.provider == providerId, (updated.external?.routingVersion ?? 0) > version else {
+                throw ClientConnectionError.invalidResponse
+            }
+            if !selectingModel { refreshWorkspaceUsageIfSelected(session.id) }
+            return .committed
+        } catch {
+            lastError = ProjectAccessIssue(error)?.message ?? error.localizedDescription
+            return .failed
+        }
     }
 
     func switchProvider(session: TaskSession, to providerId: String) async -> Bool {
-        await sessionLifecycleController.switchProvider(session: session, to: providerId)
+        await switchComposerProvider(session: session, to: providerId) != .failed
     }
 
     private func completeRestartActivity(for sessionId: String) {
@@ -983,9 +1013,17 @@ final class BackendClient: ObservableObject {
     }
 
     func configureDetailModel(session: TaskSession, id: String) async throws {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            _ = try await configureComposer(session: session, setting: .model(id))
+            return
+        }
         try await sessionConfigurationController.configureModel(session: session, id: id)
     }
     func configureDetailReasoning(session: TaskSession, level: String) async throws {
+        if ClientWorkspaceScope.isScoped(session.id) {
+            _ = try await configureComposer(session: session, setting: .reasoning(level))
+            return
+        }
         try await sessionConfigurationController.configureReasoning(session: session, level: level)
     }
 
@@ -993,30 +1031,73 @@ final class BackendClient: ObservableObject {
         guard ClientWorkspaceScope.isScoped(session.id) else {
             return try await sessionConfigurationController.configureComposer(session: session, setting: setting)
         }
-        let route = try DesktopSessionSync.workspace(session.id)
-        let fields: [String: String]
-        switch setting {
-        case .model(let id): fields = ["model": id]
-        case .reasoning(let level): fields = ["reasoningLevel": level]
-        case .serviceTier(let id): fields = ["serviceTier": id]
-        case .permissions: throw ClientServiceFailure(statusCode: 409, code: "CAPABILITY_UNSUPPORTED")
+        let route = try DesktopSessionSync.workspace(session.id, directory: appState.deviceProjects)
+        guard let external = session.external, let resolved = session.workspaceSessionID else { throw ClientConnectionError.invalidResponse }
+        let api = ClientSessionAPI(transport: route.transport)
+        func currentSession() throws -> TaskSession {
+            guard let current = appState.session(session.id), current.workspaceSessionID == resolved,
+                  current.external?.provider == external.provider, current.external?.routingVersion == external.routingVersion,
+                  try appState.deviceProjects.route(for: session.id) === route.transport else {
+                throw ClientConnectionError.invalidResponse
+            }
+            return current
         }
-        let result = try await ClientSessionAPI(transport: route.transport).composer(sessionId: route.owner, update: fields)
-        guard var current = appState.session(session.id),
-              try appState.deviceProjects.route(for: session.id) === route.transport else {
-            throw ClientConnectionError.invalidResponse
+        let before = try currentSession()
+        if case let .permissions(sandbox, policy) = setting {
+            guard before.actions?.updatePermissions?.available == true, let version = external.routingVersion else {
+                throw ClientServiceFailure(statusCode: 409, code: before.actions?.updatePermissions?.reason ?? "CAPABILITY_UNSUPPORTED")
+            }
+            try await api.setWorkspacePermissions(owner: route.owner, sessionID: resolved, version: version,
+                sandbox: sandbox, approvalPolicy: policy)
+            var current = try currentSession()
+            current.external?.sandbox = sandbox
+            current.external?.approvalPolicy = policy
+            appState.deviceProjects.accept(current)
+            return current
         }
+        let result = try await api.workspaceComposer(owner: route.owner, sessionID: resolved, provider: external.provider,
+            version: external.routingVersion, setting: setting)
+        var current = try currentSession()
         current.external?.currentModel = result.currentModel
         current.external?.currentReasoningLevel = result.currentReasoningLevel
         current.external?.currentServiceTier = result.currentServiceTier
         appState.deviceProjects.accept(current)
+        if external.currentModel != result.currentModel { refreshWorkspaceUsageIfSelected(session.id) }
         return current
+    }
+
+    func refreshWorkspaceUsageIfSelected(_ id: String) {
+        guard selectedSession?.id == id else { return }
+        usageController.invalidateConfiguration()
+        Task { [weak self] in await self?.usageController.loadUsage(for: id) }
+    }
+
+    func setWorkspaceSuperMode(_ enabled: Bool, session: TaskSession) async throws {
+        let route = try DesktopSessionSync.workspace(session.id, directory: appState.deviceProjects)
+        guard let mode = session.workspaceMode, route.owner == mode.ownerID, !session.isCoordinationShadow,
+              mode == appState.session(session.id)?.workspaceMode, mode.enabled != enabled else {
+            throw ClientConnectionError.invalidResponse
+        }
+        let changed = try await ClientSessionAPI(transport: route.transport).setSuperMode(enabled, for: mode)
+        guard var current = appState.session(session.id), current.workspaceMode == mode,
+              try appState.deviceProjects.route(for: session.id) === route.transport else {
+            throw ClientConnectionError.invalidResponse
+        }
+        current.workspaceMode = changed
+        current.superAgentEnabled = changed.enabled
+        appState.deviceProjects.accept(current)
     }
 
     func updateSessionPermissions(
         session: TaskSession, sandbox: String, approvalPolicy: String
     ) async -> Bool {
-        await sessionConfigurationController.updateSessionPermissions(
+        if ClientWorkspaceScope.isScoped(session.id) {
+            do {
+                _ = try await configureComposer(session: session, setting: .permissions(sandbox: sandbox, approvalPolicy: approvalPolicy))
+                return true
+            } catch { lastError = error.localizedDescription; return false }
+        }
+        return await sessionConfigurationController.updateSessionPermissions(
             session: session, sandbox: sandbox, approvalPolicy: approvalPolicy
         )
     }

@@ -258,8 +258,8 @@ final class UnifiedCreationService: UnifiedCreationServing {
             parent: body.parentLogicalSessionId)
         guard directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidCredential }
         directory.accept(session)
-        let capabilities = try await api.capabilities(sessionId: owner)
-        guard capabilities.sessionId == owner || capabilities.logicalSessionId == owner || capabilities.sessionId == result.sessionId,
+        let capabilities = try await api.capabilities(sessionId: owner, includeWorkspace: true)
+        guard capabilities.logicalSessionId.map({ $0 == owner }) ?? (capabilities.sessionId == owner || capabilities.sessionId == result.sessionId),
               directory.target(projectID)?.transport === target.transport else { throw ClientConnectionError.invalidResponse }
         session.applyWorkspaceCapabilities(capabilities, provider: body.providerId)
         directory.accept(session)

@@ -144,6 +144,10 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var capabilities: SessionCapabilities?
     var external: ExternalSession?
     var actions: SessionActions? = nil
+    // Device projections only live in DesktopProjectDirectory, never in the local State Sync payload.
+    var workspaceSessionID: String? = nil
+    var workspaceConfiguration: ClientSessionCapabilities.Workspace? = nil
+    var workspaceMode: ClientSessionSuperMode? = nil
 
     var isConnected: Bool {
         SessionConnectionPresentation.isConnected(
@@ -439,7 +443,7 @@ struct ExternalSession: Codable, Equatable, Sendable {
     let logicalSessionId: String?
     let workspace: SessionWorkspace?
     let routingVersion: Int?
-    let providerSwitchInFlight: Bool?
+    var providerSwitchInFlight: Bool?
     let providerTransition: ProviderTransition?
 }
 

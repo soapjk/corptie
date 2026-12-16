@@ -35,7 +35,8 @@ struct ComposerUsageSurface: View {
     var body: some View {
         if let page = renderInputs {
             let external = page.session.external
-            let provider = page.providers.first { $0.id == external?.provider }
+            let legacyHost = ClientWorkspaceScope.isScoped(sessionID) && page.session.workspaceConfiguration == nil
+            let provider = legacyHost ? nil : page.providers.first { $0.id == external?.provider }
             ChatUsageBar(sessionID: sessionID,
                 usage: page.usage?.matching(provider: external?.provider, model: external?.currentModel),
                 loadState: page.usageLoadState, inline: true, compact: compact,

@@ -33,8 +33,8 @@ enum DesktopSessionSync {
 
     /// Resolve scoped presentation IDs at the final boundary. A missing
     /// workspace grant must never turn a remote write into a loopback write.
-    static func workspace(_ id: String) throws -> (transport: BackendTransport, owner: String) {
-        let transport = try AppStateStore.shared.deviceProjects.route(for: id)
+    static func workspace(_ id: String, directory: DesktopProjectDirectory? = nil) throws -> (transport: BackendTransport, owner: String) {
+        let transport = try (directory ?? AppStateStore.shared.deviceProjects).route(for: id)
         guard let scope = transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
         return (transport, try ClientSessionOwnershipContract.requireLogicalID(scope.resourceID(id)))
     }
@@ -188,6 +188,17 @@ extension BackendClient {
                     let presented = state.presenting(current)
                     if presented.executionStatus != current.executionStatus || presented.executionTurn != current.executionTurn {
                         appState.deviceProjects.accept(presented)
+                        let ended = (current.executionTaskStatus == .running || current.executionTaskStatus == .blocked)
+                            && presented.executionTaskStatus != .running && presented.executionTaskStatus != .blocked
+                        if ended {
+                            let needsConfiguration = current.external?.providerSwitchInFlight == true
+                                || current.actions?.switchServiceTier?.reason == "SESSION_BUSY"
+                                || current.actions?.updatePermissions?.reason == "SESSION_BUSY"
+                            Task { [weak self] in
+                                if needsConfiguration { await self?.refreshWorkspaceCapabilities(for: presented) }
+                                self?.refreshWorkspaceUsageIfSelected(sessionID)
+                            }
+                        }
                     }
                 }
                 if selectedSession?.id == session.id {

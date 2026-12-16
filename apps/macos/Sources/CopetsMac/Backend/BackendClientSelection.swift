@@ -115,23 +115,30 @@ extension BackendClient {
     }
 
     func refreshWorkspaceCapabilities(for session: TaskSession) async {
-        guard bindingVerificationSessionIDs.insert(session.id).inserted else { return }
-        defer { bindingVerificationSessionIDs.remove(session.id) }
+        let verifying = !session.isReady
+        if verifying, !bindingVerificationSessionIDs.insert(session.id).inserted { return }
+        defer { if verifying { bindingVerificationSessionIDs.remove(session.id) } }
         do {
-            let route = try DesktopSessionSync.workspace(session.id)
-            let value = try await ClientSessionAPI(transport: route.transport).capabilities(sessionId: route.owner)
-            try Task.checkCancellation()
-            guard value.sessionId == route.owner || value.logicalSessionId == route.owner,
-                  var current = appState.session(session.id),
-                  try appState.deviceProjects.route(for: current.id) === route.transport else {
-                throw ClientConnectionError.invalidResponse
-            }
-            current.applyWorkspaceCapabilities(value)
-            appState.deviceProjects.accept(current)
+            let route = try DesktopSessionSync.workspace(session.id, directory: appState.deviceProjects)
+            _ = try await loadWorkspaceConfiguration(session: session, route: route)
         } catch {
             guard !Task.isCancelled, selectedSession?.id == session.id else { return }
             reportConversationFailure(error.localizedDescription, sessionID: session.id)
         }
+    }
+
+    func loadWorkspaceConfiguration(session: TaskSession, route: (transport: BackendTransport, owner: String)) async throws -> TaskSession {
+        let value = try await ClientSessionAPI(transport: route.transport).capabilities(sessionId: route.owner, includeWorkspace: true)
+        try Task.checkCancellation()
+        guard (value.logicalSessionId ?? value.sessionId) == route.owner,
+              var current = appState.session(session.id),
+              try appState.deviceProjects.route(for: current.id) === route.transport,
+              (value.workspace?.routingVersion ?? 0) >= (current.external?.routingVersion ?? 0) else {
+            throw ClientConnectionError.invalidResponse
+        }
+        current.applyWorkspaceCapabilities(value)
+        appState.deviceProjects.accept(current)
+        return current
     }
 
     func reloadSelectedSessionMessages() async {

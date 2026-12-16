@@ -50,8 +50,11 @@ struct ThreadUsageView: View {
     let compact: Bool
 
     var body: some View {
-        let external = BackendClient.shared.selectedSession?.external
-        let provider = BackendClient.shared.modelCatalog.agentProviders.first { $0.id == external?.provider }
+        let session = BackendClient.shared.appState.session(sessionID)
+        let external = session?.external
+        let provider = ClientWorkspaceScope.isScoped(sessionID)
+            ? session?.workspaceConfiguration?.providers.first(where: { $0.id == external?.provider }).map { AgentProviderDescriptor(sessionProvider: $0) }
+            : BackendClient.shared.modelCatalog.agentProviders.first { $0.id == external?.provider }
         let usage = supplementaryData.selectedSessionID == sessionID
             ? supplementaryData.selectedSessionUsage?.matching(provider: external?.provider, model: external?.currentModel)
             : nil

@@ -3,7 +3,7 @@ import { isMainThread } from "node:worker_threads";
 
 // One read transaction returns the route and its Session together. Provider
 // aliases/runtime capabilities are resolved by the caller from this data.
-export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false } = {}) {
+export function getSessionReferenceData(store, requestedSessionId, { includeReadinessContract = false, prepareMessage = false, includeRoleName = false } = {}) {
   if (isMainThread) throw new Error("Session route reads require a database Worker.");
   const requested = typeof requestedSessionId === "string" ? requestedSessionId.trim() : "";
   if (!requested) return null;
@@ -11,12 +11,18 @@ export function getSessionReferenceData(store, requestedSessionId, { includeRead
   const sessionId = logical?.legacySessionId ?? requested;
   let session = store.getSession(sessionId);
   if (!session) return null;
+  const modeTaskId = session.taskId ?? null;
   if (logical?.lifecycleState != null) {
     session = { ...session, taskId: null, projectId: logical.projectId,
       title: logical.title, sessionKind: logical.sessionKind,
       lifecycleState: logical.lifecycleState, parentLogicalSessionId: logical.parentLogicalSessionId };
   }
   const data = { requestedSessionId: requested, sessionId, session, logical };
+  if (includeRoleName) {
+    // The command receipt for a migrated worker still identifies its historical Task.
+    data.modeTaskId = modeTaskId;
+    if (session.agentId) data.roleName = store.selectOne("SELECT name FROM agents WHERE agent_id = ?", [session.agentId])?.name ?? null;
+  }
   if (includeReadinessContract) {
     const binding = logical?.activeBinding;
     const tools = binding?.bindingId && store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId);

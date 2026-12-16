@@ -193,6 +193,16 @@ async function holdDispatch(f, input, task) {
     providerTurnId: "turn:A", message: "Waiting for receipt"});
 }
 
+test("workspace capabilities opt into a role label without enlarging normal message reads", async t => {
+  const f = await fixture({ bindRole: true });
+  t.after(f.close);
+  const projected = await f.store.getSessionReferenceData("logical", { includeRoleName: true });
+  assert.equal(projected.roleName, "Agent");
+  const normal = await f.store.getSessionReferenceData("logical");
+  assert.equal(Object.hasOwn(normal, "roleName"), false);
+  assert.equal(Object.hasOwn(normal, "modeTaskId"), false);
+});
+
 test("a live timeout confirms admission once and a rolled-back late start recovers the same message", async t => {
   const writerGate = new Int32Array(new SharedArrayBuffer(4));
   writerGate[0] = 2;

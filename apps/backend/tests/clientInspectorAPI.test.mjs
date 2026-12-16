@@ -27,6 +27,21 @@ test("paired devices can replace and check file references without broadening th
     { code: "INVALID_INSPECTOR_COMMAND" });
   } finally { await f.close(); }
 });
+test("turn details and trace reject an execution belonging to another Session", async () => {
+  const inspector = new ClientInspectorAPI({
+    databaseStore: { readClientInspectorScope: () => ({ sessionId: "s", logicalSessionId: "logical:s" }) },
+    observability: {
+      summary: id => ({ identity: { logicalSessionId: id === "owned" ? "logical:s" : "logical:other", turnExecutionId: id } }),
+      spans: id => ({ items: [id] })
+    }
+  });
+  assert.equal((await inspector.read(identity, "logical:s", "turn", { id: "owned" })).identity.turnExecutionId, "owned");
+  assert.deepEqual(await inspector.read(identity, "logical:s", "trace", { id: "owned" }), { items: ["owned"] });
+  for (const resource of ["turn", "trace"]) {
+    await assert.rejects(inspector.read(identity, "logical:s", resource, { id: "foreign" }), { code: "TURN_NOT_CURRENT" });
+  }
+});
+
 test("Worktree Detail reads stay bound to the authorized Session, not supplied IDs", async () => {
   const f = await fixture();
   try {
@@ -152,8 +167,25 @@ test("header read exposes only authorized presentation metadata", async () => {
     const task = f.store.createTask({ projectId: "work:test", title: "Header_task", mainAgentId: "agent:test" });
     f.store.createSession({ id: "s:header", projectId: "work:test", taskId: task.id, title: "Header",
       provider: "claude-sdk", cwd: "/project/fallback",
-      raw: { secret: "private", workspace: { path: "/project/active", branchName: "feature/ui",
+      raw: { secret: "private", workspace: { id: "tree:header", repositoryId: "repo:header",
+        path: "/project/active", branchName: "feature/ui",
         continuationState: "failed", transitionStrategy: "handoff" } } });
+    // Saved workspace details are not authoritative until they match the active binding.
+    assert.deepEqual(await f.inspector.read(identity, "s:header", "header"), {
+      schemaVersion: 1, provider: "claude-sdk", cwd: "/project/fallback",
+      branchName: null, continuationState: null, transitionStrategy: null
+    });
+    const observedAt = "2026-12-15T00:00:00.000Z";
+    f.store.upsertGitWorkspaceSnapshot({
+      repository: { id: "repo:header", commonGitDirCanonicalPath: "/project/active/.git",
+        discoveredAt: observedAt, lastValidatedAt: observedAt },
+      inventoryVersion: "fixture:header", observedAt,
+      worktrees: [{ worktreeId: "tree:header", path: "/project/active", canonicalPath: "/project/active",
+        gitDirCanonicalPath: "/project/active/.git", isMain: true, availability: "available", branchName: "feature/ui" }]
+    });
+    f.store.createLogicalSessionRoute({ logicalSessionId: "logical:header", legacySessionId: "s:header",
+      providerId: "claude-sdk", providerThreadId: "thread:header", boundCwd: "/project/active",
+      worktreeId: "tree:header", repositoryId: "repo:header" });
     assert.deepEqual(await f.inspector.read(identity, "s:header", "header"), {
       schemaVersion: 1,
       provider: "claude-sdk", cwd: "/project/active", branchName: "feature/ui",

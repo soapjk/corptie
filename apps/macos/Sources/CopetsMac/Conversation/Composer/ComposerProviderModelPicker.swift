@@ -200,8 +200,9 @@ struct ComposerProviderModelPicker: View {
             return ComposerServiceTier(tiers: tiers, current: selection.wrappedValue, available: true)
         case .session(let session):
             guard let action = session.actions?.switchServiceTier else { return nil }
+            let busy = session.executionTaskStatus == .running || session.executionTaskStatus == .blocked
             return ComposerServiceTier(tiers: tiers, current: session.external?.currentServiceTier,
-                available: action.available, reason: action.reason)
+                available: action.available && !busy, reason: action.reason ?? (busy ? "SESSION_BUSY" : nil))
         }
     }
 
@@ -296,7 +297,7 @@ struct ComposerProviderModelPicker: View {
                 if catalog.agentProviders.isEmpty { note = backend.lastError }
             }
         }
-        .task(id: "\(target):\(reload)") {
+        .task(id: "\(target):\(context.session?.external?.routingVersion ?? 0):\(reload)") {
             let id = target
             loadError = nil
             loading = false
@@ -321,8 +322,7 @@ struct ComposerProviderModelPicker: View {
                 loadedID = id
             } catch {
                 guard !Task.isCancelled else { return }
-                loadError = catalog.workspace == nil ? error.localizedDescription
-                    : ProjectAccessIssue(error)?.message ?? error.localizedDescription
+                loadError = catalog.modelLoadError(error, provider: id)
             }
         }
     }
@@ -342,17 +342,29 @@ struct ComposerProviderModelPicker: View {
         note = nil
         Task { @MainActor in
             defer { applying = false }
+            var targetSession = session
             if changesProvider {
-                switch await backend.switchComposerProvider(session: session, to: provider) {
+                switch await backend.switchComposerProvider(session: session, to: provider, selectingModel: model != nil) {
                 case .failed: note = backend.lastError ?? L10n("Provider 切换失败"); return
                 case .queued: note = L10n("Provider switch queued. Select the model after this reply."); return
                 case .committed: break
                 }
+                if ClientWorkspaceScope.isScoped(session.id) {
+                    guard let updated = backend.appState.session(session.id), updated.external?.provider == provider else { return }
+                    if let model, model.id == updated.external?.currentModel {
+                        backend.refreshWorkspaceUsageIfSelected(session.id)
+                        return
+                    }
+                    targetSession = updated
+                }
             }
             guard let model, changesProvider || model.id != activeModelID else { return }
             do {
-                _ = try await backend.configureComposer(session: session, setting: .model(model.id))
-            } catch { note = error.localizedDescription }
+                _ = try await backend.configureComposer(session: targetSession, setting: .model(model.id))
+            } catch {
+                if changesProvider && ClientWorkspaceScope.isScoped(session.id) { backend.refreshWorkspaceUsageIfSelected(session.id) }
+                note = error.localizedDescription
+            }
         }
     }
 }

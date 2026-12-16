@@ -162,6 +162,20 @@ public struct ClientInspectorAPI: Sendable {
         }
         return value
     }
+    public func turnSummary(owner: String, execution: String) async throws -> ClientTurnSummary {
+        let value = try await read(sessionID: owner, resource: "turn", parameters: ["id": .string(execution)])
+        guard let summary = ClientTurnSummary(inspectorValue: value, expectedSessionIDs: [owner]),
+              summary.turnExecutionId == execution else { throw ClientDetailFailure.invalidGraph }
+        return summary
+    }
+
+    public func turnTrace(owner: String, execution: String, cursor: String?) async throws -> ClientTurnTrace {
+        var fields: [String: ClientInspectorValue] = ["id": .string(execution)]
+        if let cursor { fields["cursor"] = .string(cursor) }
+        let value = try await read(sessionID: owner, resource: "trace", parameters: fields)
+        return try ClientTurnTrace(inspectorValue: value)
+    }
+
     public func command(sessionID: String, requestID: String, action: String, fields: [String: ClientInspectorValue]) async throws -> ClientCommandReceipt {
         try await post(path(sessionID, "commands"), ["requestId": .string(requestID), "action": .string(action), "fields": .object(fields)])
     }

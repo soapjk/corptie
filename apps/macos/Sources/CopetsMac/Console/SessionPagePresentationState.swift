@@ -98,7 +98,7 @@ final class SessionPageRenderInputs {
             // (including Provider) arrive after the first hierarchy page.
             let scoped = ClientWorkspaceScope.isScoped(session.id)
             provider = scoped ? nil : session.external?.provider; thread = session.external?.threadId
-            logical = scoped ? session.id : session.external?.logicalSessionId; routing = session.external?.routingVersion
+            logical = scoped ? session.id : session.external?.logicalSessionId; routing = scoped ? nil : session.external?.routingVersion
             cwd = session.external?.cwd; workspace = session.external?.workspace?.path
         }
     }
@@ -348,7 +348,8 @@ final class SessionPageRenderInputs {
         refreshCount += 1
         if changes.contains(.metadata) && !ClientWorkspaceScope.isScoped(session.id) { mentionSessions = sourceState.sessions }
         if !changes.intersection([.metadata, .timeline]).isEmpty, let value = latestSession(), session != value {
-            if session.external?.provider != value.external?.provider {
+            if session.external?.provider != value.external?.provider || session.workspaceConfiguration != value.workspaceConfiguration
+                || session.workspaceSessionID != value.workspaceSessionID {
                 if let target = catalog.workspace { catalog.bind(target, session: value) }
                 changes.insert(.catalog)
             }

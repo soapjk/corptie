@@ -18,6 +18,9 @@ final class ProviderCatalogStore: ObservableObject {
 
     private(set) var workspace: RemoteProjectTarget?
     private(set) var workspaceSessionID: String?
+    private var workspaceProvider: String?
+    private var resolvedSessionID: String?
+    private var workspaceVersion: Int?
     private(set) var roles: [Role] = []
     private var configuredCreationModel: String?
     var creationProviders: [AgentProviderDescriptor] {
@@ -70,23 +73,62 @@ final class ProviderCatalogStore: ObservableObject {
     }
 
     func bind(_ target: RemoteProjectTarget, session: TaskSession) {
+        let provider = session.external?.provider
+        if workspace?.transport !== target.transport || workspaceSessionID != session.id
+            || workspaceProvider != provider || workspaceVersion != session.external?.routingVersion {
+            loadedModelProvider = nil
+            codexModels = []
+            codexDefaultModel = nil
+            codexDefaultReasoningLevel = nil
+        }
         workspace = target
         workspaceSessionID = session.id
-        let provider = session.external?.provider ?? ""
-        agentProviders = [.init(workspaceProvider: provider, name: provider, available: true, models: true)]
+        resolvedSessionID = session.workspaceSessionID
+        workspaceProvider = provider
+        workspaceVersion = session.external?.routingVersion
+        var descriptors = session.workspaceConfiguration?.providers.map { AgentProviderDescriptor(sessionProvider: $0) } ?? []
+        if let provider, !provider.isEmpty, !descriptors.contains(where: { $0.matches(provider) }) {
+            // Legacy hosts expose only per-Session actions. Usage support is unspecified.
+            descriptors.append(.init(workspaceProvider: provider, name: provider, available: true,
+                models: session.canSwitchModelNow || session.canSwitchReasoningNow || session.actions?.switchServiceTier != nil,
+                reasoning: session.canSwitchReasoningNow))
+        }
+        if agentProviders != descriptors { agentProviders = descriptors }
     }
 
     func fetchModels(for provider: String, forceRefresh: Bool) async throws -> CodexModelsResponse {
         guard let workspace else { return try await api.models(for: provider, forceRefresh: forceRefresh) }
         let client = ClientSessionAPI(transport: workspace.transport)
         if let workspaceSessionID {
-            guard let scope = workspace.transport.workspaceScope else { throw ClientConnectionError.invalidCredential }
-            let selection = try await client.composer(sessionId: scope.resourceID(workspaceSessionID))
+            guard let scope = workspace.transport.workspaceScope, let resolvedSessionID else {
+                throw ClientConnectionError.invalidCredential
+            }
+            let version = workspaceVersion
+            let active = workspaceProvider
+            guard active == provider || agentProviders.contains(where: { $0.id == provider && $0.isExecutionEnabled }) else {
+                throw ClientConnectionError.invalidCredential
+            }
+            let selection = try await client.workspaceComposer(owner: scope.resourceID(workspaceSessionID),
+                sessionID: resolvedSessionID, provider: provider, version: version, browsing: provider != active)
+            guard self.workspace?.transport === workspace.transport, self.workspaceSessionID == workspaceSessionID,
+                  self.resolvedSessionID == resolvedSessionID, self.workspaceVersion == version, active == workspaceProvider
+            else { throw CancellationError() }
             return .init(currentModel: selection.currentModel, currentReasoningLevel: selection.currentReasoningLevel,
                          models: selection.models)
         }
         let options = try await client.projectTaskOptions(projectID: workspace.id, providerID: provider)
+        guard options.project.id == workspace.id, options.providerId == provider else { throw ClientConnectionError.invalidResponse }
         return .init(currentModel: options.currentModel, currentReasoningLevel: options.currentReasoningLevel, models: options.models)
+    }
+
+    func modelLoadError(_ error: Error, provider: String) -> String {
+        guard let workspace else { return error.localizedDescription }
+        if let issue = ProjectAccessIssue(error) { return issue.message }
+        if let failure = error as? ClientServiceFailure, failure.code == "ENOENT" || failure.code == "ENOTDIR" {
+            return L10nFormat("设备「%@」无法读取 %@ 模型。请检查该设备的 Provider 程序和工作目录。", workspace.host.label,
+                              providerDisplayName(for: provider) ?? provider)
+        }
+        return error.localizedDescription
     }
 
     func loadProviders() async {
