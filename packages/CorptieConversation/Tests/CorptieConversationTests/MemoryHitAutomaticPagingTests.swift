@@ -153,9 +153,8 @@ private actor HitPageFixture {
         try handle.store.receive(.decode(HitPageFixture.document()))
         api = ClientDetailAPI(transport: BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:49989")!),
             data: { try await fixture.read($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse }), route: .desktop).nativeBusinessPolicy
-        let choice = ClientDetailConfiguration.Selection(id: "fixture", title: "Fixture", choices: [], canSelect: false)
-        let adapters = ConversationDetailAdapters(configuration: .init(provider: choice, model: choice, reasoning: choice),
-            selectConfiguration: { _, _ in }, reloadConfiguration: {}, readTurnSummary: { _ in throw CancellationError() },
+        let adapters = ConversationDetailAdapters(
+            readTurnSummary: { _ in throw CancellationError() },
             readTurnTrace: { _, _ in throw CancellationError() }, worktreeAPI: { _ in throw CancellationError() }, onWorktreeJob: { _ in }, resident: .init())
         let view = ConversationNativeBusinessDetail(store: handle.store, api: api, actions: nil,
             context: .init(sessionKind: "assistantChat", taskID: nil, projectID: nil), adapters: adapters, handle: handle,

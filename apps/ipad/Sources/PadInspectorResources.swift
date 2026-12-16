@@ -14,11 +14,10 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     let onOpenAutomation: (String) -> Void
     let primary: (ConversationReferenceManagement) -> Primary
     let secondary: Secondary
-    let providerManagementID: String?
     let richPresentation: Bool
     let standaloneCard: String?
     init(store: PadInspectorStore, connection: PadConnection, sessionID: String, workspace: PadWorkspace, kind: ConversationInspectorKind,
-         onOpenAutomation: @escaping (String) -> Void, providerManagementID: String? = nil, richPresentation: Bool = false,
+         onOpenAutomation: @escaping (String) -> Void, richPresentation: Bool = false,
          standaloneCard: String? = nil,
          @ViewBuilder primary: @escaping (ConversationReferenceManagement) -> Primary, @ViewBuilder secondary: () -> Secondary) {
         self.store = store
@@ -29,7 +28,6 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         self.onOpenAutomation = onOpenAutomation
         self.primary = primary
         self.secondary = secondary()
-        self.providerManagementID = providerManagementID
         self.richPresentation = richPresentation
         self.standaloneCard = standaloneCard
     }
@@ -59,65 +57,54 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             if let standaloneCard {
                 if store.connected, store.snapshot?.sessionId == sessionID {
-                    if standaloneCard == "provider" { environment }
-                    else if standaloneCard == "turnMetrics" { turnAnalysis }
+                    if standaloneCard == "turnMetrics" { turnAnalysis }
                     else if standaloneCard == "resources" {
                         if store.snapshot?.projectId != nil { artifacts; memories }
                         references
                     }
                 } else { ProgressView("正在同步详情…") }
             } else {
-            connectionStatus
-            if let providerManagementID {
-                if store.connected, store.snapshot?.sessionId == sessionID,
-                   store.snapshot?.environment["provider"].text == providerManagementID {
-                    environment
-                    if let error = store.error { Text(error).font(.caption).foregroundStyle(.red) }
-                } else {
-                    ContentUnavailableView("Provider 绑定已变化", systemImage: "exclamationmark.triangle")
-                }
-            } else {
-            SessionDetailSections {
-                primary(referenceManagement)
-            } abilities: {
-            ConversationSessionAbilities(scope: "\(connection.serverID):\(sessionID)",
-                refreshKey: String(section("abilities")["resourceVersion"].number ?? -1), read: {
-                let api = ClientInspectorAPI(transport: try await connection.transport())
-                return try await api.read(sessionID: sessionID, resource: "abilities")
-            }, update: { fields, requestID in
-                let api = ClientInspectorAPI(transport: try await connection.transport())
-                let receipt = try await api.command(sessionID: sessionID, requestID: requestID,
-                    action: "abilities.update", fields: fields)
-                guard receipt.status == "completed" else {
-                    throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "SESSION_ABILITY_OUTCOME_UNCONFIRMED")
-                }
-            }).id("abilities:\(connection.serverID):\(sessionID)")
-            } management: {
-                if richPresentation {
-                    ConversationDetailResourceMenu(canAddReference: !locked && store.connected, canOpenResources: store.connected,
-                        addReference: { editor = referenceEditor(type: "webURL", title: "网页链接") },
-                        manageMemory: store.snapshot?.projectId != nil || store.snapshot?.taskId != nil
-                            ? { resourceManagementPresented = true } : nil,
-                        openResources: { resourceManagementPresented = true })
-                } else { nativeManagementContent }
-            } checklist: {
-                if workspace.selection == sessionID, store.snapshot?.sessionId == sessionID {
-                    let owner = workspace.detailSession(sessionID)?.logicalSessionId
-                    let plan = workspace.latestConversationChecklist.flatMap {
-                        $0.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: store.snapshot?.taskId) ? $0 : nil
-                    }
-                    ConversationDetailChecklist(plan: plan, failed: false) { plan in
-                        TaskExecutionChecklist(plan: plan, columns: 1,
-                            canEdit: store.connected && !locked && workspace.canEditChecklist(plan, in: sessionID),
-                            openAssignment: workspace.openChecklistAssignment) { command in
-                            guard workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
-                            _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
-                                route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
+                connectionStatus
+                SessionDetailSections {
+                    primary(referenceManagement)
+                } abilities: {
+                    ConversationSessionAbilities(scope: "\(connection.serverID):\(sessionID)",
+                        refreshKey: String(section("abilities")["resourceVersion"].number ?? -1), read: {
+                        let api = ClientInspectorAPI(transport: try await connection.transport())
+                        return try await api.read(sessionID: sessionID, resource: "abilities")
+                    }, update: { fields, requestID in
+                        let api = ClientInspectorAPI(transport: try await connection.transport())
+                        let receipt = try await api.command(sessionID: sessionID, requestID: requestID,
+                            action: "abilities.update", fields: fields)
+                        guard receipt.status == "completed" else {
+                            throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "SESSION_ABILITY_OUTCOME_UNCONFIRMED")
+                        }
+                    }).id("abilities:\(connection.serverID):\(sessionID)")
+                } management: {
+                    if richPresentation {
+                        ConversationDetailResourceMenu(canAddReference: !locked && store.connected, canOpenResources: store.connected,
+                            addReference: { editor = referenceEditor(type: "webURL", title: "网页链接") },
+                            manageMemory: store.snapshot?.projectId != nil || store.snapshot?.taskId != nil
+                                ? { resourceManagementPresented = true } : nil,
+                            openResources: { resourceManagementPresented = true })
+                    } else { nativeManagementContent }
+                } checklist: {
+                    if workspace.selection == sessionID, store.snapshot?.sessionId == sessionID {
+                        let owner = workspace.detailSession(sessionID)?.logicalSessionId
+                        let plan = workspace.latestConversationChecklist.flatMap {
+                            $0.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: store.snapshot?.taskId) ? $0 : nil
+                        }
+                        ConversationDetailChecklist(plan: plan, failed: false) { plan in
+                            TaskExecutionChecklist(plan: plan, columns: 1,
+                                canEdit: store.connected && !locked && workspace.canEditChecklist(plan, in: sessionID),
+                                openAssignment: workspace.openChecklistAssignment) { command in
+                                guard workspace.canEditChecklist(plan, in: sessionID) else { throw ClientConnectionError.invalidResponse }
+                                _ = try await ClientExecutionChecklistAPI(transport: try await connection.transport(),
+                                    route: .pairedDevice).update(logicalSessionID: plan.logicalSessionId, command: command)
+                            }
                         }
                     }
                 }
-            }
-            }
             }
         }
         .sheet(isPresented: $resourceManagementPresented) {
@@ -183,7 +170,6 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
             else if !section("schedules").items.isEmpty { schedules }
             if !section("recalls").items.isEmpty { recalls.modifier(ConversationDetailModuleSurface()) }
             if section("turn")["identity"]["turnExecutionId"] != .null || store.snapshot?.errors["turn"] != nil { turnAnalysis }
-            environment
         }
     }
 
@@ -633,10 +619,6 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 Text("Turn 摘要暂不可用，请刷新详情重试").font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-    private var environment: some View {
-        let adapter = PadDetailConfigurationAdapter(store: store, workspace: workspace, connection: connection, sessionID: sessionID)
-        return ConversationDetailProviderCard(configuration: adapter.configuration, scope: "\(connection.serverID):\(sessionID)", select: adapter.select, reload: adapter.reload)
     }
     private func perform(_ action: String, id: ClientInspectorValue) {
         Task { await store.command(action, fields: ["id": id], sessionID: sessionID, connection: connection) }

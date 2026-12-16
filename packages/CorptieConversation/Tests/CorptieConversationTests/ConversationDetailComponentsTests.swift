@@ -98,6 +98,10 @@ struct ConversationDetailComponentsTests {
         let store = ClientDetailStore(); try store.apply(.snapshot(document))
         let callbacks = ConversationDetailActions(canPerform: { _ in false }, perform: { _, _ in Issue.record("Read-only fixture cannot dispatch actions") })
         #expect(document.cards.count == 10)
+        let expected = store.orderedCards.map(\.id).filter { $0 != "business-provider" }
+        #expect(expected.count == 9)
+        #expect(ConversationDetailRenderer(store: store).visibleCards.map(\.id) == expected)
+        #expect(ConversationDetailRenderer(store: store, actions: callbacks).visibleCards.map(\.id) == expected)
         let prepared = document.cards.reduce(0) { $0 + ($1.v2Presentation?.dates.count ?? 0) }
         #expect(prepared > 0 && prepared < 80)
         for _ in 0..<20 {

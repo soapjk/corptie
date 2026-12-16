@@ -2,7 +2,7 @@ import { nativeBusinessHash, validateNativeBusinessDocument, DETAIL_NATIVE_BUSIN
 import { presentTaskSummary } from "./taskSummaryContract.mjs";
 import { eligibleNativeBusinessModules } from "./detailNativeBusinessEligibility.mjs";
 export { NATIVE_BUSINESS_MODULES } from "./detailNativeBusinessEligibility.mjs";
-export const nativeModuleKind = Object.freeze({ focusTasks: "focusTasks", references: "contextReferences", artifacts: "artifacts", memories: "memoryResources", memoryHits: "memoryHits", schedules: "schedules", provider: "provider", turn: "turnMetrics", worktree: "worktree" });
+export const nativeModuleKind = Object.freeze({ focusTasks: "focusTasks", references: "contextReferences", artifacts: "artifacts", memories: "memoryResources", memoryHits: "memoryHits", schedules: "schedules", turn: "turnMetrics", worktree: "worktree" });
 const card = (id, kind, data, actions = [], loadState = "ready", nextCursor = null) => ({ id, kind, version: 1, revision: nativeBusinessHash({ data, actions, loadState, nextCursor }), loadState, data, actions, nextCursor });
 const nav = (operation, resourceType, id, title, extra = {}) => ({ id: `nav-${nativeBusinessHash({ operation, resourceType, id }).slice(0, 24)}`, kind: "navigation", operation, label: { fallback: title }, available: true, target: { resourceType, id }, ...extra });
 const summary = task => {
@@ -36,9 +36,6 @@ export function nativeBusinessModuleCard(name, result, { editors = false, page =
   case "schedules":
     data = { items: (source?.items ?? []).map(row => ({ scheduleId: row.resource.id, name: row.name, scheduleType: row.scheduleType, status: row.status, runAt: row.runAt, nextRunAt: row.nextRunAt, timezone: row.scheduleTimezone, resourceRevision: String(row.resourceVersion) })), hasMore: source?.hasMore === true };
     actions.push(...data.items.map(row => nav("resource.open", "schedule", row.scheduleId, "打开计划"))); break;
-  case "provider":
-    data = { providerId: source?.currentProviderId ?? "", name: source?.currentProviderName ?? "", model: source?.model ?? "", reasoning: source?.reasoning ?? "", switching: source?.switching === true, providers: (source?.providers ?? []).map(row => ({ providerId: row.resource.id, name: row.name, available: row.available })) };
-    if (editors && data.providerId) actions.push(nav("editor.open", "provider", data.providerId, "管理 Provider")); break;
   case "worktree":
     data = { attached: source?.attached === true, worktreeId: source?.workspace?.id ?? null, mainBranch: source?.mainBranch ?? "", blockedReason: source?.blockedReason ?? "", tree: source?.tree ?? null, autoFollow: source?.autoFollow ?? { enabled: false, status: "", reason: "" }, job: source?.job ? { jobId: source.job.resource.id, status: source.job.status, phase: source.job.phase } : null };
     if (source?.hierarchy) data.hierarchy = source.hierarchy;

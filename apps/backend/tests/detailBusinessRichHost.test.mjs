@@ -4,14 +4,15 @@ import { DetailDocumentService } from "../src/application/detailDocumentService.
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
 import { validateDetailV2, detailV2Hash } from "../src/application/detailSyncV2.mjs";
 import { DETAIL_RICH_BUSINESS_MODULES } from "../src/application/detailBusinessRichProjection.mjs";
-const names = DETAIL_RICH_BUSINESS_MODULES;
+import { presentationProfile } from "./helpers/detailPresentationFixture.mjs";
+const names = DETAIL_RICH_BUSINESS_MODULES.filter(name => name !== "provider");
 const identity = { principalId: "principal", accountId: "account", serverId: "server", deviceId: "device" };
 const profile = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
 const options = { authenticate: () => identity, ...profile };
-const setup = () => {
+const setup = (serviceOptions) => {
   const task = { id: "task", title: "Task", description: "Definition", project_id: "project" };
   const service = new DetailDocumentService({ getLogicalSession: () => null,
-    getSession: id => ({ id, sessionKind: "worker", taskId: "task" }), getTask: () => task, getProject: () => null });
+    getSession: id => ({ id, sessionKind: "worker", taskId: "task" }), getTask: () => task, getProject: () => null }, serviceOptions);
   return { service, task };
 };
 const ports = read => Object.fromEntries(names.map(name => [name, { dependencies: ["task"], read: (...args) => read(name, ...args) }]));
@@ -21,21 +22,37 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 
 test("internal rich host binds strict profile baseline and preserves unchanged instances; HTTP remains gated", async () => {
   const { service } = setup(); let reads = 0;
-  service.configureBusinessPorts(ports(() => { reads++; return empty(); }));
+  let providerReads = 0;
+  service.configureBusinessPorts({ ...ports(() => { reads++; return empty(); }),
+    provider: { dependencies: ["task"], read: () => { providerReads++; return empty(); } } });
   const first = await service.richBusinessSnapshot("session", options);
   validateDetailV2(first, profile);
-  assert.equal(first.manifest.order.length, 10);
-  assert.equal(reads, 9);
+  assert.equal(first.manifest.order.length, 9);
+  assert.ok(!first.instances["business-provider"]);
+  assert.equal(reads, 8);
   assert.strictEqual(await service.richBusinessSnapshot("session", { ...options, invalidatedOnly: true }), first);
-  assert.equal(reads, 9);
+  assert.equal(reads, 8);
   assert.strictEqual(await service.richBusinessSnapshot("session", options), first);
-  assert.equal(reads, 18); // explicit refresh checks current facts despite unchanged result
+  assert.equal(reads, 16); // explicit refresh checks current facts despite unchanged result
   service.markDirty({ resourceType: "task", sessionId: "session" });
   await service.richBusinessSnapshot("session", { ...options, invalidatedOnly: true });
-  assert.equal(reads, 27);
+  assert.equal(reads, 24);
+  assert.equal(providerReads, 0);
   assert.throws(() => service.v2Snapshot("session", { identity, ...profile }), { status: 409 });
   assert.equal(service.v2Events.clients.size, 0);
   assert.equal(service.v2Journal("session", { identity, ...profile }).detailGeneration, first.generation);
+});
+
+test("both detail profiles work without a provider port", async () => {
+  const { service } = setup({ richReadEnabled: true, richNativeEditorsEnabled: true });
+  service.configureBusinessPorts({ ...ports(empty), memoryHits: { dependencies: ["task"], read: empty } });
+  const advertised = service.deliveryCapabilities(2).catalogs.map(item => item.id);
+  for (const delivery of [profile, presentationProfile]) {
+    assert.ok(advertised.includes(delivery.catalog));
+    const state = await service.richBusinessSnapshot("session", { ...options, ...delivery });
+    assert.ok(state.instances["business-references"]);
+    assert.ok(!state.instances["business-provider"]);
+  }
 });
 
 test("missing modules, partial module selection, missing capabilities and malformed authority reject before reads", async () => {
@@ -51,7 +68,7 @@ test("missing modules, partial module selection, missing capabilities and malfor
   assert.equal(reads, 0); assert.equal(service.v2Journals.size, 0);
 });
 
-test("complete nine-module host rejects each missing port and new required/unknown capabilities", async () => {
+test("complete rich host rejects each missing port and new required/unknown capabilities", async () => {
   for (const name of names) {
     const { service } = setup(), available = ports(empty); delete available[name];
     service.configureBusinessPorts(available);
@@ -72,7 +89,7 @@ test("concurrent same-scope refreshes single-flight; read concurrency remains tw
   await tick(); assert.equal(reads, 2); assert.equal(service.richHostPending.size, 1);
   const refresh = service.richBusinessSnapshot("session", { ...options, invalidatedOnly: true });
   gate.resolve(); const [first, second] = await Promise.all([a, b, refresh]);
-  assert.strictEqual(first, second); assert.ok(reads >= 9); assert.equal(peak, 2); assert.equal(service.richHostPending.size, 0);
+  assert.strictEqual(first, second); assert.ok(reads >= names.length); assert.equal(peak, 2); assert.equal(service.richHostPending.size, 0);
 });
 
 test("revoke/clear during await retires late result without publishing and isolates another principal", async () => {

@@ -113,8 +113,9 @@ struct PadInspectorTests {
             .appendingPathComponent("PadConversationInspector.swift"), encoding: .utf8)
         #expect(source.contains("UIPasteboard.general.string = title"))
         #expect(source.contains("conversation-open-detail"))
-        #expect(detail.contains("case .provider(let id)"))
-        #expect(detail.contains("case .worktree(let id, let authority)"))
-        #expect(detail.contains("pinnedWorktreeAPI(expectedWorktreeID: id, authority: authority)"))
+        #expect(!detail.contains("target.resourceType == \"provider\""))
+        #expect(!detail.contains("providerManagementID"))
+        #expect(detail.contains("worktreeDestination = .init(id: expected, authority: scope)"))
+        #expect(detail.contains("pinnedWorktreeAPI(expectedWorktreeID: destination.id, authority: destination.authority)"))
     }
 }

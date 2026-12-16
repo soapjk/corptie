@@ -19,6 +19,19 @@ const hierarchy = {
     mergeToParent: action(true), syncFromParent: action(true), syncFromMain: action(false), promoteToMain: action(false) }
 };
 
+test("session, project and task details omit provider cards and editors even with old results", () => {
+  for (const sessionKind of ["assistantChat", "projectChat", "worker"]) {
+    const scope = { session: { sessionKind }, logicalSessionId: "logical:test",
+      project: { id: "project:test", name: "Project" }, task: { id: "task:test", title: "Task", revision: 1 } };
+    const results = { provider: { state: "ready", data: { currentProviderId: "engine" } } };
+    const document = projectNativeBusinessDocument(scope, results, "test-generation", { editors: true });
+    assert.ok(document.cards.some(card => card.kind === "contextReferences"));
+    assert.ok(!document.cards.some(card => card.kind === "provider"));
+    assert.ok(!document.cards.some(card => card.actions.some(action => action.target?.resourceType === "provider")));
+    assert.ok(!document.order.includes("business-provider"));
+  }
+});
+
 test("Task detail accepts nullable dispatch reasons and preserves strict validation", () => {
   const scope = { session: { sessionKind: "worker" }, logicalSessionId: "logical:parent",
     task: { id: "task:parent", title: "Parent", revision: 1, coordinationDispatches: [] } };

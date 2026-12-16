@@ -21,12 +21,11 @@ struct ConversationNativeBusinessDetail: View {
     @State private var cardReorder = DetailCardReorderController()
     #endif
     private var cards: [ClientDetailBusinessCardState] {
-        Self.cards(store: store, context: context, arrangement: arrangement, includesProvider: adapters.configuration != nil)
+        Self.cards(store: store, context: context, arrangement: arrangement)
     }
     private static func cards(store: ClientDetailBusinessStore, context: ClientDetailContext,
-                              arrangement: ConversationDetailCardArrangement, includesProvider: Bool) -> [ClientDetailBusinessCardState] {
-        let ordered = arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: store, context: context))
-        return includesProvider ? ordered : ordered.filter { $0.card.kind != "provider" }
+                              arrangement: ConversationDetailCardArrangement) -> [ClientDetailBusinessCardState] {
+        arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: store, context: context))
     }
     private var canReorder: Bool {
         store.isCurrent && !handle.retired && (activity?.allows(generation: activity?.generation ?? 0) ?? true)
@@ -48,9 +47,9 @@ struct ConversationNativeBusinessDetail: View {
             .overlay(alignment: .topLeading) { DetailCardReorderOverlay(preview: cardReorder.preview) }
             .coordinateSpace(name: ObjectIdentifier(cardReorder))
             .onChange(of: input, initial: true) { _, value in
-                cardReorder.synchronize(value) { [store, handle, activity, arrangement, context, includesProvider = adapters.configuration != nil] source, destination in
+                cardReorder.synchronize(value) { [store, handle, activity, arrangement, context] source, destination in
                     guard store.isCurrent, !handle.retired, activity?.allows(generation: generation) ?? true else { return }
-                    let current = Self.cards(store: store, context: context, arrangement: arrangement, includesProvider: includesProvider)
+                    let current = Self.cards(store: store, context: context, arrangement: arrangement)
                     arrangement.move([source], before: destination, cards: current)
                 }
             }
@@ -89,7 +88,7 @@ struct ConversationNativeBusinessDetail: View {
     }
     private func viewport(for card: ClientDetailBusinessCard) -> DetailCardViewport {
         if case .hits(let list) = card.payload, list.items.count > 4 { return .pagedCollection }
-        return card.kind == "provider" ? .provider : .content
+        return .content
     }
 
     @ViewBuilder private func sharedCard(_ state: ClientDetailBusinessCardState) -> some View {
@@ -97,11 +96,6 @@ struct ConversationNativeBusinessDetail: View {
         case .coordinationProgress(let value):
             CoordinationProgressCard(progress: value, api: { guard let api else { throw ClientConnectionError.invalidResponse }; return api },
                 openArtifact: adapters.openArtifact, openSession: { adapters.openSession?($0) }).disabled(!store.isCurrent)
-        case .provider:
-            if let configuration = adapters.configuration {
-                ConversationDetailProviderCard(configuration: configuration, scope: handle.scope.sessionID,
-                providerIcon: adapters.providerIcon, select: adapters.selectConfiguration, reload: adapters.reloadConfiguration).disabled(!store.isCurrent)
-            }
         case .turn(let value):
             let id = value.turnId ?? ""
             ConversationDetailTurnCard(state: handle.turn, executionID: id,
@@ -438,11 +432,7 @@ private struct NativeBusinessCard: View {
                     }
                 }
             }
-        case .provider(let value):
-            NativeBusinessProperty(title: "Provider", value: value.name.isEmpty ? "未设置" : value.name)
-            NativeBusinessProperty(title: "模型", value: value.model.isEmpty ? "未设置" : value.model)
-            if !value.reasoning.isEmpty { NativeBusinessProperty(title: "推理配置", value: value.reasoning) }
-            if value.switching { Label("正在切换", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.orange) }
+        case .provider: EmptyView() // Old snapshots can still decode this retired card.
         case .worktree(let value):
             if value.attached, let tree = value.tree {
                 NativeBusinessProperty(title: "分支", value: tree.branchName)
@@ -550,7 +540,6 @@ private struct NativeBusinessCard: View {
         case "memoryHits": "本 Session 已命中记忆"
         case "memoryResources": "记忆管理"
         case "schedules": "计划任务"
-        case "provider": "Provider"
         case "worktree": "Workspace / Worktree"
         case "turnMetrics": "会话性能"
         default: "卡片暂不支持"

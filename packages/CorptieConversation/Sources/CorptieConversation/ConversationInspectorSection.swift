@@ -119,9 +119,6 @@ public struct ConversationDetailModuleSurface: ViewModifier {
         let padded = content.padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
         Group {
             switch viewport {
-            case .provider:
-                ConversationDetailBoundedScroll(maximumHeight: ConversationDetailWidgetMetrics.referenceUnit) { padded }
-                    .frame(height: ConversationDetailWidgetMetrics.referenceUnit, alignment: .top)
             case .pagedCollection:
                 ScrollView(.vertical) {
                     padded
