@@ -47,7 +47,8 @@ export function handleSessionMutationHttpRequest({
     const rawId = decodeURIComponent(sessionDeleteMatch[1]);
     Promise.resolve()
       .then(async () => {
-        const result = await deleteSession(rawId, { mergeWorktree: url.searchParams.get("mergeWorktree") === "true" });
+        const result = await deleteSession(rawId, { mergeWorktree: url.searchParams.get("mergeWorktree") === "true",
+          ...(url.searchParams.get("failedStartup") === "true" && { failedStartup: true }) });
         sendJson(response, 200, result);
       })
       .catch((error) => sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code ?? null }));

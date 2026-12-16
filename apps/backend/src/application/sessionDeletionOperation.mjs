@@ -1,11 +1,24 @@
 import { gitWriteBinding } from "../runtime/projectGitTarget.mjs";
 
 // The optional merge and cleanup must finish before the Session is deleted.
-export async function deleteSessionWithOptionalMerge(rawId, { mergeWorktree = false } = {}, {
+export async function deleteSessionWithOptionalMerge(rawId, { mergeWorktree = false, failedStartup = false } = {}, {
   sessionApplicationService, sessionDeletionPlan, mergeSessionWorktreeBeforeDeletion,
-  store, gitWorkspaces, supportsMergeBeforeDeletion
+  store, gitWorkspaces, supportsMergeBeforeDeletion, deleteFailedStartupSession
 }) {
-  if (!mergeWorktree) return { ...await sessionApplicationService.deleteSession(rawId, {source:"http"}), merge:null };
+  if (failedStartup) {
+    if (mergeWorktree || !deleteFailedStartupSession) throw Object.assign(new Error("无法确认启动状态。"), {
+      code: "TASK_DELETE_SCOPE_INVALID", statusCode: 409
+    });
+    return { ...await deleteFailedStartupSession(rawId), merge: null };
+  }
+  if (!mergeWorktree) {
+    try {
+      return { ...await sessionApplicationService.deleteSession(rawId, { source: "http" }), merge: null };
+    } catch (error) {
+      if (error.code !== "SESSION_NOT_READY" || !deleteFailedStartupSession) throw error;
+      return { ...await deleteFailedStartupSession(rawId), merge: null };
+    }
+  }
   const reference = await sessionApplicationService.referenceFor(rawId);
   let merge = null;
   if (mergeWorktree) {

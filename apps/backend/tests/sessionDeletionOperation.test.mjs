@@ -28,6 +28,18 @@ test("plain deletion never invokes merge or cleanup", async () => {
   assert.deepEqual(f.calls, [["delete", "public", { source: "http" }]]);
 });
 
+test("a stale reservation delete never falls through to Provider deletion or merge", async () => {
+  const { calls, dependencies } = fixture();
+  dependencies.deleteFailedStartupSession = async () => {
+    throw Object.assign(new Error("already bound"), { code: "SESSION_NOT_READY" });
+  };
+  await assert.rejects(deleteSessionWithOptionalMerge("reserved", { failedStartup: true }, dependencies),
+    { code: "SESSION_NOT_READY" });
+  await assert.rejects(deleteSessionWithOptionalMerge("reserved", { failedStartup: true, mergeWorktree: true }, dependencies),
+    { code: "TASK_DELETE_SCOPE_INVALID" });
+  assert.deepEqual(calls, []);
+});
+
 test("merge and cleanup finish before deletion and shared worktrees are retained", async () => {
   const f = fixture();
   const result = await deleteSessionWithOptionalMerge("public", { mergeWorktree: true }, f.dependencies);
@@ -86,6 +98,9 @@ test("mutation HTTP dispatch preserves title reservation release and delete opti
   assert.deepEqual(calls, []);
   assert.equal((await dispatch("/sessions/public?mergeWorktree=true", "DELETE")).status, 200);
   assert.deepEqual(calls, [["delete", "public", { mergeWorktree: true }]]);
+  calls.length = 0;
+  assert.equal((await dispatch("/sessions/session%3Aempty?failedStartup=true", "DELETE")).status, 200);
+  assert.deepEqual(calls, [["delete", "session:empty", { mergeWorktree: false, failedStartup: true }]]);
   assert.equal((await dispatch("/sessions/public/deletion-plan", "GET")).status, 200);
 });
 

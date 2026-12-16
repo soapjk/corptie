@@ -53,7 +53,7 @@ private actor StartupProbe {
     func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         methods.append(request.httpMethod ?? "GET")
         #expect(request.url?.path == (paired ? "/client/v1/sessions/logical:child/startup-recovery" : "/sessions/logical:child/startup-recovery"))
-        if !paired { #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == "session:source") }
+        #expect(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id") == (paired ? "session:source" : nil))
         if request.httpMethod == "POST" {
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
             #expect(body["startupOperationId"] == "startup:failed")

@@ -102,6 +102,7 @@ struct SessionNotReadyComposerSurface: View {
     let session: TaskSession
     let reason: SessionNotReadyReason
     var renderInputs: SessionPageRenderInputs? = nil
+    @State private var showingStartupRecovery = false
 
     private var allowsActions: Bool {
         guard let renderInputs else { return true }
@@ -114,7 +115,31 @@ struct SessionNotReadyComposerSurface: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.orange)
 
-            if reason.shouldOfferRestartRecovery && !ClientWorkspaceScope.isScoped(session.id) {
+            if session.awaitingStartupBinding {
+                if session.status == .failed, let taskId = session.taskId {
+                    Text(L10n(ClientTaskStartup.failureReasonKey(reason.message)))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L10n("启动状态与恢复")) { showingStartupRecovery = true }
+                        .buttonStyle(.corptieAction)
+                        .controlSize(.small)
+                        .disabled(!allowsActions)
+                        .sheet(isPresented: $showingStartupRecovery) {
+                            ConversationTaskStartupRecovery(taskId: taskId, api: {
+                                let transport = try BackendTransport(endpoint: BackendEndpoint(backendClient.baseURL))
+                                return ClientTaskStartupAPI(transport: transport, route: .desktop, logicalSessionID: session.id)
+                            }, openSession: { _ in
+                                // The reservation keeps its ID. Updating the snapshot
+                                // also preserves selection if the user moved elsewhere.
+                                Task { await AppStateSyncController.shared.refreshSnapshot() }
+                            }, localize: L10n)
+                        }
+                } else {
+                    ProgressView().controlSize(.small)
+                    Text(L10n("正在准备工作区与会话")).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if reason.shouldOfferRestartRecovery && !ClientWorkspaceScope.isScoped(session.id) {
                 Text(reason.presentationMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)

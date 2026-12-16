@@ -1,5 +1,6 @@
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
-import { handleDesktopChatCreation } from "./desktopChatCreationHttp.mjs";
+import { desktopUserIdentity, handleDesktopChatCreation } from "./desktopChatCreationHttp.mjs";
+import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { handleExecutionChecklistHttp } from "./executionChecklistHttpApi.mjs";
 import { handleVerificationBudgetHttp } from "./verificationBudgetHttpApi.mjs";
@@ -314,6 +315,10 @@ export async function routeBackendHttpRequest(request, response, ports) {
     deleteSession: (sessionId, options) => deleteSessionWithOptionalMerge(sessionId, options, {
       sessionApplicationService, sessionDeletionPlan, mergeSessionWorktreeBeforeDeletion,
       store, gitWorkspaces,
+      deleteFailedStartupSession: id => {
+        desktopUserIdentity(request);
+        return ports.taskDeletionService.deleteFailedStartupSession(id, { type: "user", id: DESKTOP_TASK_CREATOR });
+      },
       // Legacy merge-before-delete is still restricted by the existing deletion planner.
       // Keep this compatibility policy out of the provider-neutral deletion operation.
       supportsMergeBeforeDeletion: (reference) => reference.providerId === "codex-app-server"

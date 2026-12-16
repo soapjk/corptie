@@ -1,4 +1,6 @@
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
+import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
+import { deleteSessionWithOptionalMerge } from "../src/application/sessionDeletionOperation.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir, writeFile, realpath } from "node:fs/promises";
@@ -22,6 +24,168 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 const COMMIT = "a".repeat(40);
 const TREE = "b".repeat(40);
+
+async function failBeforeAllocation(f, providerId = "codex-app-server") {
+  const store = projectWorkspaceTestStore(f.store);
+  await store.markTaskCreationPending(f.task.id, {
+    projectId: f.task.project_id, parentTaskId: null, agentId: f.task.main_agent_id
+  });
+  const prepare = f.service.prepareWorktree;
+  f.service.prepareWorktree = async () => { throw new Error("git rev-parse timed out"); };
+  await assert.rejects(f.service.start({ ...input(), sourceSessionId: "user:paired-device:test",
+    providerId, dispatchInitialTurn: false }), { code: "START_WORKTREE_PREPARATION_FAILED" });
+  f.service.prepareWorktree = prepare;
+  const [session] = await store.listSessionsByTask(f.task.id);
+  assert.equal(session.awaitingStartupBinding, true);
+  assert.equal(session.status, "failed");
+  assert.equal(session.logicalSessionId, null);
+  const reservation = await store.readStartupReservation(session.id);
+  assert.equal(reservation.taskId, f.task.id);
+  return { store, session, reservation };
+}
+
+function failedStartupDeletion(store) {
+  const { inspectTaskWorktree } = createTaskWorktreeOperations({ store });
+  const deletion = new TaskDeletionService({ store,
+    authorize: ({ actor, task }) => store.readTaskDeletionAuthorization(actor, task.id),
+    inspectWorktree: inspectTaskWorktree,
+    removeWorktree: async () => assert.fail("No Git deletion"),
+    deleteSession: async () => assert.fail("No Provider deletion"),
+    handleArtifacts: async ({ artifacts, disposition }) => {
+      assert.deepEqual(artifacts, []);
+      assert.equal(disposition, "retain");
+    }
+  });
+  const actor = { type: "user", id: "user:local-macos" };
+  return { deletion, actor, remove: id => deletion.deleteFailedStartupSession(id, actor) };
+}
+
+test("deleting a failed reservation retires only the empty task without touching Git or a Provider", async () => {
+  const f = await fixture();
+  try {
+    const { store, session } = await failBeforeAllocation(f);
+    const { remove } = failedStartupDeletion(store);
+    const inventory = f.store.getGitWorktree("worktree:one");
+    assert.ok(inventory);
+    const result = await deleteSessionWithOptionalMerge(session.id, {}, {
+      sessionApplicationService: { deleteSession: async () => {
+        throw Object.assign(new Error("not bound"), { code: "SESSION_NOT_READY" });
+      } }, deleteFailedStartupSession: remove
+    });
+    assert.equal(result.deleted, true);
+    assert.equal(result.providerDeleted, false);
+    assert.equal(await store.getSession(session.id), null);
+    assert.equal(await store.readStartupReservation(session.id), null);
+    assert.ok(await store.getSession("provider:source"));
+    assert.deepEqual(f.store.getGitWorktree("worktree:one"), inventory);
+    assert.equal(f.store.selectOne("SELECT deletion_status FROM tasks WHERE id=?", [f.task.id]).deletion_status, "deleted");
+    const operation = f.store.selectOne("SELECT state,input_json FROM task_deletion_operations WHERE task_id=?", [f.task.id]);
+    assert.equal(operation.state, "succeeded");
+    assert.equal(JSON.parse(operation.input_json).deleteWorktree, false);
+  } finally { await cleanup(f); }
+});
+
+test("an interrupted reservation deletion resumes the same operation after the empty session is retired", async () => {
+  const f = await fixture();
+  try {
+    const { store, session } = await failBeforeAllocation(f);
+    const { deletion, actor, remove } = failedStartupDeletion(store);
+    const finish = deletion.handleArtifacts;
+    deletion.handleArtifacts = async () => { throw Object.assign(new Error("interrupted"), { code: "TEST_INTERRUPTED" }); };
+    await assert.rejects(remove(session.id), { code: "TEST_INTERRUPTED" });
+    assert.equal(await store.getSession(session.id), null);
+    assert.equal(await store.readStartupReservation(session.id), null);
+    const first = await store.readFailedTaskDeletion(f.task.id);
+    deletion.handleArtifacts = finish;
+    const { operation } = await deletion.request(f.task.id, {
+      deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain"
+    }, actor);
+    assert.equal(operation.operationId, first.operation_id);
+    await deletion.inFlight.get(operation.operationId);
+    const result = await deletion.getOperation(operation.operationId);
+    assert.equal(result.state, "succeeded");
+    assert.equal(result.attempt, 2);
+    assert.equal(result.input.reservation.sessionId, session.id);
+    assert.ok(await store.getSession("provider:source"));
+  } finally { await cleanup(f); }
+});
+
+test("startup deletion rechecks the reservation when the writer claims it", async () => {
+  const f = await fixture();
+  try {
+    const { store, session, reservation } = await failBeforeAllocation(f);
+    const { deletion, actor } = failedStartupDeletion(store);
+    const plan = await deletion.inspect(f.task.id, actor);
+    assert.equal(plan.status, "safe");
+    assert.deepEqual(plan.inspection.reservation, reservation);
+    const original = f.service.prepareWorktree;
+    f.service.prepareWorktree = async args => {
+      await assert.rejects(store.beginAuthorizedTaskDeletion(f.task.id, {
+        actor, reservation, deleteWorktree: false, artifactDisposition: "retain"
+      }, "stale-delete"), { code: "TASK_DELETE_SCOPE_INVALID" });
+      return original(args);
+    };
+    const ready = await f.service.start({ ...input("second"), dispatchInitialTurn: false });
+    assert.equal(ready.session.id, session.id);
+    assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM task_deletion_operations").n, 0);
+  } finally { await cleanup(f); }
+});
+
+test("a second worker or an unverified allocation prevents placeholder-only deletion", async () => {
+  const f = await fixture();
+  try {
+    const { store, session, reservation } = await failBeforeAllocation(f);
+    const { remove } = failedStartupDeletion(store);
+    f.store.db.run("UPDATE git_worktrees SET created_by_startup_operation_id=? WHERE worktree_id='worktree:one'",
+      [reservation.startupOperationId]);
+    await assert.rejects(remove(session.id), { code: "TASK_DELETE_SCOPE_INVALID" });
+    f.store.db.run("UPDATE git_worktrees SET created_by_startup_operation_id=NULL WHERE worktree_id='worktree:one'");
+    f.store.createSession({ id: "session:other", sessionKind: "worker", provider: "claude-sdk", title: "Other",
+      agentId: f.task.main_agent_id, projectId: f.task.project_id, taskId: f.task.id, deferTaskProjection: true });
+    await assert.rejects(remove(session.id), { code: "TASK_DELETE_SCOPE_INVALID" });
+    assert.equal(f.store.listSessionsByTask(f.task.id).length, 2);
+    assert.equal(f.store.getTask(f.task.id).deletion_status, null);
+  } finally { await cleanup(f); }
+});
+
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
+  test(`${provider}: local recovery of a reserved Worker requires an explicit retry and preserves the Session`, async () => {
+    const f = await fixture();
+    try {
+      const { store, session, reservation } = await failBeforeAllocation(f, provider);
+      const service = new ProjectSessionStartApplicationService({ store, coordinator: f.service,
+        providerRegistry: { supports: () => true } });
+      const request = (method, headers = {}) => new Promise(resolve => {
+        handleEntityHttpRequest({
+          request: { method, headers, socket: { remoteAddress: "127.0.0.1" },
+            async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ startupOperationId: reservation.startupOperationId })); } },
+          url: new URL(`http://localhost/sessions/${encodeURIComponent(session.id)}/startup-recovery`),
+          response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
+          projectService: new ProjectApplicationService({ store }),
+          taskStartupRecovery: (args, retry) => retry ? service.retryTaskStartup(args) : service.taskStartup(args)
+        });
+      });
+      assert.equal((await request("POST", { "x-corptie-logical-session-id": "session:source" })).status, 403);
+      const status = await request("GET");
+      assert.equal(status.status, 200, JSON.stringify(status.body));
+      assert.equal(status.body.logicalSessionId, session.id);
+      assert.equal(status.body.canRetry, true);
+      assert.equal(status.body.startupOperationId, reservation.startupOperationId);
+      assert.equal(f.calls.prepare, 0);
+      const retry = await request("POST");
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      assert.equal(retry.body.status, "ready");
+      assert.equal(retry.body.sessionId, session.id);
+      assert.equal(f.calls.prepare, 1);
+      assert.equal(f.calls.create, 1);
+      assert.equal(f.calls.activate, 0);
+      assert.equal((await store.listSessionsByTask(f.task.id)).length, 1);
+      assert.equal((await store.getSession(session.id)).awaitingStartupBinding, false);
+      assert.equal(await store.readStartupReservation(session.id), null);
+      await assert.rejects(failedStartupDeletion(store).remove(session.id), {code:"SESSION_NOT_READY"});
+    } finally { await cleanup(f); }
+  });
+}
 
 test("desktop retries a failed role task once and leaves the initial message to the composer", async () => {
   const f = await fixture();

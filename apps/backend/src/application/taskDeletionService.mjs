@@ -89,6 +89,23 @@ export class TaskDeletionService {
     }, { type: "startup_cleanup", id: operation.startup_operation_id });
   }
 
+  async deleteFailedStartupSession(sessionId, actor) {
+    const session = await this.store.getSession(sessionId);
+    if (!session?.awaitingStartupBinding || session.status !== "failed" || !session.taskId) {
+      throw coded("SESSION_NOT_READY", "会话尚未准备好，请刷新启动状态。", 409);
+    }
+    const { operation } = await this.request(session.taskId, {
+      deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain",
+      idempotencyKey: `discard-startup:${sessionId}`
+    }, { ...actor, selectedReservationId: sessionId });
+    const result = ["queued", "running"].includes(operation.state)
+      ? await this.#schedule(operation.operationId) : operation;
+    if (result.state !== "succeeded") {
+      throw coded(result.errorCode ?? "TASK_DELETE_FAILED", result.errorMessage ?? "会话清理未完成。", 409);
+    }
+    return { ok: true, deleted: true, sessionId, providerDeleted: false };
+  }
+
   async requestAfterChildDelivery(operation) {
     if (operation.phase !== "cleanup" || !operation.progress.codeDelivered || !operation.progress.artifactsDelivered) {
       if (!this.prepareChildDelivery) throw coded("CAPABILITY_UNAVAILABLE", "自动交付服务尚未装配。", 503);
@@ -148,6 +165,9 @@ export class TaskDeletionService {
     if (requestedKey) {
       const replay = (await this.store.getTaskDeletionOperationByKey(taskId, requestedKey));
       if (replay) {
+        if (actor?.selectedReservationId && replay.input.reservation?.sessionId !== actor.selectedReservationId) {
+          throw coded("TASK_DELETE_SCOPE_INVALID", "原删除操作与所选会话不匹配。", 409);
+        }
         if (replay.state === "queued" && replay.input.actor?.type === actor?.type && replay.input.actor?.id === actor?.id) {
           this.#schedule(replay.operationId);
         }
@@ -171,6 +191,10 @@ export class TaskDeletionService {
       }
     }
     const plan = await this.inspect(taskId, actor, null, input.deleteWorktree);
+    const reservation = plan.inspection?.reservation;
+    if (actor?.selectedReservationId && reservation?.sessionId !== actor.selectedReservationId) {
+      throw coded("TASK_DELETE_SCOPE_INVALID", "无法确认这是未创建工作区的空会话，请刷新启动状态。", 409);
+    }
     if (actor?.type !== "startup_cleanup") this.#assertDeletionAllowed(plan, input, true);
     const operation = (await this.store.beginAuthorizedTaskDeletion(
       taskId,
@@ -179,6 +203,7 @@ export class TaskDeletionService {
         stopRunning: input.stopRunning === true, cancelStartup: input.cancelStartup === true,
         deleteAssociatedTasks: input.deleteAssociatedTasks === true, cancelIntegration: input.cancelIntegration === true,
         actor: { type: actor?.type, id: actor?.id },
+        ...(reservation && { reservation, deleteWorktree: false, deleteAssociatedTasks: false, artifactDisposition: "retain" }),
         resumeCleanup: plan.inspection?.pendingCleanup ?? null,
         target: (await this.#target(taskId, plan)) },
       requestedKey || `task-delete:${randomUUID()}`, { selectedSession }
@@ -354,7 +379,11 @@ export class TaskDeletionService {
     const cleanupOperation = currentOperation ?? previous;
     const startupCleanup = actor?.type === "startup_cleanup";
     const conflictJob = actor?.type === "conflict_cleanup" ? await this.store.getWorktreeIntegrationJob(actor.id) : null;
-    const preserve = (startupCleanup && (cleanupOperation?.input.deleteWorktree ?? deleteWorktree) === false) || actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
+    // The claim retires the placeholder. Never look up a guessed Git branch
+    // for the resulting session-less Task, even after a process restart.
+    const preserve = Boolean(cleanupOperation?.input.reservation && cleanupOperation.input.deleteWorktree === false)
+      || (startupCleanup && (cleanupOperation?.input.deleteWorktree ?? deleteWorktree) === false)
+      || actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readTaskActiveStartup(taskId),
       this.store.readTaskActiveExecutionSpace(taskId),
@@ -453,6 +482,7 @@ export class TaskDeletionService {
     if (plan.worktree?.path) await this.backgroundProject?.releaseManaged?.(taskId, plan.worktree.path);
     if (input.stopRunning && plan.worktree?.path) await this.backgroundProject?.stop(taskId, plan.worktree.path);
     const related = [...new Set([...(await this.#children(taskId)), ...(input.deleteAssociatedTasks ? (await this.#associatedTasks(plan.worktree?.worktreeId, taskId)) : [])])];
+    if (input.reservation && related.length) throw coded("TASK_DELETE_SCOPE_INVALID", "发现关联任务，已停止清理。", 409);
     // Authorize the complete set before deleting any member. A parent Session
     // cannot turn a shared-worktree option into authority over an unrelated Task.
     for (const id of related) {
@@ -512,6 +542,7 @@ export class TaskDeletionService {
       if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "session_cleanup" }));
       const ids = new Set((await this.store.listSessionsByTask(taskId)).map(session => session.id));
       for (const row of await this.pendingSessionErasures?.(taskId) ?? []) ids.add(row.session_id);
+      if (input.reservation && ids.size) throw coded("TASK_DELETE_SCOPE_INVALID", "发现关联会话，已停止清理。", 409);
       for (const id of ids) {
         await this.deleteSession(id, {
           source: "task-deletion",
@@ -549,6 +580,9 @@ export class TaskDeletionService {
   }
 
   #assertDeletionAllowed(plan, input, preparing = false) {
+    if (input.reservation && (plan.associatedSessionCount || plan.childTaskIds?.length || plan.artifacts.length || plan.worktree)) {
+      throw coded("TASK_DELETE_SCOPE_INVALID", "清理范围已变化，请刷新启动状态。", 409);
+    }
     if (!ARTIFACT_DISPOSITIONS.has(input.artifactDisposition ?? "delete")) throw coded("TASK_ARTIFACT_DISPOSITION_INVALID", "无效的 Artifact 处理方式。", 400);
     if (input.actor?.type === "startup_cleanup" && plan.childTaskIds.length) throw coded("TASK_HAS_CHILDREN", "创建失败的任务仍有关联子任务。", 409);
     if (input.actor?.type === "startup_cleanup" && input.deleteWorktree && plan.worktree &&

@@ -125,6 +125,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var transitionState: String? = nil
     var readiness: SessionReadiness? = nil
     var notReadyReason: SessionNotReadyReason? = nil
+    var awaitingStartupBinding = false
     let progress: Double
     var summary: String
     let suggestedOptions: [CodexApprovalOption]?
@@ -157,7 +158,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     }
 
     var executionTaskStatus: TaskStatus {
-        SessionExecutionState(executionStatus: executionStatus)
+        if awaitingStartupBinding { return status }
+        return SessionExecutionState(executionStatus: executionStatus)
             .flatMap { TaskStatus(rawValue: $0.rawValue) } ?? status
     }
 
@@ -195,7 +197,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isReady: Bool {
-        readiness.map { $0 == .ready }
+        if awaitingStartupBinding { return false }
+        return readiness.map { $0 == .ready }
             ?? actions?.send.available
             ?? capabilities?.canSend
             ?? false
@@ -267,6 +270,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case transitionState
         case readiness
         case notReadyReason
+        case awaitingStartupBinding
         case progress
         case summary
         case suggestedOptions
@@ -322,6 +326,7 @@ extension TaskSession {
         transitionState = try values.decodeIfPresent(String.self, forKey: .transitionState)
         readiness = try values.decodeIfPresent(SessionReadiness.self, forKey: .readiness)
         notReadyReason = try values.decodeIfPresent(SessionNotReadyReason.self, forKey: .notReadyReason)
+        awaitingStartupBinding = try values.decodeIfPresent(Bool.self, forKey: .awaitingStartupBinding) ?? false
         progress = try values.decode(Double.self, forKey: .progress)
         summary = try values.decode(String.self, forKey: .summary)
         suggestedOptions = try values.decodeIfPresent([CodexApprovalOption].self, forKey: .suggestedOptions)

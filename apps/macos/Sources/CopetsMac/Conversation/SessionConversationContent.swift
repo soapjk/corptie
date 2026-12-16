@@ -395,7 +395,8 @@ struct SessionConversationSurface: View {
     }
 
     private var pageSubscriptionKey: String? {
-        guard renderInputs?.activity.isActive != false, let session = selectedSession else { return nil }
+        guard renderInputs?.activity.isActive != false, let session = selectedSession,
+              !session.awaitingStartupBinding else { return nil }
         return session.id + "|" + SessionTimelineBindingReconciler.routeIdentity(of: session)
     }
 

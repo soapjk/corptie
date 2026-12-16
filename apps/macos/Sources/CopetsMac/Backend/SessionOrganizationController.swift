@@ -199,6 +199,10 @@ final class SessionOrganizationController {
                 }
 
                 var deleteURL = baseURL.appending(path: "sessions/\(session.id)")
+                if session.awaitingStartupBinding {
+                    // A retry may have bound this Worker since the menu opened.
+                    deleteURL.append(queryItems: [URLQueryItem(name: "failedStartup", value: "true")])
+                }
                 if mergeWorktree {
                     deleteURL.append(queryItems: [URLQueryItem(name: "mergeWorktree", value: "true")])
                 }
@@ -209,6 +213,7 @@ final class SessionOrganizationController {
                     throw BackendError.message(errorMessage(data) ?? L10n("Could not delete the session."))
                 }
                 SessionTimelineRepository.shared.remove(session.id)
+                if session.awaitingStartupBinding { await AppStateSyncController.shared.refreshSnapshot() }
                 if selectedSession?.id == session.id {
                     closeDetail()
                 }
