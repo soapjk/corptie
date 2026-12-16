@@ -48,6 +48,18 @@ test("a task in host coordination keeps handling the user message during a works
   assert.deepEqual(calls,[]);
 });
 
+test("stale workspace composer actions never reach the new Provider binding", async () => {
+  const service = new SessionApplicationService({
+    registry: { invoke: () => assert.fail("stale binding must not invoke the Provider") },
+    resolveSessionReference: async () => ({ sessionId: "session:one", logicalSessionId: "logical:one",
+      providerId: "second", providerSessionId: "native:two", routingVersion: 4 })
+  });
+  for (const [action, value] of [["switchModel", "model"], ["switchReasoning", "medium"],
+    ["switchServiceTier", "priority"], ["updatePermissions", { sandbox: "read-only", approvalPolicy: "on-request" }]]) {
+    await assert.rejects(service[action]("session:one", value, { expectedRoutingVersion: 3 }), { code: "SESSION_BINDING_CHANGED" });
+  }
+});
+
 test("model selection persists only after the Provider acknowledges it", async () => {
   const calls = [];
   let reject = false;

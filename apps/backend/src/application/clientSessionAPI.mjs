@@ -129,11 +129,13 @@ export class ClientSessionAPI {
     await load;
   }
 
-  async session(id) {
+  async session(id, options) {
     if (this.readSession) {
-      const data = await this.readSession(id);
+      const data = await this.readSession(id, options);
       if (!data?.session || data.session.archived) throw deviceError("SESSION_NOT_AVAILABLE", 404);
-      return {sessionId: data.sessionId, session: data.session, logicalSessionId: data.logical?.logicalSessionId};
+      return { sessionId: data.sessionId, session: data.session, logicalSessionId: data.logical?.logicalSessionId,
+        roleName: data.roleName, modeTaskId: data.modeTaskId,
+        routingVersion: data.logical?.routingVersion ?? data.session.external?.routingVersion };
     }
     const sessionId = await this.resolveSession(id);
     const session = sessionId ? await this.store.getSession(sessionId) : null;
@@ -569,8 +571,9 @@ export class ClientSessionAPI {
       lastReadMessageSequence: Number(receipt?.lastReadMessageSequence ?? 0) };
   }
 
-  async capabilities(identity, sessionId) {
-    const resolved = await this.session(sessionId);
+  async capabilities(identity, sessionId, { workspace = false } = {}) {
+    const includeWorkspace = workspace && identity?.sshWorkspace === true && Boolean(this.composer?.providers);
+    const resolved = await this.session(sessionId, includeWorkspace ? { includeRoleName: true } : undefined);
     sessionId = resolved.sessionId;
     const readiness = this.readiness ? await this.readiness(resolved.session) : null;
     const actions = readiness?.actions ?? await this.actions(resolved.session);
@@ -582,6 +585,7 @@ export class ClientSessionAPI {
         retryable: typeof readiness.notReadyReason.retryable === "boolean" ? readiness.notReadyReason.retryable : null }
       : null;
     return { schemaVersion: 1, sessionId,
+      ...(includeWorkspace && { workspace: this.workspaceConfiguration(resolved, actions) }),
       providerId: resolved.session.external?.provider ?? null,
       logicalSessionId: resolved.logicalSessionId ?? resolved.session.logicalSessionId ?? resolved.session.external?.logicalSessionId ?? null,
       preparation: Boolean(this.preparations),
@@ -623,6 +627,24 @@ export class ClientSessionAPI {
       stop: { available: actions.interrupt?.available === true, reason: actions.interrupt?.reason ?? null } };
   }
 
+  workspaceConfiguration({ session, roleName, modeTaskId, routingVersion, logicalSessionId }, actions) {
+    const bound = logicalSessionId && Number.isSafeInteger(routingVersion);
+    const unavailable = { available: false, reason: "CAPABILITY_UNSUPPORTED" };
+    const worker = bound && session.sessionKind === "worker" && session.sessionPurpose !== "coordinationShadow"
+      && !session.shadowOwnerSessionId && typeof session.superAgentEnabled === "boolean"
+      && Number.isSafeInteger(session.superAgentRevision);
+    return {
+      providers: this.composer.providers().map(({ id, name, available, capabilities }) => ({ id, name, available, capabilities })),
+      roleId: session.agentId ?? null, roleName: roleName ?? null, routingVersion: routingVersion ?? null,
+      approve: this.respondToApproval ? actions.approve ?? unavailable : unavailable,
+      ...(worker && this.composer.writable && { superAgentEnabled: session.superAgentEnabled,
+        superAgentRevision: session.superAgentRevision, taskId: modeTaskId ?? session.taskId ?? null }),
+      switchProvider: bound && this.composer.switchProvider ? actions.switchProvider ?? unavailable : unavailable,
+      updatePermissions: bound && this.composer.updatePermissions ? actions.updatePermissions ?? unavailable : unavailable,
+      sandbox: session.external?.sandbox ?? null, approvalPolicy: session.external?.approvalPolicy ?? null
+    };
+  }
+
   async preparation(identity, sessionId, action, attemptId, authenticate) {
     if (!this.preparations || !this.inspector) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     const readScope = value => (this.inspector.readScope ?? this.inspector.scope).call(this.inspector, sessionId, value);
@@ -652,11 +674,14 @@ export class ClientSessionAPI {
   async usage(identity, id, { cached = false, freshAccount = false } = {}) {
     const { sessionId, session } = await this.session(id);
     if (!cached && !this.usageReader) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-    const logical = await this.store.getLogicalSessionByLegacySessionId?.(sessionId);
+    // Live usage already resolves the binding and reads context. Only build the
+    // stored fallback when a cached timeline or an older reader needs it.
+    const live = cached ? null : await this.usageReader(sessionId, { requireFreshAccount: freshAccount }, session);
+    const logical = live?.route ? null : await this.store.getLogicalSessionByLegacySessionId?.(sessionId);
     const binding = logical?.activeBinding ?? null;
     const providerId = binding?.providerId ?? session.external?.provider ?? "unknown";
     const modelId = session.external?.currentModel ?? null;
-    const storedContext = await this.store.getSessionContextUsage?.(sessionId);
+    const storedContext = cached ? await this.store.getSessionContextUsage?.(sessionId) : null;
     const cachedScope = cached && !this.cachedAccountUsage ? await this.accountScope?.(sessionId, providerId) : null;
     const storedAccount = !cached ? null : this.cachedAccountUsage
       ? await this.cachedAccountUsage(sessionId)
@@ -669,8 +694,7 @@ export class ClientSessionAPI {
         ? storedContext.context : null,
       account: (!cachedScope || storedAccount?.accountScope === cachedScope) ? storedAccount ?? null : null
     };
-    const snapshot = cached ? cachedSnapshot
-      : await this.usageReader(sessionId, { requireFreshAccount: freshAccount });
+    const snapshot = cached ? cachedSnapshot : live;
     const number = value => (typeof value === "number" && Number.isFinite(value) ? value : null);
     const account = snapshot?.account && typeof snapshot.account === "object" ? snapshot.account : null;
     const context = snapshot?.context && typeof snapshot.context === "object" ? snapshot.context : null;
@@ -685,26 +709,54 @@ export class ClientSessionAPI {
       account: clientAccountUsage(account, true) };
   }
 
-  async configuration(identity, id, input = null) {
-    const { sessionId, session } = await this.session(id);
+  async configuration(identity, id, input = null, authenticate, browseProvider = null) {
+    const resolved = await this.session(id);
+    const { sessionId, session } = resolved;
     if (!this.composer) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    if (browseProvider !== null) {
+      if (!identity?.sshWorkspace || !this.composer.models || !this.composer.switchProvider || input !== null
+          || resolved.logicalSessionId !== id || !this.composer.providers().some(p =>
+            p.id === browseProvider && p.available && p.supportsModels)) throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
+    }
     if (input !== null) {
-      if (!input || Array.isArray(input) || typeof input !== "object"
-          || Object.keys(input).length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
-      const key = Object.keys(input)[0];
+      if (identity?.sshWorkspace && !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+      if (!input || Array.isArray(input) || typeof input !== "object") throw deviceError("INVALID_CONFIGURATION", 400);
+      const keys = Object.keys(input).filter(key => key !== "expectedRoutingVersion");
+      if (keys.length !== 1) throw deviceError("INVALID_CONFIGURATION", 400);
+      const [key] = keys;
+      if (key === "permissions" || key === "switchProvider" || Object.hasOwn(input, "expectedRoutingVersion")) {
+        if (!identity?.sshWorkspace || !authenticate || !this.composer.writable) throw deviceError("CAPABILITY_UNSUPPORTED", 403);
+        if (resolved.logicalSessionId !== id || !Number.isSafeInteger(input.expectedRoutingVersion)
+            || input.expectedRoutingVersion !== resolved.routingVersion) throw deviceError("STALE_SESSION_ROUTE", 409);
+        if (key === "permissions" || key === "switchProvider") {
+          return this.updateWorkspaceConfiguration(identity, resolved, key, input[key], authenticate);
+        }
+      }
       const fields = { model: "switchModel", reasoningLevel: "switchReasoning", serviceTier: "switchServiceTier" };
       if (!Object.hasOwn(fields, key) || typeof input[key] !== "string"
           || !input[key].trim() || input[key].length > 256) throw deviceError("INVALID_CONFIGURATION", 400);
       const action = (await this.actions(session))[fields[key]];
       if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
-      await this.composer.update(sessionId, key, input[key]);
+      if (identity?.sshWorkspace) {
+        const fresh = authenticate?.();
+        if (!fresh?.sshWorkspace || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId) {
+          throw deviceError("DEVICE_AUTH_CHANGED", 403);
+        }
+        await this.composer.update(sessionId, key, input[key], { expectedRoutingVersion: resolved.routingVersion,
+          expectedLogicalSessionId: resolved.logicalSessionId });
+      } else await this.composer.update(sessionId, key, input[key]);
     }
-    const initialScope = this.composer.scope?.(session.external?.provider);
-    const catalog = await this.composer.read(sessionId);
+    const initialScope = this.composer.scope?.(browseProvider ?? session.external?.provider);
+    const actionsBefore = input === null ? await this.actions(session) : null;
+    if (browseProvider !== null && actionsBefore.switchProvider?.available !== true) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    const catalog = browseProvider === null ? await this.composer.read(sessionId)
+      : { ...await this.composer.models(browseProvider), providerId: browseProvider };
     const scope = this.composer.scope?.(catalog.providerId);
 
-    const actions = await this.actions((await this.session(sessionId)).session);
+    const current = input === null ? resolved : await this.session(sessionId);
+    const actions = actionsBefore ?? await this.actions(current.session);
     return { schemaVersion: 1, sessionId, modelCatalogScope: initialScope === scope ? scope ?? null : null,
+      ...(identity?.sshWorkspace && { providerId: catalog.providerId, routingVersion: current.routingVersion }),
       defaultModel: catalog.defaultModel ?? null, defaultReasoningLevel: catalog.defaultReasoningLevel ?? null,
       currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
@@ -717,6 +769,38 @@ export class ClientSessionAPI {
       switchModel: actions.switchModel ?? { available: false },
       switchReasoning: actions.switchReasoning ?? { available: false },
       switchServiceTier: actions.switchServiceTier ?? { available: false, reason: "CAPABILITY_UNSUPPORTED" } };
+  }
+
+  async updateWorkspaceConfiguration(identity, resolved, key, value, authenticate) {
+    const { sessionId, session, logicalSessionId, routingVersion } = resolved;
+    const switching = key === "switchProvider";
+    const action = (await this.actions(session))[switching ? "switchProvider" : "updatePermissions"];
+    if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
+    const fresh = authenticate();
+    if (!fresh.sshWorkspace || fresh.deviceId !== identity.deviceId || fresh.serverId !== identity.serverId) {
+      throw deviceError("DEVICE_AUTH_CHANGED", 403);
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 2) {
+      throw deviceError("INVALID_CONFIGURATION", 400);
+    }
+    const target = { schemaVersion: 1, logicalSessionId, sessionId, routingVersion };
+    if (switching) {
+      if (!this.composer.switchProvider || value.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
+      if (!this.composer.providers().some(p => p.id === value.providerId && p.available)) {
+        throw deviceError("PROVIDER_CAPABILITY_UNAVAILABLE", 409);
+      }
+      const result = await this.composer.switchProvider(sessionId, value.providerId, undefined, routingVersion);
+      if (!["committed", "waitingForTurn"].includes(result?.status)) throw deviceError("INVALID_SWITCH_RESULT", 502);
+      return { ...target, providerId: value.providerId, status: result.status };
+    }
+    const { sandbox, approvalPolicy } = value;
+    if (!this.composer.updatePermissions || !["workspace-write", "read-only", "danger-full-access"].includes(sandbox)
+        || !["on-request", "ask-risky", "on-failure", "never"].includes(approvalPolicy)) {
+      throw deviceError("INVALID_CONFIGURATION", 400);
+    }
+    const updated = await this.composer.updatePermissions(sessionId, { sandbox, approvalPolicy }, routingVersion);
+    return { ...target, sandbox: updated?.external?.sandbox ?? sandbox,
+      approvalPolicy: updated?.external?.approvalPolicy ?? approvalPolicy };
   }
 
   async receipt(identity, requestId, syncTarget = false) {

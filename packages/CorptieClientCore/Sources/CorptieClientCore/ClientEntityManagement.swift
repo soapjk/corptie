@@ -387,6 +387,18 @@ public struct ClientSessionSuperMode: Equatable, Sendable {
     public let enabled: Bool
     public let revision: Int
 
+    public init?(capabilities: ClientSessionCapabilities) {
+        guard let workspace = capabilities.workspace,
+              let owner = try? ClientSessionOwnershipContract.requireLogicalID(capabilities.logicalSessionId),
+              let value = workspace.superAgentEnabled, let version = workspace.superAgentRevision, version >= 0,
+              !capabilities.sessionId.isEmpty else { return nil }
+        ownerID = owner
+        sessionID = capabilities.sessionId
+        taskID = workspace.taskId
+        enabled = value
+        revision = version
+    }
+
     public init?(session: ClientSession) {
         guard session.sessionKind == "worker", session.sessionPurpose != .coordinationShadow,
               let owner = try? ClientSessionOwnershipContract.requireLogicalID(session.logicalSessionId),

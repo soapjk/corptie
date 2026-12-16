@@ -213,8 +213,24 @@ struct SessionDetailPanel: View {
                         principalID: scope.principalID.uuidString, sessionID: route.owner, taskID: task, projectID: project),
                     presentationRepository: detailPresentation,
                     adapters: ConversationDetailAdapters(
-                        readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
-                        readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
+                        readTurnSummary: { execution in
+                            let generation = activity?.generation ?? 0
+                            guard isPresentationActive else { throw CancellationError() }
+                            let result = try await ClientInspectorAPI(transport: route.transport)
+                                .turnSummary(owner: route.owner, execution: execution)
+                            guard allows(generation), try DesktopSessionSync.workspace(session.id).transport === route.transport
+                            else { throw CancellationError() }
+                            return result
+                        },
+                        readTurnTrace: { execution, cursor in
+                            let generation = activity?.generation ?? 0
+                            guard isPresentationActive else { throw CancellationError() }
+                            let result = try await ClientInspectorAPI(transport: route.transport)
+                                .turnTrace(owner: route.owner, execution: execution, cursor: cursor)
+                            guard allows(generation), try DesktopSessionSync.workspace(session.id).transport === route.transport
+                            else { throw CancellationError() }
+                            return result
+                        },
                         worktreeAPI: { ClientSessionWorktreeAPI(transport: route.transport, route: .pairedDevice, expectedWorktreeID: $0) },
                         onWorktreeJob: { _ in }, resident: .init(taskTitle: session.title,
                             projectName: backendClient.appState.deviceProjects.target(session.projectId)?.name ?? "")),

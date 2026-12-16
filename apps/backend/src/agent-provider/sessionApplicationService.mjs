@@ -1088,6 +1088,7 @@ export class SessionApplicationService {
 
   async switchModel(sessionId, modelId, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    assertExpectedBinding(reference, context);
     const tier = reference.metadata?.session?.external?.currentServiceTier;
     if (tier && tier !== "default") {
       const catalog = await this.listModels(reference.providerId, context);
@@ -1110,6 +1111,7 @@ export class SessionApplicationService {
 
   async switchReasoning(sessionId, level, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    assertExpectedBinding(reference, context);
     const normalizedLevel = requiredText(level, "reasoning level").toLowerCase();
     const currentModel = normalizedText(reference.metadata?.session?.external?.currentModel);
     if (currentModel || reference.providerId === "codex-app-server") {
@@ -1140,6 +1142,7 @@ export class SessionApplicationService {
 
   async switchServiceTier(sessionId, tier, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    assertExpectedBinding(reference, context);
     assertTaskNotArchived(reference);
     if (!providerSupports(this.registry.get(reference.providerId), AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH)) {
       throw new AgentProviderCapabilityError(reference.providerId, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH);
@@ -1167,6 +1170,7 @@ export class SessionApplicationService {
 
   async updatePermissions(sessionId, permissions, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    assertExpectedBinding(reference, context);
     return this.registry.invoke(
       reference.providerId,
       AGENT_PROVIDER_CAPABILITIES.PERMISSIONS_UPDATE,

@@ -29,8 +29,9 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
     await once(server, "listening");
     t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); await gateway.close(); });
     const port = server.address().port;
-    async function call(path, body, peer, principal) {
+    async function call(path, body, peer, principal, accept) {
       const headers = { "content-type": "application/json" };
+      if (accept) headers.accept = accept;
       if (principal) headers["x-corptie-host-principal"] = principal;
       if (peer || path.startsWith("/internal/")) headers.authorization = "Bearer " + authority.adminToken;
       if (peer === "desktop") headers["x-corptie-local-client"] = "desktop";
@@ -45,6 +46,12 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   t.after(() => rm(root, { recursive: true, force: true }));
   const a = await host({ readAPI: { list: async (kind, params) => ({ items: ["A"], cursor: params.get("cursor") }) },
     sessionAPI: {
+      capabilities: (identity, owner, options) => ({ owner, workspace: options.workspace, principal: identity.deviceId }),
+      configuration: (identity, owner, input, authenticate, provider) => {
+        assert.equal(identity.sshWorkspace, true);
+        assert.equal(identity.deviceId, authenticate().deviceId);
+        return { owner, input, provider, principal: identity.deviceId };
+      },
       projectTaskOptions: async (identity, projectId, query) => ({ projectId, providerId: query.get("providerId"), principal: identity.deviceId }),
       createProjectTask: async (identity, projectId, input, authenticate) => {
         assert.equal(identity.deviceId, authenticate().deviceId);
@@ -148,6 +155,17 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal(desktopHosts[0].hostId, hostId);
   assert.notEqual(desktopHosts[0].principalId, workspace.principalId);
   const principal = desktopHosts[0].principalId;
+  const owner = "logical:one";
+  const sessionURL = "/client/v1/hosts/" + hostId + "/api/client/v1/sessions/" + owner;
+  assert.deepEqual(await mac.call(sessionURL + "/capabilities", undefined, "desktop", principal,
+    "application/json; profile=corptie-workspace-session"), { status: 200, body: { owner, workspace: true, principal } });
+  assert.deepEqual(await mac.call(sessionURL + "/composer?providerId=engine", undefined, "desktop", principal),
+    { status: 200, body: { owner, provider: "engine", input: null, principal } });
+  const command = { expectedRoutingVersion: 7, serviceTier: "priority" };
+  assert.deepEqual(await mac.call(sessionURL + "/composer", command, "desktop", principal),
+    { status: 200, body: { owner, provider: null, input: command, principal } });
+  assert.equal((await mac.call(sessionURL + "/composer", command, "desktop", workspace.principalId)).status, 403);
+  assert.equal((await mac.call(sessionURL + "/composer?providerId=engine&other=true", undefined, "desktop", principal)).status, 403);
   const taskURL = path + "/work:first/tasks";
   assert.deepEqual(await mac.call(taskURL, undefined, "desktop", principal),
     { status: 200, body: { projectId: "work:first", providerId: null, principal } });

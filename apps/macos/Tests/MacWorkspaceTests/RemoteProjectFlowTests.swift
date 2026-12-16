@@ -9,6 +9,7 @@ private actor RemoteRequests {
     var paths: [String] = []
     var principals: [String?] = []
     private var denied = false
+    private var switched = false
 
     func setDenied(_ value: Bool) { denied = value }
 
@@ -58,17 +59,58 @@ private actor RemoteRequests {
             return (Data(data.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
         }
         if path.hasSuffix("/capabilities") {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json; profile=corptie-workspace-session")
             let data = """
-            {"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","providerId":"engine",
+            {"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","providerId":"\(switched ? "other" : "engine")",
+             "currentModel":"remote-model","switchModel":{"available":true},"switchReasoning":{"available":true},
+             "switchServiceTier":{"available":true},"workspace":{"routingVersion":\(switched ? 3 : 2),
+                "roleId":"remote-agent","roleName":"Remote role","taskId":"task:new","superAgentEnabled":false,"superAgentRevision":4,
+                "switchProvider":{"available":true},"updatePermissions":{"available":true},"sandbox":"read-only","approvalPolicy":"on-request",
+                "providers":[{"id":"engine","name":"Engine","available":true,"capabilities":["session.create","configuration.model.list",
+                  "configuration.model.switch","configuration.reasoning.switch","configuration.serviceTier.switch","usage.account.read","usage.session.read"]},
+                  {"id":"other","name":"Other","available":true,"capabilities":["session.create","configuration.model.list","configuration.model.switch"]}]},
              "readMessages":true,"send":{"available":true},"stop":{"available":true},"readiness":"ready"}
             """
             return (Data(data.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+        if path == "/client/v1/sessions/logical:thread/composer" {
+            let body = try request.httpBody.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(body?["expectedRoutingVersion"] as? Int, switched ? 3 : 2)
+            }
+            if let settings = body?["permissions"] as? [String: String] {
+                XCTAssertEqual(settings, ["sandbox": "workspace-write", "approvalPolicy": "on-request"])
+                return try json(#"{"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","routingVersion":2,"sandbox":"workspace-write","approvalPolicy":"on-request"}"#)
+            }
+            if let target = body?["switchProvider"] as? [String: Any] {
+                XCTAssertEqual(target["providerId"] as? String, "other")
+                XCTAssertEqual(target["confirmed"] as? Bool, true)
+                switched = true
+                return try json(#"{"schemaVersion":1,"sessionId":"session:thread","logicalSessionId":"logical:thread","routingVersion":2,"providerId":"other","status":"committed"}"#)
+            }
+            let provider = switched || url.query == "providerId=other" ? "other" : "engine"
+            let model = body?["model"] as? String ?? "remote-model"
+            let tier = body?["serviceTier"] as? String ?? "default"
+            let level = body?["reasoningLevel"] as? String ?? "medium"
+            return try json("""
+            {"schemaVersion":1,"sessionId":"session:thread","providerId":"\(provider)","routingVersion":\(switched ? 3 : 2),
+             "currentModel":"\(model)","currentServiceTier":"\(tier)","currentReasoningLevel":"\(level)",
+             "models":[{"id":"remote-model","name":"\(provider) model","reasoningLevels":["medium","high"],
+                        "serviceTiers":[{"id":"priority","name":"Fast"}]}],
+             "switchModel":{"available":true},"switchReasoning":{"available":true},"switchServiceTier":{"available":true}}
+            """)
         }
         let input = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any]
         let id = try XCTUnwrap(input?["requestId"] as? String)
         var result: [String: Any] = ["schemaVersion": 1, "requestId": id, "status": "completed",
                                      "updatedAt": "now", "sessionId": "source", "kind": "create_task"]
         switch path {
+        case "/client/v1/sessions/logical:thread/update":
+            XCTAssertEqual(input?["coordinationEnabled"] as? Bool, true)
+            result["sessionId"] = ""
+            result["kind"] = "task_update"
+            result["entityResult"] = ["logicalSessionId": "logical:thread", "sessionId": "session:thread",
+                "taskId": "task:new", "coordinationEnabled": true, "resourceVersion": 5]
         case "/client/v1/projects/create":
             XCTAssertEqual(input?["directoryPath"] as? String, "/remote/demo")
             XCTAssertEqual(input?["description"] as? String, "detail")
@@ -90,6 +132,74 @@ private actor RemoteRequests {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
+    @MainActor func testRemoteComposerUsesTargetActionsRoleUsageAndVersionedSettings() async throws {
+        let log = RemoteRequests()
+        let baseURL = try XCTUnwrap(URL(string: "http://127.0.0.1"))
+        let base = BackendTransport(endpoint: try BackendEndpoint(baseURL),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let host = ClientSharedHost(hostId: UUID(), name: "Device", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: host)
+        let scope = try XCTUnwrap(route.workspaceScope)
+        let store = AppStateStore()
+        let backend = BackendClient(appState: store)
+        let target = RemoteProjectTarget(host: .shared(host), transport: route, id: "p", name: "Demo")
+        _ = try store.deviceProjects.insert(target, created: true)
+        let initial = TaskSession.workspace(scope, owner: "logical:thread", task: "task:new", project: "p", title: "T",
+            role: "remote-agent", updated: "now", status: "complete")
+        store.deviceProjects.accept(initial)
+        await backend.refreshWorkspaceCapabilities(for: initial)
+        let session = try XCTUnwrap(store.session(initial.id))
+        XCTAssertEqual(session.workspaceConfiguration?.roleName, "Remote role")
+        XCTAssertTrue(session.canSwitchProviderNow)
+        XCTAssertEqual(session.actions?.switchServiceTier?.available, true)
+        XCTAssertEqual(session.actions?.updatePermissions?.available, true)
+        XCTAssertEqual(session.superAgentEnabled, false)
+        let catalog = ProviderCatalogStore(baseURL: baseURL, publishError: { _ in })
+        catalog.bind(target, session: session)
+        XCTAssertEqual(catalog.agentProviders.map(\.displayName), ["Engine", "Other"])
+        XCTAssertTrue(catalog.agentProviders[0].supports("usage.account.read"))
+        XCTAssertTrue(catalog.agentProviders[0].supports("usage.session.read"))
+        XCTAssertFalse(catalog.agentProviders[1].supports("usage.account.read"))
+        let models = try await catalog.fetchModels(for: "engine", forceRefresh: false)
+        let other = try await catalog.fetchModels(for: "other", forceRefresh: false)
+        XCTAssertEqual(models.models.first?.name, "engine model")
+        XCTAssertEqual(other.models.first?.name, "other model")
+        XCTAssertTrue(catalog.modelLoadError(ClientServiceFailure(statusCode: 500, code: "ENOENT"), provider: "engine").contains("Device"))
+        let permissions = try await backend.configureComposer(session: session,
+            setting: .permissions(sandbox: "workspace-write", approvalPolicy: "on-request"))
+        XCTAssertEqual(permissions.external?.sandbox, "workspace-write")
+        let fast = try await backend.configureComposer(session: permissions, setting: .serviceTier("priority"))
+        XCTAssertEqual(fast.external?.currentServiceTier, "priority")
+        let reasoning = try await backend.configureComposer(session: fast, setting: .reasoning("high"))
+        XCTAssertEqual(reasoning.external?.currentReasoningLevel, "high")
+        try await backend.setWorkspaceSuperMode(true, session: reasoning)
+        let active = try XCTUnwrap(store.session(session.id))
+        XCTAssertEqual(active.superAgentEnabled, true)
+        XCTAssertEqual(active.workspaceMode?.revision, 5)
+        let refreshed = TaskSession.workspace(scope, owner: "logical:thread", task: "task:new", project: "p",
+            title: "T", role: "remote-agent", updated: "later", status: "complete", existing: active)
+        XCTAssertEqual(refreshed.actions, active.actions)
+        XCTAssertEqual(refreshed.workspaceConfiguration, active.workspaceConfiguration)
+        XCTAssertEqual(refreshed.superAgentEnabled, true)
+        let status = await backend.switchComposerProvider(session: active, to: "other")
+        XCTAssertEqual(status, .committed)
+        let switched = try XCTUnwrap(store.session(session.id))
+        XCTAssertEqual(switched.external?.provider, "other")
+        XCTAssertEqual(switched.superAgentEnabled, true)
+        let model = try await backend.configureComposer(session: switched, setting: .model("second"))
+        XCTAssertEqual(model.external?.currentModel, "second")
+        do {
+            _ = try await backend.configureComposer(session: active, setting: .model("stale"))
+            XCTFail("stale Session must never submit a model change")
+        } catch ClientConnectionError.invalidResponse {}
+        let paths = await log.paths
+        let principals = await log.principals
+        XCTAssertEqual(paths.count, 10)
+        XCTAssertTrue(paths.allSatisfy { $0.contains("/hosts/\(host.id.uuidString.lowercased())/api/client/v1/sessions/logical:thread/") })
+        XCTAssertTrue(principals.allSatisfy { $0 == host.principalId?.uuidString.lowercased() })
+        XCTAssertTrue(store.state.sessions.isEmpty)
+    }
+
     @MainActor func testRemoteDraftUsesScopedCatalogAndRestoresLocalChoicesWithoutReloadingOnTyping() async throws {
         let log = RemoteRequests()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),

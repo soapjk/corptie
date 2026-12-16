@@ -69,7 +69,8 @@ struct SessionComposerPermissionControl: View {
            session.actions?.updatePermissions?.reason != "CAPABILITY_UNSUPPORTED" {
             ComposerPermissionMenu(selection: .init(sandbox: session.external?.sandbox ?? "workspace-write",
                 approval: session.external?.approvalPolicy ?? "on-request"),
-                disabled: !enabled || saving || session.actions?.updatePermissions?.available != true,
+                disabled: !enabled || saving || session.actions?.updatePermissions?.available != true
+                    || session.executionTaskStatus == .running || session.executionTaskStatus == .blocked,
                 compact: compact) { choice in
                     guard !saving, enabled else { return }
                     saving = true

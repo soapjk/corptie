@@ -291,27 +291,53 @@ extension TaskSession {
                           role: String?, updated: String, status: String, parent: String? = nil,
                           existing: TaskSession? = nil) -> TaskSession {
         let id = scope.scopedID(owner)
-        return TaskSession(logicalSessionId: id, parentLogicalSessionId: parent.map(scope.scopedID),
+        var value = TaskSession(logicalSessionId: id, parentLogicalSessionId: parent.map(scope.scopedID),
             id: id, title: title, agent: role ?? "", roleId: role, sessionKind: .worker,
             projectId: scope.scopedID(project), taskId: scope.scopedID(task),
             status: TaskStatus(rawValue: status) ?? .complete, executionStatus: status,
             readiness: existing?.readiness, notReadyReason: existing?.notReadyReason,
             progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
             updatedAt: updated, accent: .cyan, archived: false, pinned: false, sortOrder: nil,
-            capabilities: existing?.capabilities, external: existing?.external)
+            capabilities: existing?.capabilities, external: existing?.external, actions: existing?.actions,
+            workspaceSessionID: existing?.workspaceSessionID, workspaceConfiguration: existing?.workspaceConfiguration,
+            workspaceMode: existing?.workspaceMode)
+        value.superAgentEnabled = existing?.superAgentEnabled
+        return value
     }
 
     mutating func applyWorkspaceCapabilities(_ result: ClientSessionCapabilities, provider: String? = nil) {
+        func action(_ value: ClientSessionCapabilities.Action?) -> SessionActionAvailability {
+            .init(available: value?.available == true,
+                  reason: value == nil ? "CAPABILITY_UNSUPPORTED" : value?.reason, retryable: nil)
+        }
+        let configuration = result.workspace
+        workspaceSessionID = result.sessionId
+        workspaceConfiguration = configuration
+        let mode = ClientSessionSuperMode(capabilities: result)
+        if let previous = workspaceMode, let mode, previous.supersedes(mode) {
+            superAgentEnabled = previous.enabled
+        } else {
+            workspaceMode = mode
+            superAgentEnabled = mode?.enabled
+        }
         readiness = result.send.available && result.readiness != "not_ready" ? .ready : .notReady
         notReadyReason = result.notReadyReason.map { .init(code: $0.code, message: $0.message, retryable: $0.retryable) }
             ?? result.send.reason.map { .init(code: "SESSION_NOT_READY", message: $0, retryable: true) }
         capabilities = .init(canSend: result.send.available, canSendImages: result.sendImages,
             canSwitchModel: result.switchModel?.available, canSwitchReasoning: result.switchReasoning?.available,
-            canInterrupt: result.stop.available, canReconnect: false, canPrepareExecution: false)
+            canInterrupt: result.stop.available, canReconnect: false, canPrepareExecution: result.preparation)
+        actions = .init(resume: nil, prepareExecution: nil, delete: nil, restart: nil, disconnect: nil,
+            send: action(result.send), interrupt: action(result.stop), approve: action(configuration?.approve),
+            switchModel: action(result.switchModel), switchReasoning: action(result.switchReasoning),
+            switchServiceTier: result.switchServiceTier.map { action($0) },
+            updatePermissions: configuration.map { action($0.updatePermissions) },
+            switchWorkspace: action(nil), switchProvider: action(configuration?.switchProvider))
         external = ExternalSession(provider: result.providerId ?? provider ?? external?.provider ?? "",
             threadId: nil, sessionId: nil, agentSessionId: nil, connectionStatus: nil,
             currentModel: result.currentModel, currentReasoningLevel: result.currentReasoningLevel,
-            currentServiceTier: result.currentServiceTier, cwd: nil, sandbox: nil, approvalPolicy: nil, source: nil,
-            logicalSessionId: id, workspace: nil, routingVersion: nil, providerSwitchInFlight: nil, providerTransition: nil)
+            currentServiceTier: result.currentServiceTier, cwd: nil, sandbox: configuration?.sandbox,
+            approvalPolicy: configuration?.approvalPolicy, source: nil,
+            logicalSessionId: id, workspace: nil, routingVersion: configuration?.routingVersion,
+            providerSwitchInFlight: configuration?.switchProvider.reason == "PROVIDER_SWITCH_IN_FLIGHT", providerTransition: nil)
     }
 }

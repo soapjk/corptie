@@ -657,6 +657,73 @@ test("scheduled messages are scoped and deduplicated without immediate model sen
   } finally { await f.close(); }
 });
 
+test("a workspace Session advertises only its target's public controls and binds every edit to the current route", async () => {
+  const host = { ...identity, sshWorkspace: true, serverId: "target" };
+  const owner = "logical:one", sessionId = "session:one";
+  const allowed = { available: true };
+  const session = { sessionKind: "worker", sessionPurpose: "ordinary", agentId: "role:one",
+    superAgentEnabled: false, superAgentRevision: 4, external: { provider: "first", currentModel: "base",
+      sandbox: "read-only", approvalPolicy: "on-request", cwd: "do-not-expose" } };
+  const calls = [], reads = [];
+  const actions = { send: allowed, switchModel: allowed, switchServiceTier: allowed,
+    switchReasoning: allowed, switchProvider: allowed, updatePermissions: allowed };
+  const composer = {
+    writable: true, providers: () => ["first", "second"].map(id => ({ id, name: id.toUpperCase(),
+      capabilities: ["usage.account.read", "usage.session.read"], available: true, supportsModels: true,
+      credentials: "do-not-expose" })),
+    read: async () => ({ providerId: "first", currentModel: "base", models: [] }),
+    models: async id => ({ models: [{ id, name: "Second", secret: "do-not-expose" }] }),
+    update: async (...args) => calls.push(args),
+    switchProvider: async (...args) => { calls.push(args); return { status: "waitingForTurn", transition: "do-not-expose" }; },
+    updatePermissions: async (...args) => { calls.push(args); return { external: args[1] }; }
+  };
+  const api = new ClientSessionAPI({ store: {}, messageStore: { initializeReliableMessageSchema() {} }, imageUploads: {},
+    readSession: async (_id, options) => {
+      reads.push(options);
+      return { sessionId, session, modeTaskId: "task:old", roleName: "Engineer",
+        logical: { logicalSessionId: owner, routingVersion: 7 } };
+    }, actions: () => actions, composer,
+    usage: async (_id, _options, current) => {
+      assert.equal(current, session);
+      return { route: { providerId: "first", model: "base" }, context: { usedTokens: 7 } };
+    } });
+  const capabilities = await api.capabilities(host, owner, { workspace: true });
+  assert.equal(capabilities.workspace.roleName, "Engineer");
+  assert.equal(capabilities.workspace.superAgentEnabled, false);
+  assert.equal(capabilities.workspace.taskId, "task:old");
+  assert.equal(capabilities.workspace.routingVersion, 7);
+  assert.deepEqual(capabilities.workspace.providers.map(p => p.name), ["FIRST", "SECOND"]);
+  assert.ok(capabilities.workspace.providers[0].capabilities.includes("usage.session.read"));
+  assert.equal(JSON.stringify(capabilities).includes("do-not-expose"), false);
+  assert.equal((await api.capabilities(identity, owner, { workspace: true })).workspace, undefined);
+  assert.equal((await api.capabilities(host, owner)).workspace, undefined);
+  assert.deepEqual(reads, [{ includeRoleName: true }, undefined, undefined]);
+  assert.equal((await api.usage(host, owner)).context.usedTokens, 7);
+  const edit = (input, authenticate = () => host) => api.configuration(host, owner, { expectedRoutingVersion: 7, ...input }, authenticate);
+  const alt = await api.configuration(host, owner, null, () => host, "second");
+  assert.equal(alt.providerId, "second");
+  assert.equal(alt.models[0].id, "second");
+  assert.equal(JSON.stringify(alt).includes("do-not-expose"), false);
+  const permissions = { sandbox: "workspace-write", approvalPolicy: "on-request" };
+  await assert.rejects(edit({ model: "test", expectedRoutingVersion: 6 }), { code: "STALE_SESSION_ROUTE" });
+  await assert.rejects(edit({ switchProvider: { providerId: "second", confirmed: false } }), { code: "CONFIRMATION_REQUIRED" });
+  await assert.rejects(edit({ permissions }, () => ({ ...host, deviceId: "different" })), { code: "DEVICE_AUTH_CHANGED" });
+  await assert.rejects(edit({ permissions: { ...permissions, sandbox: "invalid" } }), { code: "INVALID_CONFIGURATION" });
+  await assert.rejects(api.configuration(identity, owner, { expectedRoutingVersion: 7, permissions }, () => identity),
+    { code: "CAPABILITY_UNSUPPORTED" });
+  actions.updatePermissions = { available: false, reason: "SESSION_BUSY" };
+  await assert.rejects(edit({ permissions }), { code: "SESSION_BUSY" });
+  assert.deepEqual(calls, []);
+  actions.updatePermissions = allowed;
+  assert.equal((await edit({ permissions })).sandbox, "workspace-write");
+  const switched = await edit({ switchProvider: { providerId: "second", confirmed: true } });
+  assert.equal(switched.status, "waitingForTurn");
+  assert.equal(Object.hasOwn(switched, "transition"), false);
+  assert.equal((await edit({ serviceTier: "priority" })).routingVersion, 7);
+  assert.deepEqual(calls, [[sessionId, permissions, 7], [sessionId, "second", undefined, 7],
+    [sessionId, "serviceTier", "priority", { expectedLogicalSessionId: owner, expectedRoutingVersion: 7 }]]);
+});
+
 test("composer configuration resolves Session identity and uses neutral callbacks", async () => {
   const f = await fixture();
   try {

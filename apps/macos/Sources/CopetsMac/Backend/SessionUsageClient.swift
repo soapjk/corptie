@@ -41,6 +41,10 @@ final class SessionUsageClient: SessionUsageServing {
             let route = try DesktopSessionSync.workspace(sessionID)
             let usage = try await ClientSessionAPI(transport: route.transport)
                 .usage(sessionId: route.owner, freshAccount: requireFreshAccount)
+            guard let session = AppStateStore.shared.session(sessionID),
+                  try AppStateStore.shared.deviceProjects.route(for: sessionID) === route.transport,
+                  usage.sessionId == route.owner || session.workspaceSessionID == nil || usage.sessionId == session.workspaceSessionID
+            else { throw ClientConnectionError.invalidResponse }
             return usage.hostSessionUsage
         }
         return try await api.usage(sessionID: sessionID, requireFreshAccount: requireFreshAccount)

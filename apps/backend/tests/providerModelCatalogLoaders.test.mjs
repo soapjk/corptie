@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { acpModelCatalog, createProviderModelCatalogLoaders } from "../src/adapters/providerModelCatalogLoaders.mjs";
 
@@ -40,6 +40,31 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   assert.deepEqual(catalog.models.map(row => row.serviceTiers), [fast, fast, []]);
   assert.deepEqual(catalog.models.map(row => row.audioInput), [undefined, true, undefined]);
   assert.deepEqual(catalog.models[1].reasoningLevels, ["high"]);
+});
+
+test("a host without a default workspace can list models without creating a directory or retrying a missing executable", async () => {
+  const missing = join(tmpdir(), `corptie-absent-catalog-${process.pid}`, "workspace");
+  const calls = [];
+  const loader = createProviderModelCatalogLoaders({
+    defaultWorkspacePath: () => missing, codexCommand: () => "codex", codexEnvironment: () => ({}),
+    connect: async ({ cwd }) => {
+      calls.push(cwd);
+      if (calls.length > 1) throw Object.assign(new Error("executable missing"), { code: "ENOENT" });
+      return {
+        handshake: { agentCapabilities: { sessionCapabilities: { options: {} } } },
+        agent: { request: async (method, input) => {
+          assert.equal(method, "session/options");
+          assert.equal(input.cwd, cwd);
+          return { models: { currentModelId: "test", availableModels: [{ modelId: "test", name: "Test" }] } };
+        } }, close() {}
+      };
+    }
+  });
+  const catalog = await loader.loadCodexModels();
+  assert.equal(catalog.models[0].id, "test");
+  assert.equal(await loader.loadCodexModels(), catalog);
+  await assert.rejects(loader.loadCodexModels({ refresh: true }), { code: "ENOENT" });
+  assert.deepEqual(calls, [homedir(), homedir()]);
 });
 
 test("ACP catalog discovery uses the selected account and releases each discovery session", async () => {

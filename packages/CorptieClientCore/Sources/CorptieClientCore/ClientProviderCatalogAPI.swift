@@ -74,6 +74,17 @@ public struct ComposerServiceTier: Equatable, Sendable {
 }
 
 public struct ClientCatalogProvider: Identifiable, Decodable, Equatable, Sendable {
+    public init(sessionProvider: ClientSessionCapabilities.Workspace.Provider) {
+        id = sessionProvider.id
+        displayName = sessionProvider.name
+        executionEnabled = sessionProvider.available
+        transport = "workspace"
+        aliases = []
+        capabilities = sessionProvider.capabilities
+        runtime = .init(lifecycle: "managed")
+        configuration = .init(fields: [])
+    }
+
     public init(workspaceProvider id: String, name: String, available: Bool, models: Bool,
                 reasoning: Bool? = nil, serviceTier: Bool = false, accountUsage: Bool = false) {
         self.id = id

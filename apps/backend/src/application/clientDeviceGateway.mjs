@@ -285,8 +285,10 @@ export class ClientDeviceGateway {
       if (verificationRead && [...url.searchParams.keys()].some(key => !['instructionId','before'].includes(key))) throw deviceError('REQUEST_NOT_ALLOWED',403);
       const queue = /^\/client\/v1\/sessions\/([^/]+)\/message-queue$/.exec(path);
       const queueCursor = queue && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("after");
+      const composerCatalog = conversation?.[2] === "composer" && request.method === "GET"
+        && url.searchParams.size === 1 && url.searchParams.has("providerId");
       const syncReceipt = commandReceipt && request.method === "GET" && url.search === "?protocol=session-sync-v1";
-      if (url.search && !(hostRead && !hostRead[2] && request.method === "GET") && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
+      if (url.search && !composerCatalog && !(hostRead && !hostRead[2] && request.method === "GET") && !queueCursor && !syncReceipt && !verificationRead && !checklistRead && !progressRead && !resource && !search && !inventory && !taskHierarchy && !sessionHierarchy && !sessionArtifacts && !control && !eventV2 && !worktreeRepository
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(projectTasks && request.method === "GET")
@@ -906,8 +908,12 @@ export class ClientDeviceGateway {
             () => this.authenticateRequest(request)));
         }
         if (conversation[2] === "composer" && ["GET", "POST"].includes(request.method)) {
+          if (identity.sshWorkspace && request.method === "POST" && !this.resourceWritesAllowed) {
+            throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          }
           const input = request.method === "POST" ? await body(request, 4096) : null;
-          const result = await this.sessionAPI.configuration(this.authenticateRequest(request), sessionId, input);
+          const result = await this.sessionAPI.configuration(this.authenticateRequest(request), sessionId, input,
+            () => this.authenticateRequest(request), composerCatalog ? url.searchParams.get("providerId") : null);
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
@@ -958,7 +964,11 @@ export class ClientDeviceGateway {
           return reply(response, 200, await this.sessionAPI.readReceipt(this.authenticateRequest(request), sessionId, input));
         }
         if (request.method === "GET" && conversation[2] === "capabilities") {
-          return reply(response, 200, await this.sessionAPI.capabilities(identity, sessionId));
+          const result = await this.sessionAPI.capabilities(identity, sessionId, {
+            workspace: request.headers.accept === "application/json; profile=corptie-workspace-session"
+          });
+          this.authenticateRequest(request);
+          return reply(response, 200, result);
         }
         if (request.method === "GET" && conversation[2] === "usage") {
           const freshAccountValues = url.searchParams.getAll("freshAccount");

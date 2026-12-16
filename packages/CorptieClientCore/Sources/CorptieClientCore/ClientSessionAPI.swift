@@ -388,10 +388,32 @@ public struct ClientSessionCapabilities: Decodable, Sendable {
         public let maximumAgeSeconds: Int
         public let messageIdentityVersion: Int?
     }
-    public struct Action: Decodable, Sendable {
+    public struct Action: Decodable, Equatable, Sendable {
         public let available: Bool
         public let reason: String?
     }
+    /// Optional on older hosts. Only the authenticated target can advertise its controls.
+    public struct Workspace: Decodable, Equatable, Sendable {
+        public struct Provider: Decodable, Equatable, Sendable {
+            public let id: String
+            public let name: String
+            public let available: Bool
+            public let capabilities: [String]
+        }
+        public let providers: [Provider]
+        public let roleId: String?
+        public let roleName: String?
+        public let routingVersion: Int?
+        public let switchProvider: Action
+        public let approve: Action?
+        public let updatePermissions: Action
+        public let sandbox: String?
+        public let approvalPolicy: String?
+        public let taskId: String?
+        public let superAgentEnabled: Bool?
+        public let superAgentRevision: Int?
+    }
+    public let workspace: Workspace?
     public let schemaVersion: Int
     public let sessionId: String
     public let readMessages: Bool
@@ -580,6 +602,8 @@ public struct ClientComposerConfiguration: Decodable, Sendable {
         public let serviceTiers: [ClientModelServiceTier]?
     }
     public let modelCatalogScope: String?
+    public var providerId: String? = nil
+    public var routingVersion: Int? = nil
     public let defaultModel: String?
     public let defaultReasoningLevel: String?
     public let schemaVersion: Int
@@ -702,8 +726,13 @@ public struct ClientSessionAPI: Sendable {
               page.items.contains(where: { $0.id == messageID }) else { throw ClientConnectionError.invalidResponse }
         return page
     }
-    public func capabilities(sessionId: String) async throws -> ClientSessionCapabilities {
-        try await read(transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "capabilities"]))
+    public func capabilities(sessionId: String, includeWorkspace: Bool = false) async throws -> ClientSessionCapabilities {
+        var request = try transport.endpoint.request(path: ["client", "v1", "sessions", sessionId, "capabilities"])
+        if includeWorkspace {
+            guard transport.workspaceScope != nil else { throw ClientConnectionError.outsideEndpoint }
+            request.setValue("application/json; profile=corptie-workspace-session", forHTTPHeaderField: "Accept")
+        }
+        return try await read(request)
     }
     /// Called only on explicit microphone activation. Old hosts and models
     /// without a declared audio modality must not start recording.
@@ -804,6 +833,77 @@ public struct ClientSessionAPI: Sendable {
         let result = try await fetchComposer(sessionId: sessionId, update: update)
         await transport.modelCatalogs.remember(result)
         return result
+    }
+
+    /// Settings use the logical owner on the wire and the resolved Session in the response.
+    /// Reconcile only that exact pair. A failed mutation is never automatically retried.
+    public func workspaceComposer(owner: String, sessionID: String, provider: String, version: Int?, browsing: Bool = false,
+                                  setting: ClientHostSessionSetting? = nil) async throws -> ClientComposerConfiguration {
+        guard transport.workspaceScope != nil else { throw ClientConnectionError.outsideEndpoint }
+        let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
+        var fields = [String: ClientInspectorValue]()
+        switch setting {
+        case .model(let model): fields["model"] = .string(model)
+        case .reasoning(let level): fields["reasoningLevel"] = .string(level)
+        case .serviceTier(let tier): fields["serviceTier"] = .string(tier)
+        case .permissions: throw ClientConnectionError.invalidResponse
+        case nil: break
+        }
+        let result: ClientComposerConfiguration
+        if browsing {
+            guard fields.isEmpty, version != nil else { throw ClientConnectionError.invalidResponse }
+            result = try await read(transport.endpoint.request(path: ["client", "v1", "sessions", id, "composer"],
+                query: [.init(name: "providerId", value: provider)]))
+        } else if fields.isEmpty {
+            result = try await fetchComposer(sessionId: id)
+        } else {
+            if let version { fields["expectedRoutingVersion"] = .number(Double(version)) }
+            result = try await read(postRequest(path: ["client", "v1", "sessions", id, "composer"], body: fields))
+        }
+        guard result.sessionId == sessionID, result.routingVersion == version,
+              result.providerId == provider || (version == nil && result.providerId == nil) else {
+            throw ClientConnectionError.invalidResponse
+        }
+        if !browsing { await transport.modelCatalogs.remember(result) }
+        return result
+    }
+
+    public enum ProviderSwitchStatus: String, Decodable, Sendable { case committed, waitingForTurn }
+    private struct WorkspaceUpdate: Decodable {
+        let logicalSessionId: String
+        let sessionId: String
+        let routingVersion: Int
+        let sandbox: String?
+        let approvalPolicy: String?
+        let providerId: String?
+        let status: ProviderSwitchStatus?
+    }
+
+    private func workspaceUpdate(owner: String, sessionID: String, version: Int, key: String,
+                                 value: [String: ClientInspectorValue]) async throws -> WorkspaceUpdate {
+        guard transport.workspaceScope != nil else { throw ClientConnectionError.outsideEndpoint }
+        let id = try ClientSessionOwnershipContract.requireLogicalID(owner)
+        let fields: [String: ClientInspectorValue] = [key: .object(value), "expectedRoutingVersion": .number(Double(version))]
+        let result: WorkspaceUpdate = try await read(postRequest(path: ["client", "v1", "sessions", id, "composer"], body: fields))
+        guard result.logicalSessionId == id, result.sessionId == sessionID, result.routingVersion == version else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return result
+    }
+
+    public func switchWorkspaceProvider(owner: String, sessionID: String, version: Int,
+                                        to provider: String) async throws -> ProviderSwitchStatus {
+        let result = try await workspaceUpdate(owner: owner, sessionID: sessionID, version: version,
+            key: "switchProvider", value: ["providerId": .string(provider), "confirmed": .bool(true)])
+        guard result.providerId == provider, let status = result.status else { throw ClientConnectionError.invalidResponse }
+        return status
+    }
+
+    public func setWorkspacePermissions(owner: String, sessionID: String, version: Int,
+                                         sandbox: String, approvalPolicy: String) async throws {
+        let result = try await workspaceUpdate(owner: owner, sessionID: sessionID, version: version,
+            key: "permissions", value: ["sandbox": .string(sandbox), "approvalPolicy": .string(approvalPolicy)])
+        guard result.sandbox == sandbox, result.approvalPolicy == approvalPolicy else { throw ClientConnectionError.invalidResponse }
     }
 
     private func fetchComposer(sessionId: String, update: [String: String]? = nil) async throws -> ClientComposerConfiguration {
@@ -1149,6 +1249,17 @@ public struct ClientSessionAPI: Sendable {
     }
     public func taskCommand<Body: Encodable>(logicalSessionID: String?, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ClientSessionOwnershipContract.path(logicalSessionID, operation: command.rawValue, paired: true), body: body)
+    }
+    public func setSuperMode(_ enabled: Bool, for mode: ClientSessionSuperMode) async throws -> ClientSessionSuperMode {
+        let requestID = UUID().uuidString
+        var input = ClientTaskUpdate(requestId: requestID)
+        input.coordinationEnabled = enabled
+        let receipt = try await taskCommand(logicalSessionID: mode.ownerID, command: .update, body: input)
+        if let code = receipt.errorCode { throw ClientServiceFailure(statusCode: 409, code: code) }
+        guard mode.confirms(receipt, requestID: requestID, enabled: enabled),
+              let result = receipt.entityResult, let changed = ClientSessionSuperMode(result: result)
+        else { throw ClientConnectionError.invalidResponse }
+        return changed
     }
     public func historicalTaskSession(taskID: String, paired: Bool = true) async throws -> ClientHistoricalTaskSession {
         let value: ClientHistoricalTaskSession = try await read(transport.endpoint.request(path:

@@ -30,6 +30,22 @@ export function startClientDeviceGateway({
   warmMessageSession = null, liveToolItems = null, sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
+  const projectProviders = () => {
+    const caps = AGENT_PROVIDER_CAPABILITIES;
+    const required = [caps.SESSION_CREATE, caps.WORKSPACE_BIND, caps.SESSION_RESUME, caps.CONVERSATION_SEND];
+    return agentProviderRegistry.descriptors().map(descriptor => {
+      const supports = capability => agentProviderRegistry.supports(descriptor.id, capability);
+      return {
+        id: descriptor.id, name: descriptor.displayName, available: required.every(supports),
+        supportsModels: supports(caps.MODEL_LIST), supportsReasoning: supports(caps.REASONING_SWITCH),
+        supportsServiceTier: supports(caps.SERVICE_TIER_SWITCH),
+        supportsAccountUsage: supports(caps.ACCOUNT_QUOTA_OVERVIEW_READ),
+        // Only public composer capabilities. No runtime configuration, paths or account details.
+        capabilities: [caps.SESSION_CREATE, caps.MODEL_LIST, caps.MODEL_SWITCH, caps.REASONING_SWITCH,
+          caps.SERVICE_TIER_SWITCH, caps.ACCOUNT_USAGE_READ, caps.SESSION_USAGE_READ].filter(supports)
+      };
+    });
+  };
   void startDeviceAccess({ getSshWorkspaceServices, directory: join(store.dataRoot, "client-devices"), preview: developmentPreview,
     verificationBudgetService, executionChecklistService,userDecisionNotices: () => projectService.childTaskDiscardService?.pendingNotices() ?? [],
     resourceWritesAllowed: !developmentPreview,
@@ -115,16 +131,7 @@ export function startClientDeviceGateway({
             : projectSessionStartApplicationService.retryTaskStartup(input);
         },
         options: async (_id, selectedProviderId) => {
-          const required = [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND,
-            AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND];
-          const providers = agentProviderRegistry.descriptors().map(descriptor => ({
-            id: descriptor.id, name: descriptor.displayName,
-            available: required.every(capability => agentProviderRegistry.supports(descriptor.id, capability)),
-            supportsModels: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.MODEL_LIST),
-            supportsReasoning: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.REASONING_SWITCH),
-            supportsServiceTier: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH),
-            supportsAccountUsage: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.ACCOUNT_QUOTA_OVERVIEW_READ)
-          }));
+          const providers = projectProviders();
           const defaults = storeSettings.settings().newSessionDefaults ?? {};
           const defaultProviderId = defaults.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId;
           const taskDefaults = resolveTaskCreationDefaults({}, defaults, agentProviderRegistry.defaultProviderId);
@@ -201,22 +208,36 @@ export function startClientDeviceGateway({
         readResource: async (id, itemId, path) => chatResourceService.readMessageResource(await requireAsyncSessionReference(id), itemId, path)
       },
       composer: {
+        providers: projectProviders,
+        writable: !developmentPreview,
+        models: provider => sessionApplicationService.listModels(provider),
+        switchProvider: developmentPreview ? null : switchSessionProvider,
+        updatePermissions: developmentPreview ? null : async (id, permissions, routingVersion) => {
+          const reference = await requireAsyncSessionReference(id);
+          const session = await sessionApplicationService.updatePermissions(id, permissions,
+            { source: { type: "device" }, expectedRoutingVersion: routingVersion,
+              expectedProviderBindingId: reference.bindingId, expectedLogicalSessionId: reference.logicalSessionId });
+          emitEvent("SessionPermissionsChanged", {
+            sessionId: reference.sessionId, logicalSessionId: reference.logicalSessionId, ...permissions
+          }, { sessionId: reference.sessionId });
+          return session;
+        },
         scope: provider => modelCatalogScope?.(agentProviderRegistry.resolveId(provider)) ?? null,
         read: id => sessionApplicationService.listModelsForSession(id),
-        update: async (id, key, value) => {
+        update: async (id, key, value, context) => {
           const reference = await requireAsyncSessionReference(id);
           let event;
           switch (key) {
             case "model":
-              await sessionApplicationService.switchModel(id, value);
+              await sessionApplicationService.switchModel(id, value, context);
               event = "SessionModelChanged";
               break;
             case "reasoningLevel":
-              await sessionApplicationService.switchReasoning(id, value);
+              await sessionApplicationService.switchReasoning(id, value, context);
               event = "SessionReasoningChanged";
               break;
             case "serviceTier":
-              await sessionApplicationService.switchServiceTier(id, value);
+              await sessionApplicationService.switchServiceTier(id, value, context);
               event = "SessionServiceTierChanged";
               break;
             default: throw new TypeError("Unsupported composer setting");
@@ -234,8 +255,8 @@ export function startClientDeviceGateway({
       },
       cachedAccountUsage: getGatewayUsage,
       accountScope: developmentPreview ? null : (id, provider) => sessionApplicationService.accountUsageScope(id, provider),
-      usage: (sessionId, { requireFreshAccount = false } = {}) =>
-        readSessionUsage(sessionId, undefined, { requireFreshAccount }),
+      usage: (sessionId, { requireFreshAccount = false } = {}, session) =>
+        readSessionUsage(sessionId, session, { requireFreshAccount }),
       // Same services the desktop entity routes call; the device layer adds permission, DTO and receipt boundaries.
       entityCommands: {
         childDelivery: { service:()=>projectService.childTaskDeliveryService, completion:()=>projectService.taskCompletionService },
@@ -259,7 +280,8 @@ export function startClientDeviceGateway({
           return projectService.deleteProject(projectId);
         }
       },
-      readSession: id => messageStore.getSessionReferenceData(id) }) })
+      readSession: (id, options) => options ? messageStore.getSessionReferenceData(id, options)
+        : messageStore.getSessionReferenceData(id) }) })
     .then(gateway => { onReady(gateway); })
     .catch(() => console.error("[client-devices] remote gateway unavailable; check explicit TLS configuration"));
 }

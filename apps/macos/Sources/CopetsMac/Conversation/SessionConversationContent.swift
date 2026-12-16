@@ -1068,11 +1068,12 @@ struct SessionConversationSurface: View {
 
     private var replyIdentity: ConversationReplyIdentity? {
         guard let session = selectedSession else { return nil }
-        let roles = renderInputs?.roles ?? EntityAPIClient.shared.roles
+        let remote = ClientWorkspaceScope.isScoped(session.id)
+        let roles = renderInputs?.roles ?? (remote ? [] : EntityAPIClient.shared.roles)
         let agent = roles.first { $0.roleId == session.roleId }
-        let providers = backendClient.modelCatalog.agentProviders
-        return ConversationReplyIdentity(roleID: agent?.roleId ?? session.roleId ?? session.id,
-            name: agent?.name ?? L10n("Role"), avatarPath: agent?.resolvedAvatarPath,
+        let providers = renderInputs?.providers ?? (remote ? [] : backendClient.modelCatalog.agentProviders)
+        return ConversationReplyIdentity(roleID: session.workspaceConfiguration?.roleId ?? agent?.roleId ?? session.roleId ?? session.id,
+            name: session.workspaceConfiguration?.roleName ?? agent?.name ?? L10n("Role"), avatarPath: agent?.resolvedAvatarPath,
             providerLabel: sessionProviderIdentityLabel(
                 providerIdentity: session.external?.provider,
                 legacyAgentLabel: session.agent, providers: providers),

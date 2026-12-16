@@ -134,9 +134,10 @@ export class ClientInspectorAPI {
         offset: input.offset, limit: 65536, turnExecutionId: `device-inspector:${identity.deviceId}:${input.readId}`
       });
     }
-    if (resource === "trace") {
+    if (resource === "turn" || resource === "trace") {
       const summary = await this.observability.summary(input.id, { kind: "local_user" });
       if (!summary || summary.identity.logicalSessionId !== (scope.logicalSessionId ?? scope.sessionId)) throw deviceError("TURN_NOT_CURRENT", 409);
+      if (resource === "turn") return summary;
       return this.observability.spans(input.id, { cursor: input.cursor, limit: 100, context: { kind: "local_user" } });
     }
     if (resource === "memory-audit") {

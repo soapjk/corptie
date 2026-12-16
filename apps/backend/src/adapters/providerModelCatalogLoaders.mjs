@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { connectAcpAgent } from "./acpConnection.mjs";
 import { openAcpSession } from "./acpSession.mjs";
 import { codexFastModeOption } from "../utils/codexRuntimeConfig.mjs";
@@ -58,7 +60,16 @@ export function createProviderModelCatalogLoaders({
     const saved = cache.get(providerId);
     if (!options.refresh && saved?.accountDir === accountDir && saved?.executable === executable
         && Date.now() - saved.loadedAt < 300_000) return saved.payload;
-    const cwd = defaultWorkspacePath();
+    // A host used only for Git projects need never have created ~/corptie.
+    // Discovery is account-level. Never create a workspace or change the cwd of a real turn.
+    const preferred = defaultWorkspacePath();
+    let cwd = preferred;
+    try {
+      if (!(await stat(preferred)).isDirectory()) cwd = homedir();
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      cwd = homedir();
+    }
     const connection = await connect({ providerId, cwd, env, executable,
       ...(providerId === "codex-app-server" && {
         clientCapabilities: { _meta: { jetbrains: { air: { version: 1, capabilities: [] } } } }

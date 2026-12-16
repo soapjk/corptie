@@ -114,7 +114,7 @@ struct SessionNotReadyComposerSurface: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.orange)
 
-            if reason.shouldOfferRestartRecovery {
+            if reason.shouldOfferRestartRecovery && !ClientWorkspaceScope.isScoped(session.id) {
                 Text(reason.presentationMessage)
                     .font(.caption)
                     .foregroundStyle(.secondary)
