@@ -9,6 +9,7 @@ import UserNotifications
 enum CorptieBackendSupervisor {
     private static let productionQueue = DispatchQueue(label: "com.corptie.backend.launch")
     nonisolated private static let label = "com.corptie.backend"
+    private static var starting = false
     private static var developmentBackendProcess: Process?
     private static var developmentBackendLogHandle: FileHandle?
 
@@ -20,7 +21,7 @@ enum CorptieBackendSupervisor {
         }
     }
 
-    static func ensureProductionBackendStarted() {
+    static func ensureProductionBackendStarted(recovery: Bool = false) {
         guard CorptieAppEnvironment.canManageProductionBackend else {
             return
         }
@@ -28,7 +29,18 @@ enum CorptieBackendSupervisor {
             return
         }
 
-        productionQueue.async { startProductionJob(bundledPlist: bundledPlist) }
+        guard !starting else { return }
+        starting = true
+        productionQueue.async {
+            // A retry may overlap a slow startup or a migration. Never
+            // replace a registered job or its configuration in that case.
+            if recovery, isLaunchAgentLoaded() {
+                _ = try? runLaunchctl(["kickstart", "gui/\(getuid())/\(label)"])
+            } else {
+                startProductionJob(bundledPlist: bundledPlist)
+            }
+            Task { @MainActor in starting = false }
+        }
     }
 
     nonisolated private static func startProductionJob(bundledPlist: URL) {
@@ -234,5 +246,107 @@ enum CorptiePermissionManager {
                 break
             }
         }
+    }
+}
+
+extension CorptieBackendSupervisor {
+    // Start after first connectivity. A live service must never be killed on a
+    // probe timeout: it may own an active turn or a database migration.
+    static func monitorHealth() async {
+        var misses = 0
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for: .seconds(15))
+                let _: BackendHealthSnapshot = try await FirstRunSetupAPI.request(.health)
+                misses = 0
+            } catch {
+                guard !Task.isCancelled else { return }
+                misses += 1
+                if misses == 3 { _ = await captureDiagnostics() }
+            }
+        }
+    }
+
+    static func captureDiagnostics() async -> String {
+        guard CorptieAppEnvironment.canManageProductionBackend else { return "service=development" }
+        return await Task.detached(priority: .utility) {
+            let service = "gui/\(getuid())/\(label)"
+            var report = "time=\(Date().ISO8601Format())\nservice=\(label)\n"
+            let job = try? runLaunchctl(["print", service])
+            if let pid = job?.split(separator: "\n").compactMap({ line -> Int32? in
+                let parts = line.split(whereSeparator: \.isWhitespace)
+                guard parts.count == 3, parts[0] == "pid", parts[1] == "=" else { return nil }
+                return Int32(parts[2])
+            }).first, pid > 1 {
+                report += "pid=\(pid)\n"
+                let metrics = diagnosticOutput("/bin/ps", ["-p", String(pid), "-o", "etime=,%cpu=,rss=,state="])
+                report += "elapsed cpu% rssKiB state\n" + metrics
+                let sample = diagnosticOutput("/usr/bin/sample", [String(pid), "1", "10", "-file", "/dev/stdout"])
+                // Omit image paths, addresses, process arguments and raw logs.
+                let frames = sample.split(separator: "\n").filter {
+                    $0.contains("  (in ") && !$0.contains("/") && !$0.contains("@")
+                }.prefix(120).map { String($0.prefix(180)) }
+                report += frames.isEmpty ? "sample=unavailable" : frames.joined(separator: "\n")
+            } else {
+                report += job == nil ? "launchAgent=unavailable" : "launchAgent=inactive"
+            }
+            let directory = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Logs/Corptie")
+            let log = directory.appendingPathComponent("backend.err.log")
+            if let handle = try? FileHandle(forReadingFrom: log) {
+                defer { try? handle.close() }
+                if let end = try? handle.seekToEnd() {
+                    try? handle.seek(toOffset: end > 65536 ? end - 65536 : 0)
+                    if let bytes = try? handle.read(upToCount: 65536) {
+                        report += "\n" + diagnosticEvents(bytes)
+                    }
+                }
+            }
+            let url = directory.appendingPathComponent("last-backend-stall.log")
+            do { try Data(report.utf8).write(to: url, options: .atomic) }
+            catch { report += "\nlog=unavailable" }
+            return report
+        }.value
+    }
+
+    // Restrict the copied report to numeric observations and known stage
+    // tokens. Other stderr lines may contain user data or filesystem paths.
+    nonisolated static func diagnosticEvents(_ data: Data) -> String {
+        let tags = ["[backend-event-loop-delay]", "[backend-stall]", "[backend-startup]"]
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line -> String? in
+            guard let tag = tags.first(where: { line.hasPrefix($0 + " ") }),
+                  let event = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(tag.count + 1).utf8)) as? [String: Any]
+            else { return nil }
+            var fields = [tag]
+            for key in ["eventLoopDelayMs", "queueWaitMs", "stalledMs", "elapsedMs"] {
+                if let value = event[key] as? Int { fields.append("\(key)=\(value)") }
+            }
+            if let stage = event["stage"] as? String, stage.hasSuffix(".stalled"),
+               stage.range(of: #"^[a-zA-Z0-9.]{1,64}$"#, options: .regularExpression) != nil {
+                fields.append(stage)
+            }
+            if let workers = event["workers"] as? [[String: Any]] {
+                for worker in workers.prefix(16) {
+                    guard let method = worker["method"] as? String,
+                          method.range(of: #"^[a-zA-Z0-9_]{1,96}$"#, options: .regularExpression) != nil,
+                          let elapsed = worker["elapsedMs"] as? Int else { continue }
+                    fields.append("\(method) elapsedMs=\(elapsed) queueDepth=\(worker["queueDepth"] as? Int ?? 0)")
+                }
+            }
+            return fields.count > 1 ? fields.joined(separator: " ") : nil
+        }.suffix(8).joined(separator: "\n")
+    }
+
+    nonisolated private static func diagnosticOutput(_ executable: String, _ arguments: [String]) -> String {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return "" }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
     }
 }

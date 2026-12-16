@@ -1,3 +1,4 @@
+import { databaseActivity } from "./store/databaseWorkerActivity.mjs";
 import { acceptsBudgetEvent, acceptsChecklistEvent, acceptsChildDeliveryEvent, acceptsCoordinationEvent } from "./domain/coordinationEventInterests.mjs";
 import { isProviderToolItem, providerEnvelope } from "./application/providerEventEnvelope.mjs";
 import { readCurrentDirectUserEvidence } from "./application/directUserMessageEvidence.mjs";
@@ -443,6 +444,7 @@ const dshLivePublisher = createDshLivePublisher({
 });
 const { publishDshPromptStart, publishDshPromptFailure } = dshLivePublisher;
 const runtimeActivity = new BackendRuntimeActivity({
+  workerActivity: () => databaseActivity(dataLocation.dbPath),
   emitEvent,
   tickAgentWorkQueue: (...args) => tickAgentWorkQueue(...args),
   updateMockProgress
@@ -450,7 +452,9 @@ const runtimeActivity = new BackendRuntimeActivity({
 const reportedUnclassifiedProviderSessionIds = new Set();
 const sessionCollaborationV2Enabled = process.env.CORPTIE_SESSION_COLLABORATION_V2 !== "0";
 const dataLocation = new StoreDataLocation();
+startupStage("resolveDataPath");
 await dataLocation.resolveDataPath();
+startupStage("dataPathReady");
 const storeSettings = new StoreSettings({
   getConfiguration: () => dataLocation.config,
   getDataRoot: () => dataLocation.dataRoot,

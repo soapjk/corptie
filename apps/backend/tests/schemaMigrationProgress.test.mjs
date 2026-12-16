@@ -85,3 +85,10 @@ test("the installer waits on upgrade progress instead of a fixed attempt count",
   assert.match(script, /schemaMigration/);
   assert.match(script, /migration_last_progress/);
 });
+
+test("only an uninterrupted backup quick_check can wait up to the absolute cap", async () => {
+  const script = await readFile(new URL("../../../scripts/rebuild-install-restart-production.sh", import.meta.url), "utf8");
+  assert.match(script, /migration.phase === "backup" && migration.step === "quick_check"/);
+  assert.match(script, /migration_key\}" != "backup.quick_check" \]\] && .*MIGRATION_STALL_SECONDS/);
+  assert.match(script, /now_seconds - migration_started >= MIGRATION_HARD_CAP_SECONDS/);
+});

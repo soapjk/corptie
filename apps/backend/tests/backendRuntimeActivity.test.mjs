@@ -35,3 +35,14 @@ test("maintenance wait contains rejection and releases settled task ownership", 
   assert.deepEqual(results.map(result => result.status), ["fulfilled", "rejected"]);
   assert.equal(activity.maintenance.size, 0);
 });
+
+test("stall reports bound active operations and exclude request data", async () => {
+  const { stalledWorkers } = await import("../src/application/backendRuntimeActivity.mjs");
+  const worker = { method: "read", threadId: 2, elapsedMs: 5000, queueDepth: 3, phase: "executing",
+    requestId: "private", args: ["private"], sqlFingerprint: "private" };
+  assert.deepEqual(stalledWorkers([{ ...worker, elapsedMs: 4999 }]), []);
+  const result = stalledWorkers(Array(24).fill(worker));
+  assert.equal(result.length, 16);
+  assert.equal(result[0].queueDepth, 3);
+  assert.ok(!JSON.stringify(result).includes("private"));
+});

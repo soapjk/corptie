@@ -546,7 +546,10 @@ while :; do
         }
         const migration = health.schemaMigration;
         if (migration && migration.active === true) {
-          process.stdout.write(String(migration.progressSeq ?? migration.phase ?? "active"));
+          // SQLite quick_check runs as one statement with no intermediate
+          // progress. Keep checking health and enforcing the absolute deadline.
+          const verify = migration.phase === "backup" && migration.step === "quick_check";
+          process.stdout.write(verify ? "backup.quick_check" : String(migration.progressSeq ?? migration.phase ?? "active"));
           process.exitCode = 2;
           return;
         }
@@ -577,7 +580,7 @@ while :; do
     if [[ "${health_output}" != "${migration_key}" ]]; then
       migration_key="${health_output}"
       migration_last_progress=${now_seconds}
-    elif (( now_seconds - migration_last_progress >= MIGRATION_STALL_SECONDS )); then
+    elif [[ "${migration_key}" != "backup.quick_check" ]] && (( now_seconds - migration_last_progress >= MIGRATION_STALL_SECONDS )); then
       echo "Database upgrade made no progress for $((now_seconds - migration_last_progress))s (progress marker ${migration_key})." >&2
       break
     fi

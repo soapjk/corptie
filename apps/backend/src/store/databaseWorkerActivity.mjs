@@ -34,7 +34,7 @@ export function databaseActivity(dbPath) {
     const transaction = Atomics.load(worker.statement, 1);
     const acquiredMicros = Number(Atomics.load(worker.statement, 2));
     active.push({ pool: worker.pool, slot: worker.slot, threadId: worker.threadId, phase: worker.phase,
-      method: worker.method, requestId: worker.requestId, elapsedMs: Math.round(performance.now() - worker.startedAt),
+      queueDepth: worker.queueDepth?.() ?? 0, method: worker.method, requestId: worker.requestId, elapsedMs: Math.round(performance.now() - worker.startedAt),
       ...(transaction === 1n && { writeTransaction: "begin_immediate" }),
       ...(transaction === 2n && { writeTransaction: "acquired",
         ...(acquiredMicros > 0 && { transactionElapsedMs: Math.max(0, Math.round(performance.now() - acquiredMicros / 1000)) }) }),
