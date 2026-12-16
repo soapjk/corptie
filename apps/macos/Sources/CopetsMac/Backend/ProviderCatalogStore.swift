@@ -8,6 +8,9 @@ final class ProviderCatalogStore: ObservableObject {
     @Published private(set) var codexModels: [CodexModel] = []
     @Published private(set) var agentProviders: [AgentProviderDescriptor] = []
     @Published private(set) var defaultSessionProviderId: String?
+    private(set) var registryDefaultProviderId: String?
+    private(set) var workspaceTaskDefaults: SessionModelSelection?
+    private(set) var workspaceChildDefaults: SessionModelSelection?
     @Published private(set) var codexDefaultModel: String?
     @Published private(set) var codexDefaultReasoningLevel: String?
     @Published private(set) var loadedModelProvider: String?
@@ -56,6 +59,8 @@ final class ProviderCatalogStore: ObservableObject {
         roles = options.roles.map { Role(roleId: $0.id, name: $0.name, description: "", status: "available",
             systemPrompt: "", capabilities: [], createdAt: "", updatedAt: "") }
         defaultSessionProviderId = options.defaultProviderId
+        workspaceTaskDefaults = options.taskDefaults
+        workspaceChildDefaults = options.childTaskDefaults
         configuredCreationModel = options.currentModel
         agentProviders = options.providers.map {
             .init(workspaceProvider: $0.id, name: $0.name, available: $0.available, models: $0.supportsModels,
@@ -88,6 +93,7 @@ final class ProviderCatalogStore: ObservableObject {
         guard workspace == nil else { return }
         do {
             let catalog = try await api.providers()
+            registryDefaultProviderId = catalog.registryDefaultProviderId ?? catalog.defaultProviderId
             agentProviders = catalog.providers
             defaultSessionProviderId = catalog.providers.canonicalProviderId(for: catalog.defaultProviderId)
             publishError(nil)

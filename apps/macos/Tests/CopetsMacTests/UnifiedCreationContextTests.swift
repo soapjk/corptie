@@ -1,7 +1,30 @@
 import XCTest
+import CorptieClientCore
 @testable import CorptieMac
 
 final class UnifiedCreationContextTests: XCTestCase {
+    @MainActor func testSceneDefaultsReplaceNavigationHintsOnceAndNeverOverwriteDraftEdits() {
+        let draft = UnifiedCreationDraft()
+        draft.prepare(.init(projectID: "p", providerID: "previous", modelID: "old"), parentTaskID: "parent")
+        XCTAssertEqual(draft.creationScene, .childTask)
+        draft.applyDefaults(.init(providerId: "child", model: "chosen", reasoningLevel: "max", serviceTier: "priority"))
+        XCTAssertEqual(draft.providerID, "child")
+        XCTAssertEqual(draft.modelID, "chosen")
+        XCTAssertEqual(draft.reasoningLevel, "max")
+        XCTAssertEqual(draft.serviceTier, "priority")
+        draft.selectModel(provider: "manual", model: "different")
+        draft.applyDefaults(.init(providerId: "child", model: "chosen"))
+        XCTAssertEqual(draft.providerID, "manual")
+        XCTAssertEqual(draft.serviceTier, "default")
+        XCTAssertNil(draft.reasoningLevel)
+        draft.selectProject(nil)
+        XCTAssertEqual(draft.creationScene, .chat)
+        draft.applyDefaults(.init(providerId: "chat"))
+        XCTAssertEqual(draft.providerID, "chat")
+        draft.selectProject("another")
+        XCTAssertEqual(draft.creationScene, .task)
+    }
+
     private func session(project: String? = nil) throws -> TaskSession {
         var body: [String: Any] = ["id": "s", "title": "Example", "agent": "Agent", "agentId": "agent:a", "sessionKind": "assistantChat", "status": "complete", "progress": 0, "summary": "", "updatedAt": "now", "accent": "cyan"]
         if let project { body["projectId"] = project }

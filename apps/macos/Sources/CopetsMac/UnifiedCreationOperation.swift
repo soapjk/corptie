@@ -89,7 +89,7 @@ extension UnifiedCreationDraft {
                     }
                     permissionsApplied = true
                 }
-                if !reasoningApplied, let level = submission.reasoningLevel {
+                if !reasoningApplied, let level = submission.reasoningLevel, session.external?.currentReasoningLevel != level {
                     stage = .reasoning
                     guard session.canSwitchReasoningNow else {
                         throw BackendError.message(L10n("Reasoning switching is not available for this session."))

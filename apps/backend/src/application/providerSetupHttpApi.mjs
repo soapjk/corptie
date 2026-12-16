@@ -99,8 +99,10 @@ export function handleProviderSetupHttpRequest({
   }
 
   if (request.method === "GET" && url.pathname === "/providers") {
+    const configured = store?.settings?.().newSessionDefaults?.taskCreation?.providerId;
     sendJson(response, 200, {
-      defaultProviderId: store?.settings?.().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+      defaultProviderId: configured ?? agentProviderRegistry.defaultProviderId,
+      ...(configured && { registryDefaultProviderId: agentProviderRegistry.defaultProviderId }),
       providers: agentProviderRegistry.descriptors()
     });
     return true;

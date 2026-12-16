@@ -98,8 +98,13 @@ final class PadTaskCreationState {
     }
     func selectParent(_ parent: ClientTask?) {
         guard pending == nil,!submitting,parent == nil || parent?.projectId == projectID else {return}
+        let changesScene = (draft.parentTaskId == nil) != (parent == nil)
         draft.parentTaskId=parent?.id
         draft.parentLogicalSessionId=parent?.logicalSessionId
+        if changesScene {
+            let defaults = parent == nil ? baseOptions?.taskDefaults : baseOptions?.childTaskDefaults
+            selectProvider(defaults?.providerId ?? "")
+        }
     }
 
     private func creationOptions(_ api: ClientSessionAPI, provider: String? = nil) async throws -> ClientTaskCreationOptions {
@@ -131,7 +136,9 @@ final class PadTaskCreationState {
                 if !catalog.priorities.contains(draft.priority) { draft.priority = catalog.priorities.first ?? "" }
                 if !catalog.providers.contains(where: { $0.id == provider && $0.available }) {
                     let available = catalog.providers.filter(\.available)
-                    let selected = available.first(where: { $0.id == catalog.defaultProviderId }) ?? available.first
+                    let preferred = draft.parentTaskId == nil ? catalog.defaultProviderId
+                        : catalog.childTaskDefaults?.providerId ?? catalog.defaultProviderId
+                    let selected = available.first(where: { $0.id == preferred }) ?? available.first
                     if let selected {
                         selectProvider(selected.id)
                     } else { notice = "没有可用于创建 Task 的 Provider。" }
@@ -143,10 +150,14 @@ final class PadTaskCreationState {
                   draft.providerID == provider, pending == nil, !submitting else { return }
             guard next.project.id == projectID, next.providerId == provider else { throw ClientConnectionError.invalidResponse }
             options = next
-            if draft.model.isEmpty, let model = next.currentModel,
+            let defaults = draft.parentTaskId == nil ? next.taskDefaults : next.childTaskDefaults
+            let saved = defaults?.providerId == provider ? defaults : nil
+            let useCatalog = draft.parentTaskId == nil || defaults == nil
+            if draft.model.isEmpty, let model = saved?.model ?? (useCatalog ? next.currentModel : nil),
                let selected = next.models.first(where: { $0.id == model }) {
                 draft.model = model
-                draft.reasoning = next.currentReasoningLevel.flatMap { selected.reasoningLevels.contains($0) ? $0 : nil } ?? ""
+                let level = saved?.reasoningLevel ?? (useCatalog ? next.currentReasoningLevel : nil)
+                draft.reasoning = level.flatMap { selected.reasoningLevels.contains($0) ? $0 : nil } ?? ""
             }
         } catch {
             guard generation == optionsGeneration, matches(connection), !Task.isCancelled else { return }

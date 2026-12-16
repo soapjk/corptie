@@ -202,6 +202,10 @@ struct NewSessionCreationSheet: View {
             if kind == .projectChat { normalizeAgentSelection() }
         }
         .onChange(of: modelCatalog.agentProviders) { _, _ in reconcileProviderSelection() }
+        .onChange(of: creationScene) { _, _ in
+            selectedProviderId = ""
+            reconcileProviderSelection()
+        }
     }
 
     private var sessionIdentitySection: some View {
@@ -408,9 +412,18 @@ struct NewSessionCreationSheet: View {
         modelCatalog.agentProviders.filter { $0.supports("session.create") }
     }
 
+    private var creationScene: SessionCreationScene {
+        switch kind {
+        case .assistantChat: .chat
+        case .projectChat: .projectChat
+        case .worker: selectedCorptieTask?.creationScene ?? .task
+        }
+    }
+
     private func reconcileProviderSelection() {
         guard !creatableProviders.contains(where: { $0.id == selectedProviderId }) else { return }
-        if let preferred = backendClient.settings?.newSessionDefaults?.taskCreation?.providerId ?? modelCatalog.defaultSessionProviderId,
+        if let preferred = backendClient.settings?.newSessionDefaults?.taskCreation?[creationScene].providerId
+            ?? modelCatalog.registryDefaultProviderId ?? modelCatalog.defaultSessionProviderId,
            creatableProviders.contains(where: { $0.id == preferred }) {
             selectedProviderId = preferred
         } else {

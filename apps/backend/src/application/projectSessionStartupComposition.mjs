@@ -58,11 +58,11 @@ export function createProjectSessionStartupComposition({
   });
   const providerProjectSessionPort = new ProviderProjectSessionPort({
     workspaceBinding: providerWorkspaceBindingService,
-    runtimeWarmupFor(providerId) {
+    runtimeWarmupFor(providerId, creationScene) {
       const capability = AGENT_PROVIDER_CAPABILITIES.SESSION_RUNTIME_WARMUP;
       if (!agentProviderRegistry.supports(providerId, capability)) return null;
       return async input => {
-        const defaults = await sessionApplicationService.resolveCreationDefaults(providerId, input);
+        const defaults = await sessionApplicationService.resolveCreationDefaults(providerId, input, { creationScene });
         if (defaults.providerId !== providerId) return null;
         return agentProviderRegistry.invoke(providerId, capability, defaults.input);
       };
@@ -89,6 +89,8 @@ export function createProjectSessionStartupComposition({
         title,
         model,
         reasoningLevel,
+        serviceTier: input.serviceTier,
+        creationScene: input.creationScene,
         forkSource,
         runtimeWarmup: input.runtimeWarmup,
         ...(startupTiming ? { startupTiming } : {}),

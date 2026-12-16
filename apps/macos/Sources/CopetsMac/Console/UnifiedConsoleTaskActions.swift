@@ -33,7 +33,8 @@ extension UnifiedConsoleView {
     func prepareTaskChat(_ task: CorptieTask) {
         guard !pendingTaskChatIds.contains(task.id) else { return }
         guard let roleId = task.mainRoleId,
-              let providerId = modelCatalog.defaultSessionProviderId else {
+              let providerId = backendClient.settings?.newSessionDefaults?.taskCreation?[task.creationScene].providerId
+                ?? modelCatalog.registryDefaultProviderId ?? modelCatalog.defaultSessionProviderId else {
             taskRestartError = L10n("无法准备聊天：请检查 Task 的角色和默认 Provider 配置。")
             return
         }

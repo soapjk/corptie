@@ -106,6 +106,8 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
     public let providers: [Provider]
     public let providerId: String?
     public let defaultProviderId: String?
+    public let taskDefaults: SessionModelSelection?
+    public let childTaskDefaults: SessionModelSelection?
     public let models: [ClientComposerConfiguration.Model]
     public let currentModel: String?
     public let currentReasoningLevel: String?
@@ -120,6 +122,7 @@ public struct ClientTaskCreationOptions: Decodable, Sendable {
         case providers
         case providerId
         case defaultProviderId
+        case taskDefaults, childTaskDefaults
         case models
         case currentModel
         case currentReasoningLevel
@@ -169,6 +172,8 @@ extension ClientTaskCreationOptions {
         providers = try values.decode([Provider].self, forKey: .providers)
         providerId = try values.decodeIfPresent(String.self, forKey: .providerId)
         defaultProviderId = try values.decodeIfPresent(String.self, forKey: .defaultProviderId)
+        taskDefaults = try values.decodeIfPresent(SessionModelSelection.self, forKey: .taskDefaults)
+        childTaskDefaults = try values.decodeIfPresent(SessionModelSelection.self, forKey: .childTaskDefaults)
         models = try values.decode([ClientComposerConfiguration.Model].self, forKey: .models)
         currentModel = try values.decodeIfPresent(String.self, forKey: .currentModel)
         currentReasoningLevel = try values.decodeIfPresent(String.self, forKey: .currentReasoningLevel)

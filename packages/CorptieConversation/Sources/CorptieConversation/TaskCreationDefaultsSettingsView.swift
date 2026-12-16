@@ -1,129 +1,247 @@
 import SwiftUI
 import CorptieClientCore
 
-/// Same configuration editor on desktop and paired clients; networking stays with the host.
-public struct TaskCreationDefaultsSettingsView: View {
-    private let load: @MainActor (String?) async throws -> TaskCreationSettings
-    private let save: @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings
-    @State private var catalog: TaskCreationSettings?
-    @State private var localDraft = TaskCreationDefaults()
-    private let externalDraft: Binding<TaskCreationDefaults>?
-    private var draft: TaskCreationDefaults {
-        get { externalDraft?.wrappedValue ?? localDraft }
-        nonmutating set {
-            if let externalDraft { externalDraft.wrappedValue = newValue } else { localDraft = newValue }
+extension SessionCreationScene {
+    public var title: String {
+        switch self {
+        case .chat: "聊天会话"
+        case .task: "普通任务会话"
+        case .childTask: "子任务会话"
+        case .shadow: "影子任务会话"
+        case .projectChat: "项目讨论会话"
+        case .temporaryProcessing: "临时处理会话"
         }
     }
-    @State private var initialized = false
+
+    public var fallbackTitle: String { self == .shadow ? "跟随主会话" : "默认 Provider" }
+}
+
+extension TaskCreationSettings {
+    public func title(for selection: SessionModelSelection, scene: SessionCreationScene) -> String {
+        guard let id = selection.providerId else { return scene.fallbackTitle }
+        guard let model = selection.model else { return providers.first { $0.id == id }?.name ?? id }
+        return selectedProviderId == id ? models.first { $0.id == model }?.name ?? model : model
+    }
+}
+
+/// One catalog read for the grid. Each platform supplies its composer control.
+/// The desktop host owns the draft until Save Settings, paired clients save here.
+public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
+    private let load: @MainActor (String?) async throws -> TaskCreationSettings
+    private let save: @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings
+    private let externalDraft: Binding<TaskCreationDefaults>?
+    private let selector: (SessionCreationScene, Binding<SessionModelSelection>, TaskCreationSettings) -> Selector
+    @State private var catalog: TaskCreationSettings?
+    @State private var localDraft = TaskCreationDefaults()
     @State private var busy = false
     @State private var notice = ""
-    @State private var loadGeneration = 0
+    @ScaledMetric(relativeTo: .caption) private var cardWidth: CGFloat = 140
 
     public init(load: @escaping @MainActor (String?) async throws -> TaskCreationSettings,
                 save: @escaping @MainActor (TaskCreationDefaults) async throws -> TaskCreationSettings,
-                draft: Binding<TaskCreationDefaults>? = nil) {
-        self.load = load; self.save = save; self.externalDraft = draft
+                draft: Binding<TaskCreationDefaults>? = nil,
+                @ViewBuilder selector: @escaping (SessionCreationScene, Binding<SessionModelSelection>, TaskCreationSettings) -> Selector) {
+        self.load = load
+        self.save = save
+        self.externalDraft = draft
+        self.selector = selector
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("创建会话默认模型").font(WorkbenchTypography.font(for: .cardTitle))
-            Text("所有新建会话共用，包括 Task、聊天、内部工具与冲突处理；显式选择优先，不修改已有会话。")
-                .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-            if catalog?.readOnly == true {
-                Text("Development 预览只读：可查看配置，不加载模型或保存修改。")
-                    .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("新会话默认模型").font(WorkbenchTypography.font(for: .cardTitle))
+                Spacer(minLength: 4)
+                if busy { ProgressView().controlSize(.small) }
+                if externalDraft == nil, let catalog, catalog.readOnly != true {
+                    Button("保存") { Task { await persist() } }
+                        .buttonStyle(.corptiePrimary)
+                        .disabled(busy || localDraft == catalog.value)
+                }
             }
             if let catalog {
-                CorptiePicker("Provider", selection: Binding(get: { draft.providerId ?? "" }, set: {
-                    draft = TaskCreationDefaults(providerId: $0.isEmpty ? nil : $0)
-                })) {
-                    Text("跟随默认 Provider").tag("")
-                    ForEach(catalog.providers) { provider in
-                        Text(provider.available ? provider.name : "\(provider.name)（不可用）")
-                            .tag(provider.id).disabled(!provider.available)
-                    }
-                    if let id = draft.providerId, !catalog.providers.contains(where: { $0.id == id }) {
-                        Text("\(id)（不可用）").tag(id)
-                    }
-                }.accessibilityIdentifier("settings.taskDefaults.provider")
-                if draft.providerId != nil && selectedProvider?.supportsModels == true {
-                    CorptiePicker("模型", selection: Binding(get: { draft.model ?? "" }, set: {
-                        draft.model = $0.isEmpty ? nil : $0; draft.reasoningLevel = nil
-                    })) {
-                        Text("Provider 默认模型").tag("")
-                        ForEach(catalog.models) { Text($0.name).tag($0.id) }
-                        if let id = draft.model, !catalog.models.contains(where: { $0.id == id }) {
-                            Text("\(id)（不可用）").tag(id)
+                if catalog.readOnly == true {
+                    Text("Development 预览只读，无法更改模型。").font(.caption).foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth), spacing: 8)], spacing: 8) {
+                    ForEach(SessionCreationScene.allCases, id: \.self) { scene in
+                        VStack(spacing: 2) {
+                            Text(scene.title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            selector(scene, selection(scene), catalog)
+                                .accessibilityIdentifier("settings.taskDefaults.\(scene.rawValue)")
                         }
-                    }.accessibilityIdentifier("settings.taskDefaults.model")
-                    if selectedProvider?.supportsReasoning == true && draft.model != nil {
-                        CorptiePicker("推理强度", selection: Binding(get: { draft.reasoningLevel ?? "" }, set: {
-                            draft.reasoningLevel = $0.isEmpty ? nil : $0
-                        })) {
-                            Text("模型默认").tag("")
-                            ForEach(reasoningLevels, id: \.self) { Text($0).tag($0) }
-                            if let level = draft.reasoningLevel, !reasoningLevels.contains(level) {
-                                Text("\(level)（不可用）").tag(level)
-                            }
-                        }.accessibilityIdentifier("settings.taskDefaults.reasoning")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .accessibilityElement(children: .contain)
                     }
                 }
-                if let provider = selectedProvider, !provider.supportsModels {
-                    Text("此 Provider 使用自身默认模型，不支持模型选择。")
-                        .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-                }
-                if catalog.modelError != nil {
-                    Text("模型列表暂不可用，已保存的配置不会被清除。")
-                        .font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-                }
+                .disabled(busy || catalog.readOnly == true)
+            } else if !busy && !notice.isEmpty {
+                Button("重新加载") { Task { await refresh() } }.buttonStyle(.corptieAction)
             }
-            HStack {
-                if externalDraft == nil {
-                Button("保存") { Task { await persist() } }.buttonStyle(.corptiePrimary)
-                    .disabled(busy || !initialized || selectedProvider?.available != true)
-                }
-                Button("重新加载") { Task { await refresh(initial: !initialized) } }.buttonStyle(.corptieAction).disabled(busy)
-                if busy { ProgressView().controlSize(.small) }
+            if !notice.isEmpty {
+                Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
-            if !notice.isEmpty { Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary) }
         }
-        .disabled(busy || catalog?.readOnly == true)
-        .task { await refresh(initial: true) }
-        .task(id: draft.providerId) {
-            if initialized { await refresh(initial: false) }
-        }
+        .task { if catalog == nil { await refresh() } }
     }
 
-    private var selectedProvider: TaskCreationSettings.Provider? {
-        catalog?.providers.first { $0.id == (draft.providerId ?? catalog?.defaultProviderId) }
-    }
-    private var reasoningLevels: [String] {
-        catalog?.models.first { $0.id == draft.model }?.reasoningLevels ?? []
-    }
-
-    @MainActor private func refresh(initial: Bool) async {
-        loadGeneration += 1
-        let generation = loadGeneration
-        busy = true
-        defer { if generation == loadGeneration { busy = false } }
-        do {
-            let result = try await load(initial ? nil : (draft.providerId ?? catalog?.defaultProviderId))
-            guard !Task.isCancelled, generation == loadGeneration else { return }
-            catalog = result
-            if initial { if externalDraft == nil { draft = result.value }; initialized = true }
+    private func selection(_ scene: SessionCreationScene) -> Binding<SessionModelSelection> {
+        let draft = externalDraft ?? $localDraft
+        return Binding(get: { draft.wrappedValue[scene] }, set: { value in
+            guard !busy, catalog?.readOnly != true else { return }
+            draft.wrappedValue[scene] = value
             notice = ""
-        } catch {
-            guard !Task.isCancelled, generation == loadGeneration else { return }
-            notice = "读取 Provider 设置失败，请重新加载。"
-        }
+        })
     }
-    @MainActor private func persist() async {
+
+    @MainActor private func refresh() async {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
-            catalog = try await save(draft)
+            let result = try await load(nil)
+            guard !Task.isCancelled else { return }
+            catalog = result
+            if externalDraft == nil { localDraft = result.value }
+            notice = ""
+        } catch {
+            if !Task.isCancelled { notice = "读取模型设置失败，请检查连接后重试。" }
+        }
+    }
+
+    @MainActor private func persist() async {
+        guard !busy, externalDraft == nil, catalog?.readOnly != true else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await save(localDraft)
+            catalog = result
+            localDraft = result.value
             notice = "已保存"
-        } catch { notice = "保存失败：请确认 Provider、模型与推理强度仍然可用。" }
+        } catch { notice = "保存失败，已保留修改。请检查连接及模型是否可用。" }
+    }
+}
+
+/// Paired settings share the mobile composer's card and controls. Model lists
+/// are requested only for the open card, never once per grid item.
+public struct PairedDefaultsModelButton: View {
+    let scene: SessionCreationScene
+    @Binding var selection: SessionModelSelection
+    let settings: TaskCreationSettings
+    let load: @MainActor (String) async throws -> TaskCreationSettings
+    @State private var presented = false
+
+    public init(scene: SessionCreationScene, selection: Binding<SessionModelSelection>,
+                settings: TaskCreationSettings, load: @escaping @MainActor (String) async throws -> TaskCreationSettings) {
+        self.scene = scene
+        self._selection = selection
+        self.settings = settings
+        self.load = load
+    }
+
+    public var body: some View {
+        let label = settings.title(for: selection, scene: scene)
+        let fast = ComposerServiceTier.isFast(selection.serviceTier)
+        Button { presented = true } label: {
+            ComposerModelMenuLabel(modelLabel: label,
+                reasoningShortLabel: selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? "",
+                isBusy: false, maxWidth: 128, showsSurface: false, isFast: fast)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(CorptieInlineButtonStyle(selected: presented))
+        .accessibilityLabel([scene.title, selection.providerId, label, selection.reasoningLevel, fast ? "Fast" : nil]
+            .compactMap { $0 }.joined(separator: " · "))
+        .accessibilityHint("打开模型与推理设置")
+        .conversationCard(isPresented: $presented, surface: .solidWhite) {
+            PairedDefaultsPicker(scene: scene, selection: $selection, settings: settings, load: load)
+        }
+    }
+}
+
+private struct PairedDefaultsPicker: View {
+    let scene: SessionCreationScene
+    @Binding var selection: SessionModelSelection
+    let settings: TaskCreationSettings
+    let load: @MainActor (String) async throws -> TaskCreationSettings
+    @State private var browsed: String?
+    @State private var search = ""
+    @State private var revision = 0
+    @State private var catalog: TaskCreationSettings?
+    @State private var failed = false
+
+    private var target: String { browsed ?? selection.providerId ?? settings.defaultProviderId ?? "" }
+    private var provider: TaskCreationSettings.Provider? { settings.providers.first { $0.id == target } }
+    private var models: [TaskCreationSettings.Model] {
+        catalog?.selectedProviderId == target ? catalog?.models ?? [] : []
+    }
+
+    var body: some View {
+        ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
+                                refresh: { revision += 1 }) {
+            Button(scene.fallbackTitle) { selection = .init(); browsed = nil; search = "" }
+                .buttonStyle(.corptieLink).font(.caption).padding(6)
+            ForEach(settings.providers) { item in
+                Button {
+                    browsed = item.id
+                    search = ""
+                } label: {
+                    Text(item.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6).contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieRow(selected: target == item.id))
+                .accessibilityAddTraits(target == item.id ? .isSelected : [])
+                .disabled(!item.available)
+            }
+        } models: {
+            if provider?.available == true {
+                Button("默认模型") { selection = .init(providerId: target) }.buttonStyle(.corptieLink)
+                let matches = models.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+                    || $0.id.localizedCaseInsensitiveContains(search) }
+                ForEach(matches) { model in
+                    let current = target == selection.providerId && selection.model == model.id
+                    ConversationModelRow(model.name, selected: current) {
+                        if !current { selection = .init(providerId: target, model: model.id) }
+                    }
+                }
+                if provider?.supportsModels == false { Text("此 Provider 仅支持默认模型。").font(.caption) }
+                else if failed { Text("模型列表暂不可用，请刷新重试。").font(.caption) }
+                else if catalog?.selectedProviderId != target { ProgressView().controlSize(.small) }
+                else if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
+            } else { Text("此 Provider 暂不可用。").font(.caption) }
+        } options: {
+            if target == selection.providerId, let model = models.first(where: { $0.id == selection.model }) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    if provider?.supportsServiceTier == true,
+                       let mode = ComposerServiceTier(tiers: model.serviceTiers, current: selection.serviceTier, available: true) {
+                        ConversationFastModeToggle(mode: mode, hint: "可能消耗更多额度或产生更高费用。") {
+                            selection.serviceTier = $0
+                        }
+                    }
+                    if provider?.supportsReasoning == true && !model.reasoningLevels.isEmpty {
+                        ConversationReasoningSlider("推理强度", levels: model.reasoningLevels,
+                            current: selection.reasoningLevel, allowsDefault: true,
+                            label: { $0.map(ComposerModelLabel.reasoningTitle) ?? "默认" },
+                            select: { selection.reasoningLevel = $0 })
+                            .id(model.id)
+                    }
+                }
+            }
+        }
+        .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
+        .task(id: "\(target):\(revision)") {
+            failed = false
+            catalog = nil
+            guard provider?.available == true, provider?.supportsModels == true else { return }
+            do {
+                let result = revision == 0 && settings.selectedProviderId == target ? settings : try await load(target)
+                guard !Task.isCancelled else { return }
+                catalog = result
+                failed = result.modelError != nil
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
     }
 }

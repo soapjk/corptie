@@ -189,13 +189,14 @@ export class ProjectSessionStartupCoordinator {
           sessionContext = this.providerProjectSessionPort.prepareSessionContext?.({
             ...this.#inputFor(operation), projectId: context.projectId, taskTitle: context.taskTitle, startupTiming: timing
           });
-          const warm = this.providerProjectSessionPort.runtimeWarmupFor?.(operation.provider_id);
+          const warm = this.providerProjectSessionPort.runtimeWarmupFor?.(operation.provider_id, context.creationScene);
           // Only a newly reserved directory can start a speculative handshake.
           // Git never waits for it. Session creation still requires verified ownership.
           // Do not propagate the Git writer's reentrant lock into ACP callbacks.
           const onDirectoryReady = warm && AsyncResource.bind(cwd => {
             runtimeWarmup ??= timing.measure("startup.provider.warmup", () => warm({
               cwd, model: operation.requested_model, reasoningLevel: operation.requested_reasoning_level,
+              ...(operation.requested_service_tier && { serviceTier: operation.requested_service_tier }),
               signal: controller.signal
             })).catch(() => null);
           });
@@ -227,6 +228,7 @@ export class ProjectSessionStartupCoordinator {
           if (!session) {
             operation = await this.#runEffect(operation,"create_session",()=>timing.measure("startup.session.create", span => this.providerProjectSessionPort.createSession({
               ...this.#inputFor(operation),
+              creationScene: context.creationScene,
               projectId: context.projectId,
               repositoryId: context.repositoryId,
               reservedSessionId: operation.reserved_session_id, taskTitle: context.taskTitle,
@@ -579,6 +581,7 @@ export class ProjectSessionStartupCoordinator {
       title: operation.requested_title,
       ...(operation.requested_model ? { model: operation.requested_model } : {}),
       ...(operation.requested_reasoning_level ? { reasoningLevel: operation.requested_reasoning_level } : {}),
+      ...(operation.requested_service_tier ? { serviceTier: operation.requested_service_tier } : {}),
       idempotencyKey: operation.idempotency_key,
       sourceSessionId: operation.source_session_id,
       dispatchInitialTurn: operation.dispatch_initial_turn !== 0,

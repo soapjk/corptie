@@ -171,8 +171,8 @@ async function fixture(overrides = {}) {
     repositoryInventoryVersion: "inventory:one", workspaceResourceVersion: 1,
     createdByStartupOperationId: null, reused: false
   };
-  const createSession = overrides.createSession ?? (async ({ assigneeAgentId, providerId, workspace, model, reasoningLevel, reservedSessionId }) => {
-    overrides.observeSettings?.({ model, reasoningLevel });
+  const createSession = overrides.createSession ?? (async ({ assigneeAgentId, providerId, workspace, model, reasoningLevel, serviceTier, reservedSessionId }) => {
+    overrides.observeSettings?.({ model, reasoningLevel, ...(serviceTier && { serviceTier }) });
     calls.create += 1;
     const nativeID = `provider:worker:${calls.create}`;
     const id = reservedSessionId ?? nativeID;
@@ -335,7 +335,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
   try {
     f.service.prepareWorktree = async () => { throw Object.assign(new Error("parent is dirty"), { code: "PARENT_WORKTREE_DIRTY" }); };
     let failed;
-    await assert.rejects(f.service.start({ ...input(), model: "frozen-model", reasoningLevel: "high", dispatchInitialTurn: false }), cause => {
+    await assert.rejects(f.service.start({ ...input(), model: "frozen-model", reasoningLevel: "high", serviceTier: "priority", dispatchInitialTurn: false }), cause => {
       failed = cause.startup; return cause.code === "PARENT_WORKTREE_DIRTY";
     });
     assert.equal(failed.error.code, "PARENT_WORKTREE_DIRTY");
@@ -352,7 +352,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
     assert.equal(ready.status, "ready");
     assert.equal(ready.taskId, f.task.id);
     assert.equal(f.calls.create, 1);
-    assert.deepEqual(observed, [{ model: "frozen-model", reasoningLevel: "high" }]);
+    assert.deepEqual(observed, [{ model: "frozen-model", reasoningLevel: "high", serviceTier: "priority" }]);
     assert.equal(f.store.selectOne("SELECT COUNT(*) count FROM project_session_startup_operations").count, 2);
     await application.retryTaskStartup({ ...source, startupOperationId: failed.startupOperationId });
     assert.equal(f.store.selectOne("SELECT COUNT(*) count FROM project_session_startup_operations").count, 2);
@@ -374,6 +374,7 @@ test("startup persists model settings and delivers them through the shared Provi
     await f.service.start(command);
     assert.equal(observed.length, 1);
     await assert.rejects(f.service.start({ ...command, model: "different" }));
+    await assert.rejects(f.service.start({ ...command, serviceTier: "priority" }), { code: "START_IDEMPOTENCY_CONFLICT" });
   } finally { await cleanup(f); }
 });
 

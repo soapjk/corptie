@@ -39,10 +39,15 @@ export function createSessionApplicationComposition({
       return renderProviderSwitchHistory(sample, range);
     },
     updateHistoryDelivery: (...args) => store.updateProviderHistoryDelivery(...args),
-    resolveCreationDefaults: (providerId, input) => {
+    resolveCreationDefaults: (providerId, input, context = {}) => {
+      // Shadow requests already contain the runtime captured at admission.
+      if (context.shadowOwnerSessionId) return { providerId, input };
+      const scene = context.creationScene ?? (input.sessionKind === "projectChat" ? "projectChat"
+        : input.sessionKind === "assistantChat" || (!input.sessionKind && context.source === "http") ? "chat" : "task");
       const runtime = resolveTaskCreationDefaults({ ...input, providerId },
-        readSettings().newSessionDefaults ?? {}, agentProviderRegistry.defaultProviderId);
-      return { providerId: runtime.providerId, input: { ...input, model: runtime.model, reasoningLevel: runtime.reasoningLevel } };
+        readSettings().newSessionDefaults ?? {}, agentProviderRegistry.defaultProviderId, scene);
+      return { providerId: runtime.providerId, input: { ...input, model: runtime.model, reasoningLevel: runtime.reasoningLevel,
+        ...(runtime.serviceTier && { serviceTier: runtime.serviceTier }) } };
     },
     observeLifecycle: ({ type, sessionId, ...payload }) => {
       console.info(`[session-lifecycle] ${JSON.stringify({ type, sessionId, ...payload })}`);

@@ -5,6 +5,20 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct PadTaskCreationTests {
+    @Test func changingParentAppliesTheChildModelEvenOnTheSameProvider() async throws {
+        let (state, connection, defaults, name) = try await fixture()
+        defer { defaults.removePersistentDomain(forName: name) }
+        CreationProtocol.mode = "scenes"
+        state.draft.parentTaskId = "child-of"
+        await state.loadOptions(connection, refresh: true)
+        #expect(state.draft.model == "child")
+        #expect(state.draft.reasoning == "high")
+        state.selectParent(nil)
+        await state.loadOptions(connection)
+        #expect(state.draft.model == "ordinary")
+        #expect(state.draft.reasoning == "low")
+    }
+
     @Test func firstTaskDoesNotNeedAnExistingSession() async throws {
         let (_, connection, defaults, name) = try await fixture()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -249,6 +263,15 @@ private final class CreationProtocol: URLProtocol, @unchecked Sendable {
             let provider = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
             if provider != nil && Self.mode == "modelsUnavailable" {
                 respond(503, ["code": "MODEL_CATALOG_UNAVAILABLE"])
+                return
+            }
+            if Self.mode == "scenes" {
+                let models = ["ordinary", "child"].map { ["id": $0, "name": $0, "reasoningLevels": ["low", "high"]] as [String: Any] }
+                respond(200, ["schemaVersion": 1, "sourceSessionId": "session:a", "project": ["id": "project:a", "name": "Project"],
+                    "agents": [["id": "agent:a", "name": "Agent"]], "providers": [["id": "provider:a", "name": "Provider", "available": true, "supportsModels": true]],
+                    "taskDefaults": ["providerId": "provider:a", "model": "ordinary", "reasoningLevel": "low"],
+                    "childTaskDefaults": ["providerId": "provider:a", "model": "child", "reasoningLevel": "high"],
+                    "defaultProviderId": "provider:a", "providerId": provider as Any? ?? NSNull(), "models": models, "priorities": ["medium"]])
                 return
             }
             respond(200, ["schemaVersion": 1, "sourceSessionId": direct ? "" : "session:a", "project": ["id": "project:a", "name": "Project"],

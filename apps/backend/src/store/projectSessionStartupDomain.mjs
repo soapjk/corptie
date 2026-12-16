@@ -1,4 +1,5 @@
 import { reserveStartupSession, failReservedSession } from "./startupSessionIdentity.mjs";
+import { taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -278,6 +279,7 @@ class ProjectSessionStartupDatabase {
       title: optionalText(command.title),
       ...(command.model ? { model: command.model } : {}),
       ...(command.reasoningLevel ? { reasoningLevel: command.reasoningLevel } : {}),
+      ...(command.serviceTier ? { serviceTier: command.serviceTier } : {}),
       ...(initialPrompt ? { initialPromptHash: sha256(initialPrompt) } : {}),
       // Preserve the pre-policy fingerprint for the default behavior so
       // startup idempotency remains compatible across upgrades.
@@ -311,6 +313,7 @@ class ProjectSessionStartupDatabase {
           && existing.provider_id === providerId && existing.requested_title === normalized.title
           && existing.requested_model === (command.model ?? null)
           && existing.requested_reasoning_level === (command.reasoningLevel ?? null)
+          && existing.requested_service_tier === (command.serviceTier ?? null)
           && existing.initial_prompt === initialPrompt && (existing.dispatch_initial_turn !== 0) === dispatchInitialTurn;
         if (!sameRequest) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
@@ -357,13 +360,13 @@ class ProjectSessionStartupDatabase {
         `INSERT INTO project_session_startup_operations (
           startup_operation_id, project_id, task_id, assignee_agent_id, provider_id,
           repository_id, source_session_id,
-          idempotency_key, request_fingerprint, source, requested_title, requested_model, requested_reasoning_level,
+          idempotency_key, request_fingerprint, source, requested_title, requested_model, requested_reasoning_level, requested_service_tier,
           initial_prompt, dispatch_initial_turn, state,
           lease_owner, lease_expires_at, correlation_id, allocated_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'application', ?, ?, ?, ?, ?, 'allocated', ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'application', ?, ?, ?, ?, ?, ?, 'allocated', ?, ?, ?, ?, ?)`,
         [operationId, projectId, taskId, assigneeAgentId, providerId,
           repositoryId, sourceSessionId, idempotencyKey, fingerprint,
-          normalized.title, command.model ?? null, command.reasoningLevel ?? null,
+          normalized.title, command.model ?? null, command.reasoningLevel ?? null, command.serviceTier ?? null,
           initialPrompt, dispatchInitialTurn ? 1 : 0, this.leaseOwner,
           expiresAt(now, this.leaseTtlMs), correlationId, now, now]
       );
@@ -778,6 +781,7 @@ class ProjectSessionStartupDatabase {
       title: operation.requested_title,
       ...(operation.requested_model ? { model: operation.requested_model } : {}),
       ...(operation.requested_reasoning_level ? { reasoningLevel: operation.requested_reasoning_level } : {}),
+      ...(operation.requested_service_tier ? { serviceTier: operation.requested_service_tier } : {}),
       idempotencyKey: operation.idempotency_key,
       sourceSessionId: operation.source_session_id,
       dispatchInitialTurn: operation.dispatch_initial_turn !== 0,
@@ -1034,7 +1038,8 @@ export function authorizeStartupDatabase(store,input) {
       throw startContractError("WORKSPACE_UNAVAILABLE", "Non-Git Workspace is not ready for managed Sandbox execution.");
     }
     return { ...command, projectId:task.project_id, repositoryId, workspaceId:workspaceContext.workspace.workspaceId,
-      workspaceRootPath, workspaceUpdatedAt:workspaceContext.workspace.updatedAt, executionStrategy, taskTitle:task.title };
+      workspaceRootPath, workspaceUpdatedAt:workspaceContext.workspace.updatedAt, executionStrategy, taskTitle:task.title,
+      creationScene: taskCreationScene(task) };
 }
 function resolveSourceSession(store, sourceSessionId) {
   const logical = store.getLogicalSession(sourceSessionId)

@@ -1,11 +1,59 @@
 import Foundation
 
+public enum SessionCreationScene: String, CaseIterable, Sendable {
+    case chat, task, childTask, shadow, projectChat, temporaryProcessing
+}
+
+public struct SessionModelSelection: Codable, Equatable, Sendable {
+    public var providerId: String?
+    public var model: String?
+    public var reasoningLevel: String?
+    public var serviceTier: String?
+
+    public init(providerId: String? = nil, model: String? = nil, reasoningLevel: String? = nil, serviceTier: String? = nil) {
+        self.providerId = providerId
+        self.model = model
+        self.reasoningLevel = reasoningLevel
+        self.serviceTier = serviceTier
+    }
+}
+
 public struct TaskCreationDefaults: Codable, Equatable, Sendable {
     public var providerId: String?
     public var model: String?
     public var reasoningLevel: String?
-    public init(providerId: String? = nil, model: String? = nil, reasoningLevel: String? = nil) {
+    public var serviceTier: String?
+    public private(set) var scenes: [String: SessionModelSelection]?
+
+    public init(providerId: String? = nil, model: String? = nil, reasoningLevel: String? = nil, serviceTier: String? = nil) {
         self.providerId = providerId; self.model = model; self.reasoningLevel = reasoningLevel
+        self.serviceTier = serviceTier
+    }
+
+    // Keep the flat ordinary Task fields compatible with existing hosts.
+    // Pin legacy shared selections before editing that Task for the first time.
+    public subscript(scene: SessionCreationScene) -> SessionModelSelection {
+        get {
+            if scene != .task, let selection = scenes?[scene.rawValue] { return selection }
+            if scene == .shadow { return .init() }
+            return .init(providerId: providerId, model: model, reasoningLevel: reasoningLevel, serviceTier: serviceTier)
+        }
+        set {
+            guard self[scene] != newValue else { return }
+            var values = scenes ?? [:]
+            if scene == .task {
+                for other in SessionCreationScene.allCases where other != .task && other != .shadow {
+                    values[other.rawValue] = self[other]
+                }
+                providerId = newValue.providerId
+                model = newValue.model
+                reasoningLevel = newValue.reasoningLevel
+                serviceTier = newValue.serviceTier
+            } else {
+                values[scene.rawValue] = newValue
+            }
+            scenes = values
+        }
     }
 }
 
@@ -16,12 +64,14 @@ public struct TaskCreationSettings: Decodable, Sendable {
         public let available: Bool
         public let supportsModels: Bool
         public let supportsReasoning: Bool
+        public let supportsServiceTier: Bool?
     }
     public struct Model: Decodable, Identifiable, Sendable {
         public let id: String
         public let name: String
         public let reasoningLevels: [String]
         public let defaultReasoningLevel: String?
+        public let serviceTiers: [ClientModelServiceTier]?
     }
     public let schemaVersion: Int
     public let readOnly: Bool?

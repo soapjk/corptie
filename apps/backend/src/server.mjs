@@ -244,7 +244,7 @@ import {
   normalizeCodexApprovalPolicy,
   normalizeCodexSandbox
 } from "./utils/codexPermissions.mjs";
-import { normalizeNewSessionDefaults } from "./utils/newSessionDefaults.mjs";
+import { creationSelection, normalizeNewSessionDefaults } from "./utils/newSessionDefaults.mjs";
 import { configureBackendLogging } from "./utils/backendLogging.mjs";
 import { createPersistentRuntimeLifecycle } from "./application/persistentRuntimeLifecycle.mjs";
 import { createCollaborationProviderOptions } from "./adapters/collaborationProviderOptions.mjs";
@@ -1698,7 +1698,7 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
 const projectInitializationService = createProjectInitializationComposition({
   worktreesRoot: gitWorkspaces.taskWorktreesRoot, transitionRuntime: workspaceTransitionRuntimeForLogicalSession,
   store: domainStore, projectService, sessionApplicationService, projectDiscussionService, agentProviderRegistry,
-  getDefaultProviderId: () => agentProviderRegistry.defaultProviderId
+  getDefaultProviderId: () => resolveSessionProviderId(null, "projectChat")
 });
 platformOperationService = createPlatformOperationComposition({
   databaseStore: domainStore, settings: () => storeSettings.settings(), projectService, sessionApplicationService, artifactService,
@@ -2426,7 +2426,7 @@ function normalizeSessionId(id) {
 function requestedProviderId(value) {
   const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
   // 先走统一的 Session Provider id 规范化（覆盖 codex / claude / claude_code 等别名）。
-  const resolved = resolveSessionProviderId(normalized);
+  const resolved = resolveSessionProviderId(normalized, "chat");
   if (resolved) return resolved;
   return normalized;
 }
@@ -2467,9 +2467,9 @@ function prepareClaudeProviderSessionInput(input = {}) {
 }
 
 // Normalize display tags, historical aliases and registry IDs at the composition boundary.
-function resolveSessionProviderId(provider) {
+function resolveSessionProviderId(provider, scene = "task") {
   const normalized = typeof provider === "string" ? provider.trim().toLowerCase() : "";
-  const requested = normalized || storeSettings.settings().newSessionDefaults?.taskCreation?.providerId || "";
+  const requested = normalized || creationSelection(storeSettings.settings().newSessionDefaults, scene).providerId || "";
   return agentProviderRegistry.resolveId(requested, { useDefault: requested === "" });
 }
 

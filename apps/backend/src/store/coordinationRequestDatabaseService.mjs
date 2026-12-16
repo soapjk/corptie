@@ -1,4 +1,5 @@
 import { isUserConversation } from "../application/conversationMessage.mjs";
+import { shadowCreationDefaults } from "../utils/newSessionDefaults.mjs";
 import { manualChildHold, isDirectUserOperation } from "../application/manualChildStop.mjs";
 import { queueBlock, queueHead, startQueueMessage } from "./messageQueue.mjs";
 import { coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
@@ -58,9 +59,9 @@ export class CoordinationRequestDatabaseService {
         (request_id,main_session_id,parent_task_id,message_id,delivery_id,operation_id,message_json,source_json,config_json,created_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, reference.logicalSessionId, this.turns.taskFor(reference).id,
         messageId, delivery?.deliveryId ?? source.deliveryId ?? null, operation?.taskId ?? null,
-        JSON.stringify(message), JSON.stringify(source), JSON.stringify({ providerId: reference.providerId,
-          model: this.store.getSession(reference.sessionId).external?.currentModel ?? null,
-          reasoningLevel: this.store.getSession(reference.sessionId).external?.currentReasoningLevel ?? null }), timestamp, timestamp]);
+        JSON.stringify(message), JSON.stringify(source), JSON.stringify(shadowCreationDefaults(
+          this.store.settings?.().newSessionDefaults, reference.providerId,
+          this.store.getSession(reference.sessionId).external)), timestamp, timestamp]);
       // Transport work has handed off to a durable independent request; it must
       // not keep the main Session's ordinary work queue occupied.
       if (operation) this.store.updateAgentTask(operation.taskId, { status: "completed", lastError: null });
@@ -149,9 +150,10 @@ export class CoordinationRequestDatabaseService {
     if(row.phase==='creating')throw fault('REQUEST_OUTCOME_UNCERTAIN');
     this.update(id,{phase:'creating'});
     const cwd = this.store.getLogicalSession(row.main_session_id)?.activeBinding?.boundCwd ?? session.external?.cwd ?? session.cwd;
-    return {providerId:JSON.parse(row.config_json).providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd,
+    const { providerId, model, reasoningLevel, serviceTier } = JSON.parse(row.config_json);
+    return {providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd,
       runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getTask(row.parent_task_id),cwd),
-      model:JSON.parse(row.config_json).model,reasoningLevel:JSON.parse(row.config_json).reasoningLevel},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,taskId:session.taskId}};
+      model, reasoningLevel, ...(serviceTier && { serviceTier })},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,projectId:session.projectId,taskId:session.taskId}};
   }
   beginExecution(id, { includeConcurrent = false } = {}) {
     const row=this.get(id);if(!row||terminal.has(row.status))return null;

@@ -765,7 +765,13 @@ private struct PadSettingsView: View {
                     }, save: { value in
                         let api = ClientSessionAPI(transport: try await connection.transport())
                         return try await api.saveTaskCreationSettings(value)
-                    })
+                    }) { scene, selection, settings in
+                        PairedDefaultsModelButton(scene: scene, selection: selection, settings: settings) { providerId in
+                            let api = ClientSessionAPI(transport: try await connection.transport())
+                            return try await api.taskCreationSettings(providerId: providerId)
+                        }
+                    }
+                    .id(connection.serverID)
                 }
             }
             .padding(.horizontal, 14)

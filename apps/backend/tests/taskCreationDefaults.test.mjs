@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeNewSessionDefaults, resolveTaskCreationDefaults } from "../src/utils/newSessionDefaults.mjs";
+import { normalizeNewSessionDefaults, resolveTaskCreationDefaults, shadowCreationDefaults, taskCreationScene } from "../src/utils/newSessionDefaults.mjs";
 import { TaskCreationSettingsService } from "../src/application/taskCreationSettingsService.mjs";
 import { createTaskAndSession } from "../src/application/taskCreationApplicationService.mjs";
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
@@ -15,14 +15,68 @@ function fixture() {
   const registry = { defaultProviderId: "provider:a", descriptors: () => ["provider:a", "provider:b", "provider:fixed"]
     .map(id => ({ id, displayName: id, secret: "never-return-this", runtime: { home: "/private/home" } })),
   supports: (id, cap) => available && !(id === "provider:fixed" && [C.MODEL_LIST, C.REASONING_SWITCH].includes(cap)) };
-  const sessions = { listModels: async () => {
+  const reads = [];
+  const sessions = { listModels: async id => {
+    reads.push(id);
     if (broken) throw new Error("/private/credential");
     return { currentModel: "model:default", currentReasoningLevel: "medium", raw: { apiKey: "secret" },
-      models: [{ id: "model:new", name: "New", reasoningLevels: ["low", "high", { credentials: "hidden" }], defaultReasoningLevel: "low", credentials: "hidden" }] };
+      models: [{ id: "model:new", name: "New", reasoningLevels: ["low", "high", { credentials: "hidden" }],
+        serviceTiers: id === "provider:a" ? [{ id: "priority", name: "Fast", credentials: "hidden" }] : [],
+        defaultReasoningLevel: "low", credentials: "hidden" }] };
   } };
-  return { store, service: new TaskCreationSettingsService({ store, registry, sessions }),
+  return { store, reads, service: new TaskCreationSettingsService({ store, registry, sessions }),
     unavailable: () => { available = false; }, breakModels: () => { broken = true; } };
 }
+
+test("scene defaults round trip independently, redact tiers and fetch each catalog once per validation", async () => {
+  const f = fixture();
+  const fast = { providerId: "provider:a", model: "model:new", reasoningLevel: "high", serviceTier: "priority" };
+  const other = { providerId: "provider:b", model: "model:new", reasoningLevel: "low" };
+  const input = { ...other, scenes: { chat: fast, childTask: fast, shadow: other,
+    projectChat: { providerId: "provider:fixed" }, temporaryProcessing: { ...fast, serviceTier: "default" } } };
+  const value = await f.service.validate(input);
+  assert.deepEqual(f.reads.sort(), ["provider:a", "provider:b"]);
+  await f.service.save(value);
+  const result = await f.service.read("provider:a");
+  assert.deepEqual(result.models[0].serviceTiers, [{ id: "priority", name: "Fast" }]);
+  assert.equal(result.providers[0].supportsServiceTier, true);
+  const defaults = f.store.settings().newSessionDefaults;
+  assert.deepEqual(result.value, defaults.taskCreation);
+  assert.deepEqual(resolveTaskCreationDefaults({}, defaults), other);
+  for (const scene of ["chat", "childTask"]) {
+    assert.deepEqual(resolveTaskCreationDefaults({}, defaults, "provider:b", scene), fast);
+    for (const override of [{ providerId: "provider:b" }, { model: "different" }]) {
+      const selected = resolveTaskCreationDefaults(override, defaults, null, scene);
+      assert.equal(selected.serviceTier, undefined);
+      assert.equal(selected.reasoningLevel, null);
+    }
+    assert.equal(resolveTaskCreationDefaults({ serviceTier: "default" }, defaults, null, scene).serviceTier, "default");
+  }
+  assert.equal(resolveTaskCreationDefaults({}, defaults, null, "projectChat").providerId, "provider:fixed");
+  assert.equal(resolveTaskCreationDefaults({}, defaults, null, "temporaryProcessing").serviceTier, "default");
+  assert.equal(taskCreationScene({ parentTaskId: "one" }), "childTask");
+  assert.equal(taskCreationScene({ processing_source: "child_reclamation" }), "temporaryProcessing");
+  const owner = { currentModel: fast.model, currentReasoningLevel: fast.reasoningLevel, currentServiceTier: "priority" };
+  assert.deepEqual(shadowCreationDefaults(defaults, fast.providerId, owner), other);
+  assert.deepEqual(shadowCreationDefaults({}, fast.providerId, owner), fast);
+  await f.service.save({ providerId: "provider:fixed" });
+  assert.deepEqual((await f.service.read()).value.scenes, result.value.scenes);
+});
+
+test("rejects invalid scenes and unsupported tiers atomically, preserving unrelated offline settings", async () => {
+  const f = fixture();
+  const model = { providerId: "provider:b", model: "model:new" };
+  for (const scenes of [[], null, { unknown: model }, { shadow: null }, { chat: { ...model, apiKey: "hidden" } },
+    { chat: { ...model, serviceTier: "fast" } }, { childTask: { ...model, serviceTier: "priority" } },
+    { projectChat: { providerId: "provider:a", serviceTier: "priority" } }, { chat: { ...model, serviceTier: "turbo" } }]) {
+    await assert.rejects(f.service.save({ providerId: "provider:fixed", scenes }));
+    assert.equal(f.store.settings().newSessionDefaults.taskCreation, undefined);
+  }
+  await f.service.save({ scenes: { chat: model } });
+  f.breakModels();
+  await f.service.save({ scenes: { chat: model, shadow: { providerId: "provider:fixed" } } });
+  assert.equal((await f.service.read()).value.scenes.chat.model, model.model);
+});
 
 test("defaults stay Provider neutral, normalize and do not leak across explicit overrides", () => {
   const defaults = { taskCreation: { providerId: "provider:b", model: "model:new", reasoningLevel: "high" } };

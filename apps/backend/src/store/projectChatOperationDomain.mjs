@@ -1,4 +1,5 @@
 import {ProjectChatContextService} from "./projectChatContextDatabaseService.mjs";
+import {creationSelection, taskCreationScene} from "../utils/newSessionDefaults.mjs";
 import {isMainThread} from 'node:worker_threads';
 import {randomUUID} from 'node:crypto';
 import {createProjectTaskDatabaseDomain} from './projectTaskDomainCommands.mjs';
@@ -38,7 +39,7 @@ export function createProjectChatOperationDomain(store){
    const task=taskIn(project,args.task_id),agentId=text(args.agent_id,'agent_id');
    if(!store.getAgent(agentId))fail('AGENT_NOT_FOUND');
    return {taskId:task.id,assigneeAgentId:agentId,
-    providerId:args.provider_id??store.settings().newSessionDefaults?.taskCreation?.providerId??store.defaultProviderId,
+    providerId:args.provider_id??creationSelection(store.settings().newSessionDefaults,taskCreationScene(task)).providerId??store.defaultProviderId,
     ...(args.title?{title:args.title}:{}),idempotencyKey:text(args.idempotency_key,'idempotency_key'),sourceSessionId:session.id};
   }
   fail('HOST_TOOL_UNSUPPORTED');

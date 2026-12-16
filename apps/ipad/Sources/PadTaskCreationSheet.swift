@@ -131,7 +131,7 @@ struct PadTaskCreationSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .task(id: state.draft.providerID) { await state.loadOptions(connection) }
+        .task(id: [state.draft.providerID, state.draft.parentTaskId == nil ? "task" : "child"]) { await state.loadOptions(connection) }
         .task(id: "\(state.pending?.input.requestId ?? ""):active=\(scenePhase == .active)") {
             guard scenePhase == .active else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -145,7 +145,10 @@ struct PadTaskCreationSheet: View {
         .onChange(of: state.draft.model) { _, model in
             let options = state.options
             let selected = options?.models.first { $0.id == model }
-            if let reason = options?.currentReasoningLevel, options?.currentModel == model,
+            let child = state.draft.parentTaskId == nil ? nil : options?.childTaskDefaults
+            let saved = child?.providerId == state.draft.providerID ? child : nil
+            if let reason = child == nil ? options?.currentReasoningLevel : saved?.reasoningLevel,
+               (child == nil ? options?.currentModel : saved?.model) == model,
                selected?.reasoningLevels.contains(reason) == true {
                 state.draft.reasoning = reason
             } else { state.draft.reasoning = selected?.defaultReasoningLevel ?? "" }
@@ -334,6 +337,10 @@ struct PadConversationCreationPage: View {
                 let settings = try await ClientSessionAPI(transport: connection.transport()).taskCreationSettings(providerId: provider)
                 guard !Task.isCancelled, !submitted, chat != nil, provider == chatProvider else { return }
                 chatModels = settings.models
+                let selection = settings.value[.chat]
+                if selection.providerId == provider, let id = selection.model, chatModels.contains(where: { $0.id == id }) {
+                    chatModel = id
+                }
             } catch {
                 guard !Task.isCancelled, !submitted else { return }
                 issue = PadConnection.explain(error)
