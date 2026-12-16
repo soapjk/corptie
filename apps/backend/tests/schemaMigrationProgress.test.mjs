@@ -27,7 +27,8 @@ test("migration worker emits ordered phase progress during a fresh upgrade", asy
         `${phase} must report its completion`);
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    // A passive WAL checkpoint can still be closing its sidecars after ready.
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 
@@ -41,7 +42,7 @@ test("a current database emits no progress events (steady-state startup)", async
     await migrateStoreOffMainThread({ dbPath, configPath, dataRoot: root }, progress => events.push(progress));
     assert.equal(events.length, 0, "an already-current database must skip migration and emit no progress");
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }
 });
 

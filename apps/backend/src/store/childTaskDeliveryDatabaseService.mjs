@@ -9,7 +9,7 @@ import { parkCoordinationEffect } from "./coordinationWaits.mjs";
 import { unresolvedMergeTarget } from "../application/worktreeExecutionBarrier.mjs";
 import { readTaskActiveStartup } from "./projectWorkspaceDataQueries.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
-import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
+import { isSelfDelivery, isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {isMainThread} from 'node:worker_threads';
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
@@ -260,9 +260,10 @@ export class ChildTaskDeliveryDatabaseService {
   assertAuthority(id){return assertChildDeliveryAuthority(this.store,id);}
   hold(taskId){return manualChildHold(this.store,taskId);}
   automationAllowed(taskId){assertChildAutomationAllowed(this.store,taskId);return true;}
-  assertChildIdle(taskId, includeQueued = true) {
+  assertChildIdle(taskId, {includeQueued = true, deferChildInstructions = false} = {}) {
+    const options = {includeQueued, deferChildInstructions, includeCount:false};
     for(const session of this.store.listSessionsByTask(taskId)) {
-      if(sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id,{includeQueued})) {
+      if(sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id,options)) {
         throw failure("TASK_HIERARCHY_BUSY","子会话尚未结束；结束后会自动继续交付。");
       }
     }
@@ -272,7 +273,8 @@ export class ChildTaskDeliveryDatabaseService {
       ? this.jobs.get(operation.progress.gitJobId) : null;
     // A queued message can be waiting on this very Git job. It still blocks
     // Artifact transfer and cleanup once the original merge has finished.
-    this.assertChildIdle(operation.taskId, !waitingForDeliveryResource(job, operation.snapshot.git));
+    this.assertChildIdle(operation.taskId, {includeQueued: !waitingForDeliveryResource(job, operation.snapshot.git),
+      deferChildInstructions: isSelfDelivery(operation)});
   }
   resumeChangedSource(operation, deletionId) {
     return this.store.runInTransaction(() => {
@@ -534,14 +536,15 @@ export class ChildTaskDeliveryDatabaseService {
     return finish(rows,'task_id',null);
   }
   cleanupBlocker(op) {
+    const options = isSelfDelivery(op) ? {includeCount:false, deferChildInstructions:true} : undefined;
     const sessions = this.store.listSessionsByTask(op.taskId);
     for (const session of sessions) {
-      const reason = cleanupSessionBlocker(this.store,session);
+      const reason = cleanupSessionBlocker(this.store,session,options);
       if (reason) return {id:session.id,reason};
     }
     const routes = op.snapshot.git && this.store.listLogicalSessionsByWorkspaceId(op.snapshot.git.worktreeId);
     for (const route of routes || []) {
-      const reason = cleanupSessionBlocker(this.store,route.legacySessionId && this.store.getSession(route.legacySessionId));
+      const reason = cleanupSessionBlocker(this.store,route.legacySessionId && this.store.getSession(route.legacySessionId),options);
       if (reason) return {id:route.legacySessionId || route.logicalSessionId,reason};
     }
     return null;

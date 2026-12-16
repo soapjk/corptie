@@ -79,6 +79,10 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
   const runtime=(await f.repository.runtime(plan.planId)),op=f.store.getAgentTask(runtime.operationId);
   assert.equal(op.status,'queued');assert.equal(op.localVisibility,'status_only');
   assert.equal(op.source.checklistContinuation.planId,plan.planId);
+  const queued=[];
+  f.store.reconcileInterruptedSessionExecutionAtStartup(undefined,[],null,{onQueued:id=>queued.push(id)});
+  assert.deepEqual(queued,[op.taskId]);
+  assert.equal(f.store.getMessageDelivery(op.source.deliveryId).status,"queued");
   const row=f.store.selectOne('SELECT * FROM session_mailbox_messages WHERE operation_id=?',[op.taskId]);
   (await f.continuation.validate(row,JSON.parse(row.authorization_json)));
   (await f.continuation.recover());await f.flush();

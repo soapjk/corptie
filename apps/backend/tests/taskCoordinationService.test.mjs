@@ -466,6 +466,60 @@ test("self delivery rejects a stale binding and ignores caller-supplied parent i
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_task_delivery_operations").n,1);
 });
 
+test("a child instruction held by delivery survives consecutive restarts under its original IDs", async t => {
+  const f = await fixture(t);
+  const child = f.child("Followup"), worker = f.open("followup", child.id);
+  const [next] = (await f.coordinator.acceptDispatch(f.source,{items:[
+    {action:"send",taskId:child.id,text:"Next step",idempotencyKey:"followup"}
+  ]})).dispatches;
+  await f.coordinator.runDispatch(next.dispatchId);
+  const row = await f.coordinator.get(next.dispatchId);
+  const op = f.store.getAgentTask(row.operation_id);
+  f.store.updateAgentTask(op.taskId,{source:{...op.source,dispatchBlock:{code:"CHILD_DELIVERY_IN_PROGRESS",kind:"waiting"}}});
+  const delivery = await f.coordinator.deliverChild(worker,{taskId:child.id,requestKey:"first"});
+  const port = projectWorkspaceTestStore(f.store);
+  const checkIdle = async () => port.query("childDeliveryAssertDeliveryIdle",[
+    await port.query("childDeliveryGetOperation",[delivery.operationId])
+  ]);
+  for (let boot=0;boot<2;boot++) {
+    const ids = [];
+    await reconcileStartupQueue(f.store, (_,id)=>ids.push(id));
+    assert.deepEqual(ids,[op.taskId]);
+    assert.equal(f.store.getAgentTask(op.taskId).status,"queued");
+    assert.equal(f.store.getMessageDelivery(op.source.deliveryId).status,"queued");
+    assert.equal(f.store.records.sessionMailbox.byId(row.mailbox_message_id).disposition,"pending");
+    await checkIdle();
+  }
+  // Even without a confirmed Provider turn, a tentative receipt forbids both
+  // automatic replay and delivery past this instruction.
+  f.store.db.run("UPDATE message_deliveries SET pending_provider_turn_id='pending' WHERE delivery_id=?",[op.source.deliveryId]);
+  await reconcileStartupQueue(f.store, () => assert.fail("a tentative receipt cannot be replayed"));
+  assert.equal(f.store.getAgentTask(op.taskId).executionEvidence.restartRecovery.state,"awaiting_provider_receipt");
+  assert.equal(f.store.records.sessionMailbox.byId(row.mailbox_message_id).disposition,"pending");
+  await assert.rejects(checkIdle(),{code:"TASK_HIERARCHY_BUSY"});
+});
+
+for (const claimed of [false,true]) test(`retiring unsent mailbox work settles the delivery and mailbox atomically (claimed=${claimed})`, async t => {
+  const f = await fixture(t);
+  const [first] = (await f.coordinator.acceptDispatch(f.source,{items:[f.item("retired")]})).dispatches;
+  await f.coordinator.runDispatch(first.dispatchId);
+  const row = await f.coordinator.get(first.dispatchId);
+  if (claimed) assert.ok(f.store.claimAgentTask(row.operation_id));
+  const op = f.store.getAgentTask(row.operation_id);
+  f.store.updateAgentTask(op.taskId,{source:{...op.source,dispatchBlock:{kind:"rejected",code:"RECIPIENT_SESSION_NOT_FOUND"}}});
+  const state = () => [f.store.getAgentTask(op.taskId).status, f.store.getMessageDelivery(op.source.deliveryId).status,
+    f.store.records.sessionMailbox.byId(row.mailbox_message_id).disposition];
+  f.store.db.run(`CREATE TEMP TRIGGER abort_retirement BEFORE UPDATE OF disposition ON session_mailbox_messages
+    BEGIN SELECT RAISE(ABORT,'test retirement failure'); END`);
+  assert.throws(()=>f.store.reconcileInterruptedSessionExecutionAtStartup(), /test retirement failure/);
+  assert.deepEqual(state(),[claimed ? "running" : "queued","queued","pending"]);
+  f.store.db.run("DROP TRIGGER abort_retirement");
+  assert.equal(f.store.reconcileInterruptedSessionExecutionAtStartup().deliveries,1);
+  assert.deepEqual(state(),["failed","failed","withdrawn"]);
+  assert.equal(f.store.getSessionRuntimeBlocker(op.sessionId),null);
+  assert.equal(f.store.reconcileInterruptedSessionExecutionAtStartup().deliveries,0);
+});
+
 test("self delivery cannot target a root, sibling, or ancestor", async t => {
   const f = await fixture(t);
   const child = f.child("Worker");
@@ -2459,6 +2513,23 @@ test("startup releases a cancelled coordination receipt and restores only the or
     assert.deepEqual(ids,[taskId]);
     assert.equal(f.store.getMessageDelivery(source.deliveryId).status,"queued");
     assert.equal(f.store.getAgentTask(taskId).startedAt,null);
+  }
+});
+
+test("a shadow report claimed before dispatch never waits for a nonexistent receipt", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const {taskId,source} = f.root;
+  f.store.claimAgentTask(taskId);
+  assert.equal(f.store.getAgentTask(taskId).status,"running");
+  for (let boot=0;boot<2;boot++) {
+    const queued = [];
+    await reconcileStartupQueue(f.store, (_,id)=>queued.push(id));
+    assert.deepEqual(queued,[taskId]);
+    const work = f.store.getAgentTask(taskId);
+    assert.equal(work.status,"queued");
+    assert.equal(work.startedAt,null);
+    assert.equal(work.executionEvidence?.restartRecovery,undefined);
+    assert.equal(f.store.getMessageDelivery(source.deliveryId).attemptCount,0);
   }
 });
 

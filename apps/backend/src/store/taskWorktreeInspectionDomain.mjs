@@ -1,8 +1,8 @@
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { sessionCleanupReason, cleanupRuntimeOptions } from "../domain/sessionActivityPolicy.mjs";
 
-export function cleanupSessionBlocker(store, session) {
-  const runtime = session && store.getSessionRuntimeBlocker?.(session.id, cleanupRuntimeOptions);
+export function cleanupSessionBlocker(store, session, options = cleanupRuntimeOptions) {
+  const runtime = session && store.getSessionRuntimeBlocker?.(session.id, options);
   return sessionCleanupReason(session, runtime);
 }
 

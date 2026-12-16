@@ -8,6 +8,9 @@ import { requiredText } from "../validation.mjs";
 import { sessionOwnerLifecycleSQL } from "../storedSessionProjection.mjs";
 import { parseJson } from "../storedJson.mjs";
 
+const NOT_CHILD_INSTRUCTION = `json_extract(source_json,'$.coordinationPurpose') IS NOT 'child_instruction'
+  OR json_extract(source_json,'$.type') IS NOT 'mailbox_event'`;
+
 export class SessionRouteRepository {
   constructor({
     getDatabase,
@@ -371,7 +374,8 @@ export class SessionRouteRepository {
     return this.getSessionRuntimeBlocker(sessionId, { includeCount: false }) !== null;
   }
 
-  getSessionRuntimeBlocker(sessionId, { includeCount = true, includeQueued = true, includeDeliveries = true } = {}) {
+  getSessionRuntimeBlocker(sessionId, { includeCount = true, includeQueued = true, includeDeliveries = true,
+    deferChildInstructions = false } = {}) {
     const id = requiredText(sessionId, "sessionId");
     // A Turn is the durable authority for "still running". It is checked
     // before, and independently of, the terminal-Session short circuit below:
@@ -393,18 +397,30 @@ export class SessionRouteRepository {
     // work. The Turn check above is the durable authority for "still running".
     const deliveryStatuses = includeQueued ? ACTIVE_DELIVERY_STATUSES_WITH_QUEUED : ACTIVE_DELIVERY_STATUSES;
     const statusList = deliveryStatuses.map((value) => `'${value}'`).join(",");
+    // Self-delivery holds the child's next instruction at dispatch. Only that
+    // unstarted mailbox work may wait behind this delivery. Both rows already
+    // carry its purpose, so neither blocker query needs a join or a second read.
+    const defer = includeQueued && deferChildInstructions;
+    const deliveryFilter = defer ? ` AND (status<>'queued' OR attempt_count<>0 OR last_attempt_at IS NOT NULL
+      OR provider_turn_id IS NOT NULL OR pending_provider_turn_id IS NOT NULL OR provider_acknowledged_at IS NOT NULL
+      OR ${NOT_CHILD_INSTRUCTION})` : "";
     const activeDelivery = includeDeliveries && this.selectOne(
       `SELECT 1 AS active FROM message_deliveries
-       WHERE session_id=? AND status IN (${statusList}) LIMIT 1`,
+       WHERE session_id=? AND status IN (${statusList})${deliveryFilter} LIMIT 1`,
       [id]
     );
     if (activeDelivery) return { reason: "UNSETTLED_DELIVERY", ...(includeCount ? { count: Number(this.selectOne(
       `SELECT COUNT(*) AS count FROM message_deliveries
-       WHERE session_id=? AND status IN (${statusList})`, [id]
+       WHERE session_id=? AND status IN (${statusList})${deliveryFilter}`, [id]
     ).count) } : {}) };
     const activeWork = this.selectOne(
       `SELECT 1 AS active FROM agent_operations
        WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'running')
+         ${defer ? `AND (status<>'queued' OR target_turn_id IS NOT NULL OR started_at IS NOT NULL
+           OR ${NOT_CHILD_INSTRUCTION}
+           OR json_extract(source_json,'$.runtimeDispatchAttempted') OR json_extract(source_json,'$.mailboxDispatchAttempted')
+           OR json_extract(source_json,'$.liveDispatchReserved') OR json_extract(source_json,'$.batchId') IS NOT NULL
+           OR json_extract(execution_evidence_json,'$.restartRecovery.state') IN ('awaiting_provider_receipt','outcome_unknown'))` : ""}
          ${includeDeliveries ? "" : `AND NOT EXISTS (SELECT 1 FROM message_deliveries d
            WHERE d.message_id=agent_operations.task_id AND d.session_id=agent_operations.session_id)`} LIMIT 1`,
       [id]

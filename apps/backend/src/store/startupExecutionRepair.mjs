@@ -231,6 +231,19 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
   const totalRows = () => counts.tasks + counts.deliveries + counts.collaborationDeliveries
     + counts.sessionCollaborationDeliveries + counts.turns;
 
+  // Failed work cannot keep a queued receipt. A pending notice may still
+  // belong to an explicit recovery flow (for example, a Git conflict).
+  function settleUnsentMail(operation, source, delivery, message, withdraw) {
+    if (delivery) {
+      db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
+        [message, timestamp, delivery.delivery_id]);
+      counts.deliveries += db.getRowsModified();
+    }
+    if (withdraw) db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
+      WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
+      [timestamp, source.mailboxMessageId, operation.task_id]);
+  }
+
   function settleAbandonedTurns(turns) {
     if (turns.length === 0) return;
     for (const turn of turns) {
@@ -353,16 +366,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
             JSON.stringify({ ...source, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
               state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.task_id]);
           counts.tasks += db.getRowsModified();
-          if (delivery) {
-            db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
-              [reason.message, timestamp, delivery.delivery_id]);
-            counts.deliveries += db.getRowsModified();
-          }
-          if (unsentAutomation) {
-            db.run(`UPDATE session_mailbox_messages SET disposition='withdrawn', updated_at=?
-              WHERE message_id=? AND operation_id=? AND disposition='pending' AND adopted_turn_id IS NULL`,
-              [timestamp, source.mailboxMessageId, operation.task_id]);
-          }
+          settleUnsentMail(operation, source, delivery, reason.message, true);
           projectRecoveryState(operation, source, "failed", reason.message, reason);
           continue;
         }
@@ -372,7 +376,18 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       const externallyAttempted = !claimOnly || awaitingReceipt;
       const ordinaryMessage = !source.mailboxMessageId && (isDirectUserMessageSource(source.type)
         || source.type == null && !source.coordinationContinuation);
-      const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
+      const unsentMail = source.type === "mailbox_event" && operation.kind === "user" && !externallyAttempted && !source.coordinationContinuation
+        && source.mailboxMessageId && delivery?.status === "queued" && delivery.delivery_id === source.mailboxMessageId
+        && delivery.message_id === operation.task_id;
+      const retiredMail = unsentMail && (source.dispatchBlock?.kind === "rejected" || source.dispatchBlock?.kind === "settled"
+        || evidence.cancellation || source.deleted || source.withdrawnMessage);
+      // Resume the original work through normal mailbox authorization. Busy shadow
+      // reviews are registered separately after checking their review target.
+      const resumeMail = unsentMail && !retiredMail
+        && (!source.dispatchBlock || source.dispatchBlock.kind === "waiting")
+        && (source.coordinationPurpose === "child_instruction" || source.dispatchBlock?.code !== "SESSION_BUSY"
+          && (source.coordinationPurpose === "shadow_report" || source.checklistContinuation));
+      const provenUnsent = resumeMail || operation.kind === "user" && ordinaryMessage && !externallyAttempted
         && (!delivery || delivery.message_id === (source.messageId ?? operation.task_id))
         && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
           || operation.status === "running" && operation.started_at && delivery?.status === "queued");
@@ -392,12 +407,12 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         }
         // Register only operations whose durable state proves that Provider
         // dispatch never started; the original ids preserve deduplication.
-        if (operation.kind === "user" && ordinaryMessage && !externallyAttempted) {
+        if (provenUnsent) {
           onQueued?.(operation.task_id, operation.session_id);
         }
         continue;
       }
-      if (externallyAttempted || operation.status === "running") {
+      if (externallyAttempted || operation.status === "running" && !retiredMail) {
         const recovery = awaitingReceipt ? evidence.restartRecovery : {
           state: "awaiting_provider_receipt", code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", observedAt: timestamp,
           deliveryId: delivery?.delivery_id ?? null, message: RESTART_RECEIPT_MESSAGE
@@ -433,6 +448,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         state: "not_sent", code: "PROCESS_RESTART_NOT_DISPATCHED", observedAt: timestamp
       } }), timestamp, operation.task_id]);
       counts.tasks += db.getRowsModified();
+      if (unsentMail) settleUnsentMail(operation, source, delivery, interruption, retiredMail);
       projectRecoveryState(operation, source, "failed", interruption, null);
     }
   };
