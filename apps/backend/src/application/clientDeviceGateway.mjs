@@ -557,7 +557,7 @@ export class ClientDeviceGateway {
         let result;
         if (request.method === "GET") result = await this.sessionAPI.providerSettings.read(providerId);
         else if (request.method === "PUT") {
-          const input = await body(request, 4096);
+          const input = await body(request, 64 * 1024);
           this.authenticateRequest(request);
           result = await this.sessionAPI.providerSettings.save(input, () => this.authenticateRequest(request));
         } else throw deviceError("ROUTE_NOT_AVAILABLE", 404);

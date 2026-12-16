@@ -58,6 +58,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null, runt
       recoveryAttemptId: input.recoveryContext ? input.metadata?.recoveryAttemptId : undefined,
       ...providerThreadOptions,
       model: runtime.model,
+      ...(input.serviceTier != null && { serviceTier: input.serviceTier }),
       ...(runtime.reasoningLevel ? { config: { ...providerThreadOptions.config, model_reasoning_effort: runtime.reasoningLevel } } : {}),
       developerInstructions: [providerThreadOptions.developerInstructions, input.recoveryContext]
         .filter(Boolean).join("\n\n") || undefined

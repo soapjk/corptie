@@ -92,6 +92,7 @@ export class ProjectSessionStartApplicationService {
         idempotencyKey: `retry:${startupOperationId}`, title: task.title,
         ...(operation.requested_model != null ? { model: operation.requested_model } : {}),
         ...(operation.requested_reasoning_level != null ? { reasoningLevel: operation.requested_reasoning_level } : {}),
+        ...(operation.requested_service_tier != null ? { serviceTier: operation.requested_service_tier } : {}),
         // Recovery establishes a Session only; it never resends a failed prompt.
         dispatchInitialTurn: false });
     } catch (error) {
@@ -137,6 +138,7 @@ export class ProjectSessionStartApplicationService {
       AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND
     ];
+    if (command.serviceTier) requiredCapabilities.push(AGENT_PROVIDER_CAPABILITIES.SERVICE_TIER_SWITCH);
     if (executionStrategy === "gitWorktree") {
       requiredCapabilities.push(AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND);
     }

@@ -132,6 +132,7 @@ public struct ClientCatalogField: Identifiable, Decodable, Equatable, Sendable {
 
 public struct ClientProviderDirectory: Decodable, Sendable {
     public let defaultProviderId: String?
+    public let registryDefaultProviderId: String?
     public let providers: [ClientCatalogProvider]
 }
 

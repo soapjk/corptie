@@ -236,6 +236,7 @@ export const projectTaskSchemaSql = `
         requested_title TEXT,
         requested_model TEXT,
         requested_reasoning_level TEXT,
+        requested_service_tier TEXT,
         initial_prompt TEXT,
         replacing_session_id TEXT,
         state TEXT NOT NULL CHECK (state IN (

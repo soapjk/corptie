@@ -70,7 +70,8 @@ struct CorptieTaskCreateView: View {
     @State private var submissionError: String?
     @State private var isSubmitting = false
     @State private var showsAdvanced = false
-    @State private var taskDefaults = TaskCreationDefaults()
+    @State private var creationDefaults = TaskCreationDefaults()
+    private var taskDefaults: SessionModelSelection { creationDefaults[parentTaskId == nil ? .task : .childTask] }
     @State private var defaultsLoaded = false
     @State private var parentTaskId: String?
     private var parentChoices: [CorptieTask] {
@@ -159,7 +160,7 @@ struct CorptieTaskCreateView: View {
             if modelCatalog.agentProviders.isEmpty { await backendClient.loadProviders() }
             _ = await (roles, projects)
             if let settings = try? await ProviderSettingsAPI.readTaskDefaults() {
-                taskDefaults = settings.value
+                creationDefaults = settings.value
             }
             defaultsLoaded = true
             reconcileProjectSelection()
@@ -168,7 +169,11 @@ struct CorptieTaskCreateView: View {
         .onChange(of: client.projects) { _, _ in reconcileProjectSelection() }
         .onChange(of: selectedProjectId) { _, _ in reconcileAgentSelection(); parentTaskId=nil }
         .onChange(of: modelCatalog.agentProviders) { _, _ in reconcileProviderSelection() }
-        .task(id: selectedProviderId) { await loadModelChoices() }
+        .onChange(of: parentTaskId == nil) { _, _ in
+            selectedProviderId = ""
+            reconcileProviderSelection()
+        }
+        .task(id: [selectedProviderId, parentTaskId == nil ? "task" : "child"]) { await loadModelChoices() }
         .task(id: selectedProjectId) {
             if let selectedProjectId { await client.loadTaskParentChoices(projectID:selectedProjectId) }
         }
@@ -364,7 +369,7 @@ struct CorptieTaskCreateView: View {
         if selectedProviderId == taskDefaults.providerId { return }
         selectedProviderId = CorptieTaskCreateProviderPolicy.selection(
             current: selectedProviderId,
-            preferred: taskDefaults.providerId ?? modelCatalog.defaultSessionProviderId,
+            preferred: taskDefaults.providerId ?? modelCatalog.registryDefaultProviderId ?? modelCatalog.defaultSessionProviderId,
             providers: modelCatalog.agentProviders
         )
     }

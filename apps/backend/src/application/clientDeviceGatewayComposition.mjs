@@ -12,6 +12,7 @@ import { ClientSessionAPI } from "./clientSessionAPI.mjs";
 import { withResolvedSessionActions } from "../agent-provider/sessionActions.mjs";
 import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
+import { creationSelection, resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 
 export function startClientDeviceGateway({
   engineSettings, getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
@@ -93,7 +94,7 @@ export function startClientDeviceGateway({
         delete: id => sessionApplicationService.deleteSession(id, { source: "device" })
       },
       chatCreation: {
-        options: () => ({ defaultProviderId: storeSettings.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+        options: () => ({ defaultProviderId: creationSelection(storeSettings.settings().newSessionDefaults, "chat").providerId ?? agentProviderRegistry.defaultProviderId,
           providers: agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
             available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
               AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
@@ -101,7 +102,7 @@ export function startClientDeviceGateway({
         create: input => launchAgentSession(input)
       },
       projectDiscussion: {
-        options: () => ({ defaultProviderId: storeSettings.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+        options: () => ({ defaultProviderId: creationSelection(storeSettings.settings().newSessionDefaults, "projectChat").providerId ?? agentProviderRegistry.defaultProviderId,
           providers: agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
             available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
               .every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })) }),
@@ -126,7 +127,9 @@ export function startClientDeviceGateway({
           }));
           const defaults = storeSettings.settings().newSessionDefaults ?? {};
           const defaultProviderId = defaults.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId;
-          if (!selectedProviderId) return { providers, models: [], defaultProviderId,
+          const taskDefaults = resolveTaskCreationDefaults({}, defaults, agentProviderRegistry.defaultProviderId);
+          const childTaskDefaults = resolveTaskCreationDefaults({}, defaults, agentProviderRegistry.defaultProviderId, "childTask");
+          if (!selectedProviderId) return { providers, models: [], defaultProviderId, taskDefaults, childTaskDefaults,
             currentModel: defaults.taskCreation?.model ?? null,
             configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null };
           const selected = providers.find(provider => provider.id === selectedProviderId);
@@ -135,7 +138,7 @@ export function startClientDeviceGateway({
           }
           const catalog = selected.supportsModels ? await sessionApplicationService.listModels(selected.id) : {};
           const saved = defaults.taskCreation?.providerId === selected.id ? defaults.taskCreation : {};
-          return { providers, defaultProviderId, configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null,
+          return { providers, defaultProviderId, taskDefaults, childTaskDefaults, configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null,
             models: catalog.models ?? [], currentModel: saved.model ?? catalog.currentModel ?? null,
             currentReasoningLevel: saved.reasoningLevel ?? catalog.currentReasoningLevel ?? null };
         },

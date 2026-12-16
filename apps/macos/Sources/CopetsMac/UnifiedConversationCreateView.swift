@@ -25,6 +25,8 @@ final class UnifiedCreationDraft: ObservableObject {
     var context = UnifiedCreationContext()
     var parentTaskID: String?
     var taskMode: Bool { projectID != nil }
+    var creationScene: SessionCreationScene { !taskMode ? .chat : (parentTaskID == nil ? .task : .childTask) }
+    private var initializedScene: SessionCreationScene?
     @Published var projectID: String? = nil
     @Published var roleID: String? = nil
     @Published var providerID: String = ""
@@ -67,7 +69,7 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published private(set) var projectCatalog: ProviderCatalogStore?
     @Published private(set) var optionsError: Error?
     @Published private(set) var optionsRevision = 0
-    private var localSelection: (role: String?, provider: String, model: String, reasoning: String?, tier: String)?
+    private var localSelection: (role: String?, provider: String, model: String, reasoning: String?, tier: String, scene: SessionCreationScene?)?
 
     var usesWorkspace: Bool { ClientWorkspaceScope.isScoped(projectID) }
 
@@ -84,6 +86,16 @@ final class UnifiedCreationDraft: ObservableObject {
         modelID = model
         reasoningLevel = nil
         serviceTier = "default"
+    }
+
+    func applyDefaults(_ selection: SessionModelSelection?) {
+        guard !submissionStarted, initializedScene != creationScene else { return }
+        initializedScene = creationScene
+        guard let selection, let id = selection.providerId else { return }
+        providerID = id
+        modelID = selection.model ?? ""
+        reasoningLevel = selection.reasoningLevel
+        serviceTier = selection.serviceTier ?? "default"
     }
 
     func reconcile(roles: [Role], catalog: ProviderCatalogStore) {
@@ -109,7 +121,7 @@ final class UnifiedCreationDraft: ObservableObject {
         let source = projectID.flatMap { ClientWorkspaceScope.parse($0)?.scope }
         let destination = id.flatMap { ClientWorkspaceScope.parse($0)?.scope }
         if !usesWorkspace && remote {
-            localSelection = (roleID, providerID, modelID, reasoningLevel, serviceTier)
+            localSelection = (roleID, providerID, modelID, reasoningLevel, serviceTier, initializedScene)
         }
         if usesWorkspace && !remote {
             roleID = localSelection?.role
@@ -117,11 +129,13 @@ final class UnifiedCreationDraft: ObservableObject {
             modelID = localSelection?.model ?? ""
             reasoningLevel = localSelection?.reasoning
             serviceTier = localSelection?.tier ?? "default"
+            initializedScene = localSelection?.scene
             localSelection = nil
         } else if remote && (destination == nil || source != destination) {
             roleID = nil
             selectModel(provider: "", model: "")
         }
+        if remote && source != destination { initializedScene = nil }
         parentTaskID = nil
         error = nil
         projectID = id
@@ -159,6 +173,8 @@ final class UnifiedCreationDraft: ObservableObject {
         projectID = context.projectID; roleID = context.roleID
         providerID = context.providerID ?? ""; modelID = context.modelID ?? ""
         reasoningLevel = nil
+        serviceTier = "default"
+        initializedScene = nil
     }
 }
 
@@ -516,6 +532,8 @@ struct UnifiedConversationCreateView: View {
         guard !submissionStarted else { return }
         if draftState.usesWorkspace {
             await draftState.loadWorkspaceOptions(directory: directory, baseURL: backend.baseURL)
+            guard !Task.isCancelled, let catalog else { return }
+            draftState.applyDefaults(parentTaskID == nil ? catalog.workspaceTaskDefaults : catalog.workspaceChildDefaults)
         } else {
             let defaults = backend.settingsController.settings?.newSessionDefaults
             if !draftState.permissionInitialized {
@@ -523,15 +541,18 @@ struct UnifiedConversationCreateView: View {
                                                approval: defaults?.approvalPolicy ?? "on-request")
                 draftState.permissionInitialized = true
             }
-            if providerID.isEmpty, let defaults = defaults?.taskCreation {
-                draftState.selectModel(provider: defaults.providerId ?? "", model: defaults.model ?? "")
+            if localCatalog.agentProviders.isEmpty { await backend.loadProviders() }
+            guard !Task.isCancelled else { return }
+            var selection = defaults?.taskCreation?[draftState.creationScene]
+            if selection?.providerId == nil, defaults?.taskCreation?.scenes != nil {
+                selection = .init(providerId: localCatalog.registryDefaultProviderId)
             }
+            draftState.applyDefaults(selection)
             reconcile()
             if client.roles.isEmpty { await client.refreshRoles() }
             guard !Task.isCancelled else { return }
             if client.projects.isEmpty { await client.refreshProjects() }
             guard !Task.isCancelled else { return }
-            if localCatalog.agentProviders.isEmpty { await backend.loadProviders() }
         }
         if !Task.isCancelled { reconcile() }
     }

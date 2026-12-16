@@ -106,7 +106,20 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
     await service.createSession("other", {}, { deferSessionBinding: true });
     assert.equal(calls.at(-1)[1].model, null);
     assert.equal(calls.at(-1)[1].reasoningLevel, null);
-    saved = { providerId, model: "next", reasoningLevel: "low" };
+    saved = { providerId, model: "next", reasoningLevel: "low", scenes: {
+      chat: { providerId: "other", model: "chat" },
+      childTask: { providerId, model: "child", reasoningLevel: "medium" },
+      temporaryProcessing: { providerId, model: "merge" },
+      projectChat: { providerId, model: "discussion" }
+    } };
+    for (const [sessionKind, creationScene, expected] of [["assistantChat", undefined, "chat"],
+      ["projectChat", undefined, "discussion"], ["worker", "childTask", "child"], ["worker", "temporaryProcessing", "merge"]]) {
+      await service.createSession(undefined, { sessionKind }, { creationScene, deferSessionBinding: true });
+      assert.equal(calls.at(-1)[0], expected === "chat" ? "other" : providerId);
+      assert.equal(calls.at(-1)[1].model, expected);
+    }
+    const captured = { sessionKind: "worker", model: null, reasoningLevel: null };
+    assert.deepEqual(service.resolveCreationDefaults(providerId, captured, { shadowOwnerSessionId: "owner" }).input, captured);
     await service.createSession(undefined, {}, { deferSessionBinding: true });
     assert.equal(calls.at(-1)[1].model, "next");
     await service.createSession(providerId, { model: "source", reasoningLevel: "medium" }, {

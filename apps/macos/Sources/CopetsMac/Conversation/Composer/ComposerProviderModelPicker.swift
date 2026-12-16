@@ -19,14 +19,75 @@ enum ComposerModelPickerContext {
     }
 }
 
+/// The settings grid uses the composer's draft mode. It never reconfigures a
+/// running session or replaces that session's cached models while browsing.
+struct SettingsComposerModelButton: View {
+    let scene: SessionCreationScene
+    @Binding var selection: SessionModelSelection
+    let settings: TaskCreationSettings
+    let backend: BackendClient
+    @State private var chosen: (provider: String, model: CodexModel)?
+
+    private var provider: String { selection.providerId ?? settings.defaultProviderId ?? "" }
+    private var title: String {
+        if let chosen, chosen.provider == provider, chosen.model.id == selection.model { return chosen.model.name }
+        return settings.title(for: selection, scene: scene)
+    }
+
+    private var initialModels: [CodexModel] {
+        guard provider == settings.selectedProviderId, settings.modelError == nil else { return [] }
+        return settings.models.map {
+            .init(id: $0.id, name: $0.name, description: nil, defaultReasoningLevel: $0.defaultReasoningLevel,
+                  reasoningLevels: $0.reasoningLevels, serviceTiers: $0.serviceTiers)
+        }
+    }
+
+    var body: some View {
+        let providers = settings.providers.map {
+            AgentProviderDescriptor(workspaceProvider: $0.id, name: $0.name, available: $0.available,
+                                    models: $0.supportsModels, reasoning: $0.supportsReasoning,
+                                    serviceTier: $0.supportsServiceTier == true)
+        }
+        let reasoning = selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? ""
+        let fast = ComposerServiceTier.isFast(selection.serviceTier)
+        let description = [scene.title, selection.providerId, title, selection.reasoningLevel, fast ? "Fast" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+        ComposerModelPickerButton(currentProvider: selection.providerId ?? "", providers: providers,
+                                  currentModelLabel: title, reasoning: reasoning,
+                                  serviceTier: selection.serviceTier, maxWidth: 128) {
+            ComposerProviderModelPicker(context: .draft(provider: provider, reasoning: $selection.reasoningLevel,
+                serviceTier: Binding(get: { selection.serviceTier ?? "default" }, set: { selection.serviceTier = $0 }),
+                select: { id, model in
+                    let modelID = model.isEmpty ? nil : model
+                    if id != selection.providerId || modelID != selection.model {
+                        selection = .init(providerId: id, model: modelID)
+                    }
+                }), activeModels: initialModels, activeModelID: selection.model ?? "",
+                catalog: backend.modelCatalog, backend: backend, canAct: { settings.readOnly != true },
+                defaults: .init(providers: providers, resetTitle: scene.fallbackTitle,
+                                reset: { selection = .init() }, onChoice: { chosen = ($0, $1) }))
+        }
+        .accessibilityLabel(description)
+        .accessibilityHint("选择 Provider、模型、推理强度和极速模式")
+        .help(description)
+    }
+}
+
 /// Browsing is local to the open card. Only choosing a model changes the session.
 struct ComposerProviderModelPicker: View {
+    struct Defaults {
+        let providers: [AgentProviderDescriptor]
+        let resetTitle: String
+        let reset: () -> Void
+        let onChoice: (String, CodexModel) -> Void
+    }
     let context: ComposerModelPickerContext
     let activeModels: [CodexModel]
     let activeModelID: String
     @ObservedObject var catalog: ProviderCatalogStore
     let backend: BackendClient
     let canAct: () -> Bool
+    var defaults: Defaults? = nil
     @State private var browsed: String?
     @State private var search = ""
     @State private var downloaded: CodexModelsResponse?
@@ -37,10 +98,11 @@ struct ComposerProviderModelPicker: View {
     @State private var loadError: String?
 
     private var providers: [AgentProviderDescriptor] {
-        catalog.agentProviders.filter { ($0.isExecutionEnabled && $0.supports("session.create")) || (context.session != nil && $0.matches(context.provider)) }
+        defaults?.providers ?? catalog.agentProviders.filter { ($0.isExecutionEnabled && $0.supports("session.create")) || (context.session != nil && $0.matches(context.provider)) }
     }
     private var active: String {
-        catalog.agentProviders.canonicalProviderId(for: context.provider) ?? context.provider ?? ""
+        if defaults != nil { return context.provider ?? "" }
+        return catalog.agentProviders.canonicalProviderId(for: context.provider) ?? context.provider ?? ""
     }
     private var target: String { browsed ?? active }
     private var current: Bool { target == active }
@@ -164,6 +226,10 @@ struct ComposerProviderModelPicker: View {
     var body: some View {
         ConversationModelPicker(search: $search, searchTitle: L10n("Search models"), refreshTitle: L10n("Reload models"),
             refresh: { note = nil; reload += 1 }) {
+                    if let defaults {
+                        Button(defaults.resetTitle, action: defaults.reset)
+                            .buttonStyle(.corptieLink).font(.caption).padding(6)
+                    }
                     ForEach(providers) { provider in
                         Button {
                             browsed = provider.id
@@ -181,12 +247,13 @@ struct ComposerProviderModelPicker: View {
                         }
                         .buttonStyle(.corptieRow(selected: target == provider.id))
                         .accessibilityAddTraits(target == provider.id ? .isSelected : [])
-                        .disabled(!provider.matches(context.provider) && context.session?.canSwitchProviderNow == false)
+                        .disabled(!provider.isExecutionEnabled || (!provider.matches(context.provider) && context.session?.canSwitchProviderNow == false))
                     }
         } models: {
                         if case .draft = context {
                             Button(L10n("默认模型")) { apply(nil) }
                                 .buttonStyle(.corptieLink)
+                                .disabled(defaults != nil && providers.first(where: { $0.id == target })?.isExecutionEnabled != true)
                         } else if !current {
                             Button(L10n("Use this provider")) { apply(nil) }
                                 .buttonStyle(.corptieLink)
@@ -201,7 +268,7 @@ struct ComposerProviderModelPicker: View {
                             else if loadError == nil { Text(L10n("No matching models")).foregroundStyle(.secondary) }
                         }
         } options: {
-                if current {
+                if current && (defaults == nil || !activeModelID.isEmpty) {
                     HStack(alignment: .bottom, spacing: 8) {
                         if let mode = fastMode {
                             ConversationFastModeToggle(mode: mode,
@@ -223,7 +290,7 @@ struct ComposerProviderModelPicker: View {
         .frame(width: 363, height: 285)
         .disabled(applying || context.session?.external?.providerSwitchInFlight == true)
         .task(id: reload) {
-            if catalog.agentProviders.isEmpty {
+            if defaults == nil && catalog.agentProviders.isEmpty {
                 await catalog.loadProviders()
                 if catalog.agentProviders.isEmpty { note = backend.lastError }
             }
@@ -232,6 +299,10 @@ struct ComposerProviderModelPicker: View {
             let id = target
             loadError = nil
             loading = false
+            if defaults != nil && providers.first(where: { $0.id == id })?.isExecutionEnabled != true {
+                loadError = L10n("此 Provider 暂不可用，请选择其他 Provider。")
+                return
+            }
             if current && reload == 0 && !activeModels.isEmpty,
                !supportsReasoning || activeModels.first(where: { $0.id == selectedID })?.reasoningLevels?.isEmpty == false { return }
             if providers.first(where: { $0.id == id })?.supports("configuration.model.list") == false {
@@ -245,7 +316,7 @@ struct ComposerProviderModelPicker: View {
                 let response = try await catalog.fetchModels(for: id, forceRefresh: reload > 0)
                 guard !Task.isCancelled else { return }
                 downloaded = response
-                if current && canAct() { catalog.acceptModels(response, for: id) }
+                if defaults == nil && current && canAct() { catalog.acceptModels(response, for: id) }
                 loadedID = id
             } catch {
                 guard !Task.isCancelled else { return }
@@ -259,7 +330,8 @@ struct ComposerProviderModelPicker: View {
         guard canAct(), !applying else { return }
         let provider = target
         if case .draft(_, _, _, let select) = context {
-            if loadedID == provider, let downloaded { catalog.acceptModels(downloaded, for: provider) }
+            if let model { defaults?.onChoice(provider, model) }
+            if defaults == nil, loadedID == provider, let downloaded { catalog.acceptModels(downloaded, for: provider) }
             select(provider, model?.id ?? "")
             return
         }

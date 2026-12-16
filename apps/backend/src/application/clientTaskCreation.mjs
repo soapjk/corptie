@@ -4,6 +4,7 @@ import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
 import { TASK_PRIORITIES } from "../domain/taskToolSchema.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
+import { normalizeSelection } from "../utils/newSessionDefaults.mjs";
 
 const legacyTaskFields = ["projectId", "title", "priority", "mainAgentId"];
 const taskFields = [...legacyTaskFields, "parentLogicalSessionId"];
@@ -67,6 +68,8 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query, 
     .map(agent => ({ id: agent.agentId ?? agent.id, name: agent.name }));
   const result = { schemaVersion: 1, sourceSessionId: sessionId, taskHierarchyCapabilities,
     project: { id: currentProject.id, name: currentProject.name }, agents, providers, providerId,
+    ...(options.taskDefaults && { taskDefaults: normalizeSelection(options.taskDefaults) }),
+    ...(options.childTaskDefaults && { childTaskDefaults: normalizeSelection(options.childTaskDefaults) }),
     defaultProviderId: options.configuredDefaultProviderId
       ?? (providers.some(row => row.id === options.defaultProviderId && row.available) ? options.defaultProviderId : null),
     models, currentModel: typeof options.currentModel === "string" ? options.currentModel : null,

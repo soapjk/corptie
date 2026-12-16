@@ -114,11 +114,12 @@ test("explicit selection reaches thread creation directly and only a failed crea
     loadCodexModels: async options => { refreshes.push(options); throw new Error("catalog unavailable"); },
     codexAppServerSessionCapabilities: () => ({})
   });
-  const input = { model: "chosen", reasoningLevel: "medium", toolHost: {
+  const input = { model: "chosen", reasoningLevel: "medium", serviceTier: "priority", toolHost: {
     actorId: "agent", providerAttachment: { config: { keep: true } }
   } };
   await creator.create(input);
   assert.equal(attempts[0].model, "chosen");
+  assert.equal(attempts[0].serviceTier, "priority");
   assert.deepEqual(attempts[0].config, { keep: true, model_reasoning_effort: "medium" });
   assert.deepEqual(refreshes, []);
   await assert.rejects(creator.create(input), error => error === failure);

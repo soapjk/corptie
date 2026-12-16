@@ -1,7 +1,7 @@
 import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { decodeTaskAssigneeId } from "../contracts/projectSessionStartCommand.mjs";
-import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
+import { resolveTaskCreationDefaults, taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 
 const creations = new WeakMap();
@@ -32,6 +32,7 @@ async function createTaskAndSessionOnce({
   creationOrigin,
   sourceSessionId,
   providerId,
+  defaultProviderId,
   model,
   reasoningLevel,
   idempotencyKey,
@@ -46,7 +47,7 @@ async function createTaskAndSessionOnce({
   }
   const source = required(sourceSessionId, "sourceSessionId");
   const runtime = runtimeConfiguration ?? resolveTaskCreationDefaults({ providerId, model, reasoningLevel },
-    settings().newSessionDefaults ?? {});
+    settings().newSessionDefaults ?? {}, defaultProviderId, taskCreationScene(taskInput));
   const provider = required(runtime.providerId, "providerId");
   const operationKey = required(idempotencyKey, "idempotencyKey");
   const normalizedTaskInput = {
@@ -121,6 +122,7 @@ async function createTaskAndSessionOnce({
       providerId: provider,
       ...(runtime.model != null ? { model: runtime.model } : {}),
       ...(runtime.reasoningLevel != null ? { reasoningLevel: runtime.reasoningLevel } : {}),
+      ...(runtime.serviceTier != null ? { serviceTier: runtime.serviceTier } : {}),
       title: pending.title,
       idempotencyKey: `task-create:${operationKey}`,
       sourceSessionId: source,

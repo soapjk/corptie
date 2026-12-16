@@ -85,6 +85,7 @@ export class ManagedSandboxStartupCoordinator {
       workspaceId,
       sourcePath,
       providerId: authorization.providerId,
+      ...(command.serviceTier && { serviceTier: command.serviceTier }),
       assigneeAgentId: command.assigneeAgentId,
 
       idempotencyKey: command.idempotencyKey,
@@ -105,6 +106,7 @@ export class ManagedSandboxStartupCoordinator {
       if (!session) {
         const create = span => this.providerProjectSessionPort.createSession({
           ...command, reservedSessionId: row.reserved_session_id, startupOperationId: operationId, startupTiming: span,
+          creationScene: authorization.creationScene,
           projectId: authorization.projectId, taskTitle: task.title, workspaceId, executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },
           trustedContext: this.#trustedContext(row, rootPath)

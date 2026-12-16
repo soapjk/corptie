@@ -946,14 +946,13 @@ export function handleEntityHttpRequest({
           : sourceSessionId !== authenticatedSourceSessionId) {
           throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Task creation source does not match the authenticated Session.", 403);
         }
-        const providerId = input.providerId
-          ?? readSettings().newSessionDefaults?.taskCreation?.providerId ?? defaultSessionProviderId;
         const idempotencyKey = input.idempotencyKey ?? input.id;
-        const { providerId: _providerId, sourceSessionId: _sourceSessionId,
+        const { providerId, sourceSessionId: _sourceSessionId,
           model, reasoningLevel,
           idempotencyKey: _idempotencyKey, ...taskInput } = input;
         const created = await createTaskAndSession({
           settings: readSettings,
+          defaultProviderId: defaultSessionProviderId,
           projectService,
           startProjectSession,
           taskInput: desktopCreate ? await resolveCreationParent(projectService.store, taskInput) : taskInput,

@@ -694,25 +694,30 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     SettingsSectionHeading(title: L10n("共用配置"), mode: L10n("Session defaults use Save Settings below. Background models are saved separately."))
                     GroupBox {
-                        VerificationBudgetSettingsView {
-                            ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
-                        }.padding(8).disabled(draft.isReadOnly)
-                    }
-                    GroupBox {
                         TaskCreationDefaultsSettingsView(
                             load: { try await ProviderSettingsAPI.readTaskDefaults(providerId: $0) },
                             save: { try await ProviderSettingsAPI.saveTaskDefaults($0) },
                             draft: Binding(
                                 get: { draft.taskCreation },
-                                set: { draft.taskCreation = $0 }))
+                                set: { draft.taskCreation = $0 })) { scene, selection, settings in
+                            SettingsComposerModelButton(scene: scene, selection: selection, settings: settings,
+                                                        backend: backendClient)
+                        }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(8)
                             .disabled(draft.isReadOnly)
                     }
-                    GroupBox {
-                        FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
+                    ProviderSettingsPair {
+                        GroupBox {
+                            VerificationBudgetSettingsView {
+                                ClientVerificationBudgetAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)))
+                            }.padding(8).disabled(draft.isReadOnly)
+                        }
+                        GroupBox {
+                            FoundationModelSettingsView(modelCatalog: backendClient.modelCatalog, draft: foundationDraft)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        }
                     }
                 }
                 .groupBoxStyle(CorptieGroupBoxStyle())

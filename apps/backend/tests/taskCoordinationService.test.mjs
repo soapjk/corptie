@@ -611,7 +611,8 @@ test("admission returns before startup, freezes defaults, and mailbox owns one i
     const f = await fixture(t, providerId);
     let release, signalStart; const gate = new Promise(resolve => { release = resolve; });
     const started = new Promise(resolve => { signalStart = resolve; }); f.hold(gate, signalStart);
-    await f.store.updateSettings({ newSessionDefaults: { taskCreation: { providerId, model: "frozen-model", reasoningLevel: "high" } } });
+    await f.store.updateSettings({ newSessionDefaults: { taskCreation: { providerId, model: "ordinary-model",
+      scenes: { childTask: { providerId, model: "frozen-model", reasoningLevel: "high" } } } } });
     const input = { items: [f.item()] };
     const receipt = (await f.coordinator.acceptDispatch(f.source, input));
     assert.equal(receipt.dispatches[0].status, "accepted");
@@ -3222,6 +3223,27 @@ test("live Codex independent requests use restricted startup and return to the m
       requests: (await Promise.all([first.request_id, second.request_id].map(async id => ({ id, status: (await f.requests.get(id)).status,
         replyId: (await f.requests.get(id)).response_item_id, cleanupError: (await f.requests.get(id)).cleanup_error })))) }));
   } finally { release(); await Promise.all([...f.requests.running.values()]); await f.drainEffects(); }
+});
+
+test("request and summary shadows use their own runtime and leave the parent binding intact", async t => {
+  const f = await requestFixture(t, "claude-sdk");
+  const selection = { providerId: "codex-app-server", model: "shadow-model", reasoningLevel: "high", serviceTier: "priority" };
+  await f.store.updateSettings({ newSessionDefaults: { taskCreation: { providerId: "claude-sdk", scenes: { shadow: selection } } } });
+  f.pauseEffects();
+  const request = await f.admit("use the shadow runtime");
+  assert.deepEqual(JSON.parse(request.config_json), selection);
+  const creation = await f.requests.prepareSessionCreation(request.request_id);
+  assert.equal(creation.providerId, selection.providerId);
+  assert.equal(creation.input.serviceTier, "priority");
+  const calls = [];
+  const shadow = new ShadowSessionService({ store: projectWorkspaceTestStore(f.store),
+    createSession: async (providerId, input) => {
+      calls.push({ providerId, model: input.model, reasoningLevel: input.reasoningLevel, serviceTier: input.serviceTier });
+      return f.store.getSession(f.open("test-summary", f.parent.id, { deferTaskProjection: true, status: "idle" }).sessionId);
+    } });
+  await shadow.ensure("logical:parent");
+  assert.deepEqual(calls, [selection]);
+  assert.equal(f.store.getLogicalSession("logical:parent").activeBinding.providerId, "claude-sdk");
 });
 
 async function recoveryFixture(t, provider = "codex-app-server", durable = false) {

@@ -1,4 +1,5 @@
 import { reconcileIntegrationMergeEffect } from "../runtime/integrationMergeRecovery.mjs";
+import { creationSelection } from "../utils/newSessionDefaults.mjs";
 import { RepositoryBranches } from "../runtime/repositoryBranches.mjs";
 import { assertGitBindingCurrent, gitTargetError, maintenancePath } from "../runtime/projectGitTarget.mjs";
 import { readMergeText } from "../runtime/untrackedMergeDecision.mjs";
@@ -81,7 +82,7 @@ export function createWorktreeIntegrationServices({
         session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,
           taskId: task.id,
-          providerId: settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+          providerId: creationSelection(settings().newSessionDefaults, "temporaryProcessing").providerId ?? agentProviderRegistry.defaultProviderId,
           title,
           workspace,
           idempotencyKey: `integration-conflict:${integrationRunId}:start`,
@@ -424,7 +425,7 @@ export function createWorktreeIntegrationServices({
         ? "child_reclamation" : "worktree_management", processingJobId: job.id });
       let session;
       try {
-        const providerId = settings().newSessionDefaults?.taskCreation?.providerId
+        const providerId = creationSelection(settings().newSessionDefaults, "temporaryProcessing").providerId
           ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
         session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,

@@ -7,7 +7,7 @@ export function isDirectTaskCreator(source) {
 
 export const PROJECT_SESSION_START_FIELDS = Object.freeze([
   "taskId", "assigneeAgentId", "providerId", "title",
-  "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel"
+  "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel", "serviceTier"
 ]);
 
 const FIELDS = new Set(PROJECT_SESSION_START_FIELDS);
@@ -46,6 +46,9 @@ export function decodeProjectSessionStartCommand(input = {}) {
     throw startContractError("INVALID_INPUT", "dispatchInitialTurn must be a boolean.");
   }
   const initialPrompt = optionalPrompt(input.initialPrompt);
+  if (input.serviceTier != null && !["fast", "priority", "default"].includes(input.serviceTier)) {
+    throw startContractError("INVALID_INPUT", "Invalid serviceTier.");
+  }
   if (initialPrompt && input.dispatchInitialTurn === false) {
     throw startContractError(
       "INVALID_INPUT",
@@ -59,6 +62,7 @@ export function decodeProjectSessionStartCommand(input = {}) {
     providerId: requiredText(input.providerId, "PROVIDER_CAPABILITY_UNAVAILABLE", "providerId"),
     ...optionalSetting(input, "model"),
     ...optionalSetting(input, "reasoningLevel"),
+    ...optionalSetting(input, "serviceTier"),
     ...(text(input.title) ? { title: text(input.title) } : {}),
     idempotencyKey: boundedText(input.idempotencyKey, "idempotencyKey", 200),
     sourceSessionId,

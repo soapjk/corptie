@@ -14,20 +14,54 @@ export function normalizeNewSessionDefaults(input = {}) {
   };
 }
 
-export function normalizeTaskCreationDefaults(input = {}) {
+export const creationScenes = Object.freeze(["chat", "childTask", "shadow", "projectChat", "temporaryProcessing"]);
+
+export function taskCreationScene(task) {
+  if (task?.processing_source || task?.processingSource) return "temporaryProcessing";
+  return task?.parent_task_id || task?.parentTaskId ? "childTask" : "task";
+}
+
+export function normalizeSelection(input = {}) {
   input ??= {};
   return { providerId: nonEmptyText(input.providerId), model: nonEmptyText(input.model),
-    reasoningLevel: nonEmptyText(input.reasoningLevel)?.toLowerCase() ?? null };
+    reasoningLevel: nonEmptyText(input.reasoningLevel)?.toLowerCase() ?? null,
+    ...(["fast", "priority", "default"].includes(input.serviceTier) && { serviceTier: input.serviceTier }) };
+}
+
+// The original flat fields remain the ordinary Task setting for older clients.
+export function normalizeTaskCreationDefaults(input = {}) {
+  const scenes = {};
+  for (const scene of creationScenes) {
+    if (input?.scenes?.[scene]) scenes[scene] = normalizeSelection(input.scenes[scene]);
+  }
+  return { ...normalizeSelection(input), ...(Object.keys(scenes).length && { scenes }) };
+}
+
+export function creationSelection(defaults, scene) {
+  const saved = defaults?.taskCreation;
+  return normalizeSelection(saved?.scenes?.[scene] ?? (scene === "shadow" ? null : saved));
+}
+
+// Capture the selection in the durable request. A legacy shadow follows its
+// owner, including an owner's explicit model, until configured independently.
+export function shadowCreationDefaults(defaults, providerId, external) {
+  const selection = defaults?.taskCreation?.scenes?.shadow;
+  if (selection?.providerId) return normalizeSelection(selection);
+  return { providerId, model: external?.currentModel ?? null,
+    reasoningLevel: external?.currentReasoningLevel ?? null,
+    ...(external?.currentServiceTier && { serviceTier: external.currentServiceTier }) };
 }
 
 // Never carry one Provider's model into another Provider's explicit override.
-export function resolveTaskCreationDefaults(request = {}, defaults = {}, fallbackProviderId = null) {
-  const saved = normalizeTaskCreationDefaults(defaults.taskCreation);
+export function resolveTaskCreationDefaults(request = {}, defaults = {}, fallbackProviderId = null, scene = "task") {
+  const saved = creationSelection(defaults, scene);
   const providerId = nonEmptyText(request.providerId) ?? saved.providerId ?? fallbackProviderId;
   const sameProvider = providerId === saved.providerId;
   const sameModel = !nonEmptyText(request.model) || request.model.trim() === saved.model;
+  const serviceTier = nonEmptyText(request.serviceTier) ?? (sameProvider && sameModel ? saved.serviceTier : null);
   return { providerId, model: nonEmptyText(request.model) ?? (sameProvider ? saved.model : null),
-    reasoningLevel: nonEmptyText(request.reasoningLevel) ?? (sameProvider && sameModel ? saved.reasoningLevel : null) };
+    reasoningLevel: nonEmptyText(request.reasoningLevel) ?? (sameProvider && sameModel ? saved.reasoningLevel : null),
+    ...(serviceTier && { serviceTier }) };
 }
 
 export function resolveNewCodexRuntimeConfig({

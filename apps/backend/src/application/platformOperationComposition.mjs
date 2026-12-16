@@ -83,7 +83,7 @@ export function createPlatformOperationComposition({
       },
       sourceSessionId,
       settings,
-      providerId: providerId ?? settings().newSessionDefaults?.taskCreation?.providerId ?? getDefaultProviderId(),
+      providerId, defaultProviderId: getDefaultProviderId(),
       idempotencyKey
     }),
     onEntityChanged: (type, payload) => emitEvent(type, payload)

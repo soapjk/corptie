@@ -12,7 +12,7 @@ import {
 import { projectSessionStartupDomainHandlers } from "./projectSessionStartupDomain.mjs";
 import { authorizeDirectUserTaskCreation } from "../application/directUserTaskCreationAuthorization.mjs";
 import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
-import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
+import { resolveTaskCreationDefaults, taskCreationScene } from "../utils/newSessionDefaults.mjs";
 import { taskHierarchyCapabilities } from "../application/taskHierarchyService.mjs";
 
 const RELATIONS = new Set(COLLABORATION_RELATION_TYPES);
@@ -172,7 +172,8 @@ export class SessionCollaborationDatabaseService {
     const scope=this.#scope(metadata,actorId,{mutation:true}),authorization=this.#authorizeTaskCreation(scope,input);
     const intent=this.#creationIntent(scope,input,authorization),prior=this.#creationReplay(scope,input,intent);
     const runtime=prior?.creation_intent_json?JSON.parse(prior.creation_intent_json).runtime
-      :options.runtimeConfiguration??resolveTaskCreationDefaults({providerId:input.providerId},this.store.settings?.().newSessionDefaults??{},this.defaultProviderId);
+      :options.runtimeConfiguration??resolveTaskCreationDefaults({providerId:input.providerId},
+        this.store.settings?.().newSessionDefaults??{},this.defaultProviderId,taskCreationScene(intent.taskInput));
     const taskInput={...intent.taskInput,id:prior?.id??`task:create:${createHash('sha256').update(scope.logicalSessionId).update('\0').update(required(input.idempotencyKey,'idempotencyKey')).digest('hex')}`};
     if(taskInput.parentTaskId&&!prior)this.store.assertParentForCreate(taskInput);
     this.fileEvidence=options.fileEvidence??null;
@@ -186,6 +187,7 @@ export class SessionCollaborationDatabaseService {
     const command=allocated&&saved?.startupCommand?saved.startupCommand:{taskId:task.id,assigneeAgentId:task.main_agent_id,
       providerId:runtime.providerId,
       ...(runtime.model!=null?{model:runtime.model}:{}),...(runtime.reasoningLevel!=null?{reasoningLevel:runtime.reasoningLevel}:{}),
+      ...(runtime.serviceTier!=null?{serviceTier:runtime.serviceTier}:{}),
       title:task.title,idempotencyKey:`task-create:${input.idempotencyKey}`,sourceSessionId:scope.logicalSessionId,dispatchInitialTurn:false};
     if(saved)this.store.db.run('UPDATE tasks SET creation_intent_json=? WHERE id=?',[JSON.stringify({...saved,startupCommand:command}),task.id]);
     const session=task.current_session_id&&this.#resolveSession(task.current_session_id);
@@ -498,7 +500,8 @@ export class SessionCollaborationDatabaseService {
         ...(creation.artifactReference ? { artifactReference: creation.artifactReference } : {}),
         ...(creation.fileReference ? { fileReference: creation.fileReference } : {}) };
     } else throw coded("INVALID_DISPATCH", "action must be create or send.", 400);
-    return { request, targetUnavailable, runtime: resolveTaskCreationDefaults({ providerId: request.creation?.providerId }, this.store.settings?.().newSessionDefaults ?? {}, this.defaultProviderId) };
+    return { request, targetUnavailable, runtime: resolveTaskCreationDefaults({ providerId: request.creation?.providerId },
+      this.store.settings?.().newSessionDefaults ?? {}, this.defaultProviderId, "childTask") };
   }
 
   prepareChildDiscard(metadata,actorId,input={}) {

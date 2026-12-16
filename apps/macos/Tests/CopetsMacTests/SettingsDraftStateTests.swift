@@ -4,6 +4,23 @@ import CorptieClientCore
 @testable import CorptieMac
 
 @MainActor struct SettingsDraftStateTests {
+    @Test func sceneEditsUseSharedSaveAndCanBeDiscarded() throws {
+        let state = SettingsDraftState()
+        state.receive(try settings())
+        state.taskCreation[.shadow] = .init(providerId: "other", model: "chosen", reasoningLevel: "high", serviceTier: "priority")
+        #expect(state.dirtyTabs == [.provider])
+        let body = BackendSettingsAPI.updateBody(dataRoot: "/test", expectedSourceDataRoot: nil,
+            choiceParser: nil, codexBackend: nil, codeDiff: nil, agentProxy: nil, gateway: nil,
+            sessionCreationDefaults: state.taskCreation)
+        let nested = try #require(body["newSessionDefaults"] as? [String: Any])
+        let data = try JSONSerialization.data(withJSONObject: nested)
+        let decoded = try JSONDecoder().decode([String: TaskCreationDefaults].self, from: data)
+        #expect(decoded["taskCreation"] == state.taskCreation)
+        state.discard()
+        #expect(state.taskCreation[.shadow] == .init())
+        #expect(state.dirtyTabs.isEmpty)
+    }
+
     @Test func legacyFirstMessagePreferenceIsIgnoredAndOmittedOnSave() throws {
         let state = SettingsDraftState()
         for flag in [true, false] {

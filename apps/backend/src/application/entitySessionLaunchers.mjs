@@ -20,6 +20,8 @@ export function createEntitySessionLaunchers({
     title,
     model,
     reasoningLevel,
+    serviceTier,
+    creationScene,
     prompt: requestedPrompt,
     workingDirectory = null,
     autoUniqueTitle = false,
@@ -64,12 +66,14 @@ export function createEntitySessionLaunchers({
         autoUniqueTitle,
         ...(model ? { model } : {}),
         ...(reasoningLevel ? { reasoningLevel } : {}),
+        ...(serviceTier ? { serviceTier } : {}),
         ...(sandbox ? { sandbox } : {}),
         ...(approvalPolicy ? { approvalPolicy } : {}),
         ...(Array.isArray(runtimeWorkspaceRoots) ? { runtimeWorkspaceRoots } : {})
       },
       {
         source: "entity",
+        creationScene,
         reservedSessionId,
         actorId: assigneeAgentId,
         projectId,
@@ -98,7 +102,7 @@ export function createEntitySessionLaunchers({
   }
 
   async function launchChat({ agent, providerId: requestedProviderId, title, prompt, model, autoUniqueTitle = false, deferToolHostFinalization = false }, onBound) {
-    const providerId = resolveSessionProviderId(requestedProviderId);
+    const providerId = resolveSessionProviderId(requestedProviderId, "chat");
     if (!providerId) {
       const error = new Error(`Session Provider（${requestedProviderId ?? "未设置"}）暂不支持执行。`);
       error.code = "PROVIDER_UNSUPPORTED";
@@ -132,7 +136,7 @@ export function createEntitySessionLaunchers({
       error.code = "AGENT_OUTSIDE_PROJECT";
       throw error;
     }
-    const providerId = resolveSessionProviderId(requestedProviderId);
+    const providerId = resolveSessionProviderId(requestedProviderId, "projectChat");
     if (!providerId) {
       const error = new Error(`Session Provider（${requestedProviderId ?? "未设置"}）暂不支持执行。`);
       error.code = "PROVIDER_UNSUPPORTED";
@@ -168,7 +172,7 @@ export function createEntitySessionLaunchers({
   }
 
   async function ensureProjectChatSession(project) {
-    return projectDiscussionService.ensure(project.id, agentProviderRegistry.defaultProviderId);
+    return projectDiscussionService.ensure(project.id, resolveSessionProviderId(null, "projectChat"));
   }
 
   async function reconcileProjectChatsAtStartup() {
