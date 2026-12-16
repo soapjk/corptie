@@ -1,8 +1,7 @@
 import { isInteractiveClientMessage, isUserConversation, userMessageWaitDecision } from "../application/conversationMessage.mjs";
 import { persistProviderFact } from "../application/persistProviderFact.mjs";
-import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { logError } from "../utils/errorDiagnostics.mjs";
-import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
+import { dispatchReady, dispatchBlocked, dispatchPhase } from "../utils/dispatchDecision.mjs";
 import { agentWorkPreDeliveryRetryDecision } from "../utils/agentWorkQueue.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
@@ -561,17 +560,15 @@ export function createRuntimeAgentWorkQueue({
         || task.taskId === state.queueHead);
     }
     if (state.running) {
-      if (awaitingDispatchReceipt(state.running) && !state.terminal && !state.receiptTurnId) {
+      const phase = dispatchPhase(state.running.source, state.running.targetTurnId, state.running.executionEvidence);
+      if (phase === "uncertain" && !state.terminal && !state.receiptTurnId) {
         await wait(state, dispatchBlocked('PREVIOUS_MESSAGE_RECEIPT_PENDING', 'waiting', '上一条消息的投递结果未知，可在原消息上结束等待。'));
         return;
       }
       // An acknowledged external intent without a Turn is not an idle claim.
       // Reconcile its persisted evidence even if the Provider cannot be probed;
       // the Worker retains it as unknown and never authorizes a replay.
-      const unconfirmedIntent = !state.running.targetTurnId && Boolean(
-        state.running.source?.runtimeDispatchAttempted || state.running.source?.mailboxDispatchAttempted
-        || state.running.source?.batchId);
-      const live = state.terminal || state.receiptTurnId || unconfirmedIntent ? 'idle' : await inspect(sessionId, state);
+      const live = state.terminal || state.receiptTurnId || phase === "dispatching" ? 'idle' : await inspect(sessionId, state);
       if (!['idle', 'stopped'].includes(live)) { await wait(state, dispatchBlocked(live === 'running' ? 'SESSION_BUSY' : 'SESSION_STATE_UNAVAILABLE')); return; }
       const recovered = await store.recoverRuntimeQueueOperation(state.running, state.runIdentity);
       if (recovered?.status === 'queued') registerRuntimeQueuedWork(sessionId, recovered.taskId);
@@ -659,7 +656,7 @@ export function createRuntimeAgentWorkQueue({
       const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
         reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
       if (!prepared?.prepared) {
-        if (prepared?.task?.status === 'failed' && prepared.task.source?.dispatchBlock?.code === 'CHECKLIST_CONTINUATION_RETIRED') {
+        if (prepared?.task?.status === 'failed') {
           forgetRuntimeQueuedWork(sessionId, claimed.taskId);
           return 'retired';
         }

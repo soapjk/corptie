@@ -174,7 +174,7 @@ test("workspace continuation is locked to the committed Provider binding and rou
 
 test("durable work lifecycle maps to provider-neutral user message status", () => {
   assert.equal(userMessageStatusForAgentWork("queued"), "queued");
-  assert.equal(userMessageStatusForAgentWork("running"), "processing");
+  assert.equal(userMessageStatusForAgentWork("running"), "preparing");
   assert.equal(userMessageStatusForAgentWork("completed"), "consumed");
   assert.equal(userMessageStatusForAgentWork("failed"), "failed");
   assert.equal(userMessageStatusForAgentWork("cancelled"), "cancelled");

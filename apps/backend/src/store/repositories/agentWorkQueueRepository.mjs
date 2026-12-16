@@ -82,15 +82,18 @@ export class AgentWorkQueueRepository {
     return row ? agentTaskFromRow(row) : null;
   }
 
-  claimRunningAgentTaskForProviderTurn(sessionId, turnId) {
+  claimRunningAgentTaskForProviderTurn(sessionId, turnId, messageId = null) {
     if (!turnId) return null;
     const existing = this.getAgentTaskForTurn(sessionId, turnId);
     if (existing) return existing;
+    // A late event from the previous turn must not adopt a new claim.
+    // For tracked messages the projector already matched the Delivery.
     const candidates = this.selectAll(
       `SELECT task_id FROM agent_operations
        WHERE session_id = ? AND status = 'running' AND target_turn_id IS NULL
+         AND (task_id = ? OR (? IS NULL AND json_extract(source_json,'$.deliveryId') IS NULL))
        ORDER BY started_at ASC, created_at ASC LIMIT 2`,
-      [sessionId]
+      [sessionId, messageId, messageId]
     );
     // A Provider event must never guess between multiple possible commands.
     if (candidates.length !== 1) return null;

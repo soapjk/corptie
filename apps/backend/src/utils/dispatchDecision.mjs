@@ -1,4 +1,7 @@
 const messages = {
+  AUTOMATION_RUN_TIMEOUT:"自动任务已超时，未发送。",
+  MAILBOX_AUTOMATION_AUTHORIZATION_REVOKED:"自动任务已失效，未发送。",
+  AUTHORIZATION_REVOKED:"发送授权已撤销，未发送。",
   VERIFICATION_BUDGET_EXHAUSTED:"执行已暂停：验证预算已用尽。不会自动继续，请增加预算后选择继续。",
   VERIFICATION_STOPPED_BY_USER:"用户已停止本条指令，不会自动继续。",
   CHILD_PAUSED_BY_USER:"用户已暂停子任务的自动推进，可直接操作子会话。发送「恢复自动推进」后继续自动处理。",
@@ -29,7 +32,22 @@ export function sessionBusyBeforeDispatch(message) {
   return Object.assign(new Error(message), { code: "SESSION_BUSY", dispatchState: "not_sent" });
 }
 
+// The legacy running column owns the Session slot. Only a bound Turn
+// establishes execution. A dispatch intent alone does not prove acceptance.
+export function dispatchPhase(source, turnId, evidence) {
+  // Older unknown outcomes can carry a tentative Turn ID. Do not probe
+  // or replay those operations until a matching receipt or terminal arrives.
+  if (pendingReceipt(evidence?.restartRecovery?.state)) return "uncertain";
+  if (turnId) return "running";
+  if (source?.runtimeDispatchAttempted || source?.mailboxDispatchAttempted || source?.batchId
+      || source?.liveDispatchReserved) return "dispatching";
+  return "claimed";
+}
+
 export function awaitingDispatchReceipt(task) {
-  const state = task?.executionEvidence?.restartRecovery?.state;
+  return pendingReceipt(task?.executionEvidence?.restartRecovery?.state);
+}
+
+function pendingReceipt(state) {
   return state === 'awaiting_provider_receipt' || state === 'outcome_unknown'; // Legacy persisted operations.
 }

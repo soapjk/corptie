@@ -294,7 +294,10 @@ export class SessionMailboxService {
           if (!this.canRetarget(row)) return dispatchBlocked("SHADOW_HANDOFF_PENDING", "waiting");
           this.retargetUnstarted(row.message_id, target, {});
         }
-      } catch (error) { return dispatchBlocked(error.code ?? "SHADOW_SESSION_PREPARING", "waiting"); }
+      } catch (error) {
+        if (error.code === "AUTOMATION_RUN_TIMEOUT") return dispatchBlocked(error.code, "rejected");
+        return dispatchBlocked(error.code ?? "SHADOW_SESSION_PREPARING", "waiting");
+      }
     }
     if (this.channelService?.resolveDelegatedRecipient && operation.source?.type === "session_channel" && operation.deliveryId) {
       const message = this.store.records.sessionMailbox.channelMessage(operation.deliveryId);
