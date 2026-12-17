@@ -9,6 +9,7 @@ import {CorptieStore} from '../src/store/corptieStore.mjs';
 import {AsyncCorptieStore} from '../src/store/asyncCorptieStore.mjs';
 import {ProjectSessionStartupCoordinator} from '../src/application/projectSessionStartupCoordinator.mjs';
 import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
+import { TaskDeletionService } from '../src/application/taskDeletionService.mjs';
 import {TaskCompletionService} from '../src/application/taskCompletionService.mjs';
 
 const oid='a'.repeat(40),treeOid='b'.repeat(40),hash='c'.repeat(64);
@@ -271,4 +272,67 @@ test('recovery releases a deletion held before any Provider stop for explicit re
  } finally {
   await f.close();
  }
+});
+
+async function interruptedDeletion(t, { held = true, checkpoint = false } = {}) {
+  const f = await fixture(null, "task:one", seed => {
+    const now = new Date().toISOString();
+    seed.upsertSession({ ...seed.getSession("worker"), status: "complete" });
+    seed.db.run(`INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
+      VALUES ('task:one','repository:one','worktree:one','startup:one',?,?)`, [now, now]);
+  });
+  t.after(() => f.close());
+  const actor = { type: "user", id: "user:local-macos" };
+  const target = { version: 1, taskId: f.input.taskId, parentTaskId: null, repositoryId: "repository:one",
+    worktreeId: "worktree:one", path: f.allocation.canonicalWorktreePath, branchName: "task/one",
+    headOid: oid, statusSummary: "", bindingRevision: 1, sessionIds: ["worker"], artifactIds: [] };
+  const input = { actor, target, mode: "force", deleteWorktree: true, acknowledgeDataLoss: true, artifactDisposition: "delete" };
+  const { operationId } = await f.store.beginAuthorizedTaskDeletion(target.taskId, input, "delete:interrupted");
+  const claim = await f.store.claimTaskDeletionPass(operationId);
+  await f.store.updateTaskDeletionOperation(operationId, { state: "running", stage: "cleanup",
+    ...(checkpoint && { result: { cleanup: { removalStarted: true } } }) });
+  if (held) await f.store.holdTaskDeletionOutcome(operationId, "The prior task cleanup has no durable outcome; existing resources need inspection.");
+  const store = await f.restart();
+  const calls = [], changes = [];
+  const worktree = { ...target, dirty: false, mergedIntoMain: true };
+  const service = new TaskDeletionService({ store, authorize: () => true,
+    inspectWorktree: () => ({ status: "available", repositoryId: target.repositoryId, worktree }),
+    removeWorktree: () => calls.push("remove"),
+    deleteSession: id => { calls.push("erase"); return store.deleteSession(id); },
+    handleArtifacts: () => calls.push("artifacts"), onChanged: (_type, event) => changes.push(event) });
+  return { service, store, operationId, claim, target, worktree, calls, changes, actor };
+}
+
+for (const held of [false, true]) test(`startup releases only an intact user deletion for explicit retry (already held: ${held})`, async t => {
+  const { service, store, operationId, claim, target, calls, changes, actor } = await interruptedDeletion(t, { held });
+  await assert.rejects(store.claimTaskDeletionPass(operationId), { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN" });
+  assert.equal(await service.recoverInterruptedDeletions(), 1);
+  const outcome = await service.inFlight.get(operationId);
+  assert.equal(outcome.state, "failed");
+  assert.equal(outcome.errorCode, "TASK_DELETE_INTERRUPTED");
+  assert.equal(outcome.retryable, true);
+  assert.equal((await store.getTask(target.taskId)).deletion_status, "delete_failed");
+  assert.equal(changes[0]?.action, "deletion-failed");
+  assert.deepEqual(calls, []);
+  assert.equal(await service.recoverInterruptedDeletions(), 0);
+  await assert.rejects(store.settleTaskDeletionPass(claim, { state: "succeeded" }), { code: "TASK_DELETE_STATE_CONFLICT" });
+  const retry = await service.request(target.taskId, { idempotencyKey: "next-click" }, actor);
+  assert.equal(retry.operation.operationId, operationId);
+  const done = await service.inFlight.get(operationId);
+  assert.equal(done.state, "succeeded", done.errorMessage);
+  assert.deepEqual(calls, ["remove", "erase", "artifacts"]);
+});
+
+for (const change of ["head", "dirty", "checkpoint", "inspection", "session"]) test(`interrupted cleanup stays fenced after ${change} changes`, async t => {
+  const { service, store, operationId, target, worktree, calls } = await interruptedDeletion(t, { checkpoint: change === "checkpoint" });
+  if (change === "session") await store.deleteSession("worker");
+  if (change === "head") worktree.headOid = "b".repeat(40);
+  if (change === "dirty") worktree.dirty = true;
+  if (change === "inspection") service.inspectWorktree = async () => { throw new Error("Unavailable"); };
+  await service.recoverInterruptedDeletions();
+  const result = await service.inFlight.get(operationId);
+  assert.equal(result.stage, "outcome_unknown");
+  assert.equal(result.retryable, false);
+  assert.equal((await store.getTask(target.taskId)).deletion_status, "deleting");
+  assert.deepEqual(calls, []);
 });
