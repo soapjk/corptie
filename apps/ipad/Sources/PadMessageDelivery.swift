@@ -73,6 +73,7 @@ extension PadWorkspace {
             Self.deliveryLog.info("Message saved: request=\(message.id, privacy: .public)")
         } catch {
             message.state = .rejected
+            message.failureDetail = MessageDeliveryFailure(error, stage: "保存本机发件箱", requestID: message.id).detail
             unsavedOutgoingMessages[message.messageID] = message
             projectReliableMessage(message, title: "发送失败")
             // Retain the draft as well: this card could not be saved on disk.
@@ -104,7 +105,8 @@ extension PadWorkspace {
             }
             let fallback = message.voices.isEmpty ? "图片消息" : message.voices.map(\.label).joined(separator: " ")
             let projected = ClientMessage(id: id, text: message.text.isEmpty ? fallback : message.text,
-                submissionState: state, createdAt: message.enqueuedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+                submissionState: state, createdAt: message.enqueuedAt.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)),
+                processingError: state == .failed ? message.deliveryFailureReason : nil)
             if let index = outgoingMessages[sessionID]?.firstIndex(where: { $0.id == id }) {
                 if outgoingMessages[sessionID]?[index] != projected { outgoingMessages[sessionID]?[index] = projected }
             } else { outgoingMessages[sessionID, default: []].append(projected) }
@@ -123,9 +125,12 @@ extension PadWorkspace {
                     return
                 }
                 unsaved.state = .waiting
+                unsaved.failureDetail = nil
                 do { try await messageOutbox.save(unsaved) } catch {
                     unsaved.state = .rejected
+                    unsaved.failureDetail = MessageDeliveryFailure(error, stage: "保存本机发件箱", requestID: unsaved.id).detail
                     unsavedOutgoingMessages[messageID] = unsaved
+                    projectReliableMessage(unsaved, title: "发送失败")
                     throw error
                 }
                 message = unsaved
@@ -248,12 +253,14 @@ extension PadWorkspace {
                 continue
             }
             projectReliableMessage(message, title: "发送中")
+            var stage = "建立发送连接"
             do {
                 let transport = try await connection.transport()
                 let api = ClientSessionAPI(transport: transport)
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                 let identityScope = "\(serverID)|\(deviceID)|\(connection.deliveryTransportGeneration)"
                 if validatedDeliveryIdentityScope != identityScope {
+                    stage = "核对发送设备"
                     let identity = try await ClientDeviceConnectionAPI(transport: transport).identity()
                     guard identity.deviceId == deviceID, identity.serverId == serverID else {
                         throw ClientServiceFailure(statusCode: 409, code: "MESSAGE_IDENTITY_UNAVAILABLE")
@@ -263,6 +270,7 @@ extension PadWorkspace {
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
                 var existingReceipt: ClientCommandReceipt?
                 if message.submissionStartedAt != nil {
+                    stage = "查询发送回执"
                     do {
                         let prior = try await api.synchronizedReceipt(commandID: message.id)
                         if !message.prepareBindingRetry(prior) { existingReceipt = prior }
@@ -274,6 +282,7 @@ extension PadWorkspace {
                 }
                 let receipt: ClientCommandReceipt
                 if let existingReceipt { receipt = existingReceipt } else {
+                    stage = "提交消息"
                     if deferForStop(message) { continue }
                     let client = await connection.sessionSyncClient()
                     receipt = try await api.sendSynchronized(using: client, sessionID: message.sessionID,
@@ -288,6 +297,10 @@ extension PadWorkspace {
                     }
                 }
                 guard !Task.isCancelled, deliveryKey(connection) == generation else { return }
+                stage = "验证发送回执"
+                if receipt.matchesSend(requestID: message.id, sessionID: message.sessionID), receipt.status == "rejected" {
+                    throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "COMMAND_REJECTED")
+                }
                 guard receipt.matchesSend(requestID: message.id, sessionID: message.sessionID),
                       receipt.status == "accepted" else {
                     throw ClientConnectionError.invalidResponse
@@ -375,6 +388,7 @@ extension PadWorkspace {
                     message.errorCode = (error as? ClientServiceFailure)?.code
                 }
                 if message.state != .waiting { blockedSessions.remove(message.sessionID) }
+                message.failureDetail = MessageDeliveryFailure(error, stage: stage, requestID: message.id).detail
                 do { try await messageOutbox.save(message) } catch {
                     reportStatusError("发送状态保存失败，原消息仍保留，稍后继续核对。")
                     return

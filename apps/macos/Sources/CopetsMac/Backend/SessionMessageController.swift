@@ -114,8 +114,10 @@ final class SessionMessageController {
 
         Task {
             defer { isSendingMessage = false }
+            var stage = "读取本机附件"
             do {
                 let outgoingImages = try await ComposerDraftImageStore.shared.outgoingImages(localImages)
+                stage = "提交消息"
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
                 latencyTrace.log(stage: "request_sent", requestStartedAtMs: requestStartedAtMs)
                 let (data, response) = try await messageSender.submitMessage(baseURL: baseURL, sessionID: session.id,
@@ -138,14 +140,16 @@ final class SessionMessageController {
                     trace: (latencyTrace.traceId, latencyTrace.clickedAtMs, requestStartedAtMs),
                     onPersisted: { await onPersisted() })
                 latencyTrace.log(stage: "response_received", requestStartedAtMs: requestStartedAtMs)
+                stage = "验证发送响应"
                 guard let httpResponse = response as? HTTPURLResponse else {
                     throw URLError(.badServerResponse)
                 }
                 let decoded = try? JSONDecoder().decode(SendMessageResponse.self, from: data)
                 guard (200..<300).contains(httpResponse.statusCode) else {
-                    let message = decoded?.error ?? String(data: data, encoding: .utf8) ?? "Bad server response"
-                    let hint = decoded?.hint.map { "\n\($0)" } ?? ""
-                    throw BackendError.message("\(message)\(hint)\nHTTP \(httpResponse.statusCode) · \(latencyTrace.traceId)")
+                    let message = [decoded?.message ?? decoded?.error, decoded?.hint].compactMap { $0 }.joined(separator: "\n")
+                    let code = decoded?.code ?? ""
+                    guard !code.isEmpty || !message.isEmpty else { throw ClientConnectionError.httpStatus(httpResponse.statusCode) }
+                    throw ClientServiceFailure(statusCode: httpResponse.statusCode, code: code, message: message)
                 }
 
                 // Admission can leave the message queued. Only the Session
@@ -194,16 +198,18 @@ final class SessionMessageController {
                     storeDetail(timelineLocalOverlay.acknowledge(failure.text, images: images, localImages: localImages,
                         messageID: messageID, deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
                         now: failure.createdAt, failed: true, outcomeUnknown: failure.outcomeUnknown,
-                        failureReason: error.localizedDescription), session.id)
-                    recordFailure(error.localizedDescription, session: session, messageID: messageID)
+                        failureReason: failure.failureReason), session.id)
+                    recordFailure(failure.failureReason, session: session, messageID: messageID,
+                                  createdAt: failure.createdAt, outcomeUnknown: failure.outcomeUnknown)
                     sendStatusMessage = nil
                     onFailure()
                     return
                 }
-                lastError = error.localizedDescription
-                sendStatusMessage = L10nFormat("Send failed: %@", error.localizedDescription)
+                let diagnostic = MessageDeliveryFailure(error, stage: stage, requestID: latencyTrace.traceId).detail
+                lastError = diagnostic
+                sendStatusMessage = L10nFormat("Send failed: %@", diagnostic)
                 latencyTrace.log(stage: "send_failed")
-                recordFailure(error.localizedDescription, session: session, messageID: messageID)
+                recordFailure(diagnostic, session: session, messageID: messageID)
                 commands.reconcileSendFailure(sessionID: session.id, items: cachedDetail(session.id)?.items ?? [])
                 onFailure()
                 if !ClientWorkspaceScope.isScoped(session.id), selectedSession?.id == session.id {
@@ -214,10 +220,11 @@ final class SessionMessageController {
         return true
     }
 
-    func recordFailure(_ reason: String, session: TaskSession, messageID: String? = nil) {
+    func recordFailure(_ reason: String, session: TaskSession, messageID: String? = nil,
+                       createdAt: String? = nil, outcomeUnknown: Bool = false) {
         commands.setSendFailure(reason, sessionID: session.id, messageID: messageID)
         storeDetail(timelineLocalOverlay.recordFailure(reason, for: session, detail: cachedDetail(session.id),
-            messageID: messageID), session.id)
+            messageID: messageID, createdAt: createdAt, outcomeUnknown: outcomeUnknown), session.id)
     }
 
     func restoreFailedMessages(for session: TaskSession) async {
@@ -226,20 +233,37 @@ final class SessionMessageController {
             guard !Task.isCancelled else { return }
             for message in failed {
                 guard !Task.isCancelled else { return }
-                if message.outcomeUnknown,
-                   (try? await messageSender.confirmedAfterRestart(baseURL: baseURL, sessionID: session.id,
-                    messageID: message.messageID)) == true {
-                    if let detail = timelineLocalOverlay.removeSubmission(messageID: message.messageID,
-                        sessionID: session.id, from: cachedDetail(session.id)) {
-                        storeDetail(detail, session.id)
+                var reason = message.failureReason
+                var unconfirmed = message.outcomeUnknown
+                if unconfirmed {
+                    do {
+                        if try await messageSender.confirmedAfterRestart(baseURL: baseURL, sessionID: session.id,
+                                                                        messageID: message.messageID) {
+                            commands.clearSendFailure(sessionID: session.id, messageID: message.messageID)
+                            if let detail = timelineLocalOverlay.removeSubmission(messageID: message.messageID,
+                                sessionID: session.id, from: cachedDetail(session.id)) {
+                                storeDetail(detail, session.id)
+                            }
+                            continue
+                        }
+                    } catch LoopbackSubmissionError.rejected(let code) {
+                        unconfirmed = false
+                        reason = "后端回执显示发送被拒绝（\(code)）。\nID \(message.messageID)"
+                    } catch {
+                        ClientFailureDiagnostics.log(error, operation: "restoreFailedMessages.receipt", sessionID: session.id)
+                        if let failure = error as? ClientServiceFailure, failure.code == "COMMAND_NOT_FOUND" {
+                            reason += "\n未查到这条请求的回执，无法确认是否送达（COMMAND_NOT_FOUND）。"
+                        } else {
+                            reason += "\n" + MessageDeliveryFailure(error, stage: "核对发送回执").detail
+                        }
                     }
-                    continue
                 }
                 guard !Task.isCancelled else { return }
                 let detail = timelineLocalOverlay.acknowledge(message.text, messageID: message.messageID,
                     deliveryID: message.messageID, to: session, residentDetail: cachedDetail(session.id),
-                    now: message.createdAt, failed: true, outcomeUnknown: message.outcomeUnknown, failureReason: message.errorCode)
-                storeDetail(detail, session.id)
+                    now: message.createdAt, failed: true, outcomeUnknown: unconfirmed, failureReason: reason)
+                storeDetail(timelineLocalOverlay.recordFailure(reason, for: session, detail: detail,
+                    messageID: message.messageID, createdAt: message.createdAt, outcomeUnknown: unconfirmed), session.id)
             }
         } catch { ClientFailureDiagnostics.log(error, operation: "restoreFailedMessages", sessionID: session.id) }
     }
@@ -253,7 +277,10 @@ final class SessionMessageController {
         } catch {
             ClientFailureDiagnostics.log(error, operation: "resend", sessionID: sessionID)
             if let session = activeSessions().first(where: { $0.id == sessionID }) {
-                recordFailure(error.localizedDescription, session: session, messageID: messageID)
+                let failure = try? await messageSender.failedSubmission(baseURL: baseURL, sessionID: sessionID, messageID: messageID)
+                let reason = failure?.failureReason ?? MessageDeliveryFailure(error, stage: "重试发送", requestID: messageID).detail
+                recordFailure(reason, session: session, messageID: messageID,
+                              outcomeUnknown: failure?.outcomeUnknown ?? false)
             }
             lastError = error.localizedDescription
         }

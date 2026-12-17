@@ -15,7 +15,7 @@ struct BackendTimelineAuthorityTests {
             of: "guard (200..<300).contains(httpResponse.statusCode)"
         ))
         let failure = try #require(source.range(of: "messageSender.failedSubmission("))
-        let localFeedback = try #require(source.range(of: "timelineLocalOverlay.acknowledge(trimmed"))
+        let localFeedback = try #require(source.range(of: "timelineLocalOverlay.acknowledge(failure.text"))
         let viewport = try #require(source.range(of: "name: .sessionTimelineSubmissionAccepted"))
         let request = try #require(source.range(of: "messageSender.submitMessage("))
         #expect(viewport.lowerBound < request.lowerBound)

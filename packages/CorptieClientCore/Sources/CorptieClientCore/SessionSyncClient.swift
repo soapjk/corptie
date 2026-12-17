@@ -365,7 +365,7 @@ public actor SessionSyncClient {
         return receipt
     }
 
-    struct SubmittedWithoutReceipt: Error {}
+    struct SubmittedWithoutReceipt: Error { let cause: URLError }
 
     func submitMessage(_ draft: SessionSyncDraft, sessionID: String, commandID: String, tracksSubmission: Bool = true) async throws -> SessionSyncReceipt {
         var params = draft.parameters
@@ -422,8 +422,8 @@ public actor SessionSyncClient {
         p.timeout?.cancel()
         clearStopping(p)
         if p.tracksSubmission, p.submitted, !(error is CancellationError),
-           error is URLError {
-            p.continuation.resume(throwing: SubmittedWithoutReceipt())
+           let cause = error as? URLError {
+            p.continuation.resume(throwing: SubmittedWithoutReceipt(cause: cause))
         } else { p.continuation.resume(throwing: error) }
         stopIfIdle()
     }

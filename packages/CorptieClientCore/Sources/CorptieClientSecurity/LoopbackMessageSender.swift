@@ -2,7 +2,34 @@ import Foundation
 import CryptoKit
 import CorptieClientCore
 
-public enum LoopbackSubmissionError: Error { case awaitingConfirmation }
+public enum LoopbackSubmissionError: LocalizedError {
+    case awaitingConfirmation
+    case rejected(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .awaitingConfirmation: "未收到有效的发送回执，送达状态待确认。"
+        case let .rejected(code): "后端拒绝了这次发送（\(code)）。"
+        }
+    }
+}
+
+private extension ReliableOutgoingMessage {
+    mutating func reject(_ error: any Error, stage: String, file: StaticString = #fileID, line: UInt = #line) {
+        let failure = MessageDeliveryFailure(error, stage: stage, requestID: id, file: file, line: line)
+        state = .rejected
+        errorCode = (failure.cause as? ClientServiceFailure)?.code
+        if errorCode == "QUEUE_PAUSE_UNCONFIRMED" { submissionStartedAt = nil }
+        failureDetail = failure.detail
+    }
+
+    var needsReceiptCheck: Bool {
+        guard sessionSyncVersion == 1, state == .rejected else { return false }
+        // Old clients persisted only "rejected", even after losing a successful ACK.
+        return errorCode == "COMMAND_OUTCOME_UNCERTAIN"
+            || (errorCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false && failureDetail == nil)
+    }
+}
 
 /// Desktop transport adapter for the same durable, encrypted outbox used by
 /// remote clients. A transport failure never creates a new message identity.
@@ -71,7 +98,7 @@ public actor LoopbackMessageSender {
         do { return try await deliver(record, request: routedRequest, baseURL: baseURL, outbox: outbox, fresh: previous == nil) }
         catch {
             if var current = try await outbox.record(id: record.id), current.state == .waiting {
-                current.state = .rejected
+                current.reject(error, stage: "发送消息")
                 try await outbox.save(current)
             }
             throw error
@@ -159,9 +186,7 @@ public actor LoopbackMessageSender {
                     HTTPURLResponse(url: request.url!, statusCode: 202, httpVersion: nil, headerFields: nil)!)
             } catch {
                 var rejected = record
-                rejected.state = .rejected
-                rejected.errorCode = (error as? ClientServiceFailure)?.code
-                if rejected.errorCode == "QUEUE_PAUSE_UNCONFIRMED" { rejected.submissionStartedAt = nil }
+                rejected.reject(error, stage: "提交消息")
                 let failure = rejected
                 liveFailures[id] = (failure, false)
                 failureWrites[id] = Task {
@@ -172,7 +197,7 @@ public actor LoopbackMessageSender {
                     }
                     catch { ClientFailureDiagnostics.log(error, operation: "outbox.retainFailed", sessionID: sessionID) }
                 }
-                throw error
+                throw (error as? MessageDeliveryFailure)?.cause ?? error
             }
         }
         if scoped || initial || ordinaryText || !images.isEmpty {
@@ -188,6 +213,7 @@ public actor LoopbackMessageSender {
         public let text: String
         public let createdAt: String
         public let errorCode: String?
+        public let failureReason: String
         public let outcomeUnknown: Bool
     }
 
@@ -196,7 +222,7 @@ public actor LoopbackMessageSender {
         let payload = try JSONDecoder().decode(Payload.self, from: Data(record.text.utf8))
         let display = payload.text.isEmpty ? record.voices.map(\.label).joined(separator: " ") : payload.text
         return FailedSubmission(messageID: payload.messageId, text: display, createdAt: record.createdAt,
-            errorCode: record.errorCode, outcomeUnknown: record.errorCode == "COMMAND_OUTCOME_UNCERTAIN")
+            errorCode: record.errorCode, failureReason: record.deliveryFailureReason, outcomeUnknown: record.needsReceiptCheck)
     }
 
     public func failedSubmission(baseURL: URL, sessionID: String, messageID: String) async throws -> FailedSubmission? {
@@ -229,11 +255,14 @@ public actor LoopbackMessageSender {
         try await ensureFailureSaved(id: id, server: baseURL, sessionID: sessionID)
         let outbox = try await resolveOutbox()
         guard let record = try await outbox.record(id: id), record.serverID == baseURL.absoluteString,
-              record.deviceID == identity, record.displaySessionID == sessionID, record.errorCode == "COMMAND_OUTCOME_UNCERTAIN",
+              record.deviceID == identity, record.displaySessionID == sessionID, record.needsReceiptCheck,
               try failure(record).messageID == messageID else { return false }
         let receipt = try await synchronizedReceipt(record)
-        guard receipt.matchesSend(requestID: id, sessionID: record.sessionID),
-              receipt.status == "accepted", receipt.messageId?.isEmpty == false else { return false }
+        guard receipt.matchesSend(requestID: id, sessionID: record.sessionID) else { throw ClientConnectionError.invalidResponse }
+        if receipt.status == "rejected" { throw LoopbackSubmissionError.rejected(receipt.errorCode ?? "COMMAND_REJECTED") }
+        guard receipt.status == "accepted", receipt.messageId?.isEmpty == false else { return false }
+        guard !active.contains(id), let latest = try await outbox.record(id: id), latest.needsReceiptCheck,
+              latest.enqueuedAt == record.enqueuedAt else { return false }
         try await outbox.remove(id)
         return true
     }
@@ -265,7 +294,7 @@ public actor LoopbackMessageSender {
             // deliver may have saved a newer submission marker or already reconciled
             // the receipt. Never roll it back to the pre-attempt copy.
             if var latest = try await outbox.record(id: id), latest.state == .waiting {
-                latest.state = .rejected
+                latest.reject(error, stage: "重试发送")
                 try await outbox.save(latest)
             }
             throw error
@@ -304,6 +333,10 @@ public actor LoopbackMessageSender {
             do {
                 let receipt = try await synchronizedReceipt(record)
                 if !confirmed || !current.prepareBindingRetry(receipt) {
+                    if receipt.matchesSend(requestID: record.id, sessionID: record.sessionID), receipt.status == "rejected" {
+                        throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "COMMAND_REJECTED",
+                                                   message: "已查到后端拒绝发送的回执。")
+                    }
                     guard receipt.matchesSend(requestID: record.id, sessionID: record.sessionID),
                           receipt.status == "accepted", let id = receipt.messageId, !id.isEmpty else {
                         throw LoopbackSubmissionError.awaitingConfirmation
@@ -330,11 +363,9 @@ public actor LoopbackMessageSender {
                 return (data, HTTPURLResponse(url: baseURL, statusCode: 202, httpVersion: nil, headerFields: nil)!)
             } catch {
                 var rejected = try await outbox.record(id: record.id) ?? record
-                rejected.state = .rejected
-                rejected.errorCode = (error as? ClientServiceFailure)?.code
-                if rejected.errorCode == "QUEUE_PAUSE_UNCONFIRMED" { rejected.submissionStartedAt = nil }
+                rejected.reject(error, stage: "提交消息")
                 try await outbox.save(rejected)
-                throw error
+                throw (error as? MessageDeliveryFailure)?.cause ?? error
             }
         }
         guard record.voices.isEmpty, !ClientWorkspaceScope.isScoped(record.displaySessionID) else {
@@ -353,10 +384,14 @@ public actor LoopbackMessageSender {
                 removeStagedImages(record)
             }
             let missing = http.statusCode == 404 && body?["code"] as? String == "MESSAGE_NOT_RECEIVED"
-            guard accepted || missing else { throw LoopbackSubmissionError.awaitingConfirmation }
+            guard accepted || missing else {
+                if http.statusCode >= 400 { throw BackendTransport.serviceFailure(data, status: http.statusCode) }
+                throw ClientConnectionError.invalidResponse
+            }
             return (data, response, missing)
         }
         var submitted = false
+        var stage = "查询发送回执"
         do {
             if current.submissionStartedAt != nil || !fresh {
                 let (data, response, missing) = try await readOriginalReceipt()
@@ -365,34 +400,40 @@ public actor LoopbackMessageSender {
                     throw LoopbackSubmissionError.awaitingConfirmation
                 }
             }
+            stage = "导入附件"
             let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
+            stage = "保存发送状态"
             current.submissionStartedAt = Date()
             try await outbox.save(current)
             submitted = true
+            stage = "提交消息"
             let result = try await transport(outgoing)
-            guard let received = result.1 as? HTTPURLResponse else { throw LoopbackSubmissionError.awaitingConfirmation }
-            do {
-                if (200..<300).contains(received.statusCode) {
-                    try await outbox.remove(record.id)
-                    removeStagedImages(record)
-                }
-                else if (400..<500).contains(received.statusCode), ![408,429].contains(received.statusCode) {
-                    var rejected = record; rejected.state = .rejected
-                    try await outbox.save(rejected)
-                } else { throw LoopbackSubmissionError.awaitingConfirmation }
+            guard let received = result.1 as? HTTPURLResponse else { throw ClientConnectionError.invalidResponse }
+            if (200..<300).contains(received.statusCode) {
+                try await outbox.remove(record.id)
+                removeStagedImages(record)
+            } else {
+                let failure = BackendTransport.serviceFailure(result.0, status: received.statusCode)
+                guard (400..<500).contains(received.statusCode), ![408,429].contains(received.statusCode) else { throw failure }
+                var rejected = record
+                rejected.reject(failure, stage: stage)
+                try await outbox.save(rejected)
             }
             return result
         } catch let failure as LoopbackImageImportFailure {
-            if failure.permanent {
-                var rejected = record; rejected.state = .rejected
-                try await outbox.save(rejected)
-                throw failure
-            }
+            var rejected = record
+            rejected.reject(ClientConnectionError.httpStatus(failure.status), stage: stage)
+            try await outbox.save(rejected)
+            if failure.permanent { throw failure }
             throw LoopbackSubmissionError.awaitingConfirmation
         } catch {
             if submitted, let (data, response, _) = try? await readOriginalReceipt(),
                (response as? HTTPURLResponse)?.statusCode == 200 {
                 return (data, response)
+            }
+            if var rejected = try await outbox.record(id: record.id), rejected.state == .waiting {
+                rejected.reject(error, stage: stage)
+                try await outbox.save(rejected)
             }
             throw LoopbackSubmissionError.awaitingConfirmation
         }

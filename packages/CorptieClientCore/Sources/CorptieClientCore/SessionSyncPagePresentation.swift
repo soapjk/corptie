@@ -59,7 +59,7 @@ public struct SessionSyncPagePresentation: Sendable {
                 case "stopped": rows[index].userMessageStatus = "cancelled"
                 case "failed":
                     rows[index].userMessageStatus = "failed"
-                    rows[index].processingError = turn.error?.message
+                    rows[index].processingError = Self.reason(turn.error, existing: rows[index].timelineFailureDetail)
                 default: break
                 }
             }
@@ -71,10 +71,16 @@ public struct SessionSyncPagePresentation: Sendable {
                 if let turnID = rows[index].turnId, let turn = update.turns[turnID],
                    ["running", "waiting", "succeeded", "stopped"].contains(turn.status) { continue }
                 rows[index].userMessageStatus = "failed"
-                rows[index].processingError = error.message
+                rows[index].processingError = Self.reason(error, existing: rows[index].timelineFailureDetail)
             }
         }
         messages = rows
+    }
+
+    private static func reason(_ failure: SessionSyncFailure?, existing: String?) -> String? {
+        guard let failure else { return existing }
+        let message = failure.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? existing ?? failure.code : message
     }
 
     private static func status(_ turn: SessionSyncTurn) -> String {

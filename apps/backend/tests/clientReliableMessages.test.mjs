@@ -570,6 +570,33 @@ test("an explicit confirmation retry skips chat receipt lookup even after the re
   assert.equal(attempts, 2);
 });
 
+test("a sync receipt lookup can identify completed work after expiry without extending admission", async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const commandId = "old-sync-command", sessionId = "session:reliable", turnId = "completed-turn";
+  const body = { ...input(), requestId: digest(JSON.stringify(["session-sync-v1", commandId])) };
+  const first = await f.api.reliableMessage(identity, sessionId, body, undefined,
+    { clientMessageId: "desktop:original", commandId, createdAt: body.createdAt });
+  f.store.db.run("DELETE FROM client_message_receipts");
+  const api = makeAPI(f.store);
+  const lookup = (device = identity, sync = true) => api.receipt(device, body.requestId, sync);
+  await assert.rejects(lookup(), { code: "COMMAND_NOT_FOUND" });
+  f.store.updateAgentTask(first.messageId, { status: "completed", targetTurnId: turnId });
+  await assert.rejects(lookup(), { code: "COMMAND_NOT_FOUND" });
+  f.store.db.run("UPDATE message_deliveries SET status='completed', provider_turn_id=? WHERE message_id=?", [turnId, first.messageId]);
+  const receipt = await lookup();
+  assert.equal(receipt.messageId, first.messageId);
+  assert.equal(receipt.sessionId, sessionId);
+  assert.equal(receipt.status, "accepted");
+  await assert.rejects(lookup({ deviceId: "other-device" }), { code: "COMMAND_NOT_FOUND" });
+  await assert.rejects(lookup(identity, false), { code: "COMMAND_NOT_FOUND" });
+  await assert.rejects(api.reliableMessage(identity, sessionId, { ...body, createdAt: "2020-01-01T00:00:00Z" }),
+    { code: "MESSAGE_EXPIRED" });
+  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM client_message_receipts").n, 0);
+  f.store.db.run("UPDATE agent_operations SET source_json=json_set(source_json,'$.syncCommandId','other') WHERE task_id=?", [first.messageId]);
+  await assert.rejects(lookup(), { code: "COMMAND_NOT_FOUND" });
+});
+
 test("only a matching manual retry reopens the original binding-rejected delivery", async t => {
   const f = await fixture();
   t.after(() => f.close());

@@ -13,8 +13,8 @@ export async function ensureReliableMessageSchema(store) {
   return store.initializeReliableMessageSchema();
 }
 
-export async function reliableReceipt(store, identity, requestId, syncTarget = false) {
-  const intent = await store.readReliableMessageIntent(identity.deviceId, requestId, syncTarget);
+export async function reliableReceipt(store, identity, requestId, syncTarget = false, options = {}) {
+  const intent = await store.readReliableMessageIntent(identity.deviceId, requestId, syncTarget, options);
   return receiptFromIntent(intent);
 }
 

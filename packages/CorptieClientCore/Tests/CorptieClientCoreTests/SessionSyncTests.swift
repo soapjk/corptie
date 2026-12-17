@@ -412,9 +412,25 @@ struct SessionSyncTests {
         first.close()
         _ = try await second.handshake()
         do { _ = try await sending.value; Issue.record("Missing receipt must remain unconfirmed") }
-        catch let error as ClientServiceFailure { #expect(error.code == "COMMAND_OUTCOME_UNCERTAIN") }
+        catch let error as ClientServiceFailure {
+            #expect(error.code == "COMMAND_OUTCOME_UNCERTAIN")
+            #expect(error.message?.contains("COMMAND_NOT_FOUND") == true)
+            #expect(error.message?.contains("-1005") == true)
+        }
         await handle.close()
         await client.shutdown()
+    }
+
+    @Test func failedSyncCannotEraseAnExistingReasonOrDiscardACodeOnlyFailure() throws {
+        var view = SessionViewUpdate(sessionID: "s")
+        let json = #"[{"id":"a","type":"userMessage","turnId":"t","text":"private","processingError":"known cause"},{"id":"b","type":"userMessage","turnId":"u","text":"private"}]"#
+        view.messages = try JSONDecoder().decode([ClientMessage].self, from: Data(json.utf8))
+        for turn in ["t", "u"] {
+            view.turns[turn] = .init(turnID: turn, status: "failed", outcomeSummary: nil,
+                error: .init(code: "WORKER_EXITED", message: " ", retryable: false), finalMessageIDs: [])
+        }
+        let page = try SessionSyncPagePresentation(view)
+        #expect(page.messages.map(\.processingError) == ["known cause", "WORKER_EXITED"])
     }
 
     @Test(arguments: ["system", "warning", "error"])

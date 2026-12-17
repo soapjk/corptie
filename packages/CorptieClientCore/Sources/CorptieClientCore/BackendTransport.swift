@@ -314,7 +314,7 @@ public final class BackendTransport: Sendable {
         }
     }
 
-    private static func serviceFailure(_ data: Data, status: Int) -> any Error {
+    package static func serviceFailure(_ data: Data, status: Int) -> any Error {
         guard let body = try? JSONDecoder().decode(ServiceFailureBody.self, from: data) else {
             return ClientConnectionError.httpStatus(status)
         }
