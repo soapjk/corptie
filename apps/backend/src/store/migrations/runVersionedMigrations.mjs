@@ -4,19 +4,26 @@ import { LEGACY_BASE_VERSION, readSchemaVersion, validateManifest, writeSchemaVe
 import { migrations } from "./manifest.mjs";
 import { inspectSchemaSource, schemaError, verifyHistory, verifyStartupSchema } from "./verifySchema.mjs";
 
-// Only the database worker loads implementations. The generated manifest uses
-// literal imports so the dependency audit can see every migration.
-const steps = await Promise.all(migrations.map(async entry => {
+// A timed-out Worker can be terminated while it imports CorptieStore. A
+// top-level await here (even Promise.all([])) makes V8 resume the Store as an
+// async module, which can abort the entire process on termination. Load the
+// checked, synchronous implementations only when actually running migrations.
+function loadStep(entry) {
   const source = readFileSync(new URL(entry.file, import.meta.url));
   if (createHash("sha256").update(source).digest("hex") !== entry.sha256) {
     throw schemaError("SCHEMA_CHECKSUM_MISMATCH", `Changed migration ${entry.file}`);
   }
-  const { apply, verify } = await entry.load();
+  const { apply, verify } = entry.load();
   for (const fn of [apply, verify]) {
     if (fn?.constructor?.name !== "Function") throw new TypeError(`Expected synchronous apply and verify in ${entry.file}`);
   }
   return { ...entry, apply, verify };
-}));
+}
+
+let steps;
+export function loadMigrationSteps() {
+  return steps ??= migrations.map(loadStep);
+}
 
 function invoke(fn, db) {
   const result = fn(db);
@@ -24,7 +31,7 @@ function invoke(fn, db) {
   if (result === false) throw new Error("Migration check failed");
 }
 
-export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, onProgress }, entries = steps) {
+export function runVersionedMigrations({ db, runInTransaction, migrateLegacy, onProgress }, entries = loadMigrationSteps()) {
   const target = validateManifest(entries);
   const { version: source } = inspectSchemaSource(db, target);
   verifyHistory(db, source, entries);

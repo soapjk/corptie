@@ -253,15 +253,31 @@ extension CorptieBackendSupervisor {
     // Start after first connectivity. A live service must never be killed on a
     // probe timeout: it may own an active turn or a database migration.
     static func monitorHealth() async {
+        guard CorptieAppEnvironment.canManageProductionBackend else { return }
+        let service = "gui/\(getuid())/\(label)"
+        var recovery = BackendExitRecovery()
         var misses = 0
         while !Task.isCancelled {
             do {
                 try await Task.sleep(for: .seconds(15))
-                let _: BackendHealthSnapshot = try await FirstRunSetupAPI.request(.health)
+                let health: BackendHealthSnapshot = try await FirstRunSetupAPI.request(.health)
+                recovery.recordHealth(health)
                 misses = 0
             } catch {
                 guard !Task.isCancelled else { return }
                 misses += 1
+                let job = await Task.detached(priority: .utility) {
+                    try? runLaunchctl(["print", service])
+                }.value
+                guard !Task.isCancelled else { return }
+                if recovery.shouldRestartAfterMiss(job: job) {
+                    // Serialize with Quit. Never bootstrap a removed job or kill
+                    // a service that has already restarted since the probe.
+                    productionQueue.async {
+                        do { try runLaunchctl(["kickstart", service]) }
+                        catch { NSLog("Corptie backend recovery failed: \(error.localizedDescription)") }
+                    }
+                }
                 if misses == 3 { _ = await captureDiagnostics() }
             }
         }
