@@ -32,7 +32,12 @@ public final class ComposerVoiceDraft {
         }
     }
 
-    enum Phase: Equatable { case idle, preparing, permission, starting, recording, finishing, importing }
+    enum Phase: Equatable {
+        case idle, preparing, permission, starting, recording, pausing, paused, resuming, finishing, importing
+
+        var canFinish: Bool { self == .recording || self == .paused }
+        var hasRecording: Bool { canFinish || self == .pausing || self == .resuming }
+    }
     private(set) var phase: Phase = .idle
     public private(set) var entries: [Entry] = []
     public var busy: Bool { phase != .idle }
@@ -178,31 +183,67 @@ public final class ComposerVoiceDraft {
                 try await device.start(id)
                 guard token == id else { await device.cancel(id); return }
                 modelID = selected
-                phase = .recording
-                let started = ContinuousClock.now
-                while token == id && phase == .recording {
-                    try await Task.sleep(for: .milliseconds(80))
-                    let level = await device.meter(id)
-                    guard token == id, phase == .recording else { return }
-                    let seconds = Int(started.duration(to: .now).components.seconds)
-                    guard let level, seconds < ClientVoiceClip.maximumSeconds else {
-                        finish(automatic: true)
-                        return
-                    }
-                    if seconds != elapsed { elapsed = seconds }
-                    if levels.count >= 120 { levels.removeFirst() }
-                    levels.append(level)
-                }
+                try await monitorRecording(id)
             } catch {
-                guard token == id, !Task.isCancelled else { return }
-                await device.cancel(id)
-                if token == id { report(error) }
+                await recordingFailed(id, error: error)
             }
         }
     }
 
+    private func monitorRecording(_ id: UUID) async throws {
+        phase = .recording
+        while token == id && phase == .recording {
+            try await Task.sleep(for: .milliseconds(80))
+            let sample = await device.meter(id)
+            // A cancelled meter read can return after a quick pause and resume
+            // on the same clip. Only the new loop may update or finish it.
+            guard !Task.isCancelled, token == id, phase == .recording else { return }
+            guard let sample, sample.seconds < Double(ClientVoiceClip.maximumSeconds) else {
+                finish(automatic: true)
+                return
+            }
+            let seconds = Int(sample.seconds)
+            if seconds != elapsed { elapsed = seconds }
+            if levels.count >= 120 { levels.removeFirst() }
+            levels.append(sample.level)
+        }
+    }
+
+    private func recordingFailed(_ id: UUID, error: Error) async {
+        guard token == id, !Task.isCancelled else { return }
+        await device.cancel(id)
+        if token == id { report(error) }
+    }
+
+    #if os(macOS)
+    func togglePause() {
+        guard let id = token, phase.canFinish else { return }
+        let resuming = phase == .paused
+        phase = resuming ? .resuming : .pausing
+        work?.cancel()
+        work = Task {
+            do {
+                if resuming {
+                    try await device.resume(id)
+                    guard token == id else { return }
+                    try await monitorRecording(id)
+                } else {
+                    let seconds = try await device.pause(id)
+                    guard token == id else { return }
+                    phase = .paused
+                    guard let seconds else { finish(automatic: true); return }
+                    elapsed = Int(seconds)
+                    work = nil
+                }
+            } catch {
+                await recordingFailed(id, error: error)
+            }
+        }
+    }
+    #endif
+
     func finish(automatic: Bool = false) {
-        guard let id = token, let modelID, phase == .recording else { return }
+        guard let id = token, let modelID, phase.canFinish else { return }
         phase = .finishing
         work?.cancel()
         work = Task {
@@ -254,7 +295,7 @@ public struct ComposerVoiceControl: View {
     }
 
     public var body: some View {
-        let active = draft.phase == .recording
+        let active = draft.phase.hasRecording
         let label = active ? Text("停止录音", bundle: .module) : Text("录制语音", bundle: .module)
         Button {
             if active { draft.finish() }
@@ -269,14 +310,14 @@ public struct ComposerVoiceControl: View {
                 #endif
         }
         .buttonStyle(.corptieCircle)
-        .disabled(!active && (!available || draft.busy))
+        .disabled(active ? !draft.phase.canFinish : (!available || draft.busy))
         .help(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier(active ? "voice-stop" : "conversation-composer-voice")
         .onChange(of: available) { _, value in if !value && draft.phase != .importing { draft.interrupt() } }
         #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            if draft.phase == .recording || draft.phase == .starting { draft.cancel() }
+            if draft.phase.hasRecording || draft.phase == .starting { draft.cancel() }
             draft.preview.stop()
         }
         #else
@@ -338,13 +379,27 @@ private struct VoiceRecordingLine: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("voice-failure")
                 Spacer(minLength: 0)
-            } else if draft.phase == .recording {
-                Circle().fill(.red).frame(width: 7, height: 7).accessibilityHidden(true)
+            } else if draft.phase.hasRecording {
+                let paused = draft.phase == .paused || draft.phase == .resuming
+                Circle().fill(paused ? Color.secondary : Color.red).frame(width: 7, height: 7).accessibilityHidden(true)
                 Text(verbatim: String(format: "0:%02d / 0:%02d", draft.elapsed, ClientVoiceClip.maximumSeconds))
                     .monospacedDigit().font(.callout).fixedSize()
-                    .accessibilityLabel(Text("录音中", bundle: .module))
+                    .accessibilityLabel(Text(paused ? "录音已暂停" : "录音中", bundle: .module))
                     .accessibilityValue(Text(verbatim: "\(draft.elapsed) / \(ClientVoiceClip.maximumSeconds)"))
                 VoiceWaveform(levels: draft.levels).foregroundStyle(.secondary)
+                #if os(macOS)
+                let label = Text(paused ? "继续录音" : "暂停录音", bundle: .module)
+                Button(action: draft.togglePause) {
+                    ComposerActionGlyph(systemName: paused ? "play.fill" : "pause.fill",
+                                        tint: ComposerPalette.secondaryText, isBusy: !draft.phase.canFinish,
+                                        weight: .semibold, showsSurface: false)
+                }
+                .buttonStyle(.corptieCircle)
+                .disabled(!draft.phase.canFinish)
+                .help(label)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(paused ? "voice-resume" : "voice-pause")
+                #endif
             } else {
                 ProgressView().controlSize(.small)
                 Spacer(minLength: 0)

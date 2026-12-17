@@ -386,6 +386,9 @@
 "未提供详细原因" = "No details provided";
 "录制语音" = "Record a voice message";
 "录音中" = "Recording";
+"录音已暂停" = "Recording paused";
+"暂停录音" = "Pause recording";
+"继续录音" = "Resume recording";
 "停止录音" = "Stop recording";
 "停止试听" = "Stop preview";
 "试听" = "Play preview";

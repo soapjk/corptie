@@ -676,6 +676,11 @@ struct ConversationStatusInteractionTests {
         var permission: CheckedContinuation<Bool, Never>?
         var starts = 0
         var recording: UUID?
+        var seconds: TimeInterval = 0
+        var paused = false
+        var reads = 0
+        var failResume = false
+        var finishes: [Bool] = []
 
         func requestAccess() async throws {
             let allowed = await withCheckedContinuation { permission = $0 }
@@ -692,21 +697,40 @@ struct ConversationStatusInteractionTests {
             recording = id
         }
 
-        func meter(_ id: UUID) async -> Float? { recording == id ? 0.6 : nil }
+        func meter(_ id: UUID) async -> VoiceMeter? {
+            reads += 1
+            guard recording == id, !paused else { return nil }
+            return VoiceMeter(level: 0.6, seconds: seconds)
+        }
+
+        func pause(_ id: UUID) async throws -> TimeInterval? {
+            #expect(recording == id && !paused)
+            guard seconds < Double(ClientVoiceClip.maximumSeconds) else { return nil }
+            paused = true
+            return seconds
+        }
+
+        func resume(_ id: UUID) async throws {
+            #expect(recording == id && paused)
+            if failResume { throw VoiceCaptureError.interrupted }
+            paused = false
+        }
 
         func finish(_ id: UUID, model: String, automatic: Bool) async throws -> ClientVoiceClip {
             #expect(recording == id)
-            #expect(!automatic)
+            finishes.append(automatic)
             recording = nil
+            paused = false
             return try #require(ClientVoiceClip(pcm16: Data(count: 12_000), model: model))
         }
 
         func cancel(_ id: UUID) async {
-            if recording == id { recording = nil }
+            if recording == id { recording = nil; paused = false }
         }
     }
 
-    private func voice(_ draft: ComposerVoiceDraft, available: Bool = true, model: String? = "fixture") -> some View {
+    private func voice(_ draft: ComposerVoiceDraft, available: Bool = true, model: String? = "fixture",
+                       width: CGFloat = 440) -> some View {
         VStack {
             ScrollView {
                 LazyVStack {
@@ -719,7 +743,7 @@ struct ConversationStatusInteractionTests {
             ComposerVoiceEditor(draft: draft) { Text("Unsent caption").accessibilityIdentifier("voice-caption") }
             ComposerVoiceControl(draft: draft, available: available, model: { model })
         }
-        .frame(width: 440, height: 300)
+        .frame(width: width, height: 300)
         .environment(\.accessibilityEnabled, true)
     }
 
@@ -740,7 +764,7 @@ struct ConversationStatusInteractionTests {
 
     private func mountVoice(_ view: NSView) -> NSWindow {
         let window = mount(view)
-        window.setContentSize(NSSize(width: 440, height: 300))
+        window.setContentSize(view.fittingSize)
         return window
     }
 
@@ -763,6 +787,7 @@ struct ConversationStatusInteractionTests {
             #expect(draft.busy)
             try await clickVoiceButton("voice-stop", owner: window)
             #expect(mic.recording == nil)
+            #expect(mic.finishes == Array(repeating: false, count: count))
             #expect(draft.entries.count == count)
             #expect(!draft.busy)
             #expect(controls(host).contains { $0.identifier == "voice-caption" })
@@ -773,6 +798,85 @@ struct ConversationStatusInteractionTests {
         #expect(draft.entries.count == 1)
         #expect(draft.entries.first?.id != initial)
         #expect(card(window) == nil)
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    func voiceInlinePausesAndResumesOneClipAndCanStopWhilePaused(_ scheme: ColorScheme) async throws {
+        let mic = Microphone()
+        let draft = ComposerVoiceDraft(device: mic)
+        let host = NSHostingView(rootView: voice(draft, width: scheme == .dark ? 220 : 440)
+            .environment(\.colorScheme, scheme))
+        let window = mountVoice(host)
+        defer { mic.answer(false); draft.cancel(); window.contentView = nil; window.close() }
+        try await clickVoiceButton("conversation-composer-voice", owner: window)
+        mic.seconds = 8.75
+        mic.answer(true)
+        try await settle(host)
+        let id = try #require(mic.recording)
+        try await clickVoiceButton("voice-pause", owner: window)
+        #expect(mic.paused && draft.phase == .paused && draft.busy)
+        #expect(!draft.canSubmit(text: "", imageCount: 0, imageBytes: 0, currentModel: "fixture"))
+        let levels = draft.levels
+        let reads = mic.reads
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(mic.reads == reads && draft.levels == levels && draft.elapsed == 8)
+        #expect(controls(host).contains { $0.identifier == "voice-resume" && !$0.text.isEmpty })
+        try await clickVoiceButton("voice-resume", owner: window)
+        #expect(mic.recording == id && mic.starts == 1 && !mic.paused)
+        mic.seconds = 9.25
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(draft.elapsed == 9 && draft.levels.count > levels.count)
+        try await clickVoiceButton("voice-pause", owner: window)
+        try await clickVoiceButton("voice-stop", owner: window)
+        #expect(mic.finishes == [false] && mic.recording == nil)
+        #expect(!draft.busy && draft.entries.count == 1 && draft.elapsed == 0)
+    }
+
+    @Test func voiceInlineIgnoresRepeatedTransitionsAndHandlesTheRecordingLimit() async throws {
+        let mic = Microphone()
+        let draft = ComposerVoiceDraft(device: mic)
+        let host = NSHostingView(rootView: voice(draft))
+        let window = mountVoice(host)
+        defer { mic.answer(false); draft.cancel(); window.contentView = nil; window.close() }
+        try await clickVoiceButton("conversation-composer-voice", owner: window)
+        mic.answer(true)
+        try await settle(host)
+        for expected in [ComposerVoiceDraft.Phase.paused, .recording] {
+            draft.togglePause()
+            draft.togglePause()
+            draft.finish()
+            try await settle(host)
+            #expect(draft.phase == expected && mic.finishes.isEmpty)
+        }
+        mic.seconds = Double(ClientVoiceClip.maximumSeconds)
+        draft.togglePause()
+        try await settle(host)
+        #expect(mic.finishes == [true] && draft.entries.count == 1)
+        #expect(!draft.busy && draft.failure == nil)
+    }
+
+    @Test func voiceInlineReleasesPausedDeviceOnDeactivationOrResumeFailure() async throws {
+        for failResume in [false, true] {
+            let mic = Microphone()
+            let draft = ComposerVoiceDraft(device: mic)
+            let host = NSHostingView(rootView: voice(draft))
+            let window = mountVoice(host)
+            defer { mic.answer(false); draft.cancel(); window.contentView = nil; window.close() }
+            try await clickVoiceButton("conversation-composer-voice", owner: window)
+            mic.answer(true)
+            try await clickVoiceButton("voice-pause", owner: window)
+            try #require(mic.paused)
+            if failResume {
+                mic.failResume = true
+                try await clickVoiceButton("voice-resume", owner: window)
+            } else {
+                NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApplication.shared)
+                try await settle(host)
+            }
+            #expect(mic.recording == nil && mic.finishes.isEmpty)
+            #expect(!draft.busy && draft.isEmpty)
+            #expect((draft.failure != nil) == failResume)
+        }
     }
 
     @Test func voiceInlineKeepsDenialAndUnsupportedModelReadable() async throws {
