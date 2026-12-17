@@ -2,6 +2,43 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCodexNotificationReceiver } from "../src/adapters/codexNotificationReceiver.mjs";
 
+test("a terminal snapshot restores a missing answer across a reader outage without replaying stored answers", async () => {
+  const binding = { bindingId: "binding", providerId: "codex-app-server", providerSessionId: "native",
+    logicalSessionId: "logical", routingVersion: 1 };
+  const answer = { id: "lost", type: "agentMessage", turnId: "one", presentationRole: "final_answer",
+    text: "完整正文", status: "completed" };
+  const cache = [answer, { ...answer, id: "saved" }, { ...answer, id: "foreign", turnId: "two" },
+    { ...answer, id: "progress", presentationRole: "commentary" }, { ...answer, id: "blank", text: " " }];
+  const events = [];
+  let reads = 0;
+  const receiver = createCodexNotificationReceiver({
+    store: { readProviderIngressContext: async () => {
+      if (++reads === 1) throw Object.assign(new Error("worker busy"), { code: "STORE_READ_TIMEOUT" });
+      return { binding, logicalRoute: { legacySessionId: "session" }, session: { id: "session" },
+        missingFinalItems: [], completedFinalItemIds: ["saved"] };
+    } },
+    codexRuntime: { liveItemsForThread: () => cache },
+    sessionStateDiagnostics: { record() {} }, agentProviderRegistry: { supports: () => true },
+    providerEventIngestion: { ingest: async event => { events.push(event); return { status: "applied", event }; } },
+    now: () => "2026-12-17T08:05:12Z"
+  });
+  const done = receiver.handleCodexAppServerNotificationSafely({ method: "turn/completed",
+    params: { threadId: "native", turn: { id: "one", status: "completed" } } });
+  cache.length = 0;
+  answer.text = "next turn";
+  await done;
+  assert.deepEqual(events.map(event => event.type), ["assistant.message.completed", "turn.completed"]);
+  assert.equal(events[0].payload.item.text, "完整正文");
+  assert.equal(events[0].payload.item.createdAt, "2026-12-17T08:05:12Z");
+  assert.equal(events[1].payload.items, undefined);
+  assert.equal(events[1].payload.item, null);
+  cache.push(answer);
+  await receiver.handleCodexAppServerNotificationSafely({ method: "turn/completed",
+    params: { threadId: "native", turn: { id: "one", status: "interrupted" } } });
+  assert.deepEqual(events.slice(2).map(event => event.type), ["turn.cancelled"]);
+  await receiver.close();
+});
+
 test("terminal ingestion never embeds items and choice parsing reads the final answer from the store", async () => {
   const context = { binding: { bindingId: "binding", providerId: "codex-app-server", providerSessionId: "native",
     logicalSessionId: "logical", routingVersion: 1 }, logicalRoute: { logicalSessionId: "logical", legacySessionId: "session" },

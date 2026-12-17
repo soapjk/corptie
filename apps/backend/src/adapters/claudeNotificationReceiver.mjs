@@ -1,5 +1,6 @@
 import { mapClaudeProviderEvent, mapClaudeTurnSettled } from "../application/providerEventEnvelope.mjs";
 import { OrderedProviderIngress } from "../application/orderedProviderIngress.mjs";
+import { isConversationEvent, readProviderIngressContext } from "../application/persistProviderFact.mjs";
 
 // Native envelopes and settled callbacks share one physical-Session queue and
 // the same provider-neutral committed terminal lifecycle as other adapters.
@@ -25,7 +26,7 @@ export function createClaudeNotificationReceiver({
     publishLiveProviderEvent?.("claude-sdk", event?.providerSessionId, binding =>
       (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt }));
     return ingress.run(event?.providerSessionId ?? "unbound", { event, settled, receivedAt }, process,
-      settled || ["assistant.message.completed", "turn.completed", "turn.failed", "turn.cancelled"].includes(event?.type))
+      settled || isConversationEvent(event?.type))
       .catch(error => reportFailure(event, error));
   }
 
@@ -37,7 +38,7 @@ export function createClaudeNotificationReceiver({
           binding => mapClaudeProviderEvent({ event, binding, receivedAt }));
         if (tool) return tool;
       }
-      context = await store.readProviderIngressContext("claude-sdk", event.providerSessionId);
+      context = await readProviderIngressContext(store, "claude-sdk", event.providerSessionId, settled || isConversationEvent(event.type));
       const logical = context.logicalRoute, sessionId = logical?.legacySessionId;
       if (sessionId) sessionStateDiagnostics.record(sessionId, "providerReceived", {
         providerId: "claude-sdk", turnId: event.turnId ?? null,
@@ -48,7 +49,7 @@ export function createClaudeNotificationReceiver({
         providerId: "claude-sdk", providerSessionId: event.providerSessionId,
         logicalSessionId: logical?.logicalSessionId ?? null, routingVersion: Number(logical?.routingVersion ?? 1)
       };
-      const envelope = (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt: now() });
+      const envelope = (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt });
       if (!envelope) return;
       const receipt = await providerEventIngestion.ingest(envelope);
       if (receipt.status === "applied") {

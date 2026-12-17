@@ -216,6 +216,7 @@ import { BackendRuntimeMaintenance } from "./application/backendRuntimeMaintenan
 import { BackendUpgradeService } from "./application/backendUpgradeService.mjs";
 import { BackendDataRootOwnership } from "./runtime/backendDataRootOwnership.mjs";
 import { AsyncProviderEventIngestionService } from "./application/asyncProviderEventIngestionService.mjs";
+import { isConversationEvent, readProviderIngressContext } from "./application/persistProviderFact.mjs";
 import { ProviderTurnResponseWatchdog } from "./application/providerTurnResponseWatchdog.mjs";
 import { createTurnExecutionProbe } from "./application/turnExecutionProbeComposition.mjs";
 import { LegacySessionHistoryRepairService } from "./application/legacySessionHistoryRepairService.mjs";
@@ -538,6 +539,7 @@ providerEventPublisher.addSessionEventListener(event => {
 let observeSessionContextEvent = () => {};
 const providerEventIngestion = new AsyncProviderEventIngestionService({
   store: domainStore,
+  liveAdmissionForEvent: event => liveAdmissionForEvent(event),
   activeReference: id => sessionBindingReadinessProbe?.activeReference(id),
   observeActivity: context => {
     providerTurnResponseWatchdog?.observe(context);
@@ -1247,7 +1249,8 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
       (!reference.bindingId || reference.bindingId === binding.bindingId) && providerEnvelope(binding, event));
   },
   async ingestNativeAcpEvent(reference, event) {
-    const context = await domainStore.readProviderIngressContext(reference.providerId, reference.providerSessionId);
+    const context = await readProviderIngressContext(domainStore, reference.providerId, reference.providerSessionId,
+      isConversationEvent(event.type));
     const binding = context.binding;
     if (!binding || (reference.bindingId && binding.bindingId !== reference.bindingId)) throw new Error("ACP Session binding changed");
     const result = await providerEventIngestion.ingest(providerEnvelope(binding, event));
@@ -2195,7 +2198,7 @@ const feishuGateway = new FeishuGatewayManager({
 
 const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork, contextPublished,
-  admitActiveUserMessage, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
+  admitActiveUserMessage, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, liveAdmissionForEvent, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
   maintenance,
   hasDispatchContext: ref => {

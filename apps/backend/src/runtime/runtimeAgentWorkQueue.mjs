@@ -148,11 +148,16 @@ export function createRuntimeAgentWorkQueue({
     }
     return { task, route: resolved };
   }
-  async function persistLiveAdmission(input, options) {
-    // Return control to admission before touching the database queue. Successive
-    // messages schedule their projections in the same order as their reservations.
-    await new Promise(resolve => setImmediate(resolve));
-    return store.command("admitUserMessage", [input, options]);
+  function persistLiveAdmission(lane, input, options) {
+    // Serialize only the writes. Otherwise a successor can take the earlier
+    // timestamp and queue position while its predecessor is being retried.
+    const previous = options.dispatchStartedAt ? lane.tail : lane.admissions;
+    const projection = previous.then(async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      return persistProviderFact(() => store.command("admitUserMessage", [input, options]), { critical: true });
+    });
+    lane.admissions = projection.then(() => {}, () => {});
+    return projection;
   }
 
   // A lane owns Provider execution until a matching terminal event. Its tail only
@@ -220,6 +225,16 @@ export function createRuntimeAgentWorkQueue({
   const routeKey = ref => JSON.stringify([ref.providerId, ref.providerSessionId]);
   const terminalStatus = new Map([["turn.completed", "completed"], ["turn.failed", "failed"], ["turn.cancelled", "cancelled"]]);
 
+  // Native echoes use the durable admission's message ID. Without this
+  // ordering an echo can become a second user message during a writer restart.
+  function liveAdmissionForEvent(event) {
+    const lane = physicalRoutes.get(routeKey(event));
+    const entry = lane?.projecting.get(event.turnId) ?? lane?.current;
+    if (!entry || (entry.turnId && entry.turnId !== event.turnId)
+        || entry.reference.bindingId !== event.bindingId || entry.reference.routingVersion !== event.routingVersion) return;
+    return entry.projection;
+  }
+
   function receiveLiveProviderEvent(providerId, providerSessionId, envelopeFor) {
     const lane = physicalRoutes.get(JSON.stringify([providerId, providerSessionId]));
     const entry = lane?.current;
@@ -257,8 +272,8 @@ export function createRuntimeAgentWorkQueue({
     // After a missing receipt only ingestion can prove the terminal outcome.
     // Do not start a second writer projection over the still-running task.
     if (entry.receiptTimedOut) return waitForStoredHead(lane, entry);
-    const persisted = entry.finished.then(() => store.projectLiveMessageEnd(lane.sessionId, entry.task.taskId,
-      entry.reference.bindingId, entry.turnId, status));
+    const persisted = entry.finished.then(() => persistProviderFact(() => store.projectLiveMessageEnd(
+      lane.sessionId, entry.task.taskId, entry.reference.bindingId, entry.turnId, status), { critical: true }));
     advanceLive(lane, persisted);
   }
 
@@ -284,8 +299,9 @@ export function createRuntimeAgentWorkQueue({
     const delivery = {deliveryId:input.deliveryId, sessionId:lane.sessionId, bindingId:reference.bindingId,
       routingVersion:reference.routingVersion, lastAttemptAt:startedAt, status:"dispatching"};
     const projection = entry.queued
-      ? Promise.all([entry.projection, lane.tail]).then(() => store.projectLiveMessageStart(lane.sessionId, claimed.taskId, startedAt))
-      : lane.tail.then(() => persistLiveAdmission(input, {dispatchStartedAt:startedAt}));
+      ? Promise.all([entry.projection, lane.tail]).then(() => persistProviderFact(
+          () => store.projectLiveMessageStart(lane.sessionId, claimed.taskId, startedAt), { critical: true }))
+      : persistLiveAdmission(lane, input, {dispatchStartedAt:startedAt});
     entry.projection = projection;
     projection.catch(error => logError("agent-work.persist-admission", error, {sessionId:lane.sessionId,taskId:claimed.taskId}));
     const submitted = Promise.withResolvers();
@@ -299,6 +315,10 @@ export function createRuntimeAgentWorkQueue({
     function bindTurn(turnId) {
       if (lane.current !== entry) return;
       entry.turnId = turnId;
+      // A fast terminal may advance the live lane before SQLite recovers.
+      lane.projecting.set(turnId, entry);
+      const release = () => lane.projecting.delete(turnId);
+      projection.then(release, release);
       const terminal = entry.earlyEnds.get(entry.turnId);
       entry.earlyEnds.clear();
       if (terminal) finishLiveTurn(lane, entry, terminal);
@@ -465,7 +485,8 @@ export function createRuntimeAgentWorkQueue({
         const waitingForPrior = ordinaryDispatch.busy || draining.has(sessionId) || queuedBySession.has(sessionId)
           || watchedSessions.has(sessionId) || pendingSettlements.has(sessionId);
         lane = {sessionId, logicalSessionId:reference.logicalSessionId, holds:0,
-          key:routeKey(reference), current:null, waiting:[], waitingForPrior, tail:Promise.resolve()};
+          key:routeKey(reference), current:null, waiting:[], waitingForPrior, tail:Promise.resolve(),
+          admissions:Promise.resolve(), projecting:new Map()};
         liveSessions.set(sessionId, lane);
         if (lane.logicalSessionId) logicalLanes.set(lane.logicalSessionId, lane);
         physicalRoutes.set(lane.key, lane);
@@ -477,7 +498,7 @@ export function createRuntimeAgentWorkQueue({
       const entry = {input, reference, assertBindingCurrent, ordinaryDispatch, superAgentEnabled,
         task, queued, onStart, earlyEnds:new Map()};
       if (queued) {
-        entry.projection = persistLiveAdmission({...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
+        entry.projection = persistLiveAdmission(lane, {...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
         entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
         lane.waiting.push(entry);
         if (lane.waitingForPrior) {
@@ -715,7 +736,8 @@ export function createRuntimeAgentWorkQueue({
       }
       submitted = true;
       if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
-      await store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId });
+      await persistProviderFact(() => store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId }),
+        { critical: Boolean(activeAdmission) });
       retries.delete(claimed.taskId);
     } catch (error) {
       if (!submitted && error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchAttempted && error.dispatchState === "unknown") {
@@ -801,7 +823,7 @@ export function createRuntimeAgentWorkQueue({
     await Promise.all(sessions().map(drainAgentWork));
   }
   return { contextPublished, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, admitActiveUserMessage, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, flushLiveWrites, registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
-    runtimeQueuePosition,
+    runtimeQueuePosition, liveAdmissionForEvent,
     drainAgentWork: maintenance ? maintenance.guard(drainAgentWork, { skip: true }) : drainAgentWork,
     tickAgentWorkQueue: maintenance ? maintenance.guard(tickAgentWorkQueue, { skip: true }) : tickAgentWorkQueue };
 }

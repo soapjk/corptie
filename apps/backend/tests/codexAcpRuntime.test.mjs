@@ -60,6 +60,8 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   await new Promise(resolve => setImmediate(resolve));
   const options = f.connections[0].options;
   const update = payload => options.onUpdate({ sessionId: "session", update: payload });
+  update({ sessionUpdate: "agent_message_chunk", messageId: "progress", content: { type: "text", text: "working" },
+    _meta: { jetbrains: { air: { phase: "commentary" } } } });
   update({ sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text: "hello" } });
   const { turn } = await pending;
   const done = f.runtime.sessions.get("session").turn.done;
@@ -76,6 +78,12 @@ test("Codex prompt lifecycle carries final text, plan snapshots and exact approv
   await done;
   assert.equal(f.events.at(-1).params.turn.status, "completed");
   assert.equal(f.runtime.liveItemForThread("session", "m").text, "hello");
+  const probe = await f.runtime.probeTurnExecution("session", turn.id, []);
+  assert.equal(probe.terminalStatus, "completed");
+  assert.deepEqual(probe.recoveredItems.map(item => [item.id, item.text, item.turnId]), [["m", "hello", turn.id]]);
+  await assert.rejects(f.runtime.probeTurnExecution("session", turn.id, [{ id: "other" }]),
+    { code: "FINAL_ANSWER_RECOVERY_PENDING" });
+  assert.equal(f.calls.filter(([method]) => method === "session/prompt").length, 1);
   assert.ok(f.events.some(e => e.method === "turn/plan/updated"));
   await f.runtime.close();
 });

@@ -335,7 +335,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     const dispatchReceipt = { sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
       operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null };
-    receipt = await persistProviderFact(() => store.recordMessageDispatchReceipt(dispatchReceipt));
+    receipt = await persistProviderFact(() => store.recordMessageDispatchReceipt(dispatchReceipt), { critical: true });
   } catch (error) {
     // The transport still owns this prompt. Let the queue persist one receipt
     // wait against the original claim. Do not publish a failed admission or

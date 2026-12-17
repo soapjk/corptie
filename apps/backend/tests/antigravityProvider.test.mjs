@@ -64,6 +64,7 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   const receipt = await provider.send(reference, "Hello");
   await settled.promise;
   assert.equal(events[0].payload.item.text, "OK");
+  assert.equal(events[0].payload.item.presentationRole, "final_answer");
   assert.equal(events[0].turnId, receipt.turnId);
   assert.equal(events[1].type, "turn.completed");
   assert.deepEqual(await provider.worktreeProcesses(reference, { path: dir, release: true }), pids);

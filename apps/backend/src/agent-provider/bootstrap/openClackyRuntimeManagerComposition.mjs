@@ -1,7 +1,8 @@
 import { OpenClackyManager, mergeOpenClackyRuntimeInstructions } from "../../adapters/openClackyManager.mjs";
 import { collaborationRuntimeInstructions } from "../../application/collaborationRuntimeInstructions.mjs";
-import { mapOpenClackyProviderChange } from "../../application/providerEventEnvelope.mjs";
+import { mapOpenClackyProviderChange, openClackyEventType } from "../../application/providerEventEnvelope.mjs";
 import { OrderedProviderIngress } from "../../application/orderedProviderIngress.mjs";
+import { isConversationEvent, readProviderIngressContext } from "../../application/persistProviderFact.mjs";
 
 export function createOpenClackyRuntimeManager({
   publishLiveProviderEvent, configuredOpenClackyBaseURL, managedOpenClackyRuntime,
@@ -52,6 +53,7 @@ export function createOpenClackyRuntimeManager({
     },
     onSessionChanged: change => {
       const receivedAt = now();
+      const critical = isConversationEvent(openClackyEventType(change.event?.type));
       if (change.event) {
         const physicalId = String(change.event.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");
         publishLiveProviderEvent?.("openclacky", physicalId, binding => mapOpenClackyProviderChange({
@@ -79,7 +81,8 @@ export function createOpenClackyRuntimeManager({
             binding => mapOpenClackyProviderChange({ change, binding, receivedAt }));
           if (tool) return tool;
         }
-        const context = physicalSessionId ? await eventStore.readProviderIngressContext("openclacky", physicalSessionId) : {};
+        const context = physicalSessionId
+          ? await readProviderIngressContext(eventStore, "openclacky", physicalSessionId, critical) : {};
         const logical = context.logicalRoute, providerBinding = context.binding;
         if (providerEvent) {
           const envelopeBinding = providerBinding ?? {
@@ -90,7 +93,7 @@ export function createOpenClackyRuntimeManager({
             routingVersion: Number(logical?.routingVersion ?? 1)
           };
           const envelope = mapOpenClackyProviderChange({
-            change, binding: envelopeBinding, receivedAt: now()
+            change, binding: envelopeBinding, receivedAt
           });
           if (envelope) {
             const ingestion = await providerEventIngestion.ingest(envelope);
@@ -134,7 +137,7 @@ export function createOpenClackyRuntimeManager({
           if (binding) await eventStore.markProviderIngressDegraded(binding.bindingId, now());
         }
       }
-    }, ["assistant_message", "task_finished", "task_failed", "task_cancelled"].includes(change.event?.type)).catch(async error => {
+    }, critical).catch(async error => {
       try {
         console.warn(`[provider-notification] openclacky ingress unavailable code=${error?.code ?? "unknown"}`);
         const physical = String(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");

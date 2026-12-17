@@ -101,7 +101,8 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
         const persist = async () => {
           try {
             if (turn.text) {
-              const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text, status: "completed" };
+              const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text,
+                status: "completed", ...(terminal === "turn.completed" && { presentationRole: "final_answer" }) };
               await ingest(reference, { turnId: turn.id, type: "assistant.message.completed", itemId: item.id, payload: { item } });
             }
           } finally { await ingest(reference, event); }

@@ -97,7 +97,12 @@ export class ProviderEventProjector {
     const existingTurn = event.turnId
       ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId) ?? null
       : null;
-    if (ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
+    // A probe can settle the Turn while older stream updates wait for the
+    // writer. Only a full answer may replace its settled final message.
+    const latePartial = (event.type === "assistant.message.started" || event.type === "assistant.message.delta")
+      && existingTurn?.final_item_id && existingTurn.final_item_id === event.payload?.item?.id
+      && ["completed", "failed", "cancelled"].includes(existingTurn.execution_status);
+    if (!latePartial && ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
       // A settled Turn is the authority for its own lifecycle. Late Provider
       // items must not reopen it as active: the card would start counting up
       // again after the Session already reported completion.

@@ -1136,15 +1136,30 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
         bothClientsMs:Math.round(clientsMs),bothBotsMs:Math.round(botsMs),beforeReleaseMs:Math.round(performance.now()-sendAt)}));
     }
     cancel.abort();
+    const ingestion = new AsyncProviderEventIngestionService({ store, liveAdmissionForEvent: queue.liveAdmissionForEvent });
+    const echo = rollback && ingestion.ingest({ ...dispatchEvent(f, "user.message.accepted", "native-turn"),
+      itemId: "native-user", payload: { item: { id: "native-user", turnId: "native-turn", type: "userMessage", text: "hello" } } });
     Atomics.store(writerGate, 0, rollback ? 3 : 2);
     Atomics.notify(writerGate, 0);
     await blocking;
     await prompt;
     assert.equal((await channel).status,"pending");
     if (rollback) {
-      assert.equal((await exchange(command)).status,"accepted");
+      assert.equal((await exchange(command)).messageId, receipt.messageId);
+      assert.equal((await echo).status, "applied");
+      await queue.flushLiveWrites();
+      assert.equal((await f.store.getRunningAgentTaskForSession("session")).targetTurnId, "native-turn");
+      const answer = { id: "answer", type: "agentMessage", turnId: "native-turn", text: "reply",
+        status: "completed", presentationRole: "final_answer" };
+      await ingestion.ingest({ ...dispatchEvent(f, "assistant.message.completed", answer.turnId),
+        itemId: answer.id, payload: { item: answer } });
+      await ingestion.ingest(dispatchEvent(f, "turn.completed", answer.turnId));
+      const {page} = await f.store.readSessionSync("logical", null, true);
+      assert.deepEqual(page.items.filter(item => ["userMessage", "agentMessage"].includes(item.type))
+        .map(item => [item.id, item.text]), [[receipt.messageId, "hello"], ["answer", "reply"]]);
+      assert.equal((await f.store.readReliableMessageIntent("desktop-session-sync", sessionSyncRequestId(commandId), true))
+        .receipt.messageId, receipt.messageId);
       assert.equal(sends, 1);
-      assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
       return;
     }
     assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
