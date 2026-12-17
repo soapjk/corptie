@@ -86,9 +86,9 @@ struct PadStateTests {
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = PadTabPreferences(defaults: defaults)
-        #expect(preferences.visibleTabs == [.workspace, .worktrees, .settings])
-        for tab in PadTab.optionalTabs { preferences.setEnabled(tab, true) }
-        #expect(preferences.visibleTabs.count == 5)
+        #expect(preferences.visibleTabs == [.workspace, .automations, .worktrees, .resources, .settings])
+        preferences.setEnabled(.automations, false)
+        #expect(preferences.visibleTabs == [.workspace, .worktrees, .resources, .settings])
         #expect(preferences.contains(.workspace))
         #expect(preferences.contains(.settings))
         preferences.setEnabled(.workspace, false)
@@ -98,7 +98,7 @@ struct PadStateTests {
         let restored = PadTabPreferences(defaults: defaults)
         #expect(restored.visibleTabs == preferences.visibleTabs)
         restored.restoreDefaults()
-        #expect(restored.visibleTabs == [.workspace, .worktrees, .settings])
+        #expect(restored.visibleTabs == PadTab.allCases)
     }
 
     @Test func navigationOverlapIsBoundedByActualWindowSafeArea() {
@@ -118,7 +118,7 @@ struct PadStateTests {
         #expect(source.contains("PadNativeTimeline(ids:"))
     }
 
-    @Test func compactWorkspacePagesExposeTheSingleRootWallpaper() throws {
+    @Test func compactWorkspaceUsesSystemBackgroundAndOneHeaderLine() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources")
         let app = try String(contentsOf: sources.appendingPathComponent("CorptieMobileApp.swift"), encoding: .utf8)
@@ -127,7 +127,15 @@ struct PadStateTests {
         #expect(compact.components(separatedBy: ".padWorkspaceNavigationBackground()").count - 1 == 3)
         #expect(!app.contains("LocalWallpaperCanvas("))
         let shell = try String(contentsOf: sources.appendingPathComponent("PadAppShell.swift"), encoding: .utf8)
-        #expect(shell.components(separatedBy: "LocalWallpaperCanvas(").count - 1 == 1)
+        #expect(!shell.contains("LocalWallpaperCanvas("))
+        #expect(!shell.contains("LocalWallpaperSettingsView("))
+        #expect(shell.contains("PadAppearanceSettings()"))
+        #expect(!app.contains("conversationStatusRow"))
+        let header = app.components(separatedBy: "private var conversationHeader: some View")[1]
+            .components(separatedBy: "private var canStopCurrentSession:")[0]
+        #expect(header.contains("PadThreadMetaView(executionStatus:"))
+        #expect(header.contains(".lineLimit(1)"))
+        #expect(header.contains("UIPasteboard.general.string = title"))
         let helper = try String(contentsOf: sources.appendingPathComponent("PadGlassSurface.swift"), encoding: .utf8)
         #expect(helper.contains("containerBackground(.clear, for: .navigation)"))
         #expect(!helper.contains("PadLegacyNavigationBackground"))
@@ -257,7 +265,17 @@ struct PadStateTests {
         #expect(native.contains("snapshot.reconfigureItems"))
         #expect(native.contains("self.versions = nextVersions"))
         #expect(native.contains("collection.afterLayout"))
-        #expect(!native.contains("Task.sleep"))
+        // The resize preview may throttle its own rendering. Scroll completion must
+        // still wait for layout, never for an elapsed duration.
+        var scrolling = native
+        if let start = native.range(of: "private func schedulePreview()"),
+           let end = native.range(of: "\n    }", range: start.upperBound..<native.endIndex) {
+            let preview = native[start.lowerBound..<end.upperBound]
+            #expect(!preview.replacingOccurrences(of: "Task.sleep(until: deadline, clock: .continuous)", with: "")
+                .contains("Task.sleep"))
+            scrolling.removeSubrange(start.lowerBound..<end.upperBound)
+        }
+        #expect(!scrolling.contains("Task.sleep"))
         #expect(!native.contains("ScrollViewProxy"))
     }
     @Test func conversationSwipeNavigatesFromAnyStartPositionButNotVerticalOrOwnedContent() {
@@ -387,12 +405,21 @@ struct PadStateTests {
         ))
         #expect(!PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
             isRegularWidth: true,
-            width: 1_071
+            width: 929
         ))
         #expect(PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
             isRegularWidth: true,
-            width: 1_072
+            width: 930
         ))
+    }
+
+    @Test func iPadWorkspaceLeavesRoomForFiveButtonsAndConversation() {
+        let toolbarWidth = CGFloat(5 * 36 + 4 * 5 + 2 * 10)
+        #expect(PadWorkspaceLayoutPolicy.outlineWidth >= toolbarWidth)
+        #expect(PadWorkspaceLayoutPolicy.outlineWidth == 238)
+        #expect(PadWorkspaceLayoutPolicy.detailsWidth == 250)
+        let width = CGFloat(1_194 - 56 - 2) - PadWorkspaceLayoutPolicy.outlineWidth - PadWorkspaceLayoutPolicy.detailsWidth
+        #expect(width >= 640)
     }
 
     @Test func compactSettingsNavigateIntoDetailsInsteadOfSelectingAnInvisibleSplitColumn() {

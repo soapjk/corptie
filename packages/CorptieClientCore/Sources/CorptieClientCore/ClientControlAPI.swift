@@ -10,6 +10,7 @@ public struct ClientControlItem: Decodable, Sendable, Identifiable, Equatable {
     public let id: String
     public let name: String
     public let description: String?
+    public let avatarReference: String?
     public let status: String?
     public let sourceType: String?
     public let installationMode: String?

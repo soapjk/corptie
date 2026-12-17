@@ -5,6 +5,7 @@ import CorptieConversation
 struct PadProjectOutline: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
+    @Environment(PadControlStore.self) private var controls
     let projectAvatars: PadProjectAvatarStore
     let entityCommands: PadEntityCommandState
     let isActive: Bool
@@ -350,7 +351,8 @@ struct PadProjectOutline: View {
     private var outlineToolbar: some View {
         VStack(spacing: 4) {
         PlatformProjectOutlineToolbar(
-            topInset: isPhone ? 0 : PlatformProjectOutlineLayout.verticalInset
+            density: showsPersistentSelection ? .compact : .regular,
+            topInset: isPhone ? 0 : nil
         ) {
             Menu {
                 Picker("排序方式", selection: $sortRaw) {
@@ -543,7 +545,12 @@ struct PadProjectOutline: View {
         VStack(alignment: .leading, spacing: 2) {
             ProjectOutlineSessionRow(session.title, activity: activity, lifecycleState: lifecycleState,
                 isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id),
-                titleFont: isPhone ? .subheadline.weight(.semibold) : PadOutlineMetrics.sessionTitle, trailing: trailing)
+                titleFont: isPhone ? .subheadline.weight(.semibold) : PadOutlineMetrics.sessionTitle) {
+                    trailing()
+                    if let roleID = session.roleId {
+                        PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 23)
+                    }
+                }
                 .foregroundStyle(isPhone || (showsPersistentSelection && workspace.selection == session.id)
                     ? Color.primary : PadOutlineMetrics.sessionColor(scheme))
             if viewMode == "tasks", let projectID = session.projectId {
@@ -1426,6 +1433,7 @@ struct PadHostProjectWorkspace: View {
                 onCompactRootChange: { _ in }, onOpenWorktrees: { controlTab = .worktrees },
                 openAutomation: { id, preview in controlTab = controls.selectAutomation(id: id, preview: preview) },
                 focusedProject: project, startInCreation: project == nil && initialSession == nil)
+                .environment(controls)
                 .onAppear {
                     if let initialSession, openRequest == 0 {
                         workspace.selection = initialSession

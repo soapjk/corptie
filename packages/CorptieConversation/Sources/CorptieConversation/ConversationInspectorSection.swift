@@ -116,7 +116,11 @@ public struct ConversationDetailModuleSurface: ViewModifier {
     public init() {}
 
     public func body(content: Content) -> some View {
+        #if os(iOS)
+        let padded = content.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .topLeading)
+        #else
         let padded = content.padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
+        #endif
         Group {
             switch viewport {
             case .pagedCollection:
@@ -134,7 +138,11 @@ public struct ConversationDetailModuleSurface: ViewModifier {
                 padded
             }
         }
+            #if os(iOS)
+            .overlay(alignment: .bottom) { Divider() }
+            #else
             .modifier(ConversationDetailContentSurface(cornerRadius: 18))
+            #endif
             #if os(macOS)
             .modifier(DetailCardScrollActivation())
             #endif
@@ -257,7 +265,12 @@ public struct ConversationInspectorSection<Content: View, HeaderActions: View>: 
 
     private var titleLabel: some View {
         Label(title, systemImage: systemImage)
-            .font(WorkbenchTypography.font(for: .cardTitle)).foregroundStyle(.secondary)
+            #if os(iOS)
+            .font(.system(size: 13, weight: .semibold))
+            #else
+            .font(WorkbenchTypography.font(for: .cardTitle))
+            #endif
+            .foregroundStyle(.secondary)
             .lineLimit(1).truncationMode(.tail)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)

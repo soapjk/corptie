@@ -6,6 +6,7 @@ import { createDeviceSetup } from "./clientDeviceSetup.mjs";
 import { ClientReadAPI } from "./clientReadAPI.mjs";
 import { ClientInspectorAPI } from "./clientInspectorAPI.mjs";
 import { inspectorFileImporter } from "./clientInspectorFiles.mjs";
+import { ClientManagementSettings } from "./clientManagementSettings.mjs";
 import { ClientControlReadAPI } from "./clientControlReadAPI.mjs";
 import { ClientWorktreeManagementAPI } from "./clientWorktreeManagementAPI.mjs";
 import { ClientSessionAPI } from "./clientSessionAPI.mjs";
@@ -16,6 +17,7 @@ import { creationSelection, normalizeNewSessionDefaults, resolveTaskCreationDefa
 
 export function startClientDeviceGateway({
   engineSettings, getSshWorkspaceServices, modelCatalogScope, reserveSessionTitle,
+  feishuGateway, mcpRegistryService, proxyChanged,
   store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, sessionForkService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
@@ -75,6 +77,8 @@ export function startClientDeviceGateway({
       fork: developmentPreview ? null : sessionForkService,
       preparations: sessionPreparations,
       engineSettings,
+      managementSettings: new ClientManagementSettings({ store: messageStore, settings: storeSettings,
+        gateway: feishuGateway, mcp: mcpRegistryService, proxyChanged, emit: emitEvent }),
       providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,
         sessions: sessionApplicationService, readOnly: developmentPreview }),
       searchPage: query => getTimelineReadPool().readUnifiedSearch({ query: query.toString() }), readWindow: readSessionTimelineWindow,

@@ -28,6 +28,8 @@ enum PadEntityRoute: Identifiable {
 struct PadCreateChatSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
+    var initialRoleID: String? = nil
+    var onSubmitted: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var roleID = ""
@@ -113,6 +115,13 @@ struct PadCreateChatSheet: View {
             let next = try await ClientSessionAPI(transport: connection.transport()).chatCreationOptions()
             guard !Task.isCancelled else { return }
             options = next
+            if let initialRoleID, roleID.isEmpty {
+                guard next.roles.contains(where: { $0.id == initialRoleID }) else {
+                    error = "此角色已不可用，请返回刷新角色列表。"
+                    return
+                }
+                roleID = initialRoleID
+            }
             if !next.roles.contains(where: { $0.id == roleID }) { roleID = next.roles.first?.id ?? "" }
             if !next.providers.contains(where: { $0.id == providerID && $0.available }) {
                 providerID = next.preferredProvider ?? ""
@@ -127,10 +136,16 @@ struct PadCreateChatSheet: View {
         guard canCreate else { return }
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let agent = roleID, provider = providerID
+        if initialRoleID != nil { dismiss(); onSubmitted?() }
         let receipt = await commands.run(connection, target: .chats, kind: "chat_create", label: "新建 Chat") { api, requestID in
             try await api.createChat(ClientChatCreation(requestId: requestID, title: name, roleId: agent, providerId: provider))
         }
-        if receipt?.status == "completed" { dismiss() }
+        if initialRoleID != nil {
+            let success = receipt?.status == "completed"
+            PadOperationNotifications.shared.complete(.init(category: .environment,
+                outcome: success ? .succeeded : receipt?.status == "rejected" ? .failed : .unconfirmed, name: "新建会话",
+                summary: success ? name : commands.notice))
+        } else if receipt?.status == "completed" { dismiss() }
     }
 }
 

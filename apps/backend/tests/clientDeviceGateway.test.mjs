@@ -249,6 +249,10 @@ test("real TLS route boundary and authenticated local approval", async () => {
     developmentServiceAction: async (repositoryId, action, input) => ({ repositoryId, action, input }),
     jobAction: async (jobId, action, input) => ({ job: { id: jobId, action, input } })
   }, sessionAPI: {
+    managementSettings: {
+      read: async (path, query) => ({ path, roleId: query.get("roleId") }),
+      write: async (path, input, deviceId) => ({ path, input, deviceId })
+    },
     store: { getRuntimeState: key => f.state?.[key], setRuntimeState: (key, value) => { (f.state ??= {})[key] = value; } },
     engineSettings: {
       readEngines: async serverId => ({ serverId, engines: [] }),
@@ -441,6 +445,23 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const quotaRoute = "/client/v1/provider-settings/quotas";
     assert.equal((await call(engineRoute)).status, 401);
     const paired = { token: creds.accessToken };
+    const settingsRolePath = "/client/v1/settings/roles/agent:demo";
+    assert.equal((await call(settingsRolePath)).status, 401);
+    assert.equal((await call(settingsRolePath, { local: true, token })).status, 403);
+    assert.equal((await call(settingsRolePath + "?raw=1", paired)).status, 403);
+    assert.equal((await call(settingsRolePath, { ...paired, method: "DELETE" })).status, 405);
+    const role = await call(settingsRolePath, paired);
+    assert.deepEqual(role.body, { schemaVersion: 1, value: { path: ["roles", "agent:demo"], roleId: null } });
+    assert.equal(role.headers["cache-control"], "no-store");
+    const memory = await call("/client/v1/settings/memory?roleId=agent%3Ademo", paired);
+    assert.equal(memory.body.value.roleId, "agent:demo");
+    const botUpdate = { ...paired, method: "POST", value: { enabled: true } };
+    gateway.resourceWritesAllowed = false;
+    assert.equal((await call("/client/v1/settings/gateway/bot1", botUpdate)).status, 403);
+    gateway.resourceWritesAllowed = true;
+    const bot = await call("/client/v1/settings/gateway/bot1", botUpdate);
+    assert.equal(bot.body.value.deviceId, creds.deviceId);
+    assert.deepEqual(bot.body.value.path, ["gateway", "bot1"]);
     const engines = await call(engineRoute, paired);
     assert.equal(engines.status, 200);
     assert.equal(engines.body.serverId, f.authority.state.serverId);

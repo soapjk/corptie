@@ -380,22 +380,14 @@ struct WorkspaceView: View {
     @State private var compactPath: [CompactWorkspacePage] = []
     @State private var projectAvatars = PadProjectAvatarStore()
     @State private var messageImages = PadMessageImageStore()
-    @State private var entityCommands: PadEntityCommandState?
     @State private var entityRoute: PadEntityRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    private var activeEntityCommands: PadEntityCommandState {
-        if let existing = entityCommands, existing.matches(connection) { return existing }
-        let created = PadEntityCommandState(connection: connection)
-        entityCommands = created
-        return created
-    }
-
     var body: some View {
-        let commands = activeEntityCommands
+        let commands = connection.projectCommands()
         GeometryReader { geometry in
-            // 312 Project + 440 conversation + 320 Detail. Narrower windows
+            // Preserve the conversation's minimum usable width. Narrower windows
             // present the same pages one at a time instead of squeezing cards.
             if creatingConversation {
                 PadConversationCreationPage(primary: connection, primaryWorkspace: workspace, primaryCommands: commands,
@@ -414,17 +406,20 @@ struct WorkspaceView: View {
                         showsPersistentSelection: true,
                         onOpenSession: { workspace.selection = $0 }
                     )
-                        .frame(width: 312)
+                        .frame(width: PadWorkspaceLayoutPolicy.outlineWidth)
+                        .background(PadNavigationColors.sidebar)
+                    Divider()
                     conversationColumn
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if let id = workspace.selection {
+                        Divider()
                         PadConversationInspector(workspace: workspace, connection: connection, sessionID: id,
                             onOpenAutomation: onOpenAutomation, entityCommands: commands, detailPresentation: detailPresentation)
                             .id(id)
-                            .frame(width: 320)
+                            .frame(width: PadWorkspaceLayoutPolicy.detailsWidth)
                     }
                 }
-                .background(WorkbenchCanvasSurface.color)
+                .background(Color(uiColor: .systemBackground))
             } else {
                 compactWorkspace(commands)
             }
@@ -746,9 +741,16 @@ struct ConversationView: View {
                 if hasShadowHistory && !showsShadowHistoryInline {
                     shadowHistory(compact: true)
                 }
-                conversationStatusRow
+                if workspace.capabilities?.readiness == "not_ready",
+                   workspace.capabilities?.preparation == true {
+                    SessionPreparationNotice(sessionID: sessionID, api: {
+                        ClientSessionPreparationAPI(transport: try await connection.transport(), route: .paired)
+                    }, refreshSnapshot: {
+                        await workspace.refreshPreparedCapabilities(connection, sessionID: sessionID)
+                    })
                     .padding(.horizontal, 12)
                     .padding(.bottom, 4)
+                }
             }
             .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .top)
             .overlay(alignment: .bottom) { Divider() }
@@ -1198,18 +1200,23 @@ struct ConversationView: View {
                 UIAccessibility.post(notification: .announcement, argument: "标题已复制")
             } label: {
                 Text(title)
-                    .font(.headline)
+                    .font(.system(size: 16, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .truncationMode(.tail)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .multilineTextAlignment(.leading)
+                    .frame(minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.corptieInline)
             .accessibilityLabel("复制标题：\(title)")
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("conversation-task-title")
+            PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
+                              capabilities: workspace.capabilities,
+                              queuePaused: workspace.messageQueue.pausedGeneration != nil)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
             if task?.hasPendingScheduledWake == true {
                 ScheduledWakeIcon(isActive: scenePhase == .active)
                     .accessibilityIdentifier("conversation-task-scheduled-wake")
@@ -1227,23 +1234,7 @@ struct ConversationView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 16)
-    }
-
-    private var conversationStatusRow: some View {
-        VStack(spacing: 4) {
-            if workspace.capabilities?.readiness == "not_ready",
-               workspace.capabilities?.preparation == true {
-                SessionPreparationNotice(sessionID: sessionID, api: {
-                    ClientSessionPreparationAPI(transport: try await connection.transport(), route: .paired)
-                }, refreshSnapshot: {
-                    await workspace.refreshPreparedCapabilities(connection, sessionID: sessionID)
-                })
-            }
-            PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
-                              capabilities: workspace.capabilities,
-                              queuePaused: workspace.messageQueue.pausedGeneration != nil)
-        }
+        .padding(.horizontal, onBack == nil ? 16 : 4)
     }
 
     private var canStopCurrentSession: Bool {
@@ -1299,11 +1290,13 @@ struct ConversationView: View {
                         scheduleMessage: { composerSheet = .schedule },
                         canStop: canStopCurrentSession, stop: stopCurrentSession)
         }
-        .background {
-            Color(uiColor: .systemBackground)
-                .ignoresSafeArea(.container, edges: .bottom)
-                .shadow(color: .black.opacity(0.10), radius: 3, y: -2)
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
+                .allowsHitTesting(false)
         }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder private var jumpToLatestControl: some View {

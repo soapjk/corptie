@@ -11,12 +11,13 @@ struct PadAppShell: View {
     let connection: PadConnection
     @State private var workspace = PadWorkspace()
     @State private var controls = PadControlStore()
+    @AppStorage("corptie.mobile.appearance") private var appearance = PadAppearance.system.rawValue
     @State private var navigation = PadMobileNavigation()
     @State private var tabPreferences = PadTabPreferences()
     @State private var sheet: Sheet?
     @State private var wasBackgrounded = false
     private let notificationManager = PadNotificationManager.shared
-    @AppStorage("corptie.mobile.navigationRailExpanded") private var navigationRailExpanded = true
+    @AppStorage("corptie.mobile.navigationRailExpanded") private var navigationRailExpanded = false
     private enum Sheet: Identifiable {
         case operation(OperationNotificationEvent)
         case conflict(ConflictProcessingTarget)
@@ -51,6 +52,7 @@ struct PadAppShell: View {
 
     var body: some View {
         synchronizedContent
+            .preferredColorScheme(PadAppearance(rawValue: appearance)?.scheme)
     }
 
     private var appContent: some View {
@@ -62,7 +64,7 @@ struct PadAppShell: View {
                     isExpanded: $navigationRailExpanded,
                     visibleTabs: tabPreferences.visibleTabs
                 )
-                .frame(width: navigationRailExpanded ? 200 : 64)
+                .frame(width: navigationRailExpanded ? 188 : 56)
             }
 
             Group {
@@ -87,9 +89,7 @@ struct PadAppShell: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            LocalWallpaperCanvas(fallbackColor: tab == .workspace
-                ? WorkbenchCanvasSurface.defaultColor
-                : Color(uiColor: .systemGroupedBackground))
+            Color(uiColor: .systemBackground).ignoresSafeArea()
         }
         .background { PadKeyboardDismissal().frame(width: 0, height: 0) }
         .modifier(PadUnifiedTopScrollEdges(enabled: usesNavigationRail && tab == .workspace))
@@ -363,13 +363,16 @@ private struct PadNavigationRail: View {
             },
             onSettings: { selection = .settings }
         )
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .padding(.bottom, 8)
         .frame(maxHeight: .infinity)
+        .tint(PadNavigationColors.accent)
+        .background(Color(uiColor: .systemBackground))
+        .overlay(alignment: .trailing) { Divider() }
         .overlay(alignment: .trailing) {
             Rectangle()
                 .fill(Color.clear)
-                .frame(width: 24)
+                .frame(width: 12)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 8)
@@ -477,7 +480,8 @@ private struct PadResidentTabPage: View {
                 }, navigationGesturesEnabled: active,
                 unpinnedTabs: PadTab.optionalTabs.filter { !preferences.contains($0) },
                 openTab: open)
-        case .automations, .worktrees, .roles:
+                .environment(controls)
+        case .automations, .worktrees:
             PadControlView(tab: page, connection: connection, store: controls, openSession: openSession)
         case .resources:
             ResourceBrowser(focus: $navigation.resourceFocus, active: active,
@@ -487,7 +491,7 @@ private struct PadResidentTabPage: View {
                 openSession: openSession)
                 .id(connection.connectedCloudMacID?.uuidString ?? connection.serverID)
         case .settings:
-            PadSettingsView(connection: connection, workspace: workspace,
+            PadSettingsView(connection: connection, workspace: workspace, controls: controls,
                             tabPreferences: preferences, navigation: navigation, active: active && navigation.scenePhase == .active,
                             showsDoneButton: false)
         }
@@ -528,6 +532,7 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UITabBarController {
         let controller = PadPhoneTabController()
         controller.mode = .tabBar
+        controller.view.tintColor = .systemIndigo
         controller.tabBarMinimizeBehavior = .never
         controller.view.backgroundColor = .clear
         controller.delegate = context.coordinator
@@ -620,32 +625,10 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
     }
 }
 
-private enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
-    case general
-    case provider
-    case appearance
-    case notifications
-    case devices
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .general: "通用"
-        case .provider: "Provider"
-        case .appearance: "外观"
-        case .notifications: "通知"
-        case .devices: "设备接入"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"
-        case .provider: "cpu"
-        case .appearance: "paintpalette"
-        case .notifications: "bell"
-        case .devices: "ipad.and.iphone"
-        }
-    }
+enum PadNavigationColors {
+    static let accent = Color.indigo
+    static let selection = Color.indigo.opacity(0.14)
+    static let sidebar = Color(uiColor: .secondarySystemBackground)
 }
 
 private struct PadSettingsView: View {
@@ -653,6 +636,7 @@ private struct PadSettingsView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let connection: PadConnection
     let workspace: PadWorkspace
+    let controls: PadControlStore
     let tabPreferences: PadTabPreferences
     let navigation: PadMobileNavigation
     let active: Bool
@@ -661,13 +645,28 @@ private struct PadSettingsView: View {
     var showsDoneButton = true
     @State private var selectedTab = PadSettingsTab.general
 
+    private var compact: Bool {
+        PadSettingsNavigationPolicy.usesStack(isCompactWidth: horizontalSizeClass == .compact)
+    }
+    private var visibleSettings: PadSettingsTab? {
+        guard active else { return nil }
+        return compact ? settingsPath.first : selectedTab
+    }
+
     var body: some View {
         Group {
-            if PadSettingsNavigationPolicy.usesStack(isCompactWidth: horizontalSizeClass == .compact) {
+            if compact {
                 compactSettings
             } else {
                 regularSettings
             }
+        }
+        .tint(PadNavigationColors.accent)
+        .onChange(of: visibleSettings, initial: true) { _, tab in
+            controls.setRolesVisible(tab == .roles, connection: connection)
+        }
+        .onChange(of: compact) { _, isCompact in
+            if isCompact { settingsPath = [selectedTab] }
         }
         .onChange(of: navigation.quotaDestination, initial: true) { _, destination in
             guard let destination else { return }
@@ -698,50 +697,89 @@ private struct PadSettingsView: View {
 
     private var compactSettings: some View {
         NavigationStack(path: $settingsPath) {
-            List(PadSettingsTab.allCases) { tab in
-                NavigationLink(value: tab) {
-                    Label(tab.title, systemImage: tab.symbol)
+            categories
+                .navigationTitle("设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { doneToolbar }
+                .navigationDestination(for: PadSettingsTab.self) { tab in
+                    settingsDetail(for: tab)
+                        .navigationTitle(tab.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { doneToolbar }
                 }
-                .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
-            }
-            .navigationTitle("设置")
-            .toolbar { doneToolbar }
-            .navigationDestination(for: PadSettingsTab.self) { tab in
-                settingsDetail(for: tab)
-                    .navigationTitle(tab.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { doneToolbar }
-            }
         }
     }
 
     private var regularSettings: some View {
-        NavigationSplitView {
-            List {
-                ForEach(PadSettingsTab.allCases) { tab in
-                    Button {
-                        selectedTab = tab
-                    } label: {
-                        Label(tab.title, systemImage: tab.symbol)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.corptieContainer)
-                    .listRowBackground(selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
-                    .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
-                    .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
-                }
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("设置").font(.headline).padding(.horizontal, 16)
+                    .frame(height: 44).accessibilityAddTraits(.isHeader)
+                categories
             }
-            .navigationTitle("设置")
-            .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 260)
-        } detail: {
+            .frame(width: PadWorkspaceLayoutPolicy.outlineWidth)
+            .background(PadNavigationColors.sidebar)
+            Divider()
             NavigationStack {
                 settingsDetail(for: selectedTab)
-                .navigationTitle(selectedTab.title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { doneToolbar }
+                    .navigationTitle(selectedTab.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { doneToolbar }
+            }
+            .id(selectedTab)
+        }
+    }
+
+    private var categories: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(PadSettingsGroup.allCases) { group in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(group.rawValue)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary).padding(.horizontal, 16)
+                            .accessibilityAddTraits(.isHeader)
+                        VStack(spacing: 0) {
+                            ForEach(group.tabs) { tab in
+                                category(tab)
+                                if compact && tab != group.tabs.last { Divider().padding(.leading, 50) }
+                            }
+                        }
+                        .background(compact ? Color(uiColor: .systemBackground) : Color.clear)
+                    }
+                }
+            }
+            .padding(.vertical, 12)
+        }
+        .background(PadNavigationColors.sidebar)
+        .accessibilityIdentifier("settings.categories")
+    }
+
+    private func category(_ tab: PadSettingsTab) -> some View {
+        let selected = !compact && selectedTab == tab
+        return Button {
+            selectedTab = tab
+            if compact { settingsPath = [tab] }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: tab.symbol).font(.system(size: 16)).frame(width: 22)
+                Text(tab.title).font(.system(size: compact ? 17 : 15, weight: selected ? .semibold : .regular))
+                Spacer(minLength: 0)
+                if compact {
+                    Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(.tertiary)
+                }
+            }
+            .foregroundStyle(selected ? PadNavigationColors.accent : Color.primary)
+            .padding(.horizontal, 16).frame(minHeight: compact ? 50 : 44)
+            .contentShape(Rectangle())
+            .background(selected ? PadNavigationColors.selection : Color.clear)
+            .overlay(alignment: .leading) {
+                if selected { PadNavigationColors.accent.frame(width: 3) }
             }
         }
+        .buttonStyle(.corptieContainer)
+        .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -750,7 +788,7 @@ private struct PadSettingsView: View {
         case .general:
             PadGeneralSettingsView(connection: connection, workspace: workspace, tabPreferences: tabPreferences)
         case .provider:
-            ProviderSettingsPanel(model: providerPage, active: active, brand: { _, name in
+            ProviderSettingsPanel(model: providerPage, active: visibleSettings == .provider, brand: { _, name in
                 Text(verbatim: name).font(.callout.weight(.semibold))
             }) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -781,9 +819,23 @@ private struct PadSettingsView: View {
             .onChange(of: connection.serverID) { _, _ in installProviderDevices() }
             .onChange(of: PadPairedHosts.shared.addresses) { _, _ in installProviderDevices() }
         case .appearance:
-            LocalWallpaperSettingsView()
+            PadAppearanceSettings()
         case .notifications:
             PadNotificationSettingsView()
+        case .roles:
+            PadRoleSettings(connection: connection, store: controls, active: visibleSettings == .roles,
+                            compact: compact, onChatSubmitted: { navigation.selection = .workspace })
+                .id([connection.serverID, connection.address, connection.deviceID ?? ""])
+        case .proxy, .gateway:
+            PadConnectionSettings(connection: connection, section: tab, active: visibleSettings == tab)
+                .id([tab.rawValue, connection.serverID, connection.address, connection.deviceID ?? ""])
+        case .memory:
+            PadMemorySettings(connection: connection, active: visibleSettings == .memory)
+                .id([connection.serverID, connection.address, connection.deviceID ?? ""])
+        case .archivedSessions:
+            PadArchivedSettings(connection: connection, workspace: workspace,
+                                active: visibleSettings == .archivedSessions)
+                .id([connection.serverID, connection.address, connection.deviceID ?? ""])
         case .devices:
             PadDeviceSettingsView(connection: connection, workspace: workspace) {
                 dismiss()
@@ -801,6 +853,31 @@ private struct PadSettingsView: View {
     }
 }
 
+private enum PadAppearance: String, CaseIterable {
+    case system = "跟随系统", light = "浅色", dark = "深色"
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+private struct PadAppearanceSettings: View {
+    @AppStorage("corptie.mobile.appearance") private var appearance = PadAppearance.system.rawValue
+    var body: some View {
+        Form {
+            Section("本机外观") {
+                Picker("外观", selection: $appearance) {
+                    ForEach(PadAppearance.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+    }
+}
+
 private struct PadGeneralSettingsView: View {
     let connection: PadConnection
     let workspace: PadWorkspace
@@ -809,7 +886,10 @@ private struct PadGeneralSettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("环境", value: "iPadOS Development")
+                LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                Button("语言与系统设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }.buttonStyle(.corptieRow)
                 LabeledContent("服务器", value: connection.serverID)
                 LabeledContent("实时同步", value: workspace.liveStatus)
             } header: {
@@ -850,15 +930,13 @@ private struct PadTabConfigurationView: View {
             } header: {
                 Text("已启用 \(preferences.visibleTabs.count) / 5 项")
             } footer: {
-                Text(preferences.visibleTabs.count == 5
-                     ? "最多显示五项，请先关闭其他可选项。工作台和设置必须保留。"
-                     : "工作台固定最前，设置固定最后。关闭 Tab 不会禁用对应功能，仍可通过业务入口打开。")
+                Text("工作台固定最前，设置固定最后。关闭 Tab 不会禁用对应功能，仍可通过业务入口打开。")
             }
             Section {
                 Button("恢复默认") { preferences.restoreDefaults() }.buttonStyle(.corptieRow)
                     .accessibilityIdentifier("settings.tabs.restore-defaults")
             } footer: {
-                Text("默认显示工作台、Worktree 和设置。配置只保存在本机。")
+                Text("默认显示全部五项。配置只保存在本机。")
             }
         }
         .navigationTitle("Tab 栏")

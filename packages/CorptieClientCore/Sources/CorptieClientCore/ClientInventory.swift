@@ -121,6 +121,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
+    public let roleId: String?
     public let superAgentEnabled: Bool?
     public let superAgentRevision: Int?
     public var syncRevision: String? = nil
@@ -153,7 +154,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let sessionPurpose: SessionPurpose?
 
     enum CodingKeys: String, CodingKey {
-        case sessionPurpose, syncRevision
+        case sessionPurpose, syncRevision, roleId
         case archived, lifecycleState, parentLogicalSessionId, routingVersion, bindingId
         case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
         case hasRunningRequestShadow, runningRequestShadowCount, superAgentEnabled, superAgentRevision, activeScheduledTaskCount
@@ -161,6 +162,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        roleId = try container.decodeIfPresent(String.self, forKey: .roleId)
         syncRevision = try container.decodeIfPresent(String.self, forKey: .syncRevision)
         executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)

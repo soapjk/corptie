@@ -11,6 +11,7 @@ import CorptieConversation
 final class PadEntityCommandState {
     enum Target: Codable, Equatable {
         case chats
+        case session(String)
         case task(String)
         case project(String)
 

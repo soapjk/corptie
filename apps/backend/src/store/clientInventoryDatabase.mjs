@@ -37,6 +37,7 @@ const projectors = {
     };
   },
   sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
+    ...(typeof row.agentId === "string" && row.agentId.length > 0 ? { roleId: row.agentId } : {}),
     ...(typeof row.logicalSessionId === "string" && row.logicalSessionId.length <= 512
       && row.logicalSessionId.length > 0 ? { logicalSessionId: row.logicalSessionId } : {}),
     ...(row.sessionKind === "worker" && row.sessionPurpose !== "coordinationShadow"

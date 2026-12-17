@@ -12,11 +12,14 @@
 		25598408CFA5385FBC971453 /* CorptieConversation in Frameworks */ = {isa = PBXBuildFile; productRef = F944D4F21CA80D13D90ACC49 /* CorptieConversation */; };
 		25ACBF4BC2A37FE5D19FDB76 /* PadComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4B6EDF3E47E5567AA191188 /* PadComposerTextView.swift */; };
 		262B2D784B5515EB0D7B0237 /* PadControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 084B1BA8B2BDB5FA42FB8196 /* PadControlView.swift */; };
+		CA76C0FF08BE4C05886A3BB0 /* PadRoleSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C421662B504412D58CA8C130 /* PadRoleSettings.swift */; };
+		CA76C0FF08BE4C05886A3BB1 /* PadHostSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C421662B504412D58CA8C131 /* PadHostSettings.swift */; };
 		28D1EB31F6E99C9AFDE70C23 /* PadWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B3CEEC41CE2EF0B70FB07AB /* PadWorkspace.swift */; };
 		33B53F1BD2C73643F6628B2E /* CorptieClientSecurity in Frameworks */ = {isa = PBXBuildFile; productRef = 03E374D113FBFDC7EE8A9FCF /* CorptieClientSecurity */; };
 		356497370584053EC96F6A9D /* ConversationNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B0A3D72E0CB389E0F6C280 /* ConversationNavigationTests.swift */; };
 		36CA84D9A083AF02FCB44122 /* PadTaskCreationState.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA7AEADAC1879CB6F670533B /* PadTaskCreationState.swift */; };
 		3F6F10F715EA7D498D90C87F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FF5A45C5E3A93E9FBF347FE9 /* Assets.xcassets */; };
+		DA76C0FF08BE4C05886A3BB1 /* BuiltinRoleAvatars in Resources */ = {isa = PBXBuildFile; fileRef = D421662B504412D58CA8C131 /* BuiltinRoleAvatars */; };
 		4150D545D515139A2E745D2E /* CorptiePadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3286D96146BFCA5F3A190064 /* CorptiePadApp.swift */; };
 		49F09CCB744993B4F4CD47DD /* PadKeyboardDismissal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65395965B7EDA618F999FCF9 /* PadKeyboardDismissal.swift */; };
 		4FBE886A74EBF8FCA8294221 /* PadMessageLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56614FA31F99CB8CFEE5718C /* PadMessageLayout.swift */; };
@@ -48,6 +51,8 @@
 
 /* Begin PBXFileReference section */
 		084B1BA8B2BDB5FA42FB8196 /* PadControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadControlView.swift; sourceTree = "<group>"; };
+		C421662B504412D58CA8C130 /* PadRoleSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadRoleSettings.swift; sourceTree = "<group>"; };
+		C421662B504412D58CA8C131 /* PadHostSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadHostSettings.swift; sourceTree = "<group>"; };
 		1B17B015E3F06808C355F64A /* PadTaskCreationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadTaskCreationSheet.swift; sourceTree = "<group>"; };
 		2BF6C2507169DD5A48E2F967 /* CorptiePadUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CorptiePadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3286D96146BFCA5F3A190064 /* CorptiePadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorptiePadApp.swift; sourceTree = "<group>"; };
@@ -75,6 +80,7 @@
 		F1B0A3D72E0CB389E0F6C280 /* ConversationNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationNavigationTests.swift; sourceTree = "<group>"; };
 		FA7AEADAC1879CB6F670533B /* PadTaskCreationState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadTaskCreationState.swift; sourceTree = "<group>"; };
 		FF5A45C5E3A93E9FBF347FE9 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D421662B504412D58CA8C131 /* BuiltinRoleAvatars */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BuiltinRoleAvatars; path = "../macos/Sources/CopetsMac/Resources/BuiltinRoleAvatars"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -122,6 +128,7 @@
 				F10101010101010101010001 /* PadEntityCommandState.swift */,
 				F10101010101010101010002 /* PadEntityMenus.swift */,
 				FF5A45C5E3A93E9FBF347FE9 /* Assets.xcassets */,
+				D421662B504412D58CA8C131 /* BuiltinRoleAvatars */,
 				3286D96146BFCA5F3A190064 /* CorptiePadApp.swift */,
 				BABDB8CF2882D7BBC96B929D /* PadAppShell.swift */,
 				33BDC5553967D3CFEA846655 /* PadComposer.swift */,
@@ -130,6 +137,8 @@
 				32C2BC07E2084682EFDE2A29 /* PadConnection.swift */,
 				AEEB41418B7183068BED5DA3 /* PadControlStore.swift */,
 				084B1BA8B2BDB5FA42FB8196 /* PadControlView.swift */,
+				C421662B504412D58CA8C130 /* PadRoleSettings.swift */,
+				C421662B504412D58CA8C131 /* PadHostSettings.swift */,
 				65395965B7EDA618F999FCF9 /* PadKeyboardDismissal.swift */,
 				9B90596B80B4D64FC9C72D26 /* PadMessageImages.swift */,
 				56614FA31F99CB8CFEE5718C /* PadMessageLayout.swift */,
@@ -237,6 +246,7 @@
 			isa = PBXResourcesBuildPhase;
 			files = (
 				3F6F10F715EA7D498D90C87F /* Assets.xcassets in Resources */,
+				DA76C0FF08BE4C05886A3BB1 /* BuiltinRoleAvatars in Resources */,
 			);
 		};
 /* End PBXResourcesBuildPhase section */
@@ -255,6 +265,8 @@
 				89ED196CC19F355810CA73BA /* PadConnection.swift in Sources */,
 				52416C24E5FC0207E008EFCE /* PadControlStore.swift in Sources */,
 				262B2D784B5515EB0D7B0237 /* PadControlView.swift in Sources */,
+				CA76C0FF08BE4C05886A3BB0 /* PadRoleSettings.swift in Sources */,
+				CA76C0FF08BE4C05886A3BB1 /* PadHostSettings.swift in Sources */,
 				49F09CCB744993B4F4CD47DD /* PadKeyboardDismissal.swift in Sources */,
 				1DFCD19F105BC3FF9E6D0999 /* PadMessageImages.swift in Sources */,
 				4FBE886A74EBF8FCA8294221 /* PadMessageLayout.swift in Sources */,

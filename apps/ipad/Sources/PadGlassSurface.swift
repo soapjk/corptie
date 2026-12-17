@@ -64,7 +64,7 @@ struct PadSessionListRow: ViewModifier {
 /// Mobile surfaces target the latest iOS/iPadOS and use native system APIs.
 extension View {
     /// Apply to each page *inside* the compact workspace's NavigationStack.
-    /// The wallpaper remains owned by PadAppShell, including during navigation.
+    /// Keep a single system background during a compact page transition.
     @ViewBuilder
     func padWorkspaceNavigationBackground() -> some View {
         #if os(iOS)

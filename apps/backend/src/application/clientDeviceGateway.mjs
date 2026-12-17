@@ -292,6 +292,7 @@ export class ClientDeviceGateway {
           && !(worktreeBranches && request.method === "GET" && [...url.searchParams.keys()].length === 1 && url.searchParams.has("comparisonTarget"))
           && !/^\/client\/v1\/tasks\/[^/]+\/child-deliver(?:y|ies)$/.test(path)
           && !(projectTasks && request.method === "GET")
+          && !(path === "/client/v1/settings/memory" && request.method === "GET")
           && !(path === "/client/v1/provider-settings/task-creation" && request.method === "GET")
           && !(["fork", "messages", "tasks", "task-startup", "images", "audio", "resources", "usage"].includes(conversation?.[2]) && request.method === "GET")) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
@@ -334,6 +335,26 @@ export class ClientDeviceGateway {
         const result = await this.hostRelay.forward(identity, hostRead[1], directory ? "directory" : "projects", value,
           () => this.authenticateRequest(request));
         return reply(response, 200, result);
+      }
+      const settings = /^\/client\/v1\/settings\/((?:roles|proxy|gateway|mcps|memory|memory-jobs)(?:\/[^/]+){0,3})$/.exec(path);
+      if (settings && this.sessionAPI?.managementSettings) {
+        const service = this.sessionAPI.managementSettings;
+        if (identity.sshWorkspace || identity.deviceId === "cloud-relay-connector") throw deviceError("HOST_ACCESS_DENIED", 403);
+        const revalidate = () => {
+          if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
+        };
+        const route = settings[1].split("/").map(part => decode(part, "INVALID_SETTINGS_INPUT"));
+        let value;
+        if (request.method === "GET") {
+          value = await service.read(route, url.searchParams);
+        } else if (request.method === "POST") {
+          if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          const input = await body(request, 256 * 1024);
+          revalidate();
+          value = await service.write(route, input, identity.deviceId, revalidate);
+        } else throw deviceError("REQUEST_NOT_ALLOWED", 405);
+        revalidate();
+        return reply(response, 200, { schemaVersion: 1, value });
       }
       if (path === "/client/v1/settings/project-directories" && this.sessionAPI?.store) {
         const store = this.sessionAPI.store;
