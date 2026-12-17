@@ -115,6 +115,19 @@ struct VoiceCaptureTests {
     }
 
     #if os(macOS)
+    @Test func recordingCuesResolveToThreeDistinctPlayableSystemSounds() throws {
+        var sources = Set<URL>()
+        for cue in VoiceRecordingCue.allCases {
+            let player = try #require(cue.makePlayer())
+            let url = try #require(player.url)
+            #expect(url.path.hasPrefix("/System/Library/"))
+            #expect(player.duration > 0 && player.duration < 2)
+            #expect(!player.isPlaying)
+            sources.insert(url)
+        }
+        #expect(sources.count == 3)
+    }
+
     @Test @MainActor func timelineVoiceDoesNotLoadMediaOnMount() throws {
         let attachment = try #require(ClientVoiceAttachment(sampleCount: 720_000))
         let button = ConversationVoicePlayback(sessionID: "history", attachment: attachment) {

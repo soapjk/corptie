@@ -13,13 +13,46 @@ enum VoiceCaptureError: Error, Equatable {
     case permission, busy, interrupted, tooShort, unavailable, tooLong, unreadableFile
 }
 
+struct VoiceMeter: Sendable {
+    let level: Float
+    let seconds: TimeInterval
+}
+
 protocol VoiceClipDevice: Sendable {
     @MainActor func requestAccess() async throws
     func start(_ id: UUID) async throws
-    func meter(_ id: UUID) async -> Float?
+    func meter(_ id: UUID) async -> VoiceMeter?
+    #if os(macOS)
+    /// A nil time means the device stopped before the pause took effect.
+    func pause(_ id: UUID) async throws -> TimeInterval?
+    func resume(_ id: UUID) async throws
+    #endif
     func finish(_ id: UUID, model: String, automatic: Bool) async throws -> ClientVoiceClip
     func cancel(_ id: UUID) async
 }
+
+#if os(macOS)
+enum VoiceRecordingCue: String, CaseIterable {
+    case begin = "begin_record"
+    case pause = "media_paused"
+    case stop = "end_record"
+
+    // Core Audio's recording sounds can vary by OS release. Fall back to
+    // standard alerts, and keep recording available even without sound output.
+    func makePlayer() -> AVAudioPlayer? {
+        let folder = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system"
+        let fallback = switch self {
+        case .begin: "Tink"
+        case .pause: "Morse"
+        case .stop: "Pop"
+        }
+        for path in ["\(folder)/\(rawValue).caf", "/System/Library/Sounds/\(fallback).aiff"] {
+            if let sound = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)) { return sound }
+        }
+        return nil
+    }
+}
+#endif
 
 /// The device and audio session are process-wide. A late dismissal in one
 /// window must never stop another window's microphone or playback.
@@ -29,7 +62,9 @@ actor VoiceCapture: VoiceClipDevice {
     private var recorder: AVAudioRecorder?
     private var player: AVAudioPlayer?
     private var temporaryFile: URL?
-    #if os(iOS)
+    #if os(macOS)
+    private var pausedAt: TimeInterval?
+    #elseif os(iOS)
     private var previousSession: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
     #endif
 
@@ -65,7 +100,7 @@ actor VoiceCapture: VoiceClipDevice {
         guard applicationActive else { throw VoiceCaptureError.interrupted }
     }
 
-    func start(_ id: UUID) throws {
+    func start(_ id: UUID) async throws {
         guard owner == nil else { throw VoiceCaptureError.busy }
         try Task.checkCancellation()
         owner = id
@@ -88,26 +123,90 @@ actor VoiceCapture: VoiceClipDevice {
             guard device.prepareToRecord() else { throw VoiceCaptureError.unavailable }
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             try Task.checkCancellation()
+            #if os(macOS)
+            try await beginRecording(id)
+            #else
             guard device.record(forDuration: Double(ClientVoiceClip.maximumSeconds)) else {
                 throw VoiceCaptureError.unavailable
             }
+            #endif
         } catch {
             cancel(id)
             throw error
         }
     }
 
-    func meter(_ id: UUID) -> Float? {
+    #if os(macOS)
+    private func beginRecording(_ id: UUID) async throws {
+        guard owner == id, let recorder else { throw VoiceCaptureError.interrupted }
+        let remaining = Double(ClientVoiceClip.maximumSeconds) - (pausedAt ?? 0)
+        guard remaining > 0 else { throw VoiceCaptureError.interrupted }
+        player?.stop()
+        player = nil
+        let cue = VoiceRecordingCue.begin.makePlayer()
+        let prepared = cue?.prepareToPlay() == true
+        try Task.checkCancellation()
+        pausedAt = nil
+        if let cue, prepared {
+            // Arm the recorder first so a failed start stays silent. Leave a
+            // short margin after the cue before capturing microphone input.
+            let delay = cue.duration + 0.04
+            if recorder.record(atTime: recorder.deviceCurrentTime + delay, forDuration: remaining) {
+                try Task.checkCancellation()
+                player = cue
+                cue.play()
+                try await Task.sleep(for: .seconds(delay))
+                guard owner == id else { throw VoiceCaptureError.interrupted }
+                player?.stop()
+                player = nil
+                return
+            }
+        }
+        guard recorder.record(forDuration: remaining) else { throw VoiceCaptureError.unavailable }
+    }
+
+    func pause(_ id: UUID) throws -> TimeInterval? {
+        guard owner == id, let recorder, pausedAt == nil else { throw VoiceCaptureError.interrupted }
+        try Task.checkCancellation()
+        guard recorder.isRecording else { return nil }
+        let seconds = recorder.currentTime
+        guard seconds < Double(ClientVoiceClip.maximumSeconds) else { return nil }
+        recorder.pause()
+        pausedAt = seconds
+        player = VoiceRecordingCue.pause.makePlayer()
+        try Task.checkCancellation()
+        player?.play()
+        return seconds
+    }
+
+    func resume(_ id: UUID) async throws {
+        guard owner == id, pausedAt != nil else { throw VoiceCaptureError.interrupted }
+        try await beginRecording(id)
+    }
+    #endif
+
+    func meter(_ id: UUID) -> VoiceMeter? {
         guard owner == id, let recorder, recorder.isRecording else { return nil }
         recorder.updateMeters()
-        return min(1, max(0, (recorder.averagePower(forChannel: 0) + 54) / 54))
+        let level = min(1, max(0, (recorder.averagePower(forChannel: 0) + 54) / 54))
+        return VoiceMeter(level: level, seconds: recorder.currentTime)
     }
 
     func finish(_ id: UUID, model: String, automatic: Bool) throws -> ClientVoiceClip {
         guard owner == id, let recorder, let url = temporaryFile else { throw VoiceCaptureError.interrupted }
-        defer { cancel(id) }
-        recorder.stop()
-        return try Self.decodeRecording(at: url, model: model, automatic: automatic)
+        let clip: ClientVoiceClip
+        do {
+            defer { cancel(id) }
+            recorder.stop()
+            clip = try Self.decodeRecording(at: url, model: model, automatic: automatic)
+        }
+        #if os(macOS)
+        let cue = VoiceRecordingCue.stop.makePlayer()
+        try Task.checkCancellation()
+        player = cue
+        player?.play()
+        #endif
+        return clip
     }
 
     static func decodeRecording(at url: URL, model: String, automatic: Bool) throws -> ClientVoiceClip {
@@ -184,6 +283,7 @@ actor VoiceCapture: VoiceClipDevice {
             #if os(iOS)
             try activate(.playback)
             #endif
+            player?.stop()
             let preview = try AVAudioPlayer(data: data)
             player = preview
             guard preview.play() else { throw VoiceCaptureError.unavailable }
@@ -202,7 +302,9 @@ actor VoiceCapture: VoiceClipDevice {
         player = nil
         if let temporaryFile { try? FileManager.default.removeItem(at: temporaryFile) }
         temporaryFile = nil
-        #if os(iOS)
+        #if os(macOS)
+        pausedAt = nil
+        #elseif os(iOS)
         if let previousSession {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
