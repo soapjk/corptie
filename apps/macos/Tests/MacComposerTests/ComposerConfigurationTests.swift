@@ -43,7 +43,6 @@ final class ComposerConfigurationTests: XCTestCase {
         }
         XCTAssertEqual(edit.end(steps), 2)
         XCTAssertNil(edit.end(steps))
-        XCTAssertEqual(edit.displayed(in: steps), 1, "Show the confirmed value until the provider responds")
         XCTAssertEqual(edit.move(to: 0, in: steps), 0)
         XCTAssertNil(edit.move(to: 1, in: steps))
         XCTAssertNil(edit.move(to: 3, in: steps))
@@ -51,6 +50,20 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertNil(edit.move(to: 0, in: steps))
         XCTAssertNil(edit.move(to: 1, in: steps))
         XCTAssertNil(edit.end(steps))
+    }
+
+    func testReasoningFailureDuringAnotherDragKeepsTheThumbUnderThePointer() {
+        let levels = ["low", "medium", "high"]
+        let pending = ReasoningSliderSteps(levels: levels, current: "high")
+        let restored = ReasoningSliderSteps(levels: levels, current: "medium")
+        var edit = ReasoningSliderEdit()
+        edit.begin(pending)
+        XCTAssertNil(edit.move(to: 0, in: pending))
+        XCTAssertEqual(edit.displayed(in: restored), 0)
+        XCTAssertEqual(edit.end(restored), 0)
+
+        edit.begin(pending)
+        XCTAssertNil(edit.end(restored), "A click without movement must not retry the failed submission")
     }
 
     func testReasoningSliderSelectsTheModelsActualDefaultWithoutAnExtraStop() {
@@ -129,15 +142,6 @@ final class ComposerConfigurationTests: XCTestCase {
         defer { window.contentView = nil; window.close() }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(60))
-        func find(_ id: String, in node: NSObject) -> AnyObject? {
-            if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
-               node.value(forKey: "accessibilityIdentifier") as? String == id { return node }
-            guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
-            for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
-                if let match = find(id, in: child) { return match }
-            }
-            return nil
-        }
         let bolt = try XCTUnwrap(find("composer-fast-mode", in: host))
         XCTAssertTrue(bolt.accessibilityPerformPress?() == true)
         XCTAssertEqual(requests, ["priority"])
@@ -147,7 +151,23 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertTrue(slider.accessibilityPerformDecrement?() == true)
         XCTAssertEqual(requests, ["priority", "high", "low"])
 
-        // Exercise the real slider's tracking loop without moving the system pointer.
+        try dragToHighestLevel(slider, in: window, host: host)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(requests, ["priority", "high", "low", "high"])
+    }
+
+    private func find(_ id: String, in node: NSObject) -> AnyObject? {
+        if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+           node.value(forKey: "accessibilityIdentifier") as? String == id { return node }
+        guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
+        for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+            if let match = find(id, in: child) { return match }
+        }
+        return nil
+    }
+
+    // Exercise the real slider's tracking loop without moving the system pointer.
+    private func dragToHighestLevel(_ slider: AnyObject, in window: NSWindow, host: NSView) throws {
         let frame = window.convertFromScreen(try XCTUnwrap(slider.accessibilityFrame?()))
         XCTAssertGreaterThan(frame.width, 50)
         func event(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
@@ -173,9 +193,100 @@ final class ComposerConfigurationTests: XCTestCase {
         }
         window.displayIfNeeded()
         let dispatchMS = (ProcessInfo.processInfo.systemUptime - start) * 1000
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertEqual(requests, ["priority", "high", "low", "high"], "Slider frame \(frame)")
         print("Reasoning slider drag dispatch and displayIfNeeded ms=\(dispatchMS)")
+    }
+
+    @MainActor private final class DelayedComposer {
+        private(set) var writes: [String] = []
+        private var response: CheckedContinuation<Bool, Never>?
+
+        func finish(success: Bool) {
+            response?.resume(returning: success)
+            response = nil
+        }
+
+        func reply(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let url = try XCTUnwrap(request.url)
+            XCTAssertTrue(url.path.hasSuffix("/sessions/logical:slider/composer"))
+            XCTAssertEqual(request.httpMethod, "POST")
+            let fields = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+            let level = try XCTUnwrap(fields["reasoningLevel"])
+            XCTAssertNil(response, "Do not send overlapping writes")
+            writes.append(level)
+            let accepted = await withCheckedContinuation { response = $0 }
+            guard accepted else { throw ClientConnectionError.invalidResponse }
+            let body = """
+            {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m",
+             "currentReasoningLevel":"\(level)","models":[],"switchModel":{"available":true},"switchReasoning":{"available":true}}
+            """
+            return (Data(body.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+    }
+
+    func testPickerKeepsReleasedLevelEnabledUntilConfirmedAndRestoresLastSuccessOnFailure() async throws {
+        _ = NSApplication.shared
+        let server = DelayedComposer()
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1"))
+        let base = BackendTransport(endpoint: try BackendEndpoint(url),
+            data: { try await server.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let device = ClientSharedHost(hostId: UUID(), name: "Test", scope: "workspace", principalId: UUID())
+        let route = try base.workspaceTransport(to: device)
+        let project = RemoteProjectTarget(host: .shared(device), transport: route, id: "p", name: "Test")
+        let store = AppStateStore()
+        let client = BackendClient(appState: store)
+        _ = try store.deviceProjects.insert(project, created: true)
+        var session = TaskSession.workspace(try XCTUnwrap(route.workspaceScope), owner: "logical:slider",
+            task: "task:slider", project: "p", title: "Slider", role: nil, updated: "now", status: "complete")
+        let capabilities = """
+        {"schemaVersion":1,"sessionId":"session:slider","providerId":"engine","currentModel":"m","currentReasoningLevel":"medium",
+         "readMessages":true,"send":{"available":true},"stop":{"available":false},"switchReasoning":{"available":true}}
+        """
+        session.applyWorkspaceCapabilities(try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(capabilities.utf8)))
+        store.deviceProjects.accept(session)
+        client.sessionSelectionController.select(session.id)
+        let catalog = ProviderCatalogStore(baseURL: url, publishError: { XCTFail($0 ?? "Unexpected catalog failure") })
+        catalog.bind(project, session: session)
+        let model = CodexModel(id: "m", name: "Model", description: nil, defaultReasoningLevel: "medium",
+                               reasoningLevels: ["low", "medium", "high"], serviceTiers: nil)
+        catalog.acceptModels(.init(currentModel: "m", currentReasoningLevel: "medium", catalog: [model]), for: "engine")
+        // Deliberately keep the original page snapshot through both responses.
+        let host = NSHostingView(rootView: ComposerProviderModelPicker(context: .session(session), activeModels: [model],
+            activeModelID: "m", catalog: catalog, backend: client, canAct: { true }).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 363, height: 285),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { server.finish(success: false); window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        func slider() throws -> AnyObject { try XCTUnwrap(find("composer-reasoning-slider", in: host)) }
+        func settle(until ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(ready())
+            host.displayIfNeeded()
+        }
+        try dragToHighestLevel(slider(), in: window, host: host)
+        try await settle { server.writes == ["high"] }
+        XCTAssertEqual(client.selectedSession?.external?.currentReasoningLevel, "medium")
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "high")
+        XCTAssertEqual(try slider().isAccessibilityEnabled?(), true)
+        // A decrement from the released position goes back to Medium, even
+        // though the host still reports Medium as the confirmed value.
+        XCTAssertTrue(try slider().accessibilityPerformDecrement?() == true)
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "medium")
+        XCTAssertEqual(server.writes, ["high"])
+        server.finish(success: true)
+        try await settle { server.writes == ["high", "medium"] }
+        XCTAssertEqual(client.selectedSession?.external?.currentReasoningLevel, "high")
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "medium")
+        XCTAssertEqual(try slider().isAccessibilityEnabled?(), true)
+        server.finish(success: false)
+        try await settle { client.composerReasoningChanges.isEmpty }
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "high")
+        XCTAssertEqual(try slider().isAccessibilityEnabled?(), true)
+        XCTAssertEqual(server.writes, ["high", "medium"])
     }
 
     func testTransitionReleasesSnapshotAndRevealsDestination() async throws {

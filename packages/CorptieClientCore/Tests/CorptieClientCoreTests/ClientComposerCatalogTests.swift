@@ -58,6 +58,51 @@ struct ClientComposerCatalogTests {
 }
 
 extension ClientComposerCatalogTests {
+    @MainActor @Test func rapidReasoningEditsOnlySubmitLastChoiceAfterSupersededFailure() async throws {
+        let changes = ComposerReasoningChanges()
+        let target = ComposerReasoningChanges.Target(sessionID: "a", provider: "p", routingVersion: 1, modelID: "m")
+        var writes: [String] = []
+        var failures = 0
+        func choose(_ level: String) {
+            changes.select(level, for: target) {
+                writes.append(level)
+                if level == "high" {
+                    choose("low")
+                    choose("max")
+                    #expect(changes[target] == "max")
+                    #expect(writes == ["high"])
+                    throw ClientConnectionError.invalidResponse
+                }
+            } onFailure: { _ in failures += 1 }
+        }
+        choose("high")
+        #expect(changes[target] == "high")
+        #expect(changes[.init(sessionID: "b", provider: "p", routingVersion: 1, modelID: "m")] == nil)
+        #expect(changes[.init(sessionID: "a", provider: "other", routingVersion: 1, modelID: "m")] == nil)
+        #expect(changes[.init(sessionID: "a", provider: "p", routingVersion: 2, modelID: "m")] == nil)
+        #expect(changes[.init(sessionID: "a", provider: "p", routingVersion: 1, modelID: "other")] == nil)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !changes.isEmpty, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(changes.isEmpty)
+        #expect(writes == ["high", "max"])
+        #expect(failures == 0)
+    }
+
+    @MainActor @Test func returningToInFlightReasoningDoesNotReplayItOnFailure() async throws {
+        let changes = ComposerReasoningChanges()
+        let target = ComposerReasoningChanges.Target(sessionID: "a", provider: "p", routingVersion: nil, modelID: "m")
+        var failures = 0
+        changes.select("high", for: target) {
+            changes.select("low", for: target) { Issue.record("Superseded") } onFailure: { _ in Issue.record("Unexpected") }
+            changes.select("high", for: target) { Issue.record("Duplicate") } onFailure: { _ in failures += 1 }
+            throw ClientConnectionError.invalidResponse
+        } onFailure: { _ in Issue.record("Stale failure handler") }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !changes.isEmpty, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(changes.isEmpty)
+        #expect(failures == 1)
+    }
+
     @Test func fastModeOnlyRequestsSupportedTransitionsAndCanAlwaysReturnToDefaultWhenIdle() throws {
         let tiers = [ClientModelServiceTier(id: "priority", name: "Fast")]
         let available = try #require(ComposerServiceTier(tiers: tiers, current: nil, available: true))

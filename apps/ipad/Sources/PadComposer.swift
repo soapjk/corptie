@@ -642,8 +642,21 @@ private struct PadModelMenu: View {
     private var currentModelLabel: String {
         currentModelID.isEmpty ? "Model" : (currentModel?.name ?? currentModelID)
     }
+    private var reasoningTarget: ComposerReasoningChanges.Target {
+        let environment = store.snapshot?.environment
+        return .init(sessionID: sessionID, provider: environment?["provider"].text ?? configuration?.providerId,
+                     routingVersion: environment?["routingVersion"].number.flatMap { Int(exactly: $0) }
+                        ?? workspace.capabilities?.workspace?.routingVersion ?? configuration?.routingVersion,
+                     modelID: currentModelID)
+    }
+    private var pendingReasoningLevel: String? {
+        // Keep the inspector lazy for closed menus with no edits.
+        let changes = workspace.composerReasoningChanges
+        return changes.isEmpty ? nil : changes[reasoningTarget]
+    }
+    private var reasoningPending: Bool { pendingReasoningLevel != nil }
     private var currentReasoningLevel: String {
-        configuration?.currentReasoningLevel ?? currentModel?.defaultReasoningLevel ?? ""
+        pendingReasoningLevel ?? configuration?.currentReasoningLevel ?? currentModel?.defaultReasoningLevel ?? ""
     }
     private var reasoningLevels: [String] {
         configuration?.switchReasoning.available == true ? (currentModel?.reasoningLevels ?? []) : []
@@ -661,7 +674,7 @@ private struct PadModelMenu: View {
                 reasoningShortLabel: configuration == nil
                     ? ""
                     : ComposerModelLabel.reasoningShort(currentReasoningLevel),
-                isBusy: workspace.configuringComposer,
+                isBusy: workspace.configuringComposer && !reasoningPending,
                 maxWidth: maxWidth,
                 showsSurface: false, isFast: isFast
             )
@@ -675,7 +688,7 @@ private struct PadModelMenu: View {
             let provider = adapter.configuration.provider
             let target = browsed ?? provider.id
             let current = target == provider.id
-            ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型",
+            ConversationModelPicker(search: $search, searchTitle: "搜索模型", refreshTitle: "刷新模型", reasoningPending: reasoningPending,
                 refresh: { failure = nil; refreshRevision += 1 }) {
                 ForEach(provider.choices) { choice in
                     Button {
@@ -719,15 +732,14 @@ private struct PadModelMenu: View {
                                     : (mode.reason == "SESSION_BUSY" ? "本轮结束后可切换 Fast 模式。" : "会话尚未就绪，请稍后重试。")) { tier in
                                 configure { try await adapter.selectServiceTier(tier) }
                             }
-                            .disabled(!canConfigure)
+                            .disabled(!canConfigure || reasoningPending)
                         }
                         reasoning
                     }
                 }
                 if let note = failure ?? store.error { Text(note).font(.caption) }
             }
-            .disabled(applying || workspace.configuringComposer || store.busy)
-            .task { await store.observe(sessionID: sessionID, connection: connection) }
+            .disabled(applying || (workspace.configuringComposer && !reasoningPending) || store.busy)
             .task(id: "\(target):\(refreshRevision):\(current)") {
                 if current {
                     if refreshRevision > 0 || configuration == nil { await adapter.reload() }
@@ -749,6 +761,10 @@ private struct PadModelMenu: View {
             }
             .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
         }
+        // A second choice can still need the inspector binding after the card closes.
+        .task(id: isPresented || reasoningPending ? sessionID : nil) {
+            if isPresented || reasoningPending { await store.observe(sessionID: sessionID, connection: connection) }
+        }
         .onChange(of: workspace.selection) { isPresented = false }
     }
 
@@ -757,7 +773,7 @@ private struct PadModelMenu: View {
     }
 
     private func apply(provider: String, model: String?) {
-        guard workspace.selection == sessionID, !applying else { return }
+        guard workspace.selection == sessionID, !applying, !reasoningPending else { return }
         applying = true
         failure = nil
         Task { @MainActor in
@@ -783,11 +799,12 @@ private struct PadModelMenu: View {
 
     @ViewBuilder private var reasoning: some View {
         if !reasoningLevels.isEmpty {
+            let target = reasoningTarget
             ConversationReasoningSlider("推理强度", levels: reasoningLevels, current: currentReasoningLevel,
                 defaultLevel: currentModel?.defaultReasoningLevel, label: ComposerModelLabel.reasoningTitle) { level in
-                configure { try await adapter.select(.reasoning, level) }
+                selectReasoning(level, for: target)
             }
-            .id(currentModelID)
+            .id(target)
             .disabled(!canConfigure)
         } else if workspace.configuringComposer {
             Text("正在加载模型").font(.caption)
@@ -806,8 +823,23 @@ private struct PadModelMenu: View {
         }
     }
 
+    private func selectReasoning(_ level: String, for target: ComposerReasoningChanges.Target) {
+        guard canConfigure, !applying, !store.busy, !workspace.configuringComposer || reasoningPending,
+              target == reasoningTarget, reasoningLevels.contains(level), level != currentReasoningLevel else { return }
+        let generation = connection.deliveryTransportGeneration
+        failure = nil
+        workspace.composerReasoningChanges.select(level, for: target) {
+            guard canConfigure, connection.deliveryTransportGeneration == generation, reasoningTarget == target,
+                  workspace.capabilities?.switchReasoning?.available != false,
+                  !workspace.configuringComposer else { throw ClientDetailConfigurationFailure.unavailable }
+            try await adapter.select(.reasoning, level)
+        } onFailure: { error in
+            if workspace.selection == sessionID, reasoningTarget == target { failure = error.localizedDescription }
+        }
+    }
+
     private func configure(_ action: @escaping @MainActor () async throws -> Void) {
-        guard canConfigure, !applying, !workspace.configuringComposer, !store.busy else { return }
+        guard canConfigure, !applying, !reasoningPending, !workspace.configuringComposer, !store.busy else { return }
         applying = true
         failure = nil
         Task { @MainActor in

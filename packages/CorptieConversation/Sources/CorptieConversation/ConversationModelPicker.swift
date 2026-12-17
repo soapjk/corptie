@@ -7,8 +7,7 @@ private let modelControlHeight: CGFloat = 26
 private let modelControlHeight: CGFloat = 44
 #endif
 
-/// The control reflects the confirmed selection. The caller owns submission
-/// and the busy state, just as for model and reasoning changes.
+/// The caller owns Fast mode submission and its busy state.
 public struct ConversationFastModeToggle: View {
     @Environment(\.colorScheme) private var scheme
     let mode: ComposerServiceTier
@@ -54,14 +53,14 @@ struct ReasoningSliderSteps: Equatable {
     }
 }
 
-/// Only a completed drag goes to the provider. Keyboard and accessibility
-/// adjustments can arrive without an editing session.
+/// Only a completed drag goes to the caller. An earlier save can fail during
+/// the next drag, so track that drag against the catalog, not the saved value.
 struct ReasoningSliderEdit {
     private var origin: ReasoningSliderSteps?
     private var position: Int?
 
     func displayed(in steps: ReasoningSliderSteps) -> Int {
-        origin == steps ? position ?? steps.selected : steps.selected
+        origin?.values == steps.values ? position ?? steps.selected : steps.selected
     }
 
     mutating func begin(_ steps: ReasoningSliderSteps) {
@@ -72,14 +71,15 @@ struct ReasoningSliderEdit {
     mutating func move(to index: Int, in steps: ReasoningSliderSteps) -> Int? {
         guard steps.values.indices.contains(index) else { return nil }
         guard origin != nil else { return index == steps.selected ? nil : index }
-        guard origin == steps else { return nil }
+        guard origin?.values == steps.values else { return nil }
         position = index
         return nil
     }
 
     mutating func end(_ steps: ReasoningSliderSteps) -> Int? {
         defer { self = Self() }
-        guard origin == steps, position != steps.selected else { return nil }
+        guard let origin, origin.values == steps.values,
+              position != origin.selected, position != steps.selected else { return nil }
         return position
     }
 }
@@ -144,17 +144,20 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
     let searchTitle: String
     let refreshTitle: String
     let refresh: () -> Void
+    let reasoningPending: Bool
     let providers: Providers
     let models: Models
     let options: Options
 
-    public init(search: Binding<String>, searchTitle: String, refreshTitle: String, refresh: @escaping () -> Void,
+    public init(search: Binding<String>, searchTitle: String, refreshTitle: String, reasoningPending: Bool = false,
+                refresh: @escaping () -> Void,
                 @ViewBuilder providers: () -> Providers, @ViewBuilder models: () -> Models,
                 @ViewBuilder options: () -> Options) {
         _search = search
         self.searchTitle = searchTitle
         self.refreshTitle = refreshTitle
         self.refresh = refresh
+        self.reasoningPending = reasoningPending
         self.providers = providers()
         self.models = models()
         self.options = options()
@@ -164,7 +167,7 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
         HStack(alignment: .top, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) { providers }.padding(6)
-            }.frame(width: 122)
+            }.frame(width: 122).disabled(reasoningPending)
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -172,10 +175,12 @@ public struct ConversationModelPicker<Providers: View, Models: View, Options: Vi
                     Button(action: refresh) {
                         Image(systemName: "arrow.clockwise").frame(width: 22, height: 22)
                     }.buttonStyle(.corptieInline).accessibilityLabel(refreshTitle)
+                        .disabled(reasoningPending)
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) { models }
                 }
+                .disabled(reasoningPending)
                 options
             }.padding(10).frame(maxWidth: .infinity)
         }

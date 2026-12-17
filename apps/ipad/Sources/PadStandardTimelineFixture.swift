@@ -128,7 +128,9 @@ private struct StandardTimelineContent: View {
         let service = ComposerFixtureBackend()
         backend = service
         connection = PadConnection(fixtureData: { request in
-            try await service.respond(request)
+            // Expose the unconfirmed position to the slider interaction test.
+            if request.httpMethod == "POST" { try await Task.sleep(for: .seconds(2)) }
+            return try await service.respond(request)
         }, fixtureBytes: { request in
             guard let url = request.url, request.httpMethod == "GET",
                   url.path == "/client/v1/sessions/effort-fixture/inspector/events" else {
