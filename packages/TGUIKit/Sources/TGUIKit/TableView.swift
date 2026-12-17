@@ -511,6 +511,15 @@ class TGFlipableTableView : NSTableView, CALayerDelegate {
     override func rows(in rect: NSRect) -> NSRange {
         return super.rows(in: rect)
     }
+
+    override func scrollRowToVisible(_ row: Int) {
+        table?.requestedReadingItem = nil
+        super.scrollRowToVisible(row)
+        if usesAutomaticRowHeights, let table, row >= 0, row < table.count {
+            table.requestedReadingItem = table.optionalItem(at: row)
+            needsLayout = true
+        }
+    }
     
     var realVisibleRect: NSRect {
         return super.visibleRect
@@ -872,13 +881,25 @@ class TGFlipableTableView : NSTableView, CALayerDelegate {
         }
     }
     
+    private var revealScheduled = false
     override func layout() {
         super.layout()
+        // AppKit may refine its estimates after the body commit. Let the
+        // final document frame settle before asking NSView to reveal it.
+        guard !revealScheduled, let table, let target = table.requestedReadingItem,
+              let row = table.index(of: target), !realVisibleRect.isEmpty,
+              !realVisibleRect.intersects(rect(ofRow: row)) else { return }
+        revealScheduled = true
+        DispatchQueue.main.async { [weak self, weak target] in
+            guard let self else { return }
+            self.revealScheduled = false
+            guard let table = self.table, let target, target === table.requestedReadingItem,
+                  !table.liveScrolling, !table.clipView.isAnimateScrolling,
+                  let row = table.index(of: target), !self.realVisibleRect.isEmpty else { return }
+            let frame = self.rect(ofRow: row)
+            if !self.realVisibleRect.intersects(frame) { self.scrollToVisible(frame) }
+        }
     }
-    
-    
-   
-
 }
 
 public protocol InteractionContentViewProtocol : AnyObject {
@@ -1490,6 +1511,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
 
     open func scrollWillStartLiveScrolling() {
         pendingReadingAnchor = nil
+        requestedReadingItem = nil
         self.clipView.cancelScrolling()
         liveScrollStartPosition = documentOffset
         _scrollWillStartLiveScrolling?()
@@ -1678,10 +1700,18 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
     }
     
     var pendingReadingAnchor: (() -> Void)?
+    // A jump may land on a placeholder. Keep the item, never its mutable
+    // row number, as the anchor while asynchronous bodies receive heights.
+    weak var requestedReadingItem: TableRowItem?
+    public func cancelReadingTarget() {
+        requestedReadingItem = nil
+    }
+
     private var scrollObservers: [NSObjectProtocol] = []
     
     private func removeScrollObservers() {
         pendingReadingAnchor = nil
+        requestedReadingItem = nil
         for observer in scrollObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -4944,6 +4974,7 @@ open class TableView: ScrollView, NSTableViewDelegate,NSTableViewDataSource,Sele
             fatalError("for scroll to item, you can use only .top, center, .bottom enumeration")
         }
         
+        if tableView.usesAutomaticRowHeights { requestedReadingItem = animate ? nil : item }
         innerId = innerId ?? focus.innerId.flatMap(AnyHashable.init)
         
         let bottomInset = self.bottomInset != 0 ? (self.bottomInset) : 0

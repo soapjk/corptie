@@ -623,12 +623,20 @@ public final class ChatReadingSpace {
         let flipped = list.isFlipped
         let viewport = table.clipView.bounds
         var readingAnchor: (id: AnyHashable, rect: CGRect)?
+        var preservingJump = false
         if list.usesAutomaticRowHeights, !atBottom {
             // Prefer the known row when the entire viewport is inside a long
             // reply. The list's visibleRect can include extra animation rows.
             let index: Int?
             if let stableIndex, table.rectOf(index: stableIndex).contains(viewport) {
                 index = stableIndex
+            } else if stableIndex == nil, !table.liveScrolling,
+                      let requested = table.requestedReadingItem,
+                      let row = table.index(of: requested), table.rectOf(index: row).intersects(viewport) {
+                // Expanding placeholders above the destination must not push it
+                // past the opposite edge. Retain its own offset in the clip.
+                index = row
+                preservingJump = true
             } else {
                 let range = list.rows(in: viewport)
                 index = range.length == 0 ? nil : (flipped ? range.location : NSMaxRange(range) - 1)
@@ -639,7 +647,7 @@ public final class ChatReadingSpace {
         }
         // Only structural changes can remove the chosen reading anchor.
         let fallback = !atBottom && (stableIndex == nil || readingAnchor == nil) ? capture(at: CACurrentMediaTime()) : nil
-        let textOrigin = readingAnchor == nil ? nil : captureStreamingOrigin?(table)
+        let textOrigin = readingAnchor == nil || preservingJump ? nil : captureStreamingOrigin?(table)
         // When the spacer is remeasured, AppKit can move the clip and the
         // row's origin together. The reader has not moved within the row.
         func stillReading(_ index: Int, previous: CGRect, in table: TableView) -> Bool {
@@ -650,6 +658,7 @@ public final class ChatReadingSpace {
             return stableIndex == index && abs(current.minY - viewport.minY - rowShift) < 0.5
         }
         func restore(_ index: Int, previous: CGRect, in table: TableView) {
+            if preservingJump && table.requestedReadingItem !== table.optionalItem(at: index) { return }
             let clip = table.clipView
             var bounds = clip.bounds
             let offset = readingEdge(previous, flipped: flipped) - viewport.minY

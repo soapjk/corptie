@@ -93,7 +93,7 @@ public enum MessageImageStripMetrics {
 public enum MessageImageGalleryLayout {
     public static let preferredBodyWidth: CGFloat = 340
     public static let spacing: CGFloat = 4
-    public struct Layout: Equatable {
+    public struct Layout: Equatable, Sendable {
         public let frames: [CGRect]
         public var size: CGSize { CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0) }
     }

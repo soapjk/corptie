@@ -3,7 +3,7 @@ import SwiftUI
 import CorptieConversation
 import CorptieClientCore
 
-struct ConversationReplyIdentity: Equatable {
+struct ConversationReplyIdentity: Equatable, Sendable {
     let roleID: String
     let name: String
     let avatarPath: String?
@@ -360,11 +360,10 @@ enum ChatBubbleWidthPolicy {
         let title: String
         let metadata: String
 
-        init(text: String, style: AppKitChatTimelineRow.NativeStyle, title: String,
+        convenience init(text: String, style: AppKitChatTimelineRow.NativeStyle, title: String,
              metadata: String, typography: ConversationTypography) {
-            self.title = title
-            self.metadata = metadata
-            fullWidth = MessageBubbleWidthPolicy.requiresFullWidthLayout(text)
+            let fullWidth = MessageBubbleWidthPolicy.requiresFullWidthLayout(text)
+            let bodyWidth: CGFloat
             if fullWidth {
                 bodyWidth = 0
             } else {
@@ -375,6 +374,14 @@ enum ChatBubbleWidthPolicy {
                 // The existing bounded workspace and row metrics retain this work.
                 bodyWidth = NativeTextKitLayout.size(of: attributed, width: 4096).width
             }
+            self.init(fullWidth: fullWidth, bodyWidth: bodyWidth, title: title, metadata: metadata)
+        }
+
+        init(fullWidth: Bool, bodyWidth: CGFloat, title: String, metadata: String) {
+            self.fullWidth = fullWidth
+            self.bodyWidth = bodyWidth
+            self.title = title
+            self.metadata = metadata
             let titleWidth = ceil((title as NSString).size(withAttributes: [.font: titleFont]).width)
             let metadataWidth = ceil((metadata as NSString).size(withAttributes: [.font: metadataFont]).width)
             headerWidth = titleWidth + metadataWidth + headerGap

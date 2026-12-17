@@ -248,6 +248,7 @@ private extension EnvironmentValues {
 }
 
 struct MacSharedMessageTextCard: View {
+    static let estimatedHeight: CGFloat = 60
     var skin: ConversationSkin = .codexFlat
     let row: AppKitChatTimelineRow
     let layout: NativeTimelineLayoutCache.Layout
@@ -299,7 +300,12 @@ struct MacSharedMessageTextCard: View {
                     .padding(.bottom, ReplyIdentityLayout.bottomSpacing)
             }
             Group {
-                if let title = row.phaseButtonTitle {
+                if layout.awaitingBody && row.images.isEmpty && row.voice == nil {
+                    // Reuse the initial page estimate until TextKit returns.
+                    // A collapsed empty card would mount dozens of extra rows.
+                    Color.clear.frame(width: layout.cardWidth, height: Self.estimatedHeight)
+                        .accessibilityHidden(true)
+                } else if let title = row.phaseButtonTitle {
                     ExecutionPhaseButton(title, expanded: row.isExpanded,
                         language: AppLanguageController.shared.languageCode, action: toggle)
                         .frame(width: layout.cardWidth, alignment: .leading)
@@ -355,7 +361,7 @@ struct MacSharedMessageTextCard: View {
                         isCommentary: row.isCommentary, isStreamingReply: row.isStreamingReply, surfaceRole: row.contentSurfaceRole,
                         contentTopInset: row.contentTopInset,
                         cardWidth: layout.cardWidth, text: layout.attributedText, textHeight: layout.textHeight, blocks: layout.richBlocks,
-                        heldTableWidth: layout.heldTableWidth,
+                        chartPlots: layout.chartPlots, heldTableWidth: layout.heldTableWidth,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
                         memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
                         source: row.scheduledMessageSource, handlers: row.messageHandlers, voice: row.voice,
@@ -403,6 +409,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let text: NSAttributedString
     let textHeight: CGFloat
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
+    let chartPlots: [String: ConversationChartPlot]
     let heldTableWidth: CGFloat?
     let imageLayout: MessageImageGalleryLayout.Layout
     let images: [ChatTimelineImage]
@@ -455,7 +462,7 @@ private struct MacOrdinaryMessageCardRegion: View {
                 }
                 .id([sessionID, voice.itemID])
             }
-            MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, animatesAppend: isStreamingReply,
+            MacMessageProseRegion(text: text, textHeight: textHeight, blocks: blocks, chartPlots: chartPlots, animatesAppend: isStreamingReply,
                 width: cardWidth - ChatBubbleWidthPolicy.horizontalPadding, heldTableWidth: heldTableWidth,
                 baseDirectory: baseDirectory, contextMenu: contextMenu,
                 resizeBinding: !isStreamingReply && !scrollsUserContent && blocks.isEmpty &&
@@ -729,6 +736,7 @@ private struct MacMessageProseRegion: View {
     let text: NSAttributedString
     let textHeight: CGFloat
     let blocks: [NativeTimelineLayoutCache.Layout.RichBlock]
+    let chartPlots: [String: ConversationChartPlot]
     let animatesAppend: Bool
     let width: CGFloat
     let heldTableWidth: CGFloat?
@@ -756,7 +764,7 @@ private struct MacMessageProseRegion: View {
                     case .markdown(_, let text, let height):
                         prose(text, height: height, animate: animatesAppend && block.id == blocks.last?.id)
                     case .chart(_, let spec, _):
-                        ConversationChartView(spec: spec)
+                        ConversationChartView(spec: spec, plot: chartPlots[block.id])
                             .frame(width: width,
                                    height: nil)
                     case .table(_, let table, let tableLayout):
@@ -896,6 +904,12 @@ struct MessageResizePlan {
 
 /// One hosting tree per reusable native row; no duplicate legacy view tree.
 final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering {
+    var messageRenderer: ConversationMessageRenderer?
+    var scheduleBodyCommit: (() -> Void)?
+    private var bodyCommitPending = false
+    private var renderTask: Task<Void, Never>?
+    private var renderedRequest: ConversationMessageRenderer.Request?
+    private var renderGeneration: UInt64 = 0
     var onImageGeometryChanged: (() -> Void)?
     private var representedImageGeometries: [MessageImageGeometry?] = []
     private var host: NSHostingView<MacSharedMessageTextCard>?
@@ -956,6 +970,10 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         // another delegate call; only fully detached offscreen cells can be
         // stripped without risking a blank row.
         guard window == nil, superview == nil else { return }
+        cancelPreparation()
+        renderedRequest = nil
+        messageRenderer = nil
+        scheduleBodyCommit = nil
         NSLayoutConstraint.deactivate(hostEdges)
         hostEdges.removeAll(keepingCapacity: true)
         hostAlignment = nil
@@ -982,6 +1000,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         guard let row, let measuredWidth else { return }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         if measuredLayout?.typography != typography || measuredLayout?.timeSeparatorHeight != (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0) {
+            if prepareBody(row, width: measuredWidth, retaining: true) { return }
             measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: measuredWidth, skin: skin)
             updateHost()
         } else { updateHost(needsLayout: false) }
@@ -999,6 +1018,85 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         updateHost()
     }
 
+    private func cancelPreparation() {
+        bodyCommitPending = false
+        renderTask?.cancel()
+        renderTask = nil
+        renderGeneration &+= 1
+    }
+
+    /// The table captures its reading anchor before this mutates the host's
+    /// intrinsic size. A recycled cell cancels any commit still in the queue.
+    @discardableResult
+    func commitPreparedBody() -> Bool {
+        guard bodyCommitPending else { return false }
+        bodyCommitPending = false
+        updateHost()
+        return true
+    }
+
+    /// A replacement can arrive while a previous revision or width is being
+    /// laid out. Keep the committed body only for the same conversation item.
+    @discardableResult
+    private func prepareBody(_ row: AppKitChatTimelineRow, width: CGFloat, retaining: Bool) -> Bool {
+        cancelPreparation()
+        guard let worker = messageRenderer, row.nativeStyle != .process, row.processStep == nil,
+              row.phaseButtonTitle == nil, row.scheduledTrigger == nil,
+              row.coordinationProgress == nil, !row.isCoordinationCard, row.executionPlan == nil,
+              row.userInput == nil, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else {
+            renderedRequest = nil
+            return false
+        }
+        let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
+        let request = ConversationMessageRenderer.Request(sessionID: row.sessionID ?? "", messageID: row.id,
+            text: row.nativeText, style: row.nativeStyle == .user ? .user : .agent, typography: typography)
+        let generation = renderGeneration
+        let geometry = representedImageGeometries
+        let cache = NativeTimelineLayoutCache.shared
+        func metrics(for content: ConversationMessageRenderer.Content?) -> ChatBubbleWidthPolicy.NaturalWidthMetrics {
+            .init(fullWidth: content?.fullWidth ?? true, bodyWidth: content?.naturalWidth ?? 0,
+                  title: row.showsHeader ? row.title : "", metadata: row.showsHeader ? row.metadata : "")
+        }
+        if !retaining || measuredLayout == nil || renderedRequest?.canDisplayWhilePreparing(request) != true {
+            let seed = metrics(for: nil)
+            let card = cache.cardWidth(for: row, columnWidth: width, skin: skin, typography: typography,
+                                       metrics: seed, imageGeometries: geometry)
+            measuredLayout = cache.preparedBody(for: row, skin: skin, typography: typography,
+                                                width: card, metrics: seed, snapshot: nil)
+            renderedRequest = nil
+        } else if renderedRequest == request, let layout = measuredLayout,
+                  layout.cardWidth == resizeWidth(for: row, lane: width, layout: layout),
+                  layout.timeSeparatorHeight == (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0) {
+            updateHost()
+            return true
+        }
+        updateHost()
+        renderTask = Task { @MainActor [weak self] in
+            guard let content = try? await worker.prepare(request), !Task.isCancelled else { return }
+            let natural = metrics(for: content)
+            while !Task.isCancelled {
+                guard let lane = self?.measuredWidth, let appearance = self?.skin,
+                      self?.renderGeneration == generation else { return }
+                let card = cache.cardWidth(for: row, columnWidth: lane, skin: appearance, typography: typography,
+                                           metrics: natural, imageGeometries: geometry)
+                let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
+                guard let snapshot = try? await worker.layout(content, width: textWidth, images: geometry),
+                      !Task.isCancelled, let self, self.renderGeneration == generation else { return }
+                guard self.measuredWidth == lane, self.skin == appearance else { continue }
+                self.invalidateResizeSources()
+                self.measuredLayout = cache.preparedBody(for: row, skin: appearance, typography: typography,
+                                                         width: card, metrics: natural, snapshot: snapshot)
+                self.renderedRequest = request
+                self.renderTask = nil
+                self.bodyCommitPending = true
+                if let schedule = self.scheduleBodyCommit { schedule() }
+                else { self.commitPreparedBody() }
+                return
+            }
+        }
+        return true
+    }
+
     func setContent(_ row: AppKitChatTimelineRow, availableWidth: CGFloat, baseDirectory: String? = nil,
                     onToggleExpansion: @escaping (String) -> Void,
                     onAction: @escaping (AppKitChatTimelineRow.Action) -> Void = { _ in }) {
@@ -1010,16 +1108,19 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         // its selection as if the cell had been rebound to another message.
         let keepTables = self.row?.nativeStyle == row.nativeStyle && measuredLayout?.richBlocks.isEmpty == false
             && ConsoleNativeSplitView.isResizing(self)
+        let retaining = self.row?.id == row.id && self.row?.sessionID == row.sessionID
+            && self.row?.nativeStyle == row.nativeStyle && representedImageGeometries == row.imageGeometries
         self.row = row; self.baseDirectory = baseDirectory
         representedImageGeometries = row.imageGeometries
         elapsedSummary.text = nil
         self.onToggleExpansion = onToggleExpansion
         self.onAction = onAction
-        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
-            skin: skin, holdingTablesFrom: keepTables ? measuredLayout : nil, imageGeometries: representedImageGeometries)
         measuredWidth = availableWidth
         contentConfigurationCount += 1
         configureContextMenu(for: row)
+        if prepareBody(row, width: availableWidth, retaining: retaining) { return }
+        measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth,
+            skin: skin, holdingTablesFrom: keepTables ? measuredLayout : nil, imageGeometries: representedImageGeometries)
         updateHost()
     }
 
@@ -1160,6 +1261,9 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         let settleTables = !deferTables && hasDeferredTables
         if sameStyle, !settleTables, measuredWidth == availableWidth { return .unchanged }
         measuredWidth = availableWidth
+        // The in-flight worker reads measuredWidth on every pass. Never rebuild
+        // a placeholder (or a stale streamed revision) synchronously on resize.
+        if renderTask != nil { return .unchanged }
         let prepared = sameStyle && plan?.generation == resizeGeneration ? plan : nil
         var resolvedWidth: CGFloat?
         if sameStyle, let measuredLayout {

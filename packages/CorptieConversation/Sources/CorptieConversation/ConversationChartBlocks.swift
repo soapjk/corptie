@@ -384,8 +384,10 @@ public final class ConversationChartBlockCache {
 /// Both clients render the same validated specification; this view has no
 /// network, script, or file access. It is hosted only for visible message rows.
 public struct ConversationChartView: View {
-    public static let contentHeight: CGFloat = 150
+    public static let contentHeight: CGFloat = ConversationChartPlot.height
     public let spec: ConversationChartSpec
+    private var plot: ConversationChartPlot?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var titleSize: CGFloat = 11
     @State private var showsData = false
@@ -393,8 +395,9 @@ public struct ConversationChartView: View {
     private let measuresLayoutOnly: Bool
     private var expandedHeight: CGFloat? = nil
 
-    public init(spec: ConversationChartSpec) {
+    public init(spec: ConversationChartSpec, plot: ConversationChartPlot? = nil) {
         self.spec = spec
+        self.plot = plot
         measuresLayoutOnly = false
     }
 
@@ -472,10 +475,15 @@ public struct ConversationChartView: View {
                     .frame(height: expandedHeight ?? Self.contentHeight)
             } else if measuresLayoutOnly {
                 Color.clear.frame(height: Self.contentHeight)
+            } else if let plot, !voiceOver, !dynamicTypeSize.isAccessibilitySize, expandedHeight == nil,
+                      !(spec.kind == .bar && spec.data.count > 7) {
+                ConversationInlinePlot(plot: plot)
+                    .frame(height: Self.contentHeight)
+                    .accessibilityLabel("\(spec.title)，\(spec.data.count) 个数据点")
             } else {
                 chartPlot
-                .frame(height: expandedHeight ?? Self.contentHeight)
-                .accessibilityLabel("\(spec.title)，\(spec.data.count) 个数据点")
+                    .frame(height: expandedHeight ?? Self.contentHeight)
+                    .accessibilityLabel("\(spec.title)，\(spec.data.count) 个数据点")
             }
 
             if let note = spec.sourceNote {

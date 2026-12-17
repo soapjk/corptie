@@ -54,6 +54,46 @@ final class MessageTextCardMigrationTests: XCTestCase {
             showsHeader: header, contextTimestamp: "12:34")
     }
 
+    func testWorkerRejectsReusedCellAndAppliesLatestWidthWithSelectableLinks() async throws {
+        _ = NSApplication.shared
+        let cell = AppKitSharedMessageTextCell(identifier: .init("async-message"))
+        cell.messageRenderer = ConversationMessageRenderer()
+        cell.frame = NSRect(x: 0, y: 0, width: 480, height: 200)
+        let window = NSWindow(contentRect: cell.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = cell
+        defer { window.contentView = nil }
+        var commits = 0
+        cell.scheduleBodyCommit = { commits += 1 }
+        let current = row("新的 **正文** [链接](https://example.com)", revision: 1, id: "current")
+        cell.setContent(row("旧消息"), availableWidth: 480, onToggleExpansion: { _ in })
+        cell.setContent(current, availableWidth: 460, onToggleExpansion: { _ in })
+        for width: CGFloat in [420, 340, 290] {
+            XCTAssertTrue(cell.updateLayoutIfContentUnchanged(current, availableWidth: width))
+        }
+        for _ in 0..<200 where commits == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(cell.measuredWidth, 290)
+        XCTAssertTrue(cell.commitPreparedBody())
+        XCTAssertFalse(cell.commitPreparedBody(), "Only one host update per ready revision")
+        cell.layoutSubtreeIfNeeded()
+        func firstText(in view: NSView) -> NativeTimelineTextView? {
+            (view as? NativeTimelineTextView) ?? view.subviews.lazy.compactMap { firstText(in: $0) }.first
+        }
+        let view = try XCTUnwrap(firstText(in: cell))
+        XCTAssertEqual(view.string, "新的 正文 链接")
+        let link = (view.string as NSString).range(of: "链接")
+        guard link.location != NSNotFound else { return XCTFail("Link text missing") }
+        XCTAssertNotNil(view.textStorage?.attribute(.link, at: link.location, effectiveRange: nil))
+        view.setSelectedRange(link)
+        cell.setContent(current, availableWidth: 290, onToggleExpansion: { _ in })
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.selectedRange(), link)
+        XCTAssertEqual(commits, 1)
+    }
+
     func testLiveResizeKeepsHostedWidthStableBetweenNativeReflowBudgetsAndUserEdgeExact() throws {
         _ = NSApplication.shared
         let text = String(repeating: "Long document 中文 Mixed English words for resizing.\n\n", count: 50)
@@ -576,7 +616,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
             window.contentView?.layoutSubtreeIfNeeded()
             return (window, table, coordinator)
         }
-        let native = harness(shared: false), shared = harness(shared: true)
+        let native = harness(shared: false), legacyShared = harness(shared: true)
         // Measure first reflow of all currently loaded rows separately from
         // cached scrolling. Both renderers see the same cold profile change.
         func coldReflow(_ target: (NSWindow, NSTableView, AppKitChatTimelineView.Coordinator)) -> Double {
@@ -593,9 +633,62 @@ final class MessageTextCardMigrationTests: XCTestCase {
             target.0.contentView?.layoutSubtreeIfNeeded()
             return elapsed
         }
-        let nativeCold = coldReflow(native), sharedCold = coldReflow(shared)
+        let nativeCold = coldReflow(native), sharedCold = coldReflow(legacyShared)
         print("MESSAGE_TYPOGRAPHY_COLD from=\(skin) rows=1000 native_ms=\(nativeCold) shared_ms=\(sharedCold)")
         XCTAssertLessThanOrEqual(sharedCold, nativeCold * 1.5 + 1, "Same renderer overhead budget as scrolling")
+
+        // LegacyTimelineHarness deliberately clears cell identifiers. Keep it
+        // for the cold comparison but drive jumps through the production list.
+        let page = AppKitChatTimelineView(sessionID: "scroll-benchmark", rows: rows,
+            scrollToBottomRevision: 0, contentRevision: 1, followsLatest: .constant(false),
+            onToggleExpansion: { _ in }, initialPosition: AppKitChatTimelinePosition(
+                rowID: rows[0].id, offset: 0, absoluteScrollY: 0, followsLatest: false))
+        let host = NSHostingView(rootView: TelegramTimeline(input: page).environment(\.conversationSkin, skin))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 600),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        func descendant<T: NSView>(_ type: T.Type, in root: NSView) -> T? {
+            if let match = root as? T { return match }
+            for child in root.subviews {
+                if let match = descendant(type, in: child) { return match }
+            }
+            return nil
+        }
+        let timeline = try XCTUnwrap(descendant(TelegramTimelineTableView.self, in: host))
+        let table = try XCTUnwrap(timeline.documentView as? NSTableView)
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        func measureShared(_ index: Int, centered: Bool = false) throws -> Double {
+            // Production rows are reversed with a bottom spacer at 0. Do not
+            // time just the placeholder. Wait for the correct text to appear.
+            let target = rows.count - index
+            let start = ProcessInfo.processInfo.systemUptime
+            if centered {
+                timeline.scroll(to: .center(id: rows[index].id, innerId: nil, animated: false,
+                                            focus: .init(focus: false), inset: 0))
+            } else {
+                table.scrollRowToVisible(target)
+            }
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                if let cell = table.view(atColumn: 0, row: target, makeIfNecessary: false),
+                   let text = descendant(NativeTimelineTextView.self, in: cell),
+                   text.string.hasPrefix("Message \(index) "),
+                   NSLocationInRange(target, table.rows(in: table.visibleRect)) {
+                    return (ProcessInfo.processInfo.systemUptime - start) * 1_000
+                }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+            } while ProcessInfo.processInfo.systemUptime - start < 3
+            let visible = table.rows(in: table.visibleRect)
+            let actual = table.view(atColumn: 0, row: target, makeIfNecessary: false)
+                .flatMap { descendant(NativeTimelineTextView.self, in: $0) }?.string.prefix(20)
+            XCTFail("Message \(index) row \(target), visible \(visible), text \(actual ?? "absent")")
+            throw CancellationError()
+        }
         var nativeTimes: [Double] = [], sharedTimes: [Double] = []
         var sharedCells = Set<ObjectIdentifier>()
         for iteration in 0..<80 {
@@ -607,22 +700,27 @@ final class MessageTextCardMigrationTests: XCTestCase {
                 return (ProcessInfo.processInfo.systemUptime - start) * 1_000
             }
             let a: Double, b: Double
-            if iteration.isMultiple(of: 2) { a = measure(native); b = measure(shared) }
-            else { b = measure(shared); a = measure(native) }
+            if iteration.isMultiple(of: 2) { a = measure(native); b = try measureShared(index) }
+            else { b = try measureShared(index); a = measure(native) }
             if iteration >= 20 { nativeTimes.append(a); sharedTimes.append(b) }
-            let visible = shared.1.rows(in: shared.1.visibleRect)
+            let visible = table.rows(in: table.visibleRect)
             XCTAssertNotEqual(visible.location, NSNotFound)
-            for index in visible.location..<(visible.location + visible.length) where rows.indices.contains(index) {
-                let cell = try XCTUnwrap(shared.1.view(atColumn: 0, row: index, makeIfNecessary: false) as? AppKitSharedMessageTextCell)
+            for rowIndex in visible.location..<NSMaxRange(visible) where rowIndex > 0 {
+                let container = try XCTUnwrap(table.view(atColumn: 0, row: rowIndex, makeIfNecessary: false))
+                let cell = try XCTUnwrap(descendant(AppKitSharedMessageTextCell.self, in: container))
+                XCTAssertNotNil(cell.messageRenderer)
                 sharedCells.insert(ObjectIdentifier(cell))
             }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
         }
+        // Search and turn navigation use the centered TGUIKit command.
+        _ = try measureShared(36, centered: true)
         nativeTimes.sort(); sharedTimes.sort()
         print("MESSAGE_TEXT_LIST skin=\(skin) n=60 native_p50=\(nativeTimes[30]) native_p95=\(nativeTimes[57]) shared_p50=\(sharedTimes[30]) shared_p95=\(sharedTimes[57]) observed_shared_cells=\(sharedCells.count)")
+        XCTAssertFalse(sharedCells.isEmpty)
         XCTAssertLessThan(sharedCells.count, 150, "Do not materialize all 1000 rows")
         XCTAssertLessThanOrEqual(sharedTimes[57], nativeTimes[57] * 1.5 + 1)
-        native.0.orderOut(nil); shared.0.orderOut(nil)
+        native.0.orderOut(nil); legacyShared.0.orderOut(nil)
     }
 
     func testCaptureNativeAndSharedVisualEvidence() throws {

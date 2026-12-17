@@ -10,9 +10,48 @@ private typealias MessageColor = UIColor
 #endif
 
 /// One Markdown implementation for both clients; only native fonts/colors differ.
-@MainActor
 public enum MessageMarkdown {
-    public enum Style: Sendable { case user, agent, process }
+    public enum Style: Hashable, Sendable { case user, agent, process }
+
+    /// A renderer and its line cache are confined to one synchronous parse.
+    /// Only immutable copies of finished runs can outlive a parse.
+    struct Renderer {
+        let formula: (MessageMath.Formula, Bool, ConversationTypography) -> NSAttributedString?
+        var lines: LineCache?
+        @MainActor static var native: Self {
+            Self { MessageMathRenderer.attributed($0, user: $1, typography: $2) }
+        }
+    }
+
+    final class LineCache {
+        struct Key: Hashable {
+            let source: String
+            let code: Bool
+            let highlight: Bool
+            let style: Style
+            let typography: ConversationTypography
+        }
+        private var runs: [Key: NSAttributedString] = [:]
+        private var characters = 0
+        private(set) var hits = 0
+
+        subscript(key: Key) -> NSAttributedString? {
+            get {
+                if let run = runs[key] { hits += 1; return run }
+                return nil
+            }
+            set {
+                guard let newValue, newValue.length <= 8192, key.source.utf16.count <= 8192,
+                      !newValue.string.contains("\u{fffc}") else { return }
+                if runs.count >= 1024 || characters + key.source.utf16.count > 64 * 1024 {
+                    runs.removeAll(keepingCapacity: true)
+                    characters = 0
+                }
+                characters += key.source.utf16.count
+                runs[key] = newValue
+            }
+        }
+    }
     private static let unorderedListItemRegex = try! NSRegularExpression(pattern: #"^(\s*)[-+*]\s+(.+)$"#)
     private static let orderedListItemRegex = try! NSRegularExpression(pattern: #"^(\s*)(\d+)[.)]\s+(.+)$"#)
 
@@ -42,20 +81,27 @@ public enum MessageMarkdown {
         return cost
     }
 
-    public static func make(
+    @MainActor public static func make(
         text: String,
         style: Style,
         rendersMath: Bool = true,
         boundary: MessageTextBoundary = .both,
         typography: ConversationTypography = .classic
     ) -> NSAttributedString {
-        guard style != .process else { return makeMarkdown(text: text, style: style, rendersMath: false) }
+        render(text: text, style: style, rendersMath: rendersMath, boundary: boundary,
+               typography: typography, renderer: .native)
+    }
+
+    static func render(text: String, style: Style, rendersMath: Bool = true,
+                       boundary: MessageTextBoundary, typography: ConversationTypography,
+                       renderer: Renderer) -> NSAttributedString {
+        guard style != .process else { return makeMarkdown(text: text, style: style, rendersMath: false, renderer: renderer) }
         let result = NSMutableAttributedString(string: "")
         for block in MessageMath.blocks(messageSource(text, boundary: boundary)) {
             switch block {
-            case .text(let text): result.append(makeMarkdown(text: text, style: style, rendersMath: rendersMath, typography: typography))
+            case .text(let text): result.append(makeMarkdown(text: text, style: style, rendersMath: rendersMath, typography: typography, renderer: renderer))
             case .formula(let formula):
-                let rendered = rendersMath ? MessageMathRenderer.attributed(formula, user: style == .user, typography: typography) : nil
+                let rendered = rendersMath ? renderer.formula(formula, style == .user, typography) : nil
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineBreakMode = .byCharWrapping
                 result.append(rendered ?? NSAttributedString(string: formula.source, attributes: [
@@ -113,7 +159,12 @@ public enum MessageMarkdown {
         }
     }
 
-    private static func makeMarkdown(text: String, style: Style, rendersMath: Bool = true, typography: ConversationTypography = .classic) -> NSAttributedString {
+    // Preserve the exact code and monospace metrics. Only add colors for
+    // recognized fences. Quoted strings consume comment markers inside them.
+    private static let codeTokens = try! NSRegularExpression(
+        pattern: #"(//.*$|#\s.*$)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(let|var|func|def|class|struct|enum|import|from|return|guard|if|else|for|in|while|switch|case|async|await|try|throw|const|function|new|true|false|null|nil|None|True|False)\b|\b[0-9]+(?:\.[0-9]+)?\b"#)
+
+    private static func makeMarkdown(text: String, style: Style, rendersMath: Bool = true, typography: ConversationTypography = .classic, renderer: Renderer) -> NSAttributedString {
         let baseFont: MessageFont = switch style {
         case .user: .systemFont(ofSize: typography.bodySize(for: style), weight: typography.isReading ? .regular : .medium)
         case .agent: .systemFont(ofSize: typography.bodySize(for: style), weight: typography.isReading ? .regular : .medium)
@@ -126,6 +177,7 @@ public enum MessageMarkdown {
 
         let attributed = NSMutableAttributedString(string: "")
         var inCodeFence = false
+        var highlight = false
         let lines = text.components(separatedBy: "\n")
         var hasRenderedLine = false
         var previousWasBlank = false
@@ -134,6 +186,8 @@ public enum MessageMarkdown {
             let line = sourceLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("```") || line.hasPrefix("~~~") {
                 inCodeFence.toggle()
+                let language = line.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased()
+                highlight = inCodeFence && ["swift", "python", "py", "js", "javascript", "ts", "typescript", "json"].contains(language)
                 continue
             }
             if hasRenderedLine {
@@ -156,6 +210,12 @@ public enum MessageMarkdown {
             hasRenderedLine = true
             previousWasBlank = line.isEmpty && !inCodeFence
             previousWasCode = inCodeFence
+            let key = LineCache.Key(source: sourceLine, code: inCodeFence, highlight: highlight, style: style, typography: typography)
+            if let cached = renderer.lines?[key] {
+                attributed.append(cached)
+                continue
+            }
+            let start = attributed.length
             let displayLine = sourceLine
             if inCodeFence {
                 attributed.append(blockLine(
@@ -167,6 +227,18 @@ public enum MessageMarkdown {
                     tailIndent: -8,
                     typography: typography
                 ))
+                if highlight {
+                    codeTokens.enumerateMatches(in: sourceLine, range: NSRange(location: 0, length: sourceLine.utf16.count)) { match, _, _ in
+                        guard let match else { return }
+                        let tint: MessageColor
+                        if match.range(at: 1).location != NSNotFound { tint = quoteColor }
+                        else if match.range(at: 2).location != NSNotFound { tint = .systemRed }
+                        else if match.range(at: 3).location != NSNotFound { tint = .systemPurple }
+                        else { tint = .systemBlue }
+                        attributed.addAttribute(.foregroundColor, value: tint,
+                            range: NSRange(location: start + match.range.location, length: match.range.length))
+                    }
+                }
             } else if let heading = heading(in: displayLine) {
                 attributed.append(blockLine(
                     heading.text,
@@ -177,7 +249,7 @@ public enum MessageMarkdown {
                     color: color,
                     paragraphSpacingBefore: typography.isReading ? 14 : (heading.level == 1 ? 8 : 5),
                     paragraphSpacing: 4,
-                    rendersMath: rendersMath, typography: typography, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user
+                    rendersMath: rendersMath, renderer: renderer, typography: typography, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user
                 ))
             } else if let listItem = unorderedListItem(in: displayLine) {
                 let marker = "•  "
@@ -189,7 +261,7 @@ public enum MessageMarkdown {
                     color: color,
                     headIndent: indent + hanging,
                     firstLineHeadIndent: indent,
-                    rendersMath: rendersMath, typography: typography,
+                    rendersMath: rendersMath, renderer: renderer, typography: typography,
                     bodyParagraphSpacing: typography.isReading ? 4 : nil, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user
                 ))
             } else if let listItem = orderedListItem(in: displayLine) {
@@ -202,7 +274,7 @@ public enum MessageMarkdown {
                     color: color,
                     headIndent: indent + hanging,
                     firstLineHeadIndent: indent,
-                    rendersMath: rendersMath, typography: typography,
+                    rendersMath: rendersMath, renderer: renderer, typography: typography,
                     bodyParagraphSpacing: typography.isReading ? 4 : nil, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user
                 ))
             } else if let quote = blockQuote(in: displayLine) {
@@ -212,13 +284,16 @@ public enum MessageMarkdown {
                     color: quoteColor,
                     headIndent: 8,
                     firstLineHeadIndent: 0,
-                    rendersMath: rendersMath, typography: typography, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user
+                    rendersMath: rendersMath, renderer: renderer, typography: typography, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user
                 ))
             } else if isThematicBreak(sourceLine) {
                 attributed.append(blockLine("────────", baseFont: baseFont, color: separatorColor, typography: typography))
             } else {
-                attributed.append(blockLine(line.isEmpty ? "" : displayLine, baseFont: baseFont, color: color, rendersMath: rendersMath, typography: typography,
+                attributed.append(blockLine(line.isEmpty ? "" : displayLine, baseFont: baseFont, color: color, rendersMath: rendersMath, renderer: renderer, typography: typography,
                     bodyParagraphSpacing: 0, toleratesModelStrong: style == .agent, centersReadingLineBox: style == .user))
+            }
+            if let lines = renderer.lines, !sourceLine.contains("$"), !sourceLine.contains("\\") {
+                lines[key] = attributed.attributedSubstring(from: NSRange(location: start, length: attributed.length - start))
             }
         }
         return attributed
@@ -296,6 +371,7 @@ public enum MessageMarkdown {
         paragraphSpacingBefore: CGFloat = 0,
         paragraphSpacing: CGFloat = 0,
         rendersMath: Bool = true,
+        renderer: Renderer? = nil,
         typography: ConversationTypography = .classic,
         lineSpacing: CGFloat? = nil,
         bodyParagraphSpacing: CGFloat? = nil,
@@ -312,7 +388,7 @@ public enum MessageMarkdown {
         for (index, item) in formulas.enumerated().reversed() {
             let token = "CORPTIEMATH\(index)PLACEHOLDER"
             guard !text.contains(token) else { continue }
-            let rendered = rendersMath ? MessageMathRenderer.attributed(item.formula, user: color == MessageTextCardPalette.userNativeForeground, typography: typography) : nil
+            let rendered = rendersMath ? renderer?.formula(item.formula, color == MessageTextCardPalette.userNativeForeground, typography) : nil
             let value = rendered ?? NSAttributedString(string: item.formula.source)
             prepared.replaceSubrange(item.range, with: token)
             replacements.append((token, value))
@@ -449,7 +525,8 @@ public enum MessageMarkdown {
     private static let quoteColor = MessageColor.secondaryLabelColor
     private static let separatorColor = MessageColor.separatorColor
     private static func italic(_ font: MessageFont) -> MessageFont {
-        NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        let descriptor = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.italic))
+        return MessageFont(descriptor: descriptor, size: font.pointSize) ?? font
     }
     #else
     private static let secondaryText = MessageColor.label
