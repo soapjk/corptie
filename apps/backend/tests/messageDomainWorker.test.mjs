@@ -412,6 +412,65 @@ test("a timeout cannot supersede a Provider event which committed first", async 
   assert.ok(!(await f.store.getAgentTask(task.taskId)).source.dispatchBlock);
 });
 
+for (const failedSuccessor of [false, true]) test(
+  `live queue recovers after admission rollback (next admission also failed: ${failedSuccessor})`, async t => {
+    const f = await fixture({ bindRole: true });
+    t.after(f.close);
+    const { store } = f;
+    const { session } = await store.getSessionReferenceData("logical");
+    const reference = { ...f.reference, metadata: { session } };
+    const unavailable = () => Object.assign(new Error("Worker unavailable"), {
+      code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted"
+    });
+    const command = store.command.bind(store);
+    store.command = async (method, args, options) => {
+      if (method === "admitUserMessage") {
+        if (args[0].text === "first") throw Object.assign(new Error("Rolled back"), { code: "STORE_WRITE_NOT_COMMITTED" });
+        if (args[0].text === "interrupted") throw unavailable();
+      }
+      return command(method, args, options);
+    };
+    const calls = [];
+    const queue = createRuntimeAgentWorkQueue({ store, scheduleAgentWorkDrain() {},
+      async sendUnifiedSessionMessage(sessionId, text, source, { activeAdmission }) {
+        calls.push(text);
+        if (text === "interrupted") throw unavailable();
+        const result = { delivery: "accepted", turnId: text };
+        activeAdmission.submitted.resolve(result);
+        await activeAdmission.projection;
+        await store.recordMessageDispatchReceipt({ sessionId, deliveryId: "delivery:" + text,
+          reference, result, timestamp: new Date().toISOString() });
+        return { result };
+      }
+    });
+    const send = name => queue.admitActiveUserMessage({ ...f.input(name), createdAt: new Date().toISOString() },
+      reference, () => {}, false, null, { busy: false });
+    const end = turnId => queue.receiveLiveProviderEvent(reference.providerId, reference.providerSessionId,
+      () => ({ ...reference, type: "turn.completed", turnId }));
+
+    await assert.rejects((await send("first")).projection, { code: "STORE_WRITE_NOT_COMMITTED" });
+    if (failedSuccessor) {
+      await assert.rejects((await send("interrupted")).projection, { code: "STORE_WORKER_UNAVAILABLE" });
+      end("first");
+      await queue.flushLiveWrites();
+    }
+    const next = await send("next");
+    await next.projection;
+    assert.equal((await store.readMessageQueue(session.id)).count, 1);
+    if (!failedSuccessor) end("first");
+    await queue.tickAgentWorkQueue({ forceDiscovery: false });
+    await queue.flushLiveWrites();
+    assert.equal((await store.readMessageQueue(session.id)).count, 0);
+    assert.equal((await store.getMessageDelivery("delivery:next")).attemptCount, 1);
+    assert.equal((await store.getAgentTask("message:next")).targetTurnId, "next");
+    end("first");
+    end("next");
+    await queue.flushLiveWrites();
+    await queue.tickAgentWorkQueue({ forceDiscovery: false });
+    assert.equal((await store.getAgentTask("message:next")).status, "completed");
+    assert.deepEqual(calls, failedSuccessor ? ["first", "interrupted", "next"] : ["first", "next"]);
+  });
+
 test("live A, pause B/C, cancel B and admit D: only C and D start once after resume", async t => {
   const f = await fixture({bindRole:true, pairCount:1});
   t.after(f.close);
