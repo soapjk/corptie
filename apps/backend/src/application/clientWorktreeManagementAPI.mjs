@@ -58,15 +58,21 @@ export class ClientWorktreeManagementAPI {
     return { job: await this.worktrees.preflight(validId(repositoryId, "INVALID_REPOSITORY_ID"), input) };
   }
 
-  async branches(repositoryId, target) {
+  async branches(repositoryId, target, { readOnly = false } = {}) {
     const service = this.worktrees.repositoryBranches;
-    return target === null ? service.list(repositoryId) : service.compareToTarget(repositoryId, target);
+    return target === null ? service.list(repositoryId, { readOnly }) : service.compareToTarget(repositoryId, target);
   }
 
-  async checkoutBranch(repositoryId, input) {
-    if (input?.action !== "checkout" || typeof input.branch !== "string") throw deviceError("INVALID_ACTION", 400);
-    const result = await this.worktrees.repositoryBranches.perform(repositoryId, { action: "checkout", branch: input.branch });
-    this.emit("WorktreeGitOperationChanged", { repositoryId, branch: input.branch, action: "checkout" });
+  async branchAction(repositoryId, input) {
+    repositoryId = validId(repositoryId, "INVALID_REPOSITORY_ID");
+    let request;
+    if (input?.action === "checkout" && typeof input.branch === "string") {
+      request = { action: "checkout", branch: input.branch };
+    } else if (input?.action === "delete_merged") {
+      request = { action: "delete_merged", target: input.target, branches: input.branches };
+    } else throw deviceError("INVALID_ACTION", 400);
+    const result = await this.worktrees.repositoryBranches.perform(repositoryId, request);
+    this.emit("WorktreeGitOperationChanged", { repositoryId, branch: request.branch, action: request.action });
     return result;
   }
 

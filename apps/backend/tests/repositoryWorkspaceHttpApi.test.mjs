@@ -31,6 +31,26 @@ function fixture() {
 }
 
 const input = { marker: true };
+test("desktop branch cleanup propagates the reviewed tips and notifies repository observers only on success", async () => {
+  const f = fixture();
+  const review = { action: "delete_merged", target: { name: "main", headOid: "a" }, branches: [{ name: "done", headOid: "b" }] };
+  const path = "/worktree-management/repositories/work%3Agit/branches";
+  f.dependencies.worktreeIntegrationJobService.repositoryBranches = {
+    async perform(repo, request) {
+      assert.equal(repo, "work:git");
+      if (request !== review) throw Object.assign(new Error("stale branch"), { statusCode: 409, code: "BRANCH_CHANGED" });
+      return { deleted: ["done"], retainedSettings: [] };
+    }
+  };
+  f.dependencies.developmentPreview = true;
+  assert.equal((await f.dispatch(path, "POST", review).response).status, 403);
+  f.dependencies.developmentPreview = false;
+  assert.equal((await f.dispatch(path, "POST", {}).response).status, 409);
+  assert.equal(f.events.length, 0);
+  assert.deepEqual((await f.dispatch(path, "POST", review).response).body, { deleted: ["done"], retainedSettings: [] });
+  assert.equal(f.events[0][0], "WorktreeGitOperationChanged");
+  assert.equal(f.events[0][1].repositoryId, "work:git");
+});
 test("rollback preview and confirmation use distinct routes and exact job identities", async () => {
   const f = fixture();
   const preview = { job: { id: "job:one" }, rollback: { id: "review:one", targets: [] } };

@@ -94,20 +94,7 @@ struct WorktreeLoadMetrics: Equatable, Sendable {
     let cacheHit: Bool
 }
 
-struct ManagedLocalBranch: Identifiable, Decodable, Equatable, Sendable {
-    var id: String { name }
-    let name: String
-    let headOid: String
-    let worktreePath: String?
-    var worktreeId: String? = nil
-    let upstream: String?
-    let remote: String?
-    let ahead: Int?
-    let behind: Int?
-    let status: String
-    let upstreamGone: Bool
-    let pendingIntegration: Bool
-}
+typealias ManagedLocalBranch = ClientIntegrationBranch
 
 struct ManagedBranchInventory: Decodable, Sendable {
     let branches: [ManagedLocalBranch]

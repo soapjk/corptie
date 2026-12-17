@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 import CorptieConversation
 
 extension ManagedLocalBranch {

@@ -2,6 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ClientWorktreeManagementAPI } from "../src/application/clientWorktreeManagementAPI.mjs";
 
+test("paired branch writes allow checkout and reviewed local cleanup only", async () => {
+  const calls = [], events = [];
+  const api = new ClientWorktreeManagementAPI({ worktrees: { repositoryBranches: {
+    perform: async (...args) => { calls.push(args); return { deleted: ["old"] }; }
+  } }, emit: (...args) => events.push(args) });
+  const review = { action: "delete_merged", target: { name: "main", headOid: "a" }, branches: [{ name: "old", headOid: "b" }] };
+  await api.branchAction("repo", { ...review, force: true, remote: "origin" });
+  await api.branchAction("repo", { action: "checkout", branch: "kept" });
+  assert.deepEqual(calls, [["repo", review], ["repo", { action: "checkout", branch: "kept" }]]);
+  assert.equal(events[0][0], "WorktreeGitOperationChanged");
+  assert.equal(events[0][1].action, "delete_merged");
+  for (const action of ["push", "delete", "fetch", "pull", "set_upstream"]) {
+    await assert.rejects(api.branchAction("repo", { action, branch: "old" }), { code: "INVALID_ACTION" });
+  }
+  assert.equal(calls.length, 2);
+});
+
 test("paired rollback and Git recovery share the desktop services and require exact targets", async () => {
   const calls = [];
   const preview = { job: { id: "job" }, rollback: { id: "review", targets: [] } };

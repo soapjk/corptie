@@ -3,6 +3,40 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite(.serialized) struct ClientWorktreeAPITests {
+    @Test func localBranchCleanupRequiresMatchingReviewedCommitsAndAnExplicitCapability() async throws {
+        func branch(_ name: String, extra: String = "") throws -> ClientIntegrationBranch {
+            let json = #"{"name":"\#(name)","headOid":"tip","upstream":"origin/example","ahead":226,"behind":0,"upstreamGone":false,"pendingIntegration":false,"status":"ahead"\#(extra)}"#
+            return try JSONDecoder().decode(ClientIntegrationBranch.self, from: Data(json.utf8))
+        }
+        let counts = #","mainComparison":{"target":"main","targetHeadOid":"base","ahead":0,"behind":240}"#
+        let allowed = counts + #","canDeleteMerged":true"#
+        let row = try branch("topic", extra: allowed)
+        #expect(row.mainComparison?.behind == 240)
+        #expect(row.ahead == 226)
+        #expect(row.isCleanupCandidate)
+        #expect(ClientBranchCleanupRequest([]) == nil)
+        #expect(ClientBranchCleanupRequest([row, row]) == nil)
+        for extra in ["", counts, allowed + #","worktreePath":"/active""#, allowed + #","worktreeId":"active""#,
+                      allowed.replacingOccurrences(of: "base", with: "moved"),
+                      allowed.replacingOccurrences(of: #""ahead":0"#, with: #""ahead":1"#)] {
+            let other = try branch("other", extra: extra)
+            #expect(ClientBranchCleanupRequest([row, other]) == nil)
+        }
+        let review = try #require(ClientBranchCleanupRequest([row]))
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:1")!), data: { request in
+            #expect(request.url?.path == "/client/v1/worktrees/repositories/repo/branches")
+            #expect(request.httpMethod == "POST")
+            let body = try JSONSerialization.jsonObject(with: #require(request.httpBody)) as? [String: Any]
+            #expect(body?["action"] as? String == "delete_merged")
+            #expect(body?["target"] as? [String: String] == ["name": "main", "headOid": "base"])
+            #expect(body?["branches"] as? [[String: String]] == [["name": "topic", "headOid": "tip"]])
+            return (Data(#"{"deleted":["topic"],"retainedSettings":[]}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw CancellationError() })
+        let result = try await ClientWorktreeAPI(transport: transport).deleteMergedBranches(review, repository: "repo")
+        #expect(result.deleted == ["topic"])
+    }
+
     @Test func maintenanceBranchesCannotBeMergeSourcesEvenWithPendingChanges() {
         let ahead = ClientBranchComparison(name: "release", ahead: 1, behind: 0)
         #expect(!ahead.isMergeSource(for: "main", dirty: true, isProjectMaintenance: true))

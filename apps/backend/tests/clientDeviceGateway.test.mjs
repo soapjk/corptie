@@ -568,6 +568,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.deepEqual((await call(branchPath + "?comparisonTarget=release", { token: creds.accessToken })).body,
       { repositoryId: "repo:one", target: "release" });
     assert.equal((await call(branchPath + "?unexpected=1", { token: creds.accessToken })).status, 403);
+    gateway.worktreeAPI.branchAction = async (repositoryId, input) => ({ repositoryId, action: input.action });
+    const cleanup = { method: "POST", value: { action: "delete_merged" } };
+    assert.equal((await call(branchPath, cleanup)).status, 401);
+    gateway.resourceWritesAllowed = false;
+    assert.equal((await call(branchPath, { ...cleanup, token: creds.accessToken })).status, 403);
+    gateway.resourceWritesAllowed = true;
+    assert.deepEqual((await call(branchPath, { ...cleanup, token: creds.accessToken })).body,
+      { repositoryId: "repo:one", action: "delete_merged" });
     const candidatePath = "/client/v1/worktrees/repositories/repo%3Aone/integration-candidates";
     const candidate = await call(candidatePath, { token: creds.accessToken, method: "POST", value: {} });
     assert.equal(candidate.status, 200);

@@ -1,12 +1,53 @@
 import AppKit
 import SwiftUI
 import CorptieClientCore
+import CorptieConversation
 import Foundation
 import XCTest
 @testable import CorptieMac
 
 @MainActor
 final class WorktreePresentationTests: XCTestCase {
+    func testLocalBranchFilterSeparatesCommittedWorkFromLocalFileChanges() throws {
+        let raw = #"{"name":"feature","headOid":"123456789","status":"no_upstream","pendingIntegration":true,"upstreamGone":false,"mainComparison":{"target":"main","targetHeadOid":"base","ahead":2,"behind":5}}"#
+        var branch = try JSONDecoder().decode(ManagedLocalBranch.self, from: Data(raw.utf8))
+        XCTAssertTrue(WorktreeStatusFilter.attention.includes(branch))
+        XCTAssertTrue(WorktreeStatusFilter.all.includes(branch))
+        XCTAssertFalse(WorktreeStatusFilter.changed.includes(branch))
+        XCTAssertFalse(WorktreeStatusFilter.unavailable.includes(branch))
+        let chinese = ImageRenderer(content: WorktreeBranchStatus(branch)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))).cgImage
+        let english = ImageRenderer(content: WorktreeBranchStatus(branch)
+            .environment(\.locale, Locale(identifier: "en"))).cgImage
+        XCTAssertLessThan(try XCTUnwrap(chinese).width, try XCTUnwrap(english).width)
+        branch.worktreeId = "checked-out"
+        XCTAssertFalse(WorktreeStatusFilter.all.includes(branch))
+    }
+
+    func testBranchReviewFitsShortAndLongListsInBothAppearances() throws {
+        func containsScrollView(_ view: NSView) -> Bool {
+            view is NSScrollView || view.subviews.contains { containsScrollView($0) }
+        }
+        for count in [0, 1, 100] {
+            let branches = try (0..<count).map { index in
+                let name = "feature/" + String(repeating: "long-", count: 20) + String(index)
+                let raw = #"{"name":"\#(name)","headOid":"123456789","status":"no_upstream","pendingIntegration":false,"upstreamGone":false,"mainComparison":{"target":"main","targetHeadOid":"base","ahead":0,"behind":5},"canDeleteMerged":true}"#
+                return try JSONDecoder().decode(ManagedLocalBranch.self, from: Data(raw.utf8))
+            }
+            let review = WorktreeBranchReview(repositoryID: "repo", repositoryName: "Test", branches: branches)
+            let height = WorktreeCleanupConfirmationLayout.preferredHeight(for: count)
+            for scheme in [ColorScheme.light, .dark] {
+                let view = WorktreeBranchReviewView(review: review, canDelete: true) { _ in XCTFail("Unexpected deletion") }
+                    .frame(width: 640, height: height).environment(\.colorScheme, scheme)
+                let hosting = NSHostingView(rootView: view)
+                hosting.frame = CGRect(x: 0, y: 0, width: 640, height: height)
+                hosting.layoutSubtreeIfNeeded()
+                XCTAssertEqual(hosting.fittingSize.height, height, accuracy: 1)
+                if count > 1 { XCTAssertTrue(containsScrollView(hosting)) }
+            }
+        }
+    }
+
     func testStaleRegistrationUsesServerCapabilityAndSeparateCleanupScope() throws {
         let json = #"{"worktreeId":"stale","path":"/isolated/missing","isMain":false,"availability":"missing","isDetached":true,"isLocked":false,"isPrunable":true,"state":"unavailable","changedFiles":[],"conflictFiles":[],"pendingIntegration":true,"associations":[],"cleanupAction":{"kind":"remove_stale_registration","available":true}}"#
         let tree = try JSONDecoder().decode(ManagedWorktree.self, from: Data(json.utf8))

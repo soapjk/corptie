@@ -802,7 +802,8 @@ export class ClientDeviceGateway {
           result = await this.worktreeAPI.localState(decode(worktreeLocalState[1], "INVALID_REPOSITORY_ID"),
             decode(worktreeLocalState[2], "INVALID_WORKTREE_ID"), input);
         } else if (request.method === "GET" && worktreeBranches) {
-          result = await this.worktreeAPI.branches(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"), url.searchParams.get("comparisonTarget"));
+          result = await this.worktreeAPI.branches(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"),
+            url.searchParams.get("comparisonTarget"), { readOnly: !this.resourceWritesAllowed });
         } else if (request.method === "GET" && worktreeRepository) {
           const forceFreshValues = url.searchParams.getAll("forceFresh");
           if ([...url.searchParams.keys()].some(key => key !== "forceFresh") || forceFreshValues.length > 1
@@ -825,7 +826,10 @@ export class ClientDeviceGateway {
         } else if (request.method === "POST") {
           const input = await body(request, 64 * 1024);
           this.authenticateRequest(request);
-          if (worktreeBranches) result = await this.worktreeAPI.checkoutBranch(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"), input);
+          if (worktreeBranches) {
+            if (input?.action === "delete_merged" && !this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+            result = await this.worktreeAPI.branchAction(decode(worktreeBranches[1], "INVALID_REPOSITORY_ID"), input);
+          }
           else if (worktreeDelete) result = await this.worktreeAPI.deleteWorktree(
             decode(worktreeDelete[1], "INVALID_REPOSITORY_ID"), decode(worktreeDelete[2], "INVALID_WORKTREE_ID"), input
           );

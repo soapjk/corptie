@@ -1,4 +1,5 @@
 import AppKit
+import CorptieClientCore
 import SwiftUI
 import Foundation
 import Testing
@@ -6,6 +7,25 @@ import Testing
 
 @Suite(.serialized)
 struct WorktreeManagementLoadingTests {
+    @MainActor
+    @Test func cleanupOnlySendsTheReviewedRepositoryAndRefreshesBranchesOnCompletion() async throws {
+        let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one",
+            worktrees: [Self.worktree("wt:main", branch: "main", isMain: true)])], includesBranches: true)
+        let client = makeClient(recorder: recorder)
+        await client.loadRepositories()
+        let branch = try #require(client.detail?.inventory.branches?.first { $0.name == "done" })
+        let request = try #require(ClientBranchCleanupRequest([branch]))
+        let path = "/worktree-management/repositories/repository:one/branches"
+        let before = recorder.count(path: path)
+        await client.deleteMergedBranches(request, repositoryID: "repository:other")
+        #expect(recorder.count(path: path) == before)
+        await client.deleteMergedBranches(request, repositoryID: "repository:one")
+        #expect(recorder.count(path: path) == before + 2)
+        #expect(client.operationNotice != nil)
+        #expect(!client.isMutating)
+        #expect(client.detail?.inventory.branches?.contains { $0.name == "done" } == false)
+    }
+
     @MainActor
     @Test func mergeSelectionReadsChangedSourcesWhenOpened() async throws {
         let main = Self.worktree("wt:main", branch: "main", isMain: true)
@@ -539,6 +559,7 @@ private final class RequestRecorder: @unchecked Sendable {
     private var details: [String: String]
     private var counts: [String: Int] = [:]
     private let includesBranches: Bool
+    private var cleaned = false
     private var responseDelay: TimeInterval
 
     init(
@@ -553,7 +574,7 @@ private final class RequestRecorder: @unchecked Sendable {
         self.responseDelay = responseDelay
     }
 
-    func response(for path: String) -> (Int, String) {
+    func response(for path: String, method: String?) -> (Int, String) {
         let delay = lock.withLock { responseDelay }
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         return lock.withLock {
@@ -563,8 +584,13 @@ private final class RequestRecorder: @unchecked Sendable {
                 return (200, "{\"repositories\":[\(repositories)]}")
             }
             if includesBranches && path.hasSuffix("/branches") {
+                if method == "POST" {
+                    cleaned = true
+                    return (200, #"{"deleted":["done"],"retainedSettings":[]}"#)
+                }
+                let candidate = cleaned ? "" : #"{"name":"done","headOid":"456","status":"no_upstream","upstreamGone":false,"pendingIntegration":false,"canDeleteMerged":true,"mainComparison":{"target":"main","targetHeadOid":"123","ahead":0,"behind":2}},"#
                 return (200, """
-                {"branches":[{"name":"main","headOid":"123","worktreePath":"/tmp/wt:main","status":"no_upstream","pendingIntegration":false,"upstreamGone":false},{"name":"feature/offline","headOid":"456","upstream":"origin/feature/offline","remote":"origin","status":"behind","ahead":0,"behind":2,"pendingIntegration":true,"upstreamGone":false}],"remotes":["origin"],"remoteBranches":["origin/feature/offline"]}
+                {"branches":[{"name":"main","headOid":"123","worktreePath":"/tmp/wt:main","status":"no_upstream","pendingIntegration":false,"upstreamGone":false},\(candidate){"name":"feature/offline","headOid":"456","upstream":"origin/feature/offline","remote":"origin","status":"behind","ahead":0,"behind":2,"pendingIntegration":true,"upstreamGone":false}],"remotes":["origin"],"remoteBranches":["origin/feature/offline"]}
                 """)
             }
             if path.hasSuffix("/development-service") {
@@ -622,7 +648,7 @@ private final class WorktreeLoadingURLProtocol: URLProtocol, @unchecked Sendable
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        let (status, body) = recorder.response(for: url.path)
+        let (status, body) = recorder.response(for: url.path, method: request.httpMethod)
         let response = HTTPURLResponse(
             url: url,
             statusCode: status,

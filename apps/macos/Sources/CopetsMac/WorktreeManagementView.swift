@@ -281,6 +281,7 @@ private struct PendingGitOperationAction: Identifiable {
 
 struct WorktreeManagementView: View {
     private let router = AppTabRouter.shared
+    @ObservedObject private var language = AppLanguageController.shared
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient = BackendClient.shared
     @State private var isBackendOnline = BackendClient.shared.isOnline
@@ -294,6 +295,7 @@ struct WorktreeManagementView: View {
     @State private var pendingDeletion: WorktreeDeletionReview?
     @State private var deletionBlocker: WorktreeDeletionBlockerPresentation?
     @State private var pendingCleanup: WorktreeCleanupRequest?
+    @State private var pendingBranchReview: WorktreeBranchReview?
     @State private var worktreeScrollRequest: WorktreeListScrollRequest?
     @State private var isBatchSelecting = false
     @State private var selectedWorktreeIds: [String] = []
@@ -394,6 +396,7 @@ struct WorktreeManagementView: View {
         }
         .onChange(of: client.selection.repositoryId, initial: true) { _, id in
             selectedBranchName = nil
+            pendingBranchReview = nil
             endBatchSelection()
             batchOperationDraft = nil
             selectionNotice = nil
@@ -560,6 +563,13 @@ struct WorktreeManagementView: View {
                 onCancel: { pendingCleanup = nil }
             )
         }
+        .sheet(item: $pendingBranchReview) { review in
+            WorktreeBranchReviewView(review: review, canDelete: isBackendOnline && !client.isMutating
+                && client.visibleJob == nil && client.selection.repositoryId == review.repositoryID) { request in
+                Task { await client.deleteMergedBranches(request, repositoryID: review.repositoryID) }
+            }
+            .frame(width: 640, height: WorktreeCleanupConfirmationLayout.preferredHeight(for: review.branches.count))
+        }
         .alert(item: $deletionBlocker) { presentation in
             Alert(
                 title: Text(L10n("Worktree cannot be deleted")),
@@ -567,6 +577,7 @@ struct WorktreeManagementView: View {
                 dismissButton: .cancel(Text(L10n("OK")))
             )
         }
+        .environment(\.locale, language.locale)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let error = client.errorMessage {
                 VStack(alignment: .leading, spacing: 8) {
@@ -595,7 +606,7 @@ struct WorktreeManagementView: View {
                     .font(.callout).padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
             if layoutMode == .compact {
-                if compactShowsList || client.selectedWorktree == nil {
+                if compactShowsList || (client.selectedWorktree == nil && selectedBranchName == nil) {
                     worktreeColumn.modifier(WorktreePanel())
                 } else {
                     detailColumn.modifier(WorktreePanel())
@@ -636,14 +647,8 @@ struct WorktreeManagementView: View {
 
     private func updateUnattachedBranches() {
         unattachedBranches = (client.detail?.inventory.branches ?? []).filter { branch in
-            guard branch.worktreeId == nil,
-                  WorktreePresentationPolicy.matches(worktreeQuery, values: [branch.name, branch.upstream ?? ""])
-            else { return false }
-            switch statusFilter {
-            case .all: return true
-            case .attention: return branch.upstreamGone || ((branch.ahead ?? 0) > 0 && (branch.behind ?? 0) > 0)
-            case .changed, .unavailable: return false
-            }
+            statusFilter.includes(branch) && WorktreePresentationPolicy.matches(
+                worktreeQuery, values: [branch.name, branch.upstream ?? "", branch.headOid])
         }
     }
 
@@ -821,14 +826,9 @@ struct WorktreeManagementView: View {
                             }
                             if !isBatchSelecting {
                                 ForEach(unattachedBranches, id: \.name) { branch in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Label(branch.name, systemImage: "arrow.triangle.branch")
-                                            .font(WorkbenchTypography.font(for: .conversationTitle))
-                                        Text(branch.worktreePath ?? L10n("No Worktree checked out"))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text(branch.upstreamSummary).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .tag("refs/heads/\(branch.name)")
+                                    localBranchRow(branch)
+                                        .tag("refs/heads/\(branch.name)")
+                                        .accessibilityIdentifier("worktree.branch.\(branch.name)")
                                 }
                             }
                         }
@@ -1026,9 +1026,17 @@ struct WorktreeManagementView: View {
             if let name = selectedBranchName, let branch = branchesByName[name], let project = client.detail?.inventory {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        operationFeedback
                         Label(branch.name, systemImage: "arrow.triangle.branch")
                             .font(WorkbenchTypography.font(for: .pageTitle))
-                        Text(branch.worktreePath ?? L10n("No Worktree checked out")).foregroundStyle(.secondary)
+                        if let path = branch.worktreePath {
+                            Text(path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        } else {
+                            WorktreeBranchStatus(branch)
+                            Text(L10n("This local branch has no working directory. Only committed changes can be compared."))
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        detailPair("HEAD", branch.headOid, monospaced: true)
                         if branch.worktreePath == nil, branch.name != project.mainBranch {
                             Button(L10n("Check out and sync from local main")) {
                                 Task { await client.checkoutAndSynchronize(repositoryID: project.repositoryId, branch: branch.name) }
@@ -1062,9 +1070,7 @@ struct WorktreeManagementView: View {
                 Divider()
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if let message = client.operationNotice {
-                            WorktreeOperationFeedbackView(title: L10n(client.operationNoticeTitle), message: message, onClose: client.dismissOperationNotice)
-                        }
+                        operationFeedback
                         if let result = client.cleanupResult {
                             WorktreeCleanupResultView(result: result, onClose: client.dismissCleanupResult)
                         }
@@ -1391,12 +1397,22 @@ struct WorktreeManagementView: View {
                         Label(L10n("Clean Up Orphaned Worktrees"), systemImage: "trash")
                     }
                     .disabled(eligible.isEmpty || client.isMutating)
+                    Button(role: .destructive) {
+                        pendingBranchReview = WorktreeBranchReview(repositoryID: inventory.repositoryId,
+                            repositoryName: client.detail?.repository.name ?? inventory.mainPath,
+                            branches: unattachedBranches.filter(\.isCleanupCandidate))
+                    } label: {
+                        Label(L10n("Delete Merged Local Branches…"), systemImage: "trash")
+                    }
+                    .disabled(!unattachedBranches.contains(where: \.isCleanupCandidate) || client.isMutating
+                        || client.visibleJob != nil || client.isPreparingPlan)
+                    .accessibilityIdentifier("worktree.branches.cleanup")
                 } label: {
                     Image(systemName: "ellipsis")
                 }
                 .corptieIconMenuStyle()
-                .help(L10n("Clean Up Orphaned Worktrees"))
-                .accessibilityLabel(L10n("Clean Up Orphaned Worktrees"))
+                .help(L10n("Clean Up Worktrees and Branches"))
+                .accessibilityLabel(L10n("Clean Up Worktrees and Branches"))
                 .accessibilityIdentifier("worktree.cleanup")
             }
             if client.visibleJob != nil {
@@ -1861,6 +1877,33 @@ struct WorktreeManagementView: View {
             .joined(separator: "  ·  ")
     }
 
+    @ViewBuilder private var operationFeedback: some View {
+        if let message = client.operationNotice {
+            WorktreeOperationFeedbackView(title: L10n(client.operationNoticeTitle), message: message, onClose: client.dismissOperationNotice)
+        }
+    }
+
+    private func localBranchRow(_ branch: ManagedLocalBranch) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch")
+                Text(verbatim: branch.name).font(WorkbenchTypography.font(for: .conversationTitle))
+                    .lineLimit(1).truncationMode(.middle).help(branch.name)
+                Spacer(minLength: 0)
+                if branch.isUnattached {
+                    statusBadge(L10n("Not checked out"), color: .secondary)
+                        .help(L10n("This local branch has no working directory. Only committed changes can be compared."))
+                }
+            }
+            Text(branch.upstreamSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if let path = branch.worktreePath {
+                Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            } else {
+                WorktreeBranchStatus(branch)
+            }
+        }.padding(.vertical, 5)
+    }
+
     private func worktreeRow(_ worktree: ManagedWorktree) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -1986,10 +2029,7 @@ struct WorktreeManagementView: View {
     }
 
     private func statusBadge(_ text: String, color: Color) -> some View {
-        Text(text).font(WorkbenchTypography.font(for: .conversationMetadata))
-            .lineLimit(1).help(text)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(color.opacity(0.12), in: Capsule()).foregroundStyle(color)
+        WorktreeStatusBadge(text, color: color).font(WorkbenchTypography.font(for: .conversationMetadata))
     }
 
     @ViewBuilder
