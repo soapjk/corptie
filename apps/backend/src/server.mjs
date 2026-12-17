@@ -216,6 +216,8 @@ import { BackendRuntimeMaintenance } from "./application/backendRuntimeMaintenan
 import { BackendUpgradeService } from "./application/backendUpgradeService.mjs";
 import { BackendDataRootOwnership } from "./runtime/backendDataRootOwnership.mjs";
 import { AsyncProviderEventIngestionService } from "./application/asyncProviderEventIngestionService.mjs";
+import { ConversationPersistence } from "./application/conversationPersistence.mjs";
+import { isConversationEvent, readProviderIngressContext } from "./application/persistProviderFact.mjs";
 import { ProviderTurnResponseWatchdog } from "./application/providerTurnResponseWatchdog.mjs";
 import { createTurnExecutionProbe } from "./application/turnExecutionProbeComposition.mjs";
 import { LegacySessionHistoryRepairService } from "./application/legacySessionHistoryRepairService.mjs";
@@ -538,6 +540,7 @@ providerEventPublisher.addSessionEventListener(event => {
 let observeSessionContextEvent = () => {};
 const providerEventIngestion = new AsyncProviderEventIngestionService({
   store: domainStore,
+  liveAdmissionForEvent: event => liveAdmissionForEvent(event),
   activeReference: id => sessionBindingReadinessProbe?.activeReference(id),
   observeActivity: context => {
     providerTurnResponseWatchdog?.observe(context);
@@ -644,6 +647,16 @@ const {
   dispatchSessionChannelDelivery, inspectCollaborationSession
 } = createSessionChannelDeliveryOperation({
   store: domainStore, sessionChannelService, now, channelMailbox,
+  readySession(route) {
+    const reference = sessionBindingReadinessProbe?.activeReference(route.providerSessionId);
+    if (!reference?.ordinaryDispatch || reference.ordinaryDispatch.epoch !== domainStore.ordinaryMessageEpoch(reference)
+        || reference.bindingId !== route.bindingId ||
+        reference.routingVersion !== route.routingVersion || reference.logicalSessionId !== route.sessionId ||
+        reference.sessionId !== route.providerSessionId || reference.metadata.logicalRoute?.transitionState) return null;
+    return { reference, assertBindingCurrent: sessionBindingReadinessProbe.dispatchGuard(reference),
+      ordinaryDispatch: reference.ordinaryDispatch,
+      delivery: {deliveryId: null, sessionId: reference.sessionId, bindingId: route.bindingId, routingVersion: route.routingVersion} };
+  },
   resumeSession: (sessionId, context) => sessionApplicationService.resumeSession(sessionId, context),
   sendMessage: sendUnifiedSessionMessage
 });
@@ -1102,7 +1115,20 @@ function publishSessionItem(sessionId, item) {
   clientDeviceGateway?.sessionSync.publishItem(sessionId, item);
   if (!developmentPreview) feishuGateway.forwardUpdate(sessionId, [item]);
 }
-function publishLiveProviderEvent(providerId, physicalId, envelopeFor) {
+function publishLiveProviderEvent(providerId, physicalId, mapEvent) {
+  let pending, cached;
+  // Reuse the envelope already mapped for live delivery. Capture the route
+  // before a subsequent provider switch or a blocked ingress read.
+  const envelopeFor = binding => {
+    if (cached && cached.bindingId === binding.bindingId && cached.routingVersion === binding.routingVersion) return cached;
+    const event = mapEvent(binding);
+    if (event && !cached) {
+      cached = event;
+      if (isConversationEvent(event.type))
+        pending = domainStore.conversationPersistence?.stageEvent(event, binding);
+    }
+    return event;
+  };
   try {
     const reference = providerEventIngestion.tools?.reference(providerId, physicalId);
     const event = reference && envelopeFor(reference);
@@ -1122,6 +1148,7 @@ function publishLiveProviderEvent(providerId, physicalId, envelopeFor) {
     clientDeviceGateway?.sessionSync.publishLive(providerId, physicalId, envelopeFor, activeReference);
     if (!developmentPreview) feishuGateway.forwardLive(providerId, physicalId, envelopeFor, activeReference);
   } catch (error) { logError("session-sync.live", error); }
+  return pending;
 }
 const openClackyManager = createOpenClackyRuntimeManager({
   publishLiveProviderEvent, configuredOpenClackyBaseURL, managedOpenClackyRuntime,
@@ -1242,15 +1269,19 @@ const gitHubPushes = new GitHubPushManager({
 });
 const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   antigravityCommand, antigravityEnvironment, loadAntigravityModels,
-  observeNativeAcpTerminal(reference, event) {
-    receiveLiveProviderEvent(reference.providerId, reference.providerSessionId, binding =>
+  publishNativeAcpEvent(reference, event) {
+    return publishLiveProviderEvent(reference.providerId, reference.providerSessionId, binding =>
       (!reference.bindingId || reference.bindingId === binding.bindingId) && providerEnvelope(binding, event));
   },
-  async ingestNativeAcpEvent(reference, event) {
-    const context = await domainStore.readProviderIngressContext(reference.providerId, reference.providerSessionId);
+  async ingestNativeAcpEvent(reference, event, pending) {
+    const context = await readProviderIngressContext(domainStore, reference.providerId, reference.providerSessionId,
+      isConversationEvent(event.type));
     const binding = context.binding;
-    if (!binding || (reference.bindingId && binding.bindingId !== reference.bindingId)) throw new Error("ACP Session binding changed");
-    const result = await providerEventIngestion.ingest(providerEnvelope(binding, event));
+    if (!binding || (reference.bindingId && binding.bindingId !== reference.bindingId)) {
+      if (pending) await domainStore.conversationPersistence.forget(pending);
+      throw new Error("ACP Session binding changed");
+    }
+    const result = await providerEventIngestion.ingest(pending?.args[0] ?? providerEnvelope(binding, event), pending);
     if (result.status === "applied") await handleCommittedProviderTerminalLifecycle(result);
   },
   readProviderWorkspaceProof: input => domainStore.readProviderWorkspaceProof(input),
@@ -2195,7 +2226,7 @@ const feishuGateway = new FeishuGatewayManager({
 
 const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork, contextPublished,
-  admitActiveUserMessage, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
+  admitActiveUserMessage, holdLiveInterrupt, pauseForUserInterrupt, setMessageQueuePaused, receiveLiveProviderEvent, withLiveQueueRemoval, releaseLiveReceiptWait, closeLiveWrites, runtimeQueuePosition, liveAdmissionForEvent, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
   maintenance,
   hasDispatchContext: ref => {
@@ -3072,6 +3103,10 @@ await domainStore.initializeReliableMessageSchema();
 startupStage("reliableMessageSchema");
 if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
 if (!developmentPreview) await sessionApplicationService.replaySessionErasures();
+domainStore.conversationPersistence = new ConversationPersistence(domainStore, {
+  activeReference: id => sessionBindingReadinessProbe.activeReference(id)
+});
+await domainStore.conversationPersistence.restore();
 historyReadable = true;
 startupStage("historyReadable");
 // Reconcile exact, durably queued package/Keychain cleanup after a prior crash.
@@ -3403,11 +3438,12 @@ const shutdownBackend = createBackendShutdown({
   runIsolationCoordinator, projectCodeFreshnessMonitor,
   closeProjectDatabaseWorkers: () => projectCodeProduction.closeDatabaseWorkers(),
   closeProviderIngress: async () => {
+    await domainStore.conversationPersistence?.shutdown();
     await Promise.all([codexNotificationReceiver.close(), claudeNotificationReceiver.close(), openClackyManager.closeIngress()]);
     await handleCommittedProviderTerminalLifecycle.close();
     await providerEventPublisher.close();
   },
-  closeDomainEffects: async () => { publishedContexts.close(); await closeLiveWrites(); await closeCoordinationEffects(); await closeKnowledgeEffects(); },
+  closeDomainEffects: async () => { publishedContexts.close(); await closeLiveWrites(); await domainStore.conversationPersistence?.close(); await closeCoordinationEffects(); await closeKnowledgeEffects(); },
   closeTimelineReadPool: closeInteractiveReadPools, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 });

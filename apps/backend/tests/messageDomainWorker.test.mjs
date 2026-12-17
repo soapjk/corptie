@@ -1,3 +1,4 @@
+import { ConversationPersistence, writeConversationFact } from "../src/application/conversationPersistence.mjs";
 import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { DatabaseSync } from "node:sqlite";
@@ -30,7 +31,7 @@ import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
@@ -393,9 +394,12 @@ test("an explicitly unsent timeout fails the claim without creating a receipt wa
     }}});
   const queue = createRuntimeAgentWorkQueue({store: f.store, logError() {}, scheduleAgentWorkDrain() {},
     sendUnifiedSessionMessage: operation.sendUnifiedSessionMessage});
-  await assert.rejects(queue.admitActiveUserMessage(input, reference, () => {}, false, null, {busy: false}),
-    {code: "PROVIDER_DISPATCH_TIMEOUT", dispatchState: "not_sent"});
+  const statuses = [];
+  const accepted = await queue.admitActiveUserMessage(input, reference, () => {}, false, null, {busy: false},
+    (_at, error) => { statuses.push(error?.code ?? "dispatching"); return {id:input.messageId}; });
+  assert.equal(accepted.memoryAccepted, true);
   await queue.flushLiveWrites();
+  assert.deepEqual(statuses, ["dispatching","PROVIDER_DISPATCH_TIMEOUT"]);
   assert.equal((await f.store.getMessageDelivery(input.deliveryId)).status, "failed");
   assert.equal((await f.store.getAgentTask(input.messageId)).status, "failed");
 });
@@ -419,13 +423,14 @@ for (const failedSuccessor of [false, true]) test(
     const { store } = f;
     const { session } = await store.getSessionReferenceData("logical");
     const reference = { ...f.reference, metadata: { session } };
+    // Model a final refusal after local retries. A transient rollback now stays in the persistence queue.
     const unavailable = () => Object.assign(new Error("Worker unavailable"), {
-      code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted"
+      code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted", retryable: false
     });
     const command = store.command.bind(store);
     store.command = async (method, args, options) => {
       if (method === "admitUserMessage") {
-        if (args[0].text === "first") throw Object.assign(new Error("Rolled back"), { code: "STORE_WRITE_NOT_COMMITTED" });
+        if (args[0].text === "first") throw Object.assign(new Error("Rolled back"), { code: "STORE_WRITE_NOT_COMMITTED", retryable: false });
         if (args[0].text === "interrupted") throw unavailable();
       }
       return command(method, args, options);
@@ -1031,11 +1036,12 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
   store.stageActiveMessageAudits = async (...args) => { audits++; return f.store.stageActiveMessageAudits(...args); };
   store.beginMessageDispatch = () => assert.fail("the admission transaction already owns this dispatch");
   store.readRuntimeQueueSnapshot = () => assert.fail("active admission must not rediscover the queue");
-  store.settleRuntimeQueueDispatch = async (...args) => {
-    const result = await f.store.settleRuntimeQueueDispatch(...args);
-    settled.resolve(result);
+  store.command = async (method,...args) => {
+    const result = await f.store.command(method,...args);
+    if (method === "settleRuntimeQueueDispatch") settled.resolve(result);
     return result;
   };
+  store.conversationPersistence = new ConversationPersistence(store, {root:f.paths.dataRoot, activeReference:()=>reference});
   const routes = new Map([["session", ["first","second"].map(botId => ({id:botId,botId,chatId:botId,title:"Messages",status:"running"}))]]);
   const bots = new FeishuGatewayManager({store:{enabledFeishuAssignments:async () => routes}});
   let sendAt, providerMs, clientsMs, botsMs;
@@ -1161,6 +1167,7 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
     while (!Atomics.load(writerGate, 0) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(Atomics.load(writerGate, 0), 1);
     const receipt = await pendingReceipt;
+    assert.deepEqual(store.conversationPersistence.live(session.id).map(view => view.item.text), ["hello"]);
     assert.equal(receipt.status,"accepted",JSON.stringify(receipt));
     await started.promise;
     while (frames.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve,1));
@@ -1195,15 +1202,30 @@ for (const rollback of [false, true]) test(`Provider and subscribers receive liv
         bothClientsMs:Math.round(clientsMs),bothBotsMs:Math.round(botsMs),beforeReleaseMs:Math.round(performance.now()-sendAt)}));
     }
     cancel.abort();
+    const ingestion = new AsyncProviderEventIngestionService({ store, liveAdmissionForEvent: queue.liveAdmissionForEvent });
+    const echo = rollback && ingestion.ingest({ ...dispatchEvent(f, "user.message.accepted", "native-turn"),
+      itemId: "native-user", payload: { item: { id: "native-user", turnId: "native-turn", type: "userMessage", text: "hello" } } });
     Atomics.store(writerGate, 0, rollback ? 3 : 2);
     Atomics.notify(writerGate, 0);
     await blocking;
     await prompt;
     assert.equal((await channel).status,"pending");
     if (rollback) {
-      assert.equal((await exchange(command)).status,"accepted");
+      assert.equal((await exchange(command)).messageId, receipt.messageId);
+      assert.equal((await echo).status, "applied");
+      await queue.flushLiveWrites();
+      assert.equal((await f.store.getRunningAgentTaskForSession("session")).targetTurnId, "native-turn");
+      const answer = { id: "answer", type: "agentMessage", turnId: "native-turn", text: "reply",
+        status: "completed", presentationRole: "final_answer" };
+      await ingestion.ingest({ ...dispatchEvent(f, "assistant.message.completed", answer.turnId),
+        itemId: answer.id, payload: { item: answer } });
+      await ingestion.ingest(dispatchEvent(f, "turn.completed", answer.turnId));
+      const {page} = await f.store.readSessionSync("logical", null, true);
+      assert.deepEqual(page.items.filter(item => ["userMessage", "agentMessage"].includes(item.type))
+        .map(item => [item.id, item.text]), [[receipt.messageId, "hello"], ["answer", "reply"]]);
+      assert.equal((await f.store.readReliableMessageIntent("desktop-session-sync", sessionSyncRequestId(commandId), true))
+        .receipt.messageId, receipt.messageId);
       assert.equal(sends, 1);
-      assert.equal(await f.store.getRunningAgentTaskForSession("session"), null);
       return;
     }
     assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
@@ -1499,6 +1521,7 @@ test("live turn completion sends the queued successor once while the shared writ
   const gate = new Int32Array(new SharedArrayBuffer(12));
   Atomics.store(gate, 0, 2);
   const f = await fixture({pairCount:count+1, writerGate:gate});
+  f.store.conversationPersistence = new ConversationPersistence(f.store, {root:f.paths.dataRoot});
   t.after(f.close);
   const {store} = f;
   const refs = new Map(), calls = new Map(), receipts = new Map(), sent = new Map(), ends = new Map();
@@ -1795,4 +1818,215 @@ for (const version of [37, 38]) test(`version ${version} upgrade hides only unat
     assert.deepEqual(local.selectAll("SELECT task_id FROM pending_user_messages").map(row=>row.task_id),["message:pending"]);
     assert.equal(local.selectOne("SELECT COUNT(*) n FROM session_items WHERE session_id='session'").n,4);
   } finally {await local.close();}
+});
+
+for (const onlyTerminal of [false, true]) test(`reopen restores a question, receipt, answer and terminal without model dispatch (terminal cache only: ${onlyTerminal})`, async t => {
+  const f = await fixture({bindRole:true});
+  t.after(f.close);
+  const {store,reference} = f;
+  const root = f.paths.dataRoot;
+  const input = {...reliableInput(f,"offline"),createdAt:new Date().toISOString()};
+  const {sessionId,messageId,deliveryId,createdAt} = input;
+  const at = {dispatchStartedAt:createdAt};
+  const turnId = "turn:A";
+  const warnings = [];
+  const options = {root,activeReference:()=>reference,warn:code=>warnings.push(code)};
+  const offline = {dbPath:store.dbPath,command() {
+    throw Object.assign(new Error("volume busy"), {code:"STORE_WRITE_NOT_COMMITTED"});
+  }};
+  const buffer = new ConversationPersistence(offline,options);
+  const writing = buffer.commit(buffer.stage("admitUserMessage",[input,at],
+    {...reference,item:{id:messageId,text:input.text,type:"userMessage",turnId}}));
+  const rejection = assert.rejects(writing,{code:"STORE_CLOSED"});
+  await new Promise(resolve=>setImmediate(resolve));
+  buffer.stage("recordMessageDispatchReceipt",[{sessionId,deliveryId,reference,timestamp:createdAt,
+    operation:{taskId:messageId,startedAt:createdAt},result:{delivery:"accepted",turnId}}]);
+  const item = {id:"answer",type:"agentMessage",turnId,text:"reply",status:"completed",presentationRole:"final_answer"};
+  // Force a millisecond tie. The answer's ID sorts before the question.
+  if (!onlyTerminal) buffer.stageEvent({...dispatchEvent(f,"assistant.message.completed"),receivedAt:createdAt,
+    itemId:item.id,payload:{item}},reference);
+  buffer.stageEvent({...dispatchEvent(f,"turn.completed"),receivedAt:createdAt},reference).finalItems = [item];
+  buffer.stage("projectLiveMessageEnd",[sessionId,messageId,reference.bindingId,turnId,"completed"]);
+  const frames = [];
+  const socket = Object.assign(new EventEmitter(),{readyState:WebSocket.OPEN,bufferedAmount:0});
+  socket.send = text => frames.push(JSON.parse(text));
+  const hub = new SessionSyncSocketServer({sessionAPI:{store:{
+    conversationPersistence:buffer, readSessionSync:async()=>({canonicalId:sessionId,revision:"5"})}}});
+  hub.attach(socket,{deviceId:"device"},()=>({deviceId:"device"}));
+  try {
+    socket.emit("message",'{"type":"hello"}',false);
+    socket.emit("message",JSON.stringify({type:"subscribe",scope:"session",sessionId:"logical",subscriptionId:"open",live:true,afterRevision:"5"}),false);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(frames.filter(e=>e.type==="live").map(e=>e.operation.item?.text ?? e.operation.op),["offline","reply","turn.finish"]);
+    assert.equal(frames.find(e=>e.type==="caughtUp").revision,"5");
+  } finally {socket.emit("close");}
+  await buffer.close();
+  await rejection;
+  assert.equal((await readdir(buffer.directory)).length,onlyTerminal ? 4 : 5);
+  await new ConversationPersistence(store,options).restore();
+  assert.deepEqual(warnings,[]);
+  assert.deepEqual(await readdir(buffer.directory),[]);
+  const {page}=await store.readSessionSync("logical",null,true);
+  assert.deepEqual(page.items.filter(row=>["userMessage","agentMessage"].includes(row.type)).map(i=>i.text),["offline","reply"]);
+  assert.equal((await store.getAgentTask(messageId)).status,"completed");
+  assert.equal((await store.getMessageDelivery(deliveryId)).providerTurnId,turnId);
+  assert.equal((await store.readReliableMessageIntent("device","offline")).receipt.messageId,messageId);
+});
+
+test("ordinary persistence leaves SQL, transactions and durable row changes unchanged for short and long turns", async t => {
+  async function measure(enabled,length) {
+    const counts = new Int32Array(new SharedArrayBuffer(8));
+    const gate = new Int32Array(new SharedArrayBuffer(12));
+    gate[0]=2;
+    const f=await fixture({bindRole:true,sqlCounts:counts,writerGate:gate});
+    try {
+      const {store,reference}=f;
+      if(enabled) store.conversationPersistence = new ConversationPersistence(store,{root:f.paths.dataRoot});
+      const cost = {};
+      const db=new DatabaseSync(f.paths.dbPath,{readOnly:true});
+      try {
+        const run=async (label,fn)=>{
+          counts.fill(0); gate[2]=0;
+          const result=await fn();
+          cost[label]=[...counts,gate[2]];
+          return result;
+        };
+        const write = (method,args) => enabled ? writeConversationFact(store,method,args) : store.command(method,args);
+        const input={...reliableInput(f),createdAt:new Date().toISOString()};
+        const {sessionId,deliveryId,createdAt}=input;
+        const turnId="turn:A";
+        await run("send",async()=>{
+          const {task}=await write("admitUserMessage",[input,{dispatchStartedAt:createdAt}]);
+          await write("recordMessageDispatchReceipt",[{sessionId,deliveryId,reference,result:{turnId,delivery:"accepted"},timestamp:createdAt}]);
+          await write("settleRuntimeQueueDispatch",[task,{state:"started",turnId}]);
+        });
+        const item={id:"answer",turnId,type:"agentMessage",presentationRole:"final_answer",status:"completed",text:"文".repeat(length)};
+        await run("reply",async()=>{
+          await write("ingestProviderEvent",[{...dispatchEvent(f,"assistant.message.completed"),itemId:item.id,payload:{item}}]);
+          const context = await store.readProviderIngressContext(reference.providerId,reference.providerSessionId,turnId);
+          assert.deepEqual(context.completedFinalItemIds,[item.id]);
+          await write("ingestProviderEvent",[dispatchEvent(f,"turn.completed")]);
+        });
+        await run("open",()=>store.readSessionSync("logical",null,true));
+        cost.rows = ["agent_operations","session_events","session_items","message_deliveries","client_message_receipts","store_write_receipts"]
+          .map(table=>db.prepare("SELECT count(*) AS n FROM "+table).get().n);
+        if(enabled) await assert.rejects(readdir(store.conversationPersistence.directory),{code:"ENOENT"});
+        return cost;
+      } finally {db.close();}
+    } finally {await f.close();}
+  }
+  for(const length of [6,65536]){
+    const baseline=await measure(false,length), actual=await measure(true,length);
+    t.diagnostic(JSON.stringify({length,baseline,actual}));
+    assert.deepEqual(actual,baseline);
+  }
+});
+
+test("a real SQLite write lock spills the uncommitted input and retries exactly once after release", {timeout:20000}, async t => {
+  const f = await fixture({bindRole:true});
+  t.after(f.close);
+  const {store} = f;
+  const writes = store.conversationPersistence = new ConversationPersistence(store,{root:f.paths.dataRoot});
+  const input = {...reliableInput(f,"lock"),createdAt:new Date().toISOString()};
+  const lock = new DatabaseSync(f.paths.dbPath);
+  const command = store.command.bind(store);
+  const attempts = [], blocked = Promise.withResolvers();
+  store.command = async (method,args,options) => {
+    attempts.push(options.requestId);
+    try { return await command(method,args,options); }
+    catch (error) { blocked.resolve(error); throw error; }
+  };
+  let saving;
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    saving = writeConversationFact(store,"admitUserMessage",[input,{dispatchStartedAt:input.createdAt}]);
+    const error = await Promise.race([blocked.promise, saving]);
+    assert.ok(error.storageBusy || error.code === "STORE_WRITE_NOT_COMMITTED", error.code);
+    await new Promise(resolve=>setImmediate(resolve));
+    await writes.saving;
+    assert.equal((await readdir(writes.directory)).length,1);
+    assert.equal(lock.prepare("SELECT count(*) AS n FROM session_items WHERE id=?").get(input.messageId).n,0);
+    lock.exec("ROLLBACK");
+  } finally { lock.close(); }
+  assert.equal((await saving).task.taskId,input.messageId);
+  assert.equal(attempts.length,2);
+  assert.equal(attempts[0],attempts[1]);
+  assert.deepEqual(await readdir(writes.directory),[]);
+});
+
+for (const restart of [false,true]) test(`a full writer outage allows a second live turn and later saves both pairs once in order (restart: ${restart})`, {timeout:15000}, async t => {
+  const f = await fixture({bindRole:true});
+  t.after(f.close);
+  const {store} = f;
+  const {session,logical} = await store.getSessionReferenceData("logical");
+  const reference = {...f.reference,metadata:{session,logicalRoute:logical}};
+  let offline = true, probes = 0;
+  const command = store.command.bind(store);
+  store.command = (method,...args) => {
+    if (!offline) return command(method,...args);
+    probes++;
+    throw Object.assign(new Error("no writer"),{code:"STORE_WORKER_UNAVAILABLE",outcome:"not_submitted"});
+  };
+  const writes = store.conversationPersistence = new ConversationPersistence(store,{
+    root:f.paths.dataRoot,activeReference:()=>reference
+  });
+  const calls = [], emitted = [], savedEvents = [], pending = [];
+  const operation = createSessionMessageOperation({store,requireSessionReference:()=>reference,emitEvent(){},
+    now:()=>new Date().toISOString(),providerTurnResponseWatchdog:{watch(){}},
+    sessionApplicationService:{sendMessage: async (_id,message)=>{
+      calls.push(message.text);
+      return {turnId:"turn:"+message.text,delivery:"accepted"};
+    }}});
+  const queue = createRuntimeAgentWorkQueue({store,sendUnifiedSessionMessage:operation.sendUnifiedSessionMessage,
+    publishLiveTerminal:(_ref,event)=>emitted.push(event.turnId)});
+  const ingestion = new AsyncProviderEventIngestionService({store,liveAdmissionForEvent:queue.liveAdmissionForEvent});
+  const send = async name => {
+    const input = {...f.input(name),createdAt:new Date().toISOString()};
+    Object.assign(input.source,{deliveryId:input.deliveryId,messageId:input.messageId});
+    const receipt = await queue.admitActiveUserMessage(input,reference,()=>{},false,null,{busy:false},
+      ()=>({id:input.messageId,type:"userMessage",text:name}));
+    pending.push(receipt.projection);
+    assert.equal(receipt.memoryAccepted,true);
+  };
+  const answer = name => {
+    const turnId="turn:"+name;
+    const item = {id:"answer:"+name,turnId,type:"agentMessage",status:"completed",text:"reply "+name,presentationRole:"final_answer"};
+    const body={...dispatchEvent(f,"assistant.message.completed",turnId),itemId:item.id,payload:{item}};
+    const terminal=dispatchEvent(f,"turn.completed",turnId);
+    const first=writes.stageEvent(body,reference), last=writes.stageEvent(terminal,reference);
+    queue.receiveLiveProviderEvent(reference.providerId,reference.providerSessionId,()=>terminal);
+    savedEvents.push(ingestion.ingest(body,first).then(()=>ingestion.ingest(terminal,last)));
+  };
+  await send("A");
+  await new Promise(resolve=>setImmediate(resolve));
+  await send("B");
+  answer("A");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,["A","B"]);
+  answer("B");
+  assert.deepEqual(emitted,["turn:A","turn:B"]);
+  assert.equal(probes,1);
+  await writes.saving;
+  assert.equal((await readdir(writes.directory)).length,writes.pending.size);
+  assert.deepEqual(writes.live(session.id).map(v=>v.item?.text??v.event.payload.item?.text).filter(Boolean),
+    ["A","reply A","B","reply B"]);
+  const waiting = [...pending,...savedEvents,queue.flushLiveWrites()];
+  if (restart) {
+    const shutdown = Promise.allSettled(waiting);
+    await writes.close();
+    await shutdown;
+    offline = false;
+    const recovered = store.conversationPersistence = new ConversationPersistence(store, {
+      root:f.paths.dataRoot, warn:code=>assert.fail(code)
+    });
+    await recovered.restore();
+  } else {
+    offline = false;
+    await Promise.all(waiting);
+    assert.equal(writes.pending.size,0);
+  }
+  assert.deepEqual(await readdir(writes.directory),[]);
+  const {page}=await store.readSessionSync("logical",null,true);
+  assert.deepEqual(page.items.filter(i=>["userMessage","agentMessage"].includes(i.type)).map(i=>i.text),["A","reply A","B","reply B"]);
+  assert.deepEqual(calls,["A","B"]);
 });

@@ -798,7 +798,7 @@ test('a claimed user message fails once even when its error is known to precede 
   assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
 });
 
-test("busy live dispatch returns queued and holds the successor until the original message settles", async () => {
+test("live admission acknowledges before the Provider responds and a busy response holds the successor", async () => {
   const f = fixture(), blocked = Promise.withResolvers(), sent = [];
   const reference = {sessionId:"session", bindingId:"binding", routingVersion:1, metadata:{session:{id:"session"}}};
   f.deps.store.command = async (_method, [input, options]) => ({
@@ -817,11 +817,14 @@ test("busy live dispatch returns queued and holds the successor until the origin
   }});
   const send = text => queue.admitActiveUserMessage({messageId:text, sessionId:"session",
     deliveryId:"delivery:"+text, text, source:{type:"remote-client"}}, reference, () => {}, false, undefined, {});
-  const first = send("one");
+  const first = await send("one");
+  assert.equal(first.memoryAccepted, true);
   const second = await send("two");
+  assert.equal(second.task.status, "queued");
   await second.projection;
   blocked.resolve();
-  assert.equal((await first).task.status, "queued");
+  await queue.flushLiveWrites();
+  assert.equal(f.tasks.get("one").status, "queued");
   assert.deepEqual(sent, []);
   await queue.drainAgentWork("session");
   assert.deepEqual(sent, ["one"]);
@@ -854,7 +857,7 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky", "antig
     f.deps.store.projectLiveMessageStart = (_id, id) => ({ task: f.writeTask(id, { status: "running" }) });
     const send = text => queue.admitActiveUserMessage({ sessionId, text, messageId: text, deliveryId: text,
       source: { type: "remote-client" } }, reference, () => {}, false, null, {});
-    await assert.rejects(send("first"), { dispatchState: "unknown" });
+    assert.equal((await send("first")).memoryAccepted, true);
     await (await send("next")).projection;
     await queue.flushLiveWrites();
     assert.equal(f.tasks.get("first").executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
@@ -871,6 +874,49 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky", "antig
     assert.deepEqual(sent, ["first", "next"]);
   });
 }
+
+test("an admission rollback and a worker outage cannot reorder queued messages or repeat a live send", async () => {
+  const attempts = [], sent = [], stored = [];
+  const reference = { sessionId: "chat", providerId: "test", providerSessionId: "native", routingVersion: 1,
+    bindingId: "binding", metadata: { session: { id: "chat" } } };
+  const queue = createRuntimeAgentWorkQueue({
+    store: {
+      command(method, [input]) {
+        assert.equal(method, "admitUserMessage");
+        attempts.push(input.messageId);
+        if (attempts.length === 1) throw Object.assign(new Error("rollback"), { code: "STORE_WRITE_NOT_COMMITTED" });
+        if (attempts.length === 2) throw Object.assign(new Error("restart"),
+          { code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted" });
+        stored.push(input.messageId);
+        return { task: { taskId: input.messageId } };
+      },
+      projectLiveMessageStart: (_session, taskId) => ({ task: { taskId } }),
+      settleRuntimeQueueDispatch() {}, projectLiveMessageEnd() {}
+    },
+    async sendUnifiedSessionMessage(_id, text, _source, { activeAdmission }) {
+      sent.push(text);
+      const result = { delivery: "accepted", turnId: text };
+      activeAdmission.submitted.resolve(result);
+      return { result };
+    }
+  });
+  const send = text => queue.admitActiveUserMessage({ messageId: text, deliveryId: text, text, source: {} },
+    reference, () => {}, false, null, {});
+  const a = await send("a");
+  const b = await send("b");
+  assert.equal(b.task.status, "queued");
+  const end = turnId => queue.receiveLiveProviderEvent("test", "native", () => ({ type: "turn.completed",
+    turnId, bindingId: "binding", routingVersion: 1 }));
+  end("a");
+  assert.equal(queue.liveAdmissionForEvent({ ...reference, turnId: "a" }), a.projection);
+  assert.equal(queue.liveAdmissionForEvent({ ...reference, turnId: "a", routingVersion: 2 }), undefined);
+  await queue.flushLiveWrites();
+  end("b");
+  await queue.flushLiveWrites();
+  assert.deepEqual(attempts, ["a", "a", "a", "b"]);
+  assert.deepEqual(stored, ["a", "b"]);
+  assert.deepEqual(sent, ["a", "b"]);
+});
 
 test("busy ordinary Session acknowledges the queued message before its background write", async () => {
   const commit = Promise.withResolvers(), scheduled = Promise.withResolvers();

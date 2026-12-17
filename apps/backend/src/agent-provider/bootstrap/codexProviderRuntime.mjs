@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { acpMcpServers, acpPromptContent, openAcpConversation } from "../../adapters/acpConversation.mjs";
 import { connectAcpAgent } from "../../adapters/acpConnection.mjs";
-import { CodexLiveThreadCache } from "../../adapters/codexLiveThreadCache.mjs";
+import { CodexLiveThreadCache, recoverCodexAnswers } from "../../adapters/codexLiveThreadCache.mjs";
 import { acpPermissionItem } from "../../adapters/codexApprovalProtocol.mjs";
 import { codexNoToolsConfig } from "../../adapters/codexNoToolsPolicy.mjs";
 import { normalizeCodexSandbox } from "../../utils/codexPermissions.mjs";
@@ -723,13 +723,7 @@ export class CodexProviderRuntime {
     return { thread: { id, path } };
   }
   readMissingFinalItems(id, turnId, missing) {
-    return missing.map(({ id: itemId, createdAt }) => {
-      const item = this.liveItemForThread(id, itemId);
-      if (item?.turnId !== turnId || item?.type !== "agentMessage" || item.presentationRole !== "final_answer" || item.status !== "completed" || !item.text) {
-        throw Object.assign(new Error("ACP final answer is unavailable"), { code: "FINAL_ANSWER_RECOVERY_PENDING" });
-      }
-      return { ...item, createdAt: createdAt ?? item.createdAt, turnStatus: "completed" };
-    });
+    return recoverCodexAnswers(turnId, this.liveItemsForThread(id), missing);
   }
   readLastThreadTurn(id) {
     const turn = this.requireRecord(id).lastTurn;

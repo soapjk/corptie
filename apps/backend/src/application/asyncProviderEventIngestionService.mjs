@@ -1,5 +1,6 @@
 import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
-import { persistProviderFact } from "./persistProviderFact.mjs";
+import { isConversationEvent, persistProviderFact } from "./persistProviderFact.mjs";
+import { writeConversationFact } from "./conversationPersistence.mjs";
 import { ProviderToolActivity } from "./providerToolActivity.mjs";
 import { PendingToolWrite } from "./orderedProviderIngress.mjs";
 
@@ -7,29 +8,46 @@ import { PendingToolWrite } from "./orderedProviderIngress.mjs";
 // projection and durable wake intent share the central writer transaction.
 export class AsyncProviderEventIngestionService {
   constructor({ store, onCommitted = () => {}, observe = () => null, logger = console,
-    activeReference, observeActivity = () => {} }) {
+    activeReference, observeActivity = () => {}, liveAdmissionForEvent }) {
     if (typeof store?.ingestProviderEvent !== "function") {
       throw new TypeError("Provider ingestion requires the asynchronous domain Store.");
     }
-    Object.assign(this, { store, onCommitted, observe, logger });
+    Object.assign(this, { store, onCommitted, observe, logger, liveAdmissionForEvent });
     if (activeReference && store.saveProviderToolResults) {
       this.tools = new ProviderToolActivity({ store, activeReference, observeActivity });
     }
   }
 
-  async ingest(input) {
+  async ingest(input, record) {
+    if (record?.method === "ingestProviderEvent") {
+      // A route read may finish after a rebind. Keep the original identity.
+      const original = record.args[0];
+      if (original.bindingId !== input.bindingId || original.routingVersion !== input.routingVersion)
+        input = original;
+      else record.args[0] = input;
+    } else record = null;
+    if (input.turnId && isConversationEvent(input.type)) {
+      // An admission failure is reported by its owner. Still retain native
+      // evidence when the local delivery cannot be recovered.
+      await this.liveAdmissionForEvent?.(input)?.catch(() => {});
+    }
     if (this.tools) {
       const item = this.tools.accept(input.providerId, input.providerSessionId, () => input);
       if (item) return item instanceof PendingToolWrite ? item.committed : item;
       await this.tools.drain(input);
     }
-    return this.afterCommit(await persistProviderFact(() => this.store.ingestProviderEvent(input)));
+    return this.afterCommit(await (isConversationEvent(input.type)
+      ? writeConversationFact(this.store, "ingestProviderEvent", [input], { record })
+      : persistProviderFact(() => this.store.ingestProviderEvent(input))));
   }
 
   async ingestObservation(entry, event) {
     const identity = providerExecutionIdentity(entry);
     await this.tools?.drain(identity);
-    return this.afterCommit(await persistProviderFact(() => this.store.ingestProviderObservation({ entry: identity, event })));
+    const input = { entry: identity, event };
+    return this.afterCommit(await (isConversationEvent(event.type)
+      ? writeConversationFact(this.store, "ingestProviderObservation", [input])
+      : persistProviderFact(() => this.store.ingestProviderObservation(input))));
   }
 
   async afterCommit(result) {

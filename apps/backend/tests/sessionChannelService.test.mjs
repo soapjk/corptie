@@ -684,12 +684,16 @@ test("Provider-neutral batch dispatch shares one turn, retains provenance and bl
   try {
     const { createSessionChannelDeliveryOperation } = await import("../src/application/sessionChannelDeliveryOperation.mjs");
     const second = f.send("补充：采用新接口");
+    f.store.db.run("UPDATE sessions SET status='completed' WHERE id='provider:b'");
     const project = f.enqueue(); f.store.claimAgentTask(project.taskId);
     let calls = 0;
+    const route = f.service.resolveDeliveryRoute(f.head.deliveryId);
     const operation = createSessionChannelDeliveryOperation({ store: projectWorkspaceTestStore(f.store), sessionChannelService: f.service,
       channelMailbox: f.mailbox, now: f.service.clock, resumeSession: async () => {},
-      sendMessage: async (sessionId, text, source) => {
+      readySession: reference => ({ reference }),
+      sendMessage: async (sessionId, text, source, options) => {
         calls++;
+        assert.deepEqual(options.activeAdmission.reference, route);
         assert.equal(sessionId, "provider:b");
         assert.match(text, /来源 Session：session:a/);
         assert.ok(text.includes(second.message.messageId));
@@ -699,9 +703,9 @@ test("Provider-neutral batch dispatch shares one turn, retains provenance and bl
         return { result: { turn: { id: "provider:turn" } } };
       } });
     const delivered = await operation.dispatchSessionChannelDelivery(f.head.deliveryId);
+    assert.equal(calls, 1);
     assert.equal(delivered.targetTurnId, "provider:turn");
     assert.equal(f.service.getDelivery(second.delivery.deliveryId).targetTurnId, "provider:turn");
-    assert.equal(calls, 1);
   } finally { await f.close(); }
   const g = await mailboxFixture();
   try {

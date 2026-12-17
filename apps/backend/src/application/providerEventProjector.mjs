@@ -2,6 +2,7 @@ import { executionPlanItem, finishExecutionPlan, patchExecutionPlan, replaceExec
 import { isMailboxOperation } from "./mailboxTimelinePolicy.mjs";
 import { isProviderToolItem } from "./providerEventEnvelope.mjs";
 import { timelineNotice } from "../domain/timelineItemContract.mjs";
+import { createdAtFrom } from "../utils/timestamps.mjs";
 import { normalizeProviderFailure, publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
 
 const TERMINAL_EVENT_STATUS = new Map([
@@ -97,17 +98,31 @@ export class ProviderEventProjector {
     const existingTurn = event.turnId
       ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId) ?? null
       : null;
-    if (ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
+    // A probe can settle the Turn while older stream updates wait for the
+    // writer. Only a full answer may replace its settled final message.
+    const latePartial = (event.type === "assistant.message.started" || event.type === "assistant.message.delta")
+      && existingTurn?.final_item_id && existingTurn.final_item_id === event.payload?.item?.id
+      && ["completed", "failed", "cancelled"].includes(existingTurn.execution_status);
+    if (!latePartial && ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
       // A settled Turn is the authority for its own lifecycle. Late Provider
       // items must not reopen it as active: the card would start counting up
       // again after the Session already reported completion.
       const settledTurnStatus = existingTurn?.execution_status;
+      let item = event.payload.item;
+      // A delayed write must retain the original position of an untimed
+      // answer. Break millisecond ties with the start of its own turn.
+      if (item.type === "agentMessage" && event.receivedAt &&
+          (!createdAtFrom(item) || (event.rawPayload?.source === "provider_history" && event.rawPayload.inferredCreatedAt))) {
+        const start = correlatedProject?.startedAt ?? correlatedDelivery?.lastAttemptAt;
+        const ms = start && start >= event.receivedAt ? Date.parse(start) : NaN;
+        item = { ...item, createdAt: Number.isFinite(ms) ? new Date(ms + 1).toISOString() : event.receivedAt };
+      }
       timelineChanged = persistOwnedItem(
         sessionId,
-        ["completed", "failed", "cancelled"].includes(settledTurnStatus) && !isAsyncInput(event.payload.item)
-          ? { ...event.payload.item, turnStatus: settledTurnStatus,
-            status: event.payload.item.status === "pending" ? "expired" : event.payload.item.status }
-          : event.payload.item,
+        ["completed", "failed", "cancelled"].includes(settledTurnStatus) && !isAsyncInput(item)
+          ? { ...item, turnStatus: settledTurnStatus,
+            status: item.status === "pending" ? "expired" : item.status }
+          : item,
         event.bindingId,
         correlatedDelivery,
         correlatedProject

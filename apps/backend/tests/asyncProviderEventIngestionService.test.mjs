@@ -2,6 +2,45 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
 
+test("a final answer survives three minutes of writer restarts and publishes once", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const event = { type: "assistant.message.completed", turnId: "turn", itemId: "answer" };
+  let writes = 0, published = 0;
+  const service = new AsyncProviderEventIngestionService({
+    store: { ingestProviderEvent(input) {
+      assert.equal(input, event);
+      if (++writes === 1) throw Object.assign(new Error("rollback"), {code: "STORE_WRITE_NOT_COMMITTED"});
+      if (elapsed < 180_000) throw Object.assign(new Error("restart"), {
+        code: writes === 2 ? "STORE_WORKER_STARTUP_TIMEOUT" : "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted"
+      });
+      return {status: "applied", event};
+    } }, onCommitted: () => { published++; }
+  });
+  const pending = service.ingest(event);
+  while (elapsed < 190_000) {
+    elapsed += 1000;
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal((await pending).status, "applied");
+  assert.ok(writes > 3 && writes < 40);
+  assert.equal(published, 1);
+});
+
+test("critical events still require explicit evidence of a safe local retry", async () => {
+  for (const details of [{committed: true}, {outcome: "unknown"}, {retryable: false}, {code: "STORE_WORKER_UNAVAILABLE"}]) {
+    const error = Object.assign(new Error("undecided"), {code: "STORE_WRITE_NOT_COMMITTED"}, details);
+    let writes = 0;
+    const service = new AsyncProviderEventIngestionService({
+      store: {ingestProviderEvent() { writes++; throw error; }}, onCommitted: assert.fail
+    });
+    await assert.rejects(service.ingest({ type: "turn.completed" }), error);
+    assert.equal(writes, 1);
+  }
+});
+
 test("a busy write retries once, never after commit or when retry was ruled out", async () => {
   for (const [details, attempts] of [[{}, 2], [{committed: true}, 1], [{retryable: false}, 1], [{outcome: "unknown"}, 1]]) {
     const error = Object.assign(new Error("busy"), {storageBusy: true, ...details});

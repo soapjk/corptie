@@ -1,6 +1,8 @@
-import { mapCodexProviderNotification, persistsCodexNotification, recoveredFinalItemEvent } from "../application/providerEventEnvelope.mjs";
+import { codexNotificationType, mapCodexProviderNotification, recoveredFinalItemEvent } from "../application/providerEventEnvelope.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { OrderedProviderIngress } from "../application/orderedProviderIngress.mjs";
+import { isConversationEvent, readProviderIngressContext } from "../application/persistProviderFact.mjs";
+import { isCompletedCodexAnswer, recoverCodexAnswers } from "./codexLiveThreadCache.mjs";
 
 // Codex transport notifications enter the shared Provider event pipeline.
 // Product terminal lifecycle handling remains an injected provider-neutral port.
@@ -12,8 +14,10 @@ export function createCodexNotificationReceiver({
   const ingress = new OrderedProviderIngress();
   function handleCodexAppServerNotificationSafely(message) {
     const key = message?.params?.threadId;
-    if (!key || !persistsCodexNotification(message)) return Promise.resolve();
+    const type = codexNotificationType(message);
+    if (!key || !type) return Promise.resolve();
     const { method, params } = message;
+    const critical = isConversationEvent(type);
     // Native runtime caches may advance to the next Turn while the database
     // is awaited. Capture the event's items before the first async boundary.
     let liveItems;
@@ -21,7 +25,8 @@ export function createCodexNotificationReceiver({
       liveItems = [];
       if (method === "turn/completed") {
         liveItems = codexRuntime.liveItemsForThread(key).filter(item => item.turnId === params.turn?.id
-          && item.type === "imageView" && item.text?.trim() && !item.images?.length);
+          && ((item.type === "imageView" && item.text?.trim() && !item.images?.length)
+            || (type === "turn.completed" && isCompletedCodexAnswer(item, params.turn?.id))));
       } else if (method === "corptie/codexApprovalRequested" && !params.item) {
         liveItems = codexRuntime.liveItemsForThread(key).filter(item => item.id === `${key}:app-server-approval:${params.requestId}`);
       } else if (params.item?.id && (method === "item/completed" || method === "item/started" || method === "corptie/acpItemUpdated")) {
@@ -34,14 +39,17 @@ export function createCodexNotificationReceiver({
     }
     catch (error) { return reportFailure(message, error); }
     const receivedAt = now();
-    publishLiveProviderEvent?.("codex-app-server", key, binding => mapCodexProviderNotification({
-      message, binding, liveItems, receivedAt
+    const pending = publishLiveProviderEvent?.("codex-app-server", key, binding => mapCodexProviderNotification({
+      message, binding, liveItems, receivedAt,
+      structuredPlanEvents: agentProviderRegistry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS)
     }));
-    return ingress.run(key, { message, liveItems, receivedAt }, handleNotification,
-      method === "turn/completed" || (method === "item/completed" && params.item?.type === "agentMessage")).catch(error => reportFailure(message, error));
+    if (pending?.method === "ingestProviderEvent" && type === "turn.completed" && liveItems.length) pending.finalItems = liveItems;
+    return ingress.run(key, { message, liveItems, receivedAt, type }, input => handleNotification(input, pending), critical,
+      pending?.method === "ingestProviderEvent" && (() => providerEventIngestion.ingest(pending.args[0], pending)))
+      .catch(error => reportFailure(message, error));
   }
 
-  async function handleNotification({ message, liveItems, receivedAt }) {
+  async function handleNotification({ message, liveItems, receivedAt, type }, pending) {
     const method = message?.method ?? "unknown";
     const threadId = message?.params?.threadId ?? null;
     if (!threadId) return;
@@ -50,8 +58,8 @@ export function createCodexNotificationReceiver({
         binding => mapCodexProviderNotification({ message, binding, liveItems, receivedAt }));
       if (tool) return tool;
     }
-    const context = await store.readProviderIngressContext("codex-app-server", threadId,
-      method === "turn/completed" && message.params.turn?.status === "completed" ? message.params.turn.id : null);
+    const context = await readProviderIngressContext(store, "codex-app-server", threadId, isConversationEvent(type),
+      type === "turn.completed" ? message.params.turn?.id : null);
     const logical = context.logicalRoute;
     const sessionId = logical?.legacySessionId ?? (threadId ? `codex:${threadId}` : null);
     if (method === "turn/completed" && threadId && sessionId) {
@@ -74,7 +82,7 @@ export function createCodexNotificationReceiver({
       });
     }
     try {
-      const result = await handleCodexAppServerNotification(message, context, liveItems);
+      const result = await handleCodexAppServerNotification(message, context, liveItems, receivedAt, pending);
       if (sessionId && ["turn/completed", "error"].includes(method)) {
         const persisted = result?.session;
         sessionStateDiagnostics.record(sessionId, "persisted", {
@@ -130,7 +138,7 @@ export function createCodexNotificationReceiver({
     if (current && current.turnId === item.turnId) codexRuntime.attachManagedImagesToLiveItem(threadId, item.id, item.images);
   }
 
-  async function handleCodexAppServerNotification(message, context, liveItems) {
+  async function handleCodexAppServerNotification(message, context, liveItems, receivedAt, pending) {
     const method = message?.method;
     const params = message?.params ?? {};
     const threadId = params.threadId;
@@ -152,6 +160,7 @@ export function createCodexNotificationReceiver({
     // notification (especially turn/completed) to be dropped.
     const session = managedSession;
     if (!session) {
+      if (pending?.method === "ingestProviderEvent") await store.conversationPersistence?.forget(pending);
       return;
     }
 
@@ -172,17 +181,23 @@ export function createCodexNotificationReceiver({
       binding: envelopeBinding,
       liveItems,
       structuredPlanEvents: agentProviderRegistry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS),
-      receivedAt: now()
+      receivedAt
     });
     if (providerEnvelope) {
-      if (providerEnvelope.type === "turn.completed" && context.missingFinalItems?.length) {
-        const items = await codexRuntime.readMissingFinalItems(threadId, providerEnvelope.turnId, context.missingFinalItems);
+      if (providerEnvelope.type === "turn.completed" && providerBinding) {
+        const items = recoverCodexAnswers(providerEnvelope.turnId, liveItems, context.missingFinalItems, context.completedFinalItemIds);
         for (const item of items) {
-          const result = await providerEventIngestion.ingest(recoveredFinalItemEvent(envelopeBinding, item, now()));
-          if (!["applied", "duplicate"].includes(result.status)) return result;
+          const result = await providerEventIngestion.ingest(recoveredFinalItemEvent(envelopeBinding, item, receivedAt));
+          if (!["applied", "duplicate"].includes(result.status)) {
+            if (pending?.method === "ingestProviderEvent") await store.conversationPersistence?.forget(pending);
+            return result;
+          }
         }
+        // The normal ingress read has accounted for the cached answers.
+        // Only crash replay or an overflowing ingress needs the fallback.
+        if (pending?.finalItems) pending.finalItems = undefined;
       }
-      const ingestion = await providerEventIngestion.ingest(providerEnvelope);
+      const ingestion = await providerEventIngestion.ingest(providerEnvelope, pending);
       if (ingestion.status === "applied") {
         await handleCommittedCodexProviderEvent({
           event: ingestion.event,

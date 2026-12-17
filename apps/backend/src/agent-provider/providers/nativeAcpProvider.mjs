@@ -9,7 +9,7 @@ import { acpMcpServers, openAcpConversation } from "../../adapters/acpConversati
 import { CallbackAgentProvider } from "../callbackAgentProvider.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../contracts.mjs";
 
-export function createNativeAcpProvider({ id, displayName, executable, args, env = process.env, listModels, attachTools, readProviderWorkspaceProof, ingest, observeTerminal }) {
+export function createNativeAcpProvider({ id, displayName, executable, args, env = process.env, listModels, attachTools, readProviderWorkspaceProof, ingest, publishLive }) {
   const sessions = new Map();
   const toolSchemaCapabilities = { generatedMcpRefresh: true, restrictedGateway: true,
     bindingReplacement: false, definitionMetadataRefresh: "runtime", capabilityRevision: id + ":generated-mcp:1" };
@@ -25,7 +25,11 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
       onDisconnect: () => { if (sessions.get(state.session?.id) === state) sessions.delete(state.session.id); },
       onUpdate(update) {
         if (state.turn && update.sessionUpdate === "agent_message_chunk" && acpContentText(update.content)) {
-          state.turn.text += acpContentText(update.content);
+          const turn = state.turn;
+          turn.text += acpContentText(update.content);
+          const itemId = turn.id + ":answer";
+          publishLive?.(turn.reference, { turnId: turn.id, type: "assistant.message.delta", itemId,
+            payload: {item: {id: itemId, turnId: turn.id, type: "agentMessage", text: turn.text, status: "streaming"}} });
         }
       }
     }, { cwd, sessionId, mcpServers });
@@ -80,7 +84,7 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
       const state = sessions.get(reference.providerSessionId);
       if (!state) throw new Error(displayName + " Session disconnected");
       if (state.turn) throw new Error(displayName + " Session busy");
-      const turn = { id: context.idempotencyKey || randomUUID(), text: "" };
+      const turn = { id: context.idempotencyKey || randomUUID(), text: "", reference };
       state.turn = turn;
       const prompt = [state.attachment?.instructions, context.sessionContext?.prompt, message].filter(Boolean).join("\n\n");
       const finish = async () => {
@@ -96,15 +100,15 @@ export function createNativeAcpProvider({ id, displayName, executable, args, env
         } catch (cause) { terminal = "turn.failed"; error = cause.message; }
         const event = { turnId: turn.id, type: terminal, payload: { error } };
         state.turn = null;
-        observeTerminal?.(reference, event);
+        const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text,
+          status: "completed", ...(terminal === "turn.completed" && { presentationRole: "final_answer" }) };
+        const answer = turn.text && { turnId: turn.id, type: "assistant.message.completed", itemId: item.id, payload: { item } };
+        const pendingAnswer = answer && publishLive?.(reference, answer);
+        const pendingEnd = publishLive?.(reference, event);
         // Keep transcript writes ordered even when the next prompt starts immediately.
         const persist = async () => {
-          try {
-            if (turn.text) {
-              const item = { id: turn.id + ":answer", turnId: turn.id, type: "agentMessage", text: turn.text, status: "completed" };
-              await ingest(reference, { turnId: turn.id, type: "assistant.message.completed", itemId: item.id, payload: { item } });
-            }
-          } finally { await ingest(reference, event); }
+          try { if (answer) await ingest(reference, answer, pendingAnswer); }
+          finally { await ingest(reference, event, pendingEnd); }
         };
         state.persistence = (state.persistence ?? Promise.resolve()).catch(() => {}).then(persist);
         await state.persistence;

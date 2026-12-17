@@ -38,6 +38,52 @@ test("a synchronous Worker construction failure cannot leave a rejected write qu
   } finally { await queue.close(); }
 });
 
+for (const failure of ["constructor", "startup"]) test(`a ${failure} failure preserves work waiting on the other writer`, async t => {
+  const executed = [], writer = answeringWorker(executed);
+  let attempts = 0, peer;
+  const queue = new NamedDatabaseQueue({ kind: "write", size: 2, capacity: 4, createWorker() {
+    if (++attempts === 1) return writer;
+    if (failure === "constructor") throw new Error("cannot create worker");
+    peer = Object.assign(new EventEmitter(), { terminate: async () => {} });
+    return peer;
+  } });
+  t.after(() => queue.close());
+  const first = queue.request("setRuntimeState", ["same", 1]);
+  writer.emit("message", { type: "ready" });
+  const second = queue.request("setRuntimeState", ["same", 2]);
+  assert.equal(attempts, 2);
+  peer?.emit("error", new Error("startup failed"));
+  assert.deepEqual(executed, ["same"]);
+  assert.deepEqual(await Promise.all([first, second]), ["same", "same"]);
+  assert.deepEqual(executed, ["same", "same"]);
+});
+
+test("slow opens recover one at a time on demand with bounded backoff and no idle probes", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const workers = [], executed = [];
+  const queue = new NamedDatabaseQueue({ kind: "write", size: 2, capacity: 3, maxWorkerRestarts: 0,
+    startupTimeoutMs: 100, createWorker() {
+      const worker = workers.length < 2
+        ? Object.assign(new EventEmitter(), { terminate: async () => {} }) : answeringWorker(executed);
+      workers.push(worker);
+      return worker;
+    } });
+  t.after(() => queue.close());
+  for (let index = 0; index < 2; index++) {
+    const pending = queue.request("create", [index]);
+    assert.equal(workers.length, index + 1);
+    t.mock.timers.tick(100);
+    await assert.rejects(pending, {code: "STORE_WORKER_STARTUP_TIMEOUT", outcome: "not_submitted"});
+    await Promise.allSettled([...queue.retiring]);
+  }
+  await assert.rejects(queue.request("create", ["cooldown"]), {code: "STORE_WORKER_UNAVAILABLE"});
+  t.mock.timers.tick(1500);
+  assert.equal(workers.length, 2);
+  assert.equal(await queue.request("create", ["saved"]), "saved");
+  assert.equal(workers.length, 3);
+  assert.deepEqual(executed, ["saved"]);
+});
+
 test("partial initialization returns a rejection and reaps Workers created before a constructor fails", async () => {
   const workers = [], executed = [];
   let attempts = 0;

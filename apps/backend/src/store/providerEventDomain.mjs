@@ -5,6 +5,7 @@ import { isProviderToolItem } from "../application/providerEventEnvelope.mjs";
 import { ProjectCodeStartupReceiptRepository } from "../project-code/projectCodeStartupReceiptRepository.mjs";
 
 const topics = new Set(["timeline", "state", "provider-commands", "provider-events"]);
+const pendingAnswerStatuses = new Set(["inProgress", "streaming", "pending", "running"]);
 
 export function createProviderEventDomain(store, { terminal }) {
   if (isMainThread) throw new Error("Provider event persistence requires a database Worker.");
@@ -33,15 +34,28 @@ export function createProviderEventDomain(store, { terminal }) {
   }
 
   function historyDecision(input) {
-    // A live completion can win the race with the history read. Only repair
-    // the original placeholder, under the same writer transaction as projection.
+    // All notifications for an answer can be lost, including item/started.
+    // Recheck the exact Turn and any newer live text under the writer lock.
     if (input.rawPayload?.source === "provider_history" && input.type === "assistant.message.completed") {
-      const session = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=?",
+      const item = input.payload?.item;
+      const stale = { status: "stale", event: input };
+      if (!item?.id || item.id !== input.itemId || item.turnId !== input.turnId || item.type !== "agentMessage"
+        || item.presentationRole !== "final_answer" || item.status !== "completed"
+        || typeof item.text !== "string" || !/\S/.test(item.text)) return stale;
+      const session = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=? AND deleted_at IS NULL",
         [input.logicalSessionId]);
-      const row = session && store.getSessionItem(session.legacy_session_id, input.itemId);
-      if (!row || row.bindingId !== input.bindingId || row.turnId !== input.turnId
-        || row.presentationRole !== "final_answer" || row.type !== "agentMessage") return { status: "stale", event: input };
-      if (row.text?.trim()) return { status: "duplicate", event: input };
+      if (!session) return stale;
+      const row = store.getSessionItem(session.legacy_session_id, item.id);
+      if (row) {
+        if (row.bindingId !== input.bindingId || row.turnId !== input.turnId
+          || row.presentationRole !== "final_answer" || row.type !== "agentMessage") return stale;
+        const hasText = row.text && /\S/.test(row.text);
+        if (row.status === "completed" && hasText) return { status: "duplicate", event: input };
+        if ((!pendingAnswerStatuses.has(row.status) && row.status !== "completed")
+          || (hasText && !item.text.startsWith(row.text))) return stale;
+      }
+      const turn = store.getSessionTurn(session.legacy_session_id, input.bindingId, input.turnId);
+      if (!turn || turn.routing_version !== input.routingVersion || !["running", "blocked"].includes(turn.execution_status)) return stale;
     }
   }
   function probeProviderEvent(input) {
@@ -135,11 +149,19 @@ export function createProviderEventDomain(store, { terminal }) {
     return store.providerInboxEvent(providerId, providerSessionId, providerEventId);
   }
 
-  function missingFinalItems(sessionId, bindingId, turnId) {
-    return store.selectAll(`SELECT id,created_at AS createdAt FROM session_items
+  function finalItems(sessionId, bindingId, turnId) {
+    // Stop at the first nonblank character without copying or counting the answer.
+    const rows = store.selectAll(`SELECT id,created_at AS createdAt,status,
+      CASE WHEN status='completed' THEN text GLOB '*[^ \t\n\r]*' END AS hasText FROM session_items
       WHERE session_id=? AND binding_id=? AND turn_id=? AND type='agentMessage'
-      AND presentation_role='final_answer' AND text='' AND status IN ('inProgress','streaming','pending')`,
+      AND presentation_role='final_answer'`,
       [sessionId, bindingId, turnId]);
+    const missingFinalItems = [], completedFinalItemIds = [];
+    for (const row of rows) {
+      if (pendingAnswerStatuses.has(row.status)) missingFinalItems.push({ id: row.id, createdAt: row.createdAt });
+      else if (row.hasText) completedFinalItemIds.push(row.id);
+    }
+    return { missingFinalItems, completedFinalItemIds };
   }
 
   function readProviderIngressContext(providerId, providerSessionId, completedTurnId) {
@@ -155,8 +177,8 @@ export function createProviderEventDomain(store, { terminal }) {
     const logicalRoute = row?.route_id ? { logicalSessionId: row.route_id, legacySessionId: row.legacy_session_id,
       routingVersion: row.route_version } : null;
     const session = row?.session_id ? { id: row.session_id } : null;
-    return { binding, logicalRoute, session, missingFinalItems: session && completedTurnId
-      ? missingFinalItems(session.id, binding.bindingId, completedTurnId) : [] };
+    return { binding, logicalRoute, session, ...(session && completedTurnId
+      ? finalItems(session.id, binding.bindingId, completedTurnId) : { missingFinalItems: [] }) };
   }
 
   function markProviderIngressDegraded(bindingId, at) {
@@ -179,8 +201,9 @@ export function createProviderEventDomain(store, { terminal }) {
     const isCurrent = Boolean(sessionId === entry.sessionId && logicalRoute?.activeBinding?.bindingId === entry.bindingId
       && binding?.routingVersion === entry.routingVersion && binding?.providerId === entry.providerId
       && binding?.providerSessionId === entry.providerSessionId && ["running", "blocked"].includes(turn?.execution_status));
-    return { isCurrent, turn, logicalRoute, missingFinalItems: isCurrent && includeMissing
-      ? missingFinalItems(sessionId, entry.bindingId, entry.turnId) : [], session: sessionId ? store.getSession(sessionId) : null };
+    return { isCurrent, turn, logicalRoute, ...(isCurrent && includeMissing
+      ? finalItems(sessionId, entry.bindingId, entry.turnId) : { missingFinalItems: [] }),
+      session: sessionId ? store.getSession(sessionId) : null };
   }
 
   function readUnfinishedProviderTurnPage({ cursor = null, limit = 100 } = {}) {

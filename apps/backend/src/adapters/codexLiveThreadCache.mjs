@@ -1,6 +1,27 @@
 import { mapThreadItem, normalizeCodexTokenUsage } from "./codexThreadProjection.mjs";
 import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs";
 
+export function isCompletedCodexAnswer(item, turnId) {
+  return Boolean(turnId && item.id && item.turnId === turnId && item.type === "agentMessage"
+    && item.presentationRole === "final_answer" && item.status === "completed" && typeof item.text === "string" && /\S/.test(item.text));
+}
+
+// Use the same evidence for terminal notifications and execution probes. A
+// rolled-back item/started leaves no placeholder to look up by ID.
+export function recoverCodexAnswers(turnId, items, missing = [], completedIds = []) {
+  const pending = new Map(missing.map(item => [item.id, item.createdAt]));
+  const answers = [];
+  for (const item of items) {
+    if (completedIds.includes(item.id) || !isCompletedCodexAnswer(item, turnId)) continue;
+    answers.push({ ...item, createdAt: pending.get(item.id) ?? item.createdAt, turnStatus: "completed" });
+    pending.delete(item.id);
+  }
+  if (pending.size) {
+    throw Object.assign(new Error("ACP final answer is unavailable"), { code: "FINAL_ANSWER_RECOVERY_PENDING" });
+  }
+  return answers;
+}
+
 // Ephemeral native items used by adapter commands. Persisted product timelines
 // remain authoritative and are not read from this cache.
 export class CodexLiveThreadCache {

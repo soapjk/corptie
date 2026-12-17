@@ -13,6 +13,8 @@ import { createProviderEventDomain } from "../src/store/providerEventDomain.mjs"
 import { createProviderTerminalDomain } from "../src/store/providerTerminalDomain.mjs";
 import { createSessionInteractionDomain } from "../src/store/sessionInteractionDomain.mjs";
 import { AsyncProviderEventIngestionService } from "../src/application/asyncProviderEventIngestionService.mjs";
+import { createTurnExecutionProbe } from "../src/application/turnExecutionProbeComposition.mjs";
+import { recoveredFinalItemEvent } from "../src/application/providerEventEnvelope.mjs";
 import { createSessionInteractionCommands } from "../src/application/sessionInteractionCommands.mjs";
 import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
 
@@ -436,6 +438,77 @@ test("the first native dispatch inherits a settled legacy read-only discussion o
   await store.ingestProviderEvent({...event("turn.completed", "next-native"), ...binding,
     turnId: "native", occurredAt: new Date().toISOString(), receivedAt: new Date().toISOString()});
   assert.equal((await context(chat)).discussion, null);
+});
+
+test("a probe recovers an entirely missing final answer before committing the terminal Turn", async t => {
+  const { store, binding, paths, open } = await fixture(t);
+  const start = event("turn.started");
+  await store.ingestProviderEvent(start);
+  const entry = { ...binding, turnId: start.turnId };
+  const before = await store.readSessionSync(binding.sessionId, null);
+  const item = { id: "answer", turnId: start.turnId, type: "agentMessage", text: "完整正文",
+    status: "completed", presentationRole: "final_answer", turnStatus: "completed" };
+  const timestamp = "2026-11-21T00:05:12Z";
+  const observed = [];
+  const probe = createTurnExecutionProbe({ store, now: () => timestamp,
+    registry: { get: () => ({ descriptor: { capabilities: ["turn.execution.probe"] } }),
+      invoke: async (_provider, _operation, _reference, turnId, missing) => {
+        assert.deepEqual(missing, []);
+        return { providerSessionId: binding.providerSessionId, turnId, state: "terminal", terminalStatus: "completed",
+          reasonCode: "ACP_PROMPT_OBSERVED", source: "acp-prompt", recoveredItems: [item] };
+      } },
+    ingestion: new AsyncProviderEventIngestionService({ store, observe: ({ event }) => observed.push(event.type) }),
+    onTerminal() {}
+  });
+  t.after(() => probe.close());
+  probe.request(entry);
+  await probe.run(probe.entries.get(probe.key(entry)));
+  assert.deepEqual(observed, ["assistant.message.completed", "turn.completed"]);
+  const { turn } = await fixtureAction(paths, "snapshot");
+  assert.equal(turn.execution_status, "completed");
+  assert.equal(turn.final_item_id, item.id);
+  const sync = await store.readSessionSync(binding.sessionId, before.revision);
+  const ops = sync.changes.flatMap(change => change.ops);
+  assert.ok(ops.some(op => op.op === "message.upsert" && op.messageId === item.id
+    && op.phase === "final" && op.text === item.text));
+  assert.deepEqual(ops.find(op => op.op === "turn.finish").finalMessageIds, [item.id]);
+  assert.equal((await store.ingestProviderEvent(recoveredFinalItemEvent(binding, { ...item, id: "late" }, timestamp))).status, "stale");
+  await store.ingestProviderEvent({ ...event("assistant.message.delta"), itemId: item.id,
+    payload: { item: { ...item, status: "streaming", turnStatus: "inProgress", text: "完整" } } });
+  assert.equal((await store.getSessionItem(binding.sessionId, item.id)).text, item.text);
+  await store.close();
+  const reopened = await open();
+  const page = (await reopened.readSessionSync(binding.sessionId, null)).page;
+  assert.deepEqual(page.items.filter(i => i.id === item.id).map(i => i.text), [item.text]);
+});
+
+test("recovery extends only the matching partial answer and never replaces committed text", async t => {
+  const { store, binding } = await fixture(t);
+  const start = event("turn.started");
+  const item = { id: "partial", turnId: start.turnId, type: "agentMessage", text: "start",
+    status: "streaming", presentationRole: "final_answer", createdAt: start.occurredAt };
+  const recover = patch => store.ingestProviderEvent(recoveredFinalItemEvent(binding,
+    { ...item, status: "completed", text: "start to finish", ...patch }, start.receivedAt));
+  assert.equal((await recover({})).status, "stale");
+  await store.ingestProviderEvent(start);
+  await store.ingestProviderEvent({ ...event("assistant.message.started"), itemId: item.id, payload: { item } });
+  const context = await store.readProviderIngressContext(binding.providerId, binding.providerSessionId, item.turnId);
+  assert.deepEqual(context.missingFinalItems, [{ id: item.id, createdAt: item.createdAt }]);
+  for (const patch of [{ turnId: "other" }, { text: "different" }, { text: " " }, { presentationRole: "commentary" }]) {
+    assert.equal((await recover(patch)).status, "stale");
+  }
+  assert.equal((await recover({})).status, "applied");
+  assert.equal((await recover({ text: "stale cache" })).status, "duplicate");
+  assert.equal((await store.getSessionItem(binding.sessionId, item.id)).text, "start to finish");
+  const next = await store.readProviderIngressContext(binding.providerId, binding.providerSessionId, item.turnId);
+  assert.deepEqual(next.completedFinalItemIds, [item.id]);
+  assert.deepEqual(next.missingFinalItems, []);
+  const blank = { ...item, id: "empty", text: " \t\r\n ", status: "completed" };
+  await store.ingestProviderEvent({ ...event("assistant.message.completed"), itemId: blank.id, payload: { item: blank } });
+  const contextWithBlank = await store.readProviderIngressContext(binding.providerId, binding.providerSessionId, item.turnId);
+  assert.deepEqual(contextWithBlank.completedFinalItemIds, [item.id]);
+  assert.equal((await recover({ id: blank.id })).status, "applied");
+  assert.equal((await store.getSessionItem(binding.sessionId, blank.id)).text, "start to finish");
 });
 
 test("final answer recovery updates one placeholder and survives a store restart", async t => {

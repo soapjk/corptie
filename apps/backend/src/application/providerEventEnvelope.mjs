@@ -234,14 +234,16 @@ export function providerEnvelope(binding, event) {
 }
 
 export function recoveredFinalItemEvent(binding, item, receivedAt) {
+  const createdAt = item.createdAt ?? receivedAt;
   return providerEnvelope(binding, { type: "assistant.message.completed", turnId: item.turnId, itemId: item.id,
     providerEventId: `corptie:recovered-final:${binding.bindingId}:${item.turnId}:${item.id}`,
-    occurredAt: item.createdAt, receivedAt, payload: { item }, rawPayload: { source: "provider_history" } });
+    occurredAt: createdAt, receivedAt, payload: { item: { ...item, createdAt } },
+    rawPayload: { source: "provider_history", ...(item.createdAt == null && { inferredCreatedAt: true }) } });
 }
 
-export function persistsCodexNotification(message) {
+export function codexNotificationType(message) {
   const { method, params } = message ?? {};
-  return Boolean(codexEventType(method, params?.item, params?.turn));
+  return codexEventType(method, params?.item, params?.turn);
 }
 
 function codexEventType(method, item, turn) {
@@ -292,7 +294,7 @@ function normalizedPlanSnapshot(params) {
   };
 }
 
-function openClackyEventType(type) {
+export function openClackyEventType(type) {
   switch (type) {
     case "task_started": return "turn.started";
     case "task_finished": return "turn.completed";

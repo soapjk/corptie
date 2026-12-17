@@ -296,6 +296,33 @@ function fixture(capabilities = [
   return { calls, registry, service };
 }
 
+test("an authorized channel sends on the prepared route even while receipt storage is stalled", async () => {
+  const { createSessionMessageOperation } = await import("../src/application/sessionMessageOperation.mjs");
+  const { service, calls } = fixture();
+  const reference = { ...await service.resolveSessionReference("logical-a"),
+    preparedMessagePolicy: {}, ordinaryDispatch: {epoch:1, sessionContext:{}},
+    metadata: {session:{id:"legacy-a",status:"complete"}} };
+  service.resolveSessionReference = () => assert.fail("the claimed route is already verified");
+  const receipt = Promise.withResolvers();
+  let accepted, checks = 0;
+  const operation = createSessionMessageOperation({
+    store: {recordMessageDispatchReceipt: () => receipt.promise},
+    sessionApplicationService: service, emitEvent() {}, now: () => new Date().toISOString()
+  });
+  const sending = operation.sendUnifiedSessionMessage("legacy-a","work",{type:"session_channel"},{
+    fromAgentWorkQueue:true, onChannelAccepted: id => { accepted = id; },
+    activeAdmission: {reference, ordinaryDispatch:reference.ordinaryDispatch,
+      delivery:{sessionId:"legacy-a",deliveryId:null,bindingId:"binding-a",routingVersion:3},
+      assertBindingCurrent:()=>{ checks++; } }
+  });
+  await Promise.race([sending, new Promise(resolve => setImmediate(resolve))]);
+  assert.deepEqual(calls.map(call => call[0]), ["send"]);
+  assert.equal(accepted,"turn:fake");
+  assert.ok(checks > 1);
+  receipt.resolve({accepted:true});
+  assert.equal((await sending).accepted,true);
+});
+
 test("Session application service resolves stable logical ids before Provider calls", async () => {
   const { calls, service } = fixture();
   const receipt = await service.sendMessage("logical-a", "hello", { source: "desktop" });

@@ -9,6 +9,24 @@ import { parseJson } from "./storedJson.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isUserConversation } from "../application/conversationMessage.mjs";
 import { voiceLabel } from "../application/voiceClip.mjs";
+import { resolveSessionArchiveState } from "../domain/sessionArchivePolicy.mjs";
+import { inferSessionKind } from "../utils/sessionKinds.mjs";
+import { sessionOwnerLifecycleSQL } from "./storedSessionProjection.mjs";
+
+// Already claimed live dispatches need no turn, delivery or coordination projection.
+// Once ownership has migrated, the historical Task no longer archives the Session.
+function liveDispatchSession(store, sessionId) {
+  const row = store.selectOne(`SELECT s.status, s.archived, s.session_kind AS sessionKind, s.task_id AS taskId,
+      t.lifecycle_state AS taskStatus, t.archived AS taskArchived
+    FROM sessions s
+    LEFT JOIN logical_sessions l ON l.legacy_session_id = s.id AND l.deleted_at IS NULL
+    LEFT JOIN tasks t ON t.id = s.task_id AND ${sessionOwnerLifecycleSQL("l", "s")} IS NULL
+    WHERE s.id = ? AND s.deleted_at IS NULL`, [sessionId]);
+  if (!row || !row.taskId) return row;
+  const { archived } = resolveSessionArchiveState({ sessionKind: inferSessionKind(row), archived: row.archived },
+    { taskStatus: row.taskStatus, taskArchived: row.taskArchived === 1 });
+  return { status: row.status, archived };
+}
 
 export function sessionDispatchBusy(store, session, sessionId, deliveryId) {
   return sessionHasActiveRun(session) || store.hasUnsettledSessionTurn(sessionId)
@@ -180,7 +198,7 @@ export const messageDomainHandlers = Object.freeze({
         return { inserted: false, delivery, task, ...(input.source.syncCommandId ? {} : { message: store.getSessionItem(input.sessionId, previous.receipt.messageId) }), outbox: null };
       }
     }
-    const session = store.getSession(input.sessionId);
+    const session = dispatchStartedAt ? liveDispatchSession(store, input.sessionId) : store.getSession(input.sessionId);
     const route = input.binding?.logicalSessionId ? store.getLogicalSession(input.binding.logicalSessionId)
             : store.getLogicalSessionByLegacySessionId(input.sessionId);
     if (!session || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
