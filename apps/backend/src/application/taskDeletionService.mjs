@@ -3,6 +3,7 @@ import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorksp
 import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
+import { canInspectInterruptedDeletion } from "../domain/taskDeletionUser.mjs";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
 import { assertGitBindingCurrent, assertTaskWorktree, gitTargetError, sameGitBinding } from "../runtime/projectGitTarget.mjs";
 
@@ -236,7 +237,7 @@ export class TaskDeletionService {
     // Delivery-owned deletions resume only after Artifact/Git recovery and
     // revalidation by their coordinator, never as independent startup work.
     const operations = (await this.store.listRecoverableTaskDeletionOperations()).filter(operation => operation.input?.actor?.type !== "child_delivery");
-    for (const operation of operations) this.#schedule(operation.operationId);
+    for (const operation of operations) this.#schedule(operation.operationId, operation);
     return operations.length;
   }
 
@@ -252,9 +253,9 @@ export class TaskDeletionService {
     return this.#schedule(operationId);
   }
 
-  #schedule(operationId) {
+  #schedule(operationId, startup = null) {
     if (this.inFlight.has(operationId)) return this.inFlight.get(operationId);
-    const promise = this.#drive(operationId).catch(async error=>{
+    const promise = this.#drive(operationId, startup).catch(async error=>{
       if(!isWorkspaceOutcomeUnknown(error))throw error;
       try{return await this.store.holdTaskDeletionOutcome(operationId,redactInlineSecrets(String(error.message || error.code)).slice(0,800));}catch{return await this.getOperation(operationId);}
     }).finally(() => this.inFlight.delete(operationId));
@@ -263,13 +264,33 @@ export class TaskDeletionService {
     return promise;
   }
 
-  async #drive(operationId) {
+  async #inspectInterruptedPass(operation) {
+    // Inspect the actual Git checkout and the session scope outside the writer.
+    // An old force confirmation must never authorize automatic deletion here.
+    const plan = await this.inspect(operation.taskId, operation.input.actor, operation.operationId);
+    if (plan.status !== "safe" || plan.inspection?.status !== "available" || plan.recoveryAvailable
+        || !plan.worktree || plan.worktree.isMain || plan.worktree.dirty || !plan.worktree.mergedIntoMain
+        || plan.childTaskIds?.length || plan.associatedTaskIds?.length) return null;
+    return this.#target(operation.taskId, plan);
+  }
+
+  async #drive(operationId, startup) {
     let operation = (await this.getOperation(operationId));
     if (["succeeded", "failed"].includes(operation.state)) return operation;
+    if (startup && (startup.updatedAt !== operation.updatedAt || startup.attempt !== operation.attempt)) return operation;
+    let inspection = null;
+    if (startup && canInspectInterruptedDeletion(operation)) {
+      // Even if inspection fails, a recovery cannot start a new destructive pass.
+      const target = await this.#inspectInterruptedPass(operation).catch(error => {
+        console.warn("[task-deletion-inspection]", { operationId, code: error.code ?? "INSPECTION_FAILED" });
+        return null;
+      });
+      inspection = { updatedAt: operation.updatedAt, attempt: operation.attempt, target };
+    }
     let effect;
     for (let attempt = 0; ; attempt++) {
       try {
-        effect = await this.store.claimTaskDeletionPass(operationId);
+        effect = await this.store.claimTaskDeletionPass(operationId, inspection);
         break;
       } catch (error) {
         if (error.code !== "STORE_QUEUE_TIMEOUT" || error.outcome !== "not_submitted") throw error;
@@ -277,6 +298,7 @@ export class TaskDeletionService {
           await delay(250 * (attempt + 1));
           continue;
         }
+        if (inspection) throw workspaceOutcomeUnknown("无法确认上一次清理的执行状态。", error);
         const message = "领取清理作业时写队列连续超时，可重试清理。";
         operation = await this.store.updateTaskDeletionOperation(operationId, {
           state: "failed", stage: operation.stage, errorCode: error.code, errorMessage: message,
@@ -287,7 +309,12 @@ export class TaskDeletionService {
         return operation;
       }
     }
-    if(effect.settled)return effect.settled;
+    if (effect.settled) {
+      if (effect.settled.state === "failed") this.onChanged("TaskChanged", {
+        action: "deletion-failed", entity: await this.store.getTask(operation.taskId), operation: effect.settled
+      });
+      return effect.settled;
+    }
     operation = (await this.store.updateTaskDeletionOperation(operationId, {
       state: "running",
       stage: "cleanup",

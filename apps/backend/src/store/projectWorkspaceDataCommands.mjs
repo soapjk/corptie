@@ -1,5 +1,5 @@
 import { projectGitHandlers } from "./projectGitDomain.mjs";
-import { isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
+import { canInspectInterruptedDeletion, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
 import { integrationWriteWorktreeIds } from "../domain/worktreeCreationScope.mjs";
 import { conflictStepAnswered } from "./conflictDecisionState.mjs";
@@ -315,13 +315,13 @@ export const projectWorkspaceDataHandlers={
   store.setRuntimeState(key,{...old,outcome});return {outcome};
  },
 
- claimTaskDeletionPass(store,operationId){
+ claimTaskDeletionPass(store,operationId,inspection=null){
   const operation=store.getTaskDeletionOperation(operationId);if(!operation)fail('TASK_DELETE_OPERATION_NOT_FOUND');
   if(operation.state==='succeeded')return {settled:operation};
   if(!['queued','running'].includes(operation.state))fail('TASK_DELETE_STATE_CONFLICT');
   // Ordinary task reads intentionally hide tombstones. Only this operation's
   // recovery command may inspect its persisted target identity after a lost ACK.
-  const task=store.selectOne("SELECT id,deletion_status,resource_version,updated_at FROM tasks WHERE id=?",[operation.taskId]);
+  const task=store.selectOne("SELECT id,deletion_status,deletion_worktree_removed_at,resource_version,updated_at FROM tasks WHERE id=?",[operation.taskId]);
   if(task?.deletion_status==='deleted'){
    const latest=store.selectOne('SELECT operation_id FROM task_deletion_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 1',[operation.taskId]);
    const claims=store.selectAll("SELECT outbox_id,payload_json FROM host_effect_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending'",[operationId]);
@@ -332,7 +332,24 @@ export const projectWorkspaceDataHandlers={
    for(const row of claims)store.db.run("UPDATE host_effect_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=? AND status='pending'",[completedAt,JSON.stringify({...JSON.parse(row.payload_json),outcome:'succeeded',evidence:{kind:'task_tombstone',taskId:task.id,resourceVersion:task.resource_version}}),row.outbox_id]);
    return {settled};
   }
-  const old=store.selectOne("SELECT outbox_id,payload_json FROM host_effect_outbox WHERE topic='task-deletion-effects' AND json_extract(payload_json,'$.owner')=? AND status='pending' LIMIT 1",[operationId]);
+  const pending = store.selectAll(`SELECT outbox_id,payload_json FROM host_effect_outbox
+    WHERE topic='task-deletion-effects' AND status='pending' AND json_extract(payload_json,'$.owner')=? LIMIT 2`, [operationId]);
+  const old = pending[0];
+  if (inspection && pending.length === 1 && task?.deletion_status === "deleting" && !task.deletion_worktree_removed_at
+      && canInspectInterruptedDeletion(operation) && inspection.attempt === operation.attempt
+      && inspection.updatedAt === operation.updatedAt && isDeepStrictEqual(inspection.target, operation.input.target)) {
+    const claim = JSON.parse(old.payload_json);
+    if (claim.effectId === old.outbox_id && claim.claimId && claim.outcome === "executing"
+        && matchesDeletionScope(store, operation)) {
+      const message = "上次清理在删除工作树前中断。请重新检查后重试。";
+      const settled = projectWorkspaceDataHandlers.settleTaskDeletionPass(store, claim, {
+        state: "failed", stage: "cleanup", errorCode: "TASK_DELETE_INTERRUPTED", errorMessage: message,
+        retryable: true, completedAt: new Date().toISOString()
+      });
+      store.markTaskDeletion(operation.taskId, "delete_failed", message);
+      return { settled };
+    }
+  }
   // Earlier versions held the entire cleanup pass when this precondition
   // failed before any Provider stop was issued. Close only that known pass.
   if(old && operation.stage==='outcome_unknown' && operation.errorCode==='TASK_DELETE_RECEIPT_MISSING'
@@ -344,7 +361,7 @@ export const projectWorkspaceDataHandlers={
    store.markTaskDeletion(operation.taskId,'delete_failed',message);
    return {settled};
   }
-  if(old)throw Object.assign(new Error('The prior task cleanup has no durable outcome; existing resources need inspection.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+  if(old || inspection)throw Object.assign(new Error('The prior task cleanup has no durable outcome; existing resources need inspection.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   const effect={effectId:`task-deletion-effect:${randomUUID()}`,claimId:randomUUID(),owner:operationId};
   store.enqueueEventOutbox({outboxId:effect.effectId,topic:'task-deletion-effects',eventType:'task-cleanup',createdAt:new Date().toISOString(),payload:{...effect,outcome:'executing'}});return effect;
  },
@@ -460,6 +477,19 @@ export const projectWorkspaceDataHandlers={
  },
 
 };
+
+// Recheck the persisted owner and session identities in the transaction that
+// closes the abandoned claim. All Git inspection happens before taking the lock.
+function matchesDeletionScope(store, { taskId, operationId, input: { target } }) {
+  const latest = store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 1", [taskId]);
+  if (latest?.operation_id !== operationId) return false;
+  const binding = store.getTaskDeliveryBinding(taskId);
+  if ((binding?.binding_revision ?? null) !== target.bindingRevision
+      || binding && (binding.repository_id !== target.repositoryId || binding.worktree_id !== target.worktreeId)) return false;
+  if (store.selectOne("SELECT 1 FROM session_erasure_jobs WHERE task_id=? LIMIT 1", [taskId])) return false;
+  const active = store.selectAll("SELECT id FROM sessions WHERE task_id=? AND deleted_at IS NULL", [taskId]);
+  return isDeepStrictEqual(active.map(s => s.id).sort(), target.sessionIds);
+}
 
 function authorizesParentDeletion(store, logicalSessionId, child) {
   const logical = store.getLogicalSession(logicalSessionId);
