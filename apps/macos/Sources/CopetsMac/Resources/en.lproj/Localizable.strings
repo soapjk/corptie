@@ -1478,6 +1478,13 @@
 "名称仅支持中文、大小写英文字母、数字、横杠（-）和下划线（_），不能以数字开头，也不能包含空格或其他符号。" = "Use Chinese characters, English letters, digits, hyphens (-) or underscores (_). Do not start with a digit or use spaces or other symbols.";
 "无法读取剪贴板图片，请重新复制图片后重试。" = "Could not read the clipboard image. Copy the image again and retry.";
 "当前模型不支持图片。" = "The current model does not support images.";
+"绘制矩形" = "Draw Rectangle";
+"取消截图" = "Cancel Screenshot";
+"确认截图" = "Attach Screenshot";
+"拖动框选截图区域，按 Esc 取消。" = "Drag to select an area. Press Esc to cancel.";
+"请在系统设置的「隐私与安全性」中允许 Corptie 录制屏幕，然后重试。" = "Allow Corptie to record the screen in System Settings > Privacy & Security, then try again.";
+"无法截取屏幕，请检查屏幕录制权限后重试。" = "Could not capture the screen. Check screen recording access and try again.";
+"无法截取选区，请重新截图。" = "Could not capture the selected area. Take another screenshot.";
 "最多只能添加 8 张图片。" = "You can attach up to 8 images.";
 "有 %d 张图片未能导入，请检查图片格式或大小。" = "Could not import %d image(s). Check their format or size.";
 "部分图片未添加：最多只能添加 8 张图片。" = "Some images were not attached. You can attach up to 8 images.";

@@ -170,6 +170,8 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
     let select: (SessionModelSelection, ClientProviderModels?) -> Void
     let logo: (String) -> Image?
     let addImages: () -> Void
+    let takeScreenshot: (() -> Void)?
+    let screenshotDisabledReason: String?
     let importing: Bool
     let canSend: Bool
     let busy: Bool
@@ -185,7 +187,8 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
                 load: @escaping @MainActor (String, Bool) async throws -> ClientProviderModels,
                 select: @escaping (SessionModelSelection, ClientProviderModels?) -> Void,
                 logo: @escaping (String) -> Image? = { _ in nil },
-                addImages: @escaping () -> Void, importing: Bool, canSend: Bool, busy: Bool, submit: @escaping () -> Void,
+                addImages: @escaping () -> Void, takeScreenshot: (() -> Void)? = nil, screenshotDisabledReason: String? = nil,
+                importing: Bool, canSend: Bool, busy: Bool, submit: @escaping () -> Void,
                 @ViewBuilder content: () -> Content, @ViewBuilder usage: () -> Usage) {
         self.destinationID = destinationID
         self.locked = locked
@@ -198,6 +201,8 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
         self.select = select
         self.logo = logo
         self.addImages = addImages
+        self.takeScreenshot = takeScreenshot
+        self.screenshotDisabledReason = screenshotDisabledReason
         self.importing = importing
         self.canSend = canSend
         self.busy = busy
@@ -208,6 +213,27 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
 
     private var provider: ClientCatalogProvider? { providers.first { $0.id == selection.providerId } }
 
+    private var addIcon: some View {
+        Image(systemName: "plus").font(.system(size: 16))
+            .frame(width: creationControlHeight, height: creationControlHeight)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var attachmentButton: some View {
+        if let takeScreenshot {
+            Menu {
+                ComposerAttachmentMenuItems(chooseFiles: addImages, takeScreenshot: takeScreenshot,
+                                            screenshotDisabledReason: screenshotDisabledReason)
+            } label: { addIcon }
+            .corptieIconMenuStyle()
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityIdentifier("creation-composer.more-actions")
+        } else {
+            Button(action: addImages) { addIcon }.buttonStyle(.corptieInline)
+        }
+    }
+
     public var body: some View {
         SessionComposerLayout {
             content
@@ -215,14 +241,10 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
             // Move the whole model and send group down when space runs out.
             ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true) {
                 HStack(spacing: 8) {
-                    Button(action: addImages) {
-                        Image(systemName: "plus").font(.system(size: 16))
-                            .frame(width: creationControlHeight, height: creationControlHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.corptieInline).disabled(importing)
-                    .accessibilityLabel(Text("添加图片", bundle: .module))
-                    .help(Text("添加图片", bundle: .module))
+                    attachmentButton
+                        .disabled(importing)
+                        .accessibilityLabel(Text("添加图片", bundle: .module))
+                        .help(Text("添加图片", bundle: .module))
                     usage
                     Spacer(minLength: 0)
                     let editable = provider?.supports("configuration.permissions.update") == true

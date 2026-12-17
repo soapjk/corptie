@@ -115,6 +115,7 @@ struct SessionMessageComposerSurface: View {
     @State private var scheduleSubmission: ComposerDraftBuffer.Submission?
     @State private var attachedImages: [ComposerDraftImage] = []
     @State private var imageImportState = ComposerImageImportState()
+    @State private var screenshot = ComposerScreenshot()
     private var isImportingImages: Bool { imageImportState.busy }
     private var voiceDraft: ComposerVoiceDraft { editorController.draft.voiceDraft }
     private var attachmentCount: Int { attachedImages.count + voiceDraft.entries.count }
@@ -257,7 +258,10 @@ struct SessionMessageComposerSurface: View {
             Button(L10n("OK")) { capacityStopError = nil }
         } message: { Text(capacityStopError ?? "") }
         .onAppear { synchronizePresentation() }
-        .onDisappear { imageImportState.invalidate() }
+        .onDisappear {
+            screenshot.cancel()
+            imageImportState.invalidate()
+        }
         .photosPicker(
             isPresented: $isShowingPhotoPicker,
             selection: $selectedPhotoItems,
@@ -296,6 +300,7 @@ struct SessionMessageComposerSurface: View {
             hasSendableText = editorController.draft.hasSendableText
             imageImportState.activate()
         } else {
+            screenshot.cancel()
             imageImportState.invalidate()
             capacityPickerSessionID = nil
             isShowingPhotoPicker = false
@@ -479,10 +484,10 @@ struct SessionMessageComposerSurface: View {
                       systemImage: "photo.on.rectangle")
             }
             .disabled(!canAttachImages || !canAddAttachment)
-            Button(action: chooseAttachmentFiles) {
-                Label(L10n("从文件选择"), systemImage: "folder")
-            }
-            .disabled(!canAddAttachment || (!canAttachImages && !canSend))
+            ComposerAttachmentMenuItems(chooseFiles: chooseAttachmentFiles, filesEnabled: canAttachImages || canSend,
+                takeScreenshot: takeScreenshot,
+                screenshotDisabledReason: canAttachImages ? nil : ComposerImagePasteboard.PasteError.unsupported.message)
+                .disabled(!canAddAttachment || !allowsActions)
             Button {
                 guard allowsActions else { return }
                 scheduleSubmission = editorController.submission()
@@ -586,6 +591,17 @@ struct SessionMessageComposerSurface: View {
 
     private var canAttachImages: Bool {
         session?.capabilities?.canSendImages == true
+    }
+
+    private func takeScreenshot() {
+        guard allowsActions, canAttachImages, canAddAttachment else { return }
+        let generation = renderInputs?.activity.generation
+        screenshot.start { snapshot in
+            guard acceptsPresentationUpdates, generation == renderInputs?.activity.generation else { return }
+            startImageImport { snapshot }
+        } onFailure: { message in
+            imageImportState.showError(message)
+        }
     }
 
     private func chooseAttachmentFiles() {

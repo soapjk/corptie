@@ -516,6 +516,35 @@ public struct ComposerActionGlyph: View {
     }
 }
 
+/// File picking and region capture share the plus menu in new and existing drafts.
+public struct ComposerAttachmentMenuItems: View {
+    private let chooseFiles: () -> Void
+    private let filesEnabled: Bool
+    private let takeScreenshot: () -> Void
+    private let screenshotDisabledReason: String?
+
+    public init(chooseFiles: @escaping () -> Void, filesEnabled: Bool = true,
+                takeScreenshot: @escaping () -> Void, screenshotDisabledReason: String?) {
+        self.chooseFiles = chooseFiles
+        self.filesEnabled = filesEnabled
+        self.takeScreenshot = takeScreenshot
+        self.screenshotDisabledReason = screenshotDisabledReason
+    }
+
+    public var body: some View {
+        Button(action: chooseFiles) {
+            Label { Text("从文件选择", bundle: .module) } icon: { Image(systemName: "folder") }
+        }
+        .disabled(!filesEnabled)
+        Button(action: takeScreenshot) {
+            Label { Text("截图", bundle: .module) } icon: { Image(systemName: "camera.viewfinder") }
+        }
+        .accessibilityIdentifier("composer.screenshot")
+        .disabled(screenshotDisabledReason != nil)
+        .help(screenshotDisabledReason.map { Text(verbatim: $0) } ?? Text("截图", bundle: .module))
+    }
+}
+
 /// Label of the model menu: compact model name plus reasoning short code.
 public struct ComposerModelMenuLabel: View {
     @Environment(\.solidConversationChrome) private var solid

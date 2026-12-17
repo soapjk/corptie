@@ -1543,6 +1543,89 @@ import class TGUIKit.TableView
         XCTAssertTrue(findEditor(host) === editor)
     }
 
+    private final class ScreenshotSourceWindow: NSWindow {
+        var visibility: NSWindow.OcclusionState = .visible {
+            didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+        }
+        override var occlusionState: NSWindow.OcclusionState { visibility }
+    }
+
+    func testScreenshotOverlayKeepsOnlyItsSourcePageActiveUntilConfirmation() async throws {
+        _ = NSApplication.shared
+        let (inputs, _, _, _) = makeInputs()
+        let fallback = ConsolePaneContent { Text("None") }
+        let controller = ResidentSessionPageHostController(fallback: fallback,
+            makeInputs: { _ in inputs }, root: { Text($0.session.title) })
+        controller.loadViewIfNeeded()
+        let frame = CGRect(x: -10000, y: -10000, width: 400, height: 300)
+        controller.view.frame = CGRect(origin: .zero, size: frame.size)
+        let source = ScreenshotSourceWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        source.isReleasedWhenClosed = false
+        source.contentView = controller.view
+        source.orderBack(nil)
+        let screenshot = ComposerScreenshot(requestAccess: { XCTFail("Never read the desktop"); return false })
+        defer { screenshot.cancel(); controller.disposeAll(); source.contentView = nil; source.close() }
+        controller.update(fallback: fallback, selectedSessionID: inputs.scope.sessionID, isActive: true)
+        await settle()
+        let generation = inputs.activity.generation
+        XCTAssertNotNil(inputs.actionSession(generation: generation))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let display = ComposerScreenshot.Frame(bounds: frame, visibleFrame: frame, image: try XCTUnwrap(context.makeImage()))
+        var captured: [ComposerImagePasteboard.Snapshot] = []
+        screenshot.present([display], over: source) { snapshot in
+            XCTAssertNotNil(inputs.actionSession(generation: generation))
+            captured.append(snapshot)
+        } onFailure: { XCTFail($0) }
+        let panel = try XCTUnwrap(screenshot.panels.first)
+        let overlay = try XCTUnwrap(panel.overlay)
+        XCTAssertTrue(ComposerScreenshot.isCovering(source))
+        XCTAssertFalse(ComposerScreenshot.isCovering(panel))
+        // Simulate the WindowServer notification delivered just after the full-screen panel opens.
+        source.visibility = []
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(inputs.acceptsPresentationUpdates)
+        XCTAssertEqual(inputs.activity.generation, generation)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(captured.isEmpty)
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
+        overlay.mouseDown(with: try mouse(.leftMouseDown, CGPoint(x: 30, y: 40)))
+        overlay.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: 200, y: 150)))
+        overlay.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: 210, y: 160)))
+        await settle()
+        XCTAssertNotNil(overlay.controls)
+        overlay.confirm()
+        XCTAssertFalse(ComposerScreenshot.isCovering(source))
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(captured.count, 1)
+        guard case .screenshot(let crop) = captured.first?.items.first?.first else {
+            return XCTFail("Expected a screenshot in the original draft's import callback")
+        }
+        XCTAssertEqual(crop.image.width, 360)
+        XCTAssertEqual(crop.image.height, 240)
+        XCTAssertTrue(crop.rendered() === crop.image)
+        source.visibility = .visible
+        await settle()
+        XCTAssertEqual(inputs.activity.generation, generation)
+
+        // The same notification outside screenshot mode must still suspend the page.
+        source.visibility = []
+        await settle()
+        XCTAssertFalse(inputs.acceptsPresentationUpdates)
+        XCTAssertNil(inputs.actionSession(generation: generation))
+        source.visibility = .visible
+        await settle()
+        XCTAssertTrue(inputs.acceptsPresentationUpdates)
+        screenshot.present([display], over: source) { _ in XCTFail("Unexpected import") } onFailure: { XCTFail($0) }
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: source)
+        XCTAssertTrue(screenshot.panels.isEmpty)
+        XCTAssertFalse(ComposerScreenshot.isCovering(source))
+    }
+
     func testMissingResidentInputDoesNotConsumeSelectionAndNextClickCanRecover() throws {
         _ = NSApplication.shared
         let (inputs, source, client, _) = makeInputs()

@@ -90,6 +90,7 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedFramework("WebKit"),
+                .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("UserNotifications"),
                 .linkedLibrary("sqlite3")
             ]
