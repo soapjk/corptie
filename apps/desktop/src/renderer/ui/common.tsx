@@ -1,0 +1,86 @@
+import { useEffect, useRef, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { clsx, type ClassValue } from 'clsx'
+import { twMerge } from 'tailwind-merge'
+import { Dialog } from '@base-ui/react/dialog'
+import { MessageCircle, Minus, Plus, Search, X } from 'lucide-react'
+import type { Project } from '../../bridge/api'
+import { ProjectFolder } from './SidebarIcons'
+
+export const cn = (...values: ClassValue[]) => twMerge(clsx(values))
+export function IconButton({ label, children, className, ...attrs }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+  return <button type="button" className={cn('icon', className)} aria-label={label} title={label} {...attrs}>{children}</button>
+}
+export function Lights() {
+  return <div className="lights">
+    {([['close','关闭', X], ['minimize','最小化', Minus], ['maximize','最大化或还原', Plus]] as const).map(([op,title,Icon]) =>
+      <IconButton key={op} label={title} className={op} onClick={() => void window.desktop.windowAction(op)}><Icon/></IconButton>)}
+  </div>
+}
+export function Badge({ project, small = false, open = false }: { project: Project; small?: boolean; open?: boolean }) {
+  const [failed, setFailed] = useState<string>()
+  const icon = project.icon
+  return <span className={cn('badge', small && 'small')} aria-hidden="true">
+    {icon && icon !== failed ? <img alt="" loading="lazy" draggable={false} src={icon} onError={() => setFailed(icon)}/> :
+      project.id ? <ProjectFolder open={open}/> : <MessageCircle size={small ? 12 : 16}/>}
+  </span>
+}
+export function Field({ value, onChange, label = '搜索', autoFocus = false }:
+  { value: string; onChange: (next: string) => void; label?: string; autoFocus?: boolean }) {
+  return <label className="filter"><Search size={14}/><input type="search" maxLength={200}
+    autoFocus={autoFocus} placeholder={label} aria-label={label} value={value} onChange={e => onChange(e.target.value)}/></label>
+}
+export function Modal({ label, close, children }: { label: string; close: () => void; children: ReactNode }) {
+  return <Dialog.Root open onOpenChange={open => { if (!open) close() }}><Dialog.Portal>
+    <Dialog.Backdrop className="shade"/><Dialog.Popup className="modal" aria-describedby={undefined}>
+      <header><Dialog.Title>{label}</Dialog.Title><IconButton label="关闭面板" onClick={close}><X/></IconButton></header>
+      {children}
+    </Dialog.Popup></Dialog.Portal></Dialog.Root>
+}
+export function useLoad<T>(load: () => Promise<T>, key: string) {
+  const [state, set] = useState<{ key: string; value?: T; error?: string }>()
+  const latest = useRef(load)
+  latest.current = load
+  useEffect(() => {
+    let valid = true
+    latest.current().then(value => { if (valid) set({ key, value }) },
+      e => { if (valid) set({ key, error: explain(e) }) })
+    return () => { valid = false }
+  }, [key])
+  return state?.key === key ? state : { value: undefined, error: undefined }
+}
+export function explain(error: unknown) {
+  const messages: Record<string, string> = {
+    AUTH_REQUIRED: '授权已失效，请重新配对。', PAIRING_NOT_APPROVED: '请在 Mac 上批准设备后再连接。',
+    PAIRING_EXPIRED: '二维码已过期，请重新生成。', PAIRING_DENIED: '设备申请已被拒绝。',
+    PAIRING_INVALID: '配对信息无效或已使用，请重新生成。', INVALID_INVITATION: '请使用 Corptie 提供的有效配对二维码。',
+    INVALID_SCHEDULE: '请选择未来的有效时间。', SCHEDULE_UNAVAILABLE: '该会话目前无法定时发送，请检查会话状态和执行引擎。',
+    AUTOMATION_CHANGED: '自动化已变更，请刷新后核对。', RUN_FAILED: '运行失败，请查看运行记录。', AUTOMATION_NOT_FOUND: '自动化或关联会话已不可用。',
+    RESOURCE_REVISION_CONFLICT: '交付物已有新版本，请核对后再编辑。', RESOURCE_NOT_FOUND: '交付物不存在或已被撤回。',
+    RESOURCE_BINARY: '此版本不支持文本预览。', RESOURCE_READ_ONLY: '当前设备只能读取交付物。', RESOURCE_INPUT_INVALID: '请检查标题、正文和大小。',
+    WORKTREE_HEAD_CHANGED: '工作树状态已变化，请重新核对。', REPOSITORY_UNAVAILABLE: '此仓库暂不可用。',
+    GIT_MERGE_CONFLICT: '同步产生冲突，请在主机上处理。', GIT_SYNCHRONIZATION_FAILED: '同步失败，请检查主机上的工作树状态。',
+    OUTCOME_UNKNOWN: '尚未确认结果，请先刷新核对，避免重复提交。', ROUTE_NOT_AVAILABLE: '当前主机未提供这项功能。',
+    CREATION_UNCERTAIN: '创建结果待确认，请刷新会话列表后再决定是否重试。',
+    INVALID_INPUT: '请检查输入内容和附件大小。', TARGET_CHANGED: '会话状态已改变，请重新选择。', OFFLINE: '暂时离线，草稿已保留。',
+    INVALID_MESSAGE: '当前消息内容不受支持，请检查文字或附件。', CAPABILITY_UNSUPPORTED: '当前设备不支持此操作。',
+    PROVIDER_TURN_STATE_UNKNOWN: '暂时无法确认当前轮次是否仍在执行。', COMMAND_OUTCOME_UNCERTAIN: '暂未确认操作结果，请先核对会话状态。',
+    SESSION_BUSY: '等待当前轮次结束后再更改设置。', SESSION_NOT_READY: '会话尚未就绪，请稍后再试。',
+    CONFIGURATION_BUSY: '另一处正在更改模型设置，请稍候。', CONFIGURATION_CHANGED: '模型设置已变化，请重新读取后选择。',
+    INVALID_CONFIGURATION: '当前配置不再可用，请重新读取。', PROVIDER_CAPABILITY_UNAVAILABLE: '此 Provider 暂不支持这项设置。', CAPABILITY_UNAVAILABLE: '当前主机未开放此操作。',
+    MODEL_AUDIO_UNAVAILABLE: '当前模型不支持语音，请选择支持语音的模型。', VOICE_UPLOAD_FAILED: '语音上传未完成，尚未提交消息。',
+    INVALID_AUDIO: '请录制 0.25 到 30 秒的语音。', INVALID_MEDIA: '附件格式无法显示。',
+    INVALID_USER_INPUT_ANSWER: '请检查回答内容和选项。', CAPABILITY_NOT_AVAILABLE: '提及的能力当前不可用，请移除后再试。',
+    SESSION_RESOURCE_BINDING_CHANGED: '会话绑定已改变，请刷新会话列表。', ACCESS_DENIED: '没有权限访问这项内容。', REQUEST_DENIED: '目标设备未开放这项操作。'
+  }
+  const message = String(error)
+  return Object.entries(messages).find(([k]) => message.includes(k))?.[1] ?? '请求失败，请检查设备连接和权限后重试。'
+}
+export function Status({ error, retry }: { error?: string; retry?: () => void }) {
+  return <div role="status" className={cn('status', error ? 'warning' : 'skeleton')}>{error}{error && retry && <button type="button" onClick={retry}>重试</button>}</div>
+}
+export function relative(value?: string) {
+  const ms = value ? Date.now() - Date.parse(value) : NaN
+  if (!Number.isFinite(ms)) return ''
+  const mins = Math.max(0, Math.floor(ms / 60000))
+  return mins < 1 ? '刚刚' : mins < 60 ? mins + ' 分钟' : mins < 1440 ? Math.floor(mins / 60) + ' 小时' : Math.floor(mins / 1440) + ' 天'
+}

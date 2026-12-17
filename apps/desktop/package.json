@@ -1,0 +1,48 @@
+{
+  "name": "@corptie/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "productName": "Corptie Desktop",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "npm run build && electron .",
+    "start": "electron .",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "test:desktop": "node tests/desktop.mjs",
+    "package:win": "npm run build && node scripts/package.mjs win32 x64",
+    "package:mac": "npm run build && node scripts/package.mjs darwin arm64"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "clsx": "2.1.1",
+    "jsqr": "1.4.0",
+    "lucide-react": "1.24.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "react-markdown": "10.1.0",
+    "react-virtuoso": "4.18.26",
+    "remark-gfm": "4.0.1",
+    "tailwind-merge": "3.6.0",
+    "ws": "8.23.2",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.16",
+    "@types/react-dom": "19.2.3",
+    "@types/ws": "8.18.1",
+    "electron": "45.8.1",
+    "esbuild": "0.28.1",
+    "playwright-core": "1.65.2",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  }
+}

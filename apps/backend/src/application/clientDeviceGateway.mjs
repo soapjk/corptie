@@ -4,6 +4,7 @@ import { handleBackendUpgrade } from "./backendUpgradeService.mjs";
 import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
 import { browseProjectDirectory, projectDirectoryRoots, saveProjectDirectoryRoots } from "./clientProjectDirectories.mjs";
 import { clientTaskDeletionPlan, projectCreationResult, wantsCreationResult } from './clientEntityCommands.mjs';
+import { clientAutomationCommand, clientAutomationDetail } from "./clientAutomationAPI.mjs";
 import { chatCreationResult } from "./desktopChatCreationHttp.mjs";
 import { sessionSyncRequestId, sessionSyncPath, SessionSyncSocketServer } from "./sessionSyncSocket.mjs";
 import { handleSessionArtifactHttp } from './sessionArtifactHttp.mjs';
@@ -761,6 +762,24 @@ export class ClientDeviceGateway {
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
+      const automation = /^\/client\/v1\/control\/automations\/([^/]+)$/.exec(path);
+      if (automation && this.controlAPI && this.sessionAPI?.inspector?.schedules) {
+        const id = decode(automation[1], "INVALID_AUTOMATION_ID");
+        const writable = this.detailWritesAllowed && this.resourceWritesAllowed;
+        const authenticate = () => this.authenticateRequest(request);
+        if (request.method === "GET") {
+          const result = await clientAutomationDetail(this.sessionAPI, identity, id, writable);
+          authenticate();
+          return reply(response, 200, result);
+        }
+        if (request.method === "POST") {
+          if (!writable) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
+          const input = await body(request, 4096);
+          const result = await clientAutomationCommand(this.sessionAPI, authenticate(), id, input, authenticate);
+          authenticate();
+          return reply(response, 202, result);
+        }
+      }
       if (request.method === "GET" && (control || repository) && this.controlAPI) {
         let result;
         if (control) result = await this.controlAPI.list(control[1], url.searchParams);
@@ -1053,6 +1072,10 @@ export class ClientDeviceGateway {
           search: this.sessionAPI?.search ? { schemaVersion: 1 } : null,
           inventoryLists: Boolean(this.readAPI), messages: Boolean(this.sessionAPI),
           controlRead: Boolean(this.controlAPI), controlWrite: Boolean(this.worktreeAPI),
+          automationDetails: Boolean(this.controlAPI && this.sessionAPI?.inspector?.schedules),
+          automationCreation: Boolean(this.controlAPI && this.sessionAPI?.schedule && this.resourceWritesAllowed),
+          resourceLibrary: Boolean(this.resourceAPI),
+          worktreeSync: Boolean(this.worktreeAPI && this.resourceWritesAllowed),
           eventStream: true, eventRecovery: "snapshot-on-connect",
           realtime: { protocol: "sse-v2", pushPayloads: true, serverSnapshots: true, operationNotifications: { schemaVersion: 1 } }, remoteFileAccess: false });
       }

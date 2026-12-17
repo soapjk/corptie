@@ -1,0 +1,116 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import WebSocket, { WebSocketServer } from 'ws'
+import { checkChange, settingsFor } from '../src/main/composer'
+import { Stream } from '../src/main/stream'
+import { Preview } from '../src/main/preview'
+import { Hub } from '../src/main/hub'
+import { actions } from '../src/client/session'
+import type { Update } from '../src/bridge/api'
+
+const allowed = { available: true }
+const catalog = {
+  sessionId: 's', schemaVersion: 1, modelCatalogScope: 'private-scope', privateDiagnostics: 'private-diagnostic',
+  currentModel: 'provider/alpha', currentReasoningLevel: 'high', currentServiceTier: null,
+  models: [
+    { id: 'provider/alpha', name: 'A', reasoningLevels: ['low', 'high'],
+      serviceTiers: [{ id: 'priority', name: 'Fast', diagnostic: 'private-data' }] },
+    { id: 'beta', name: 'B', reasoningLevels: ['extra'] }
+  ], switchModel: allowed, switchReasoning: allowed, switchServiceTier: allowed
+}
+
+test('composer filters device metadata and limits choices to the active model', () => {
+  const s = settingsFor('s',catalog)
+  assert.equal(JSON.stringify(s).includes('private'),false)
+  assert.deepEqual(s.levels,['low','high'])
+  assert.deepEqual(s.tiers.map(t => t.id),['default','priority'])
+  const { revision } = s
+  checkChange(s, {field:'model', value:'beta', revision})
+  checkChange(s, {field:'serviceTier', value:'priority', revision})
+  assert.throws(() => checkChange(s, {field:'serviceTier', value:'fast', revision}), /INVALID_CONFIGURATION/)
+  assert.throws(() => checkChange(s, {field:'reasoningLevel', value:'extra', revision}), /INVALID_CONFIGURATION/)
+  assert.throws(() => settingsFor('other',catalog), /TARGET_CHANGED/)
+  assert.throws(() => settingsFor('s',{...catalog, schemaVersion:2}), /INVALID_CONFIGURATION/)
+  const moved = settingsFor('s',{...catalog, modelCatalogScope:'another-scope'})
+  assert.throws(() => checkChange(moved, {field:'model',value:'beta',revision}), /CONFIGURATION_CHANGED/)
+})
+
+test('unsupported controls are read-only and Fast can be disabled after a catalog change', () => {
+  assert.equal(actions({send:allowed, stop:allowed}).composer, false)
+  const s = settingsFor('s',{...catalog, currentModel:'beta', currentServiceTier:'priority',
+    switchModel:{available:false,reason:'SESSION_BUSY'}, switchReasoning:undefined})
+  const {revision} = s
+  checkChange(s, {field:'serviceTier', value:'default', revision})
+  assert.throws(() => checkChange(s,{field:'model', value:'provider/alpha', revision}), /SESSION_BUSY/)
+  assert.throws(() => checkChange(s,{field:'reasoningLevel', value:'extra', revision}), /CAPABILITY_UNSUPPORTED/)
+  assert.deepEqual(s.tiers.map(t => t.id), ['default'])
+})
+
+test('two windows share a setting, preserve it on reopen and cannot write from a stale selection', async () => {
+  const events: [number,Update][] = []
+  const hub = new Hub(new Preview(), (reader,event) => events.push([reader,event]))
+  const id = 'corptie-0'
+  await Promise.all([hub.watch(1,id), hub.watch(2,id)])
+  const a = hub.channel(1,id), b = hub.channel(2,id)
+  const initial = await a.composer(id,null)
+  const changed = await b.composer(id,{field:'model',value:'轻量演示',revision:initial.revision})
+  assert.equal(changed.current.reasoningLevel, 'low')
+  assert.deepEqual(events.map(([reader,ev]) => [reader, ev.actions.model]), [[1,'轻量演示'],[2,'轻量演示']])
+  await assert.rejects(a.composer(id,{field:'reasoningLevel',value:'medium',revision:initial.revision}), /CONFIGURATION_CHANGED/)
+  await assert.rejects(a.composer('chat',null), /TARGET_CHANGED/)
+  hub.release(1); hub.release(2)
+  assert.equal((await hub.watch(1,id)).actions.model,'轻量演示')
+  assert.equal((await hub.watch(1,'chat')).actions.model,'演示模型')
+  hub.close()
+})
+
+test('paired composer loads on demand, serializes writes and never replays an uncertain request', { timeout: 6500 }, async t => {
+  const host = new WebSocketServer({host:'127.0.0.1',port:0})
+  await once(host,'listening')
+  const address = host.address()
+  assert.ok(address && typeof address !== 'string')
+  host.on('connection', ws => ws.on('message', data => {
+    const msg = JSON.parse(String(data))
+    if (msg.type === 'hello') ws.send(JSON.stringify({type:'ready',heartbeatMs:4000}))
+    if (msg.type === 'subscribe') ws.send(JSON.stringify({type:'caughtUp',sessionId:'s',subscriptionId:msg.subscriptionId}))
+  }))
+  const events: Update[] = [], writes: unknown[] = []
+  let reads = 0, level = 'high', lost = false
+  const stream = new Stream({
+    socket: async () => new WebSocket('ws://127.0.0.1:' + address.port, 'corptie.session.v1'),
+    call: async (path, body) => {
+      if (path === 'sessions/s/messages?limit=40') return {items:[]}
+      if (path === 'sessions/s/capabilities') return {send:allowed,stop:allowed,composer:true,
+        providerId:'external',currentModel:'provider/alpha',currentReasoningLevel:level}
+      assert.equal(path,'sessions/s/composer')
+      if (body) {
+        writes.push(body)
+        if (lost) throw new Error('CONNECTION_FAILED')
+        level = (body as {reasoningLevel:string}).reasoningLevel
+      } else reads++
+      return {...catalog,currentReasoningLevel:level}
+    }
+  }, 's', event => events.push(event))
+  t.after(() => { stream.close(); for (const client of host.clients) client.terminate(); host.close() })
+  await stream.start()
+  while (!stream.snapshot().live) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(reads,0)
+  const first = await stream.composer('s',null)
+  const input = {field:'reasoningLevel' as const, value:'low', revision:first.revision}
+  const pending = stream.composer('s',input)
+  await assert.rejects(stream.composer('s',input), /CONFIGURATION_BUSY/)
+  const next = await pending
+  assert.equal(next.current.reasoningLevel,'low')
+  assert.equal(events.at(-1)?.actions.reasoningLevel, 'low')
+  assert.ok(events.some(e => e.actions.configuring))
+  assert.ok(!stream.snapshot().actions.configuring)
+  await assert.rejects(stream.composer('s',input), /CONFIGURATION_CHANGED/)
+  lost = true
+  await assert.rejects(stream.composer('s',{...input,value:'high',revision:next.revision}), /CONNECTION_FAILED/)
+  assert.deepEqual(writes, [{reasoningLevel:'low'},{reasoningLevel:'high'}])
+  assert.equal(stream.snapshot().actions.reasoningLevel,'low')
+  assert.ok(!stream.snapshot().actions.configuring)
+  stream.close()
+  await assert.rejects(stream.composer('s',null),/OFFLINE/)
+})

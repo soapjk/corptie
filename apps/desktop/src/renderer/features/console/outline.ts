@@ -1,0 +1,62 @@
+import type { Project, Session } from '../../../bridge/api'
+
+export type Order = 'standard' | 'updated' | 'name'
+export type Mode = 'groups' | 'list'
+export const previewCount = 5
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+function sorted<T extends { updatedAt?: string }>(rows: T[], order: Order, title: (row: T) => string) {
+  if (order === 'standard') return rows
+  return [...rows].sort((a,b) => order === 'name' ? collator.compare(title(a), title(b))
+    : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+}
+
+export type Group = { project: Project; discussions: Session[]; tasks: Session[] }
+export function outline(projectList: Project[], sessions: Session[], order: Order, custom: string[], pins?: Set<string>) {
+  const prioritize = (items: Session[]) => pins?.size ?
+    [...items.filter(row => pins.has(row.id)), ...items.filter(row => !pins.has(row.id))] : items
+  const projects = new Map<string, Group>()
+  const chats: Session[] = []
+  const tasks: Session[] = []
+  for (const project of projectList) projects.set(project.id, { project, discussions: [], tasks: [] })
+  for (const row of sessions) {
+    if (!row.projectId || row.sessionKind === 'assistantChat') { chats.push(row); continue }
+    // Session and project inventories are paged independently. Don't drop a
+    // session or infer a creation permission when its project hasn't arrived.
+    if (!projects.has(row.projectId)) {
+      projects.set(row.projectId, { project: { id: row.projectId, name: '项目' }, discussions: [], tasks: [] })
+    }
+    const group = projects.get(row.projectId)!
+    if (row.sessionKind === 'projectChat') group.discussions.push(row)
+    else tasks.push(row)
+  }
+  const byLogical = new Map(tasks.map(s => [s.logicalSessionId || s.id, s]))
+  const children = new Map<string, Session[]>()
+  const parents = new Map<string, string>()
+  const roots: Session[] = []
+  for (const row of prioritize(sorted(tasks, order, s => s.title))) {
+    const parent = row.parentLogicalSessionId && byLogical.get(row.parentLogicalSessionId)
+    if (parent && parent.projectId === row.projectId && parent.id !== row.id) {
+      let valid = true
+      // Guard against malformed cyclic parent references.
+      for (let id: string | undefined = parent.id; id; id = parents.get(id)) {
+        if (id === row.id) { valid = false; break }
+      }
+      if (valid) {
+        parents.set(row.id, parent.id)
+        const siblings = children.get(parent.id) ?? []
+        siblings.push(row)
+        children.set(parent.id, siblings)
+        continue
+      }
+    }
+    roots.push(row)
+    projects.get(row.projectId!)!.tasks.push(row)
+  }
+  const rank = new Map(custom.map((id,i) => [id, i]))
+  const items = [...projects.values()].map(g => g.project)
+  if (order === 'standard' && custom.length) items.sort((a,b) =>
+    (rank.get(a.id) ?? custom.length) - (rank.get(b.id) ?? custom.length))
+  const groups = sorted(items, order, p => p.name).map(p => projects.get(p.id)!)
+  const listed = sorted([...groups.flatMap(g => g.discussions), ...roots], order, s => s.title)
+  return { groups, chats: prioritize(sorted(chats, 'updated', s => s.title)), listed: prioritize(listed), projects, children, parents }
+}

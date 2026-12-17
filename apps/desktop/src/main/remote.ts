@@ -1,0 +1,223 @@
+import { RemoteManagement, readHealth } from './management'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { id, page } from '../client/session'
+import type { Category, Draft, Host, Update, Sandbox, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
+import { Connection } from './connection'
+import { sessionPath, type Source } from './host'
+import { Stream } from './stream'
+
+const field = z.string().nullish().transform(s => s ?? undefined)
+const name = z.string().nullish().transform(s => s || '未命名')
+const project = z.object({ id, name, maintenanceBranch: field, hasAvatar: z.boolean().optional(), updatedAt: field })
+const session = z.object({ id, title: name, projectId: field, taskId: field, sessionKind: field, logicalSessionId: field, parentLogicalSessionId: field,
+  executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field })
+const hit = z.object({ id: z.string(), title: name, resourceId: id, kind: z.string(), snippet: field,
+  sessionId: field, projectId: field }).transform(row => ({ ...row, snippet: row.snippet ?? '' }))
+const control = z.object({ id, name, description: field, status: field, sessionId: field, nextRunAt: field,
+  availability: field, logicalSessionId: field, scheduleType: field, expiresAt: field, lastRunStatus: field,
+  updatedAt: field, sourceType: field, installationMode: field, worktreeCount: z.number().nullish().transform(n => n ?? undefined) })
+const choice = z.object({ id: z.string(), name, available: z.boolean().optional() })
+const catalog = z.object({ agents: z.array(choice), providers: z.array(choice), models: z.array(choice).default([]),
+  defaultProviderId: field, priorities: z.array(z.string()).default([]) })
+const created = z.object({ sessionId: id, logicalSessionId: id.nullish() })
+const receipt = z.object({ status: z.string(), sessionId: field, taskResult: created.optional(), entityResult: created.optional() })
+const number = z.number().nonnegative().nullish().transform(n => n ?? undefined)
+const windowLimit = z.object({ usedPercent: number, windowDurationMins: number }).nullish()
+const usage = z.object({ schemaVersion: z.literal(1), sessionId: z.string(),
+  context: z.object({ usedTokens: number, contextWindow: number, usedPercent: number }).nullish(),
+  account: z.object({ available: z.boolean(), rateLimits: z.object({ primary: windowLimit, secondary: windowLimit }).nullish() }).nullish()
+})
+const abilityList = z.object({ abilities: z.array(z.object({ id: z.string(), name: z.string(),
+  kind: z.enum(['skill','mcp']), disabled: z.boolean(), available: z.boolean() })) })
+const filePage = z.object({
+  items: z.array(z.object({ title: name, version: z.int().positive().nullish(), currentVersion: z.int().positive().nullish() })).max(20),
+  hasMore: z.boolean(), nextOffset: z.int().positive().nullish()
+}).transform((p): Files => ({ items: p.items.map(f => ({ title: f.title, version: f.version ?? f.currentVersion ?? undefined })),
+  next: p.hasMore ? p.nextOffset ?? undefined : undefined }))
+const schedule = z.object({ name: field, title: field, runAt: field, nextRunAt: field })
+const schedules = z.union([z.array(schedule), z.object({ items: z.array(schedule) }).transform(v => v.items)])
+const overview = z.object({
+  schemaVersion: z.literal(1), sessionId: z.string(), summary: field.catch(undefined), projectDescription: field,
+  environment: z.object({ cwd: field, agentId: field }).optional(),
+  taskDefinition: z.object({ title: name, revision: z.int().optional(), mainAgentId: field, priority: field,
+    lifecycleState: field, coordinationEnabled: z.boolean().optional(), agents: z.array(choice).optional() }).nullish(),
+  sections: z.object({ artifacts: filePage.optional().catch(undefined), abilities: abilityList.optional().catch(undefined),
+    schedules: schedules.optional().catch(undefined),
+    focusTasks: z.array(z.object({ title: name })).optional().catch(undefined) })
+})
+const management = z.object({ logicalSessionId: id, task: z.object({ logicalSessionId: id, archived: z.boolean(), title: name }),
+  actions: z.object({ rename: z.object({ available: z.boolean() }), archive: z.object({ available: z.boolean() }),
+    unarchive: z.object({ available: z.boolean() }) }) })
+const taskURL = (projectId: string) => 'projects/' + encodeURIComponent(projectId) + '/tasks'
+
+export class Remote implements Source {
+  readonly management: RemoteManagement
+  private constructor(private connection: Connection, readonly host: Host) {
+    this.management = new RemoteManagement(connection, host, key => {
+      const row = this.advertised.get(key)
+      return row && !row.archived ? row.logicalSessionId || row.id : undefined
+    })
+  }
+  static async create(connection: Connection) {
+    const caps = await readHealth(connection)
+    return new Remote(connection, { scope: randomUUID(), name: new URL(connection.origin).host, demo: false,
+      online: true, ...caps })
+  }
+  private async list<T>(schema: z.ZodType<T>, path: string, cursor: string | null, q?: string, archived = false) {
+    const params = new URLSearchParams(q ? { q, limit: '30', archived: 'exclude' } : { limit: '50' })
+    if (archived) params.set('archived', 'true')
+    if (cursor) params.set('cursor', cursor)
+    const data = await this.connection.call(path + '?' + params)
+    const result = z.object({ items: z.array(schema), nextCursor: z.string().nullish() }).parse(data)
+    return { items: result.items, nextCursor: result.nextCursor ?? null }
+  }
+  private advertised = new Map<string, Session & { archived: boolean }>()
+  private changes = new Set<string>()
+  private creations = new Map<string, { requestId: string; providerId: string }>()
+  private icons = new Set<string>()
+  icon(key: string) {
+    return this.icons.has(key) ? '/avatar/' + this.host.scope + '/' + encodeURIComponent(key) : undefined
+  }
+  async avatar(key: string) {
+    if (!this.icons.has(key)) throw new Error('DENIED')
+    return this.connection.avatar(key)
+  }
+  async projects(cursor: string | null) {
+    const page = await this.list(project, 'projects', cursor)
+    const items = page.items.map(({ hasAvatar, ...p }) => {
+      if (hasAvatar) this.icons.add(p.id)
+      else this.icons.delete(p.id)
+      return { ...p, icon: this.icon(p.id) }
+    })
+    return { ...page, items }
+  }
+  async sessions(cursor: string | null, archived = false) {
+    const data = await this.list(session, 'sessions', cursor, undefined, archived)
+    const items = data.items.filter(s => s.sessionPurpose !== 'coordinationShadow')
+      .map(s => ({ ...s, updatedAt: s.lastMessageAt ?? s.updatedAt }))
+    for (const row of items) this.advertised.set(row.id, { ...row, archived })
+    return { ...data, items }
+  }
+  search(q: string, cursor: string | null) { return this.list(hit, 'search', cursor, q) }
+  control(category: Category, cursor: string | null) { return this.list(control, 'control/' + category, cursor) }
+  async catalog(projectId: string | null, provider?: string) {
+    const url = projectId ? taskURL(projectId) + (provider ? '?providerId=' + encodeURIComponent(provider) : '') : 'chats/create'
+    return catalog.parse(await this.connection.call(url))
+  }
+  async create(draft: Draft) {
+    const { projectId, agentId, title, providerId, model, requestId, priority } = draft
+    const input = { title, providerId, model, requestId }
+    const value = projectId
+      ? await this.connection.call(taskURL(projectId), { ...input, projectId, mainAgentId: agentId, priority })
+      : await this.connection.call('chats/create', { ...input, agentId })
+    const result = receipt.parse(value)
+    const entity = result.taskResult ?? result.entityResult
+    const key = entity?.sessionId
+    if (result.status !== 'completed' || !key) throw new Error('CREATION_UNCERTAIN')
+    this.advertised.set(key, { id: key, title, projectId, logicalSessionId: entity?.logicalSessionId ?? undefined, sessionKind: projectId ? 'worker' : 'assistantChat',
+      archived: false })
+    this.creations.set(key, { requestId, providerId })
+    if (this.creations.size > 32) this.creations.delete(this.creations.keys().next().value!)
+    return key
+  }
+  async changeSession(key: string, change: SessionChange) {
+    const row = this.advertised.get(key)
+    if (!row || this.changes.has(key)) throw new Error('TARGET_CHANGED')
+    this.changes.add(key)
+    try {
+      if (row.sessionKind === 'assistantChat' && !row.projectId) {
+        if (change.action !== 'rename') throw new Error('CAPABILITY_UNSUPPORTED')
+        const ack = await this.connection.call('chats/' + encodeURIComponent(key) + '/rename', { title: change.title })
+        if (!z.object({ schemaVersion: z.literal(1) }).safeParse(ack).success) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
+      } else {
+        const owner = row.logicalSessionId ?? key
+        if (row.sessionKind === 'projectChat' || !row.projectId || !/^(logical|session):/.test(owner)) throw new Error('CAPABILITY_UNSUPPORTED')
+        const path = sessionPath(id.parse(owner))
+        const current = management.parse(await this.connection.call(path + 'management'))
+        const intent = change.action === 'rename' ? 'rename' : change.archived ? 'archive' : 'unarchive'
+        if (this.advertised.get(key) !== row || current.logicalSessionId !== owner || current.task.logicalSessionId !== owner ||
+          current.task.archived !== row.archived || !current.actions[intent].available ||
+          (change.action === 'rename' && current.task.title !== row.title)) throw new Error('TARGET_CHANGED')
+        const requestId = randomUUID()
+        const result = change.action === 'rename'
+          ? await this.connection.call(path + 'update', { requestId, title: change.title, autoTitleEnabled: false })
+          : await this.connection.call(path + 'archive', { requestId, archived: change.archived })
+        const ack = z.object({ requestId: z.literal(requestId), status: z.literal('completed'),
+          entityResult: z.object({ logicalSessionId: z.literal(owner), title: field, archived: z.boolean() }) }).safeParse(result)
+        if (!ack.success || (change.action === 'archive' ? ack.data.entityResult.archived !== change.archived
+          : ack.data.entityResult.title !== change.title)) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
+      }
+      if (change.action === 'rename') row.title = change.title
+      else row.archived = change.archived
+    } finally { this.changes.delete(key) }
+  }
+  async inspect(key: string): Promise<Details> {
+    const path = sessionPath(key) + 'inspector'
+    const [data, header] = await Promise.all([
+      this.connection.call(path).then(raw => overview.parse(raw)),
+      this.connection.call(path + '/read', { resource: 'header', parameters: {} }).then(raw =>
+        z.object({ branchName: field, cwd: field }).parse(raw)).catch(e => {
+          if (e instanceof Error && e.message === 'AUTH_REQUIRED') throw e
+          return undefined
+        })
+    ])
+    if (data.sessionId !== key) throw new Error('TARGET_CHANGED')
+    const { sections, environment, taskDefinition: task } = data
+    const missing: string[] = []
+    if (!sections.artifacts) missing.push('交付物')
+    if (!sections.abilities) missing.push('会话能力')
+    if (!sections.schedules) missing.push('计划')
+    if (!header) missing.push('分支')
+    const roleId = environment?.agentId ?? task?.mainAgentId
+    return { summary: data.summary, projectDescription: data.projectDescription, directory: header?.cwd ?? environment?.cwd,
+      role: task?.agents?.find(a => a.id === roleId)?.name, branch: header?.branchName,
+      focus: sections.focusTasks?.map(row => row.title), files: sections.artifacts, abilities: sections.abilities?.abilities,
+      task: task ? { title: task.title, revision: task.revision, priority: task.priority,
+        lifecycleState: task.lifecycleState, coordinationEnabled: task.coordinationEnabled } : undefined,
+      schedules: sections.schedules?.map(s => ({ name: s.name || s.title || '定时任务', next: s.nextRunAt ?? s.runAt })),
+      missing }
+  }
+  async files(key: string, offset: number) {
+    const raw = await this.connection.call(sessionPath(key) + 'inspector/read', { resource: 'artifacts', parameters: { offset } })
+    const result = filePage.parse(raw)
+    if (result.next && result.next <= offset) throw new Error('INVALID_RESPONSE')
+    return result
+  }
+  async initialPermissions(key: string, sandbox: Sandbox) {
+    const creation = this.creations.get(key)
+    if (!creation) throw new Error('CAPABILITY_UNSUPPORTED')
+    this.creations.delete(key)
+    const approvalPolicy = sandbox === 'danger-full-access' ? 'never' : 'on-request'
+    const response = await this.connection.call(sessionPath(key) + 'composer',
+      { initialPermissions: { ...creation, sandbox, approvalPolicy } })
+    const ack = z.object({ sessionId: z.literal(key), sandbox: z.literal(sandbox), approvalPolicy: z.literal(approvalPolicy) })
+    if (!ack.safeParse(response).success) throw new Error('COMMAND_OUTCOME_UNCERTAIN')
+  }
+  async usage(key: string): Promise<Usage> {
+    const raw = usage.parse(await this.connection.call(sessionPath(key) + 'usage'))
+    if (raw.sessionId !== key) throw new Error('TARGET_CHANGED')
+    const limits = raw.account?.available ? raw.account.rateLimits : null
+    return { context: raw.context ?? undefined, windows: [limits?.primary, limits?.secondary].flatMap(slot =>
+      slot?.usedPercent == null ? [] : [{ usedPercent: slot.usedPercent, minutes: slot.windowDurationMins }]) }
+  }
+  async abilities(key: string) {
+    return abilityList.parse(await this.connection.call(sessionPath(key) + 'inspector/read',
+      { resource: 'abilities', parameters: {} })).abilities
+  }
+  async receipt(key: string, requestId: string) {
+    const r = receipt.parse(await this.connection.call('commands/' + encodeURIComponent(requestId)))
+    if (r.sessionId !== key) throw new Error('TARGET_CHANGED')
+    return r.status
+  }
+  async quick(key: string) {
+    const result = await this.connection.call(sessionPath(key) + 'quick-messages')
+    return z.object({ items: z.array(z.object({ text: z.string() })) }).parse(result).items.slice(0, 8).map(i => i.text)
+  }
+  async history(key: string, anchor: string, around: boolean) {
+    return page(await this.connection.call(sessionPath(key) + 'messages?' +
+      new URLSearchParams(around ? { around: anchor } : { limit: '40', before: anchor })))
+  }
+  open(key: string, emit: (value: Update) => void) { return new Stream(this.connection, key, emit) }
+  close() { this.connection.close() }
+}

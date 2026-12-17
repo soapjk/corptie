@@ -1,0 +1,63 @@
+.manage {height:100%;display:grid;grid-template-rows:minmax(0,1fr)}
+.manage aside {grid-column:1;min-width:0;background:var(--column);border-right:1px solid var(--line);padding:0 12px}
+.manage aside .filter,.manage aside .segmented {margin:0 0 12px}
+.manage aside .segmented button {padding-inline:5px}
+.manage>.boundary {grid-column:2;grid-row:1}
+.manage main {grid-column:3;grid-row:1;overflow:auto;container-type:inline-size;min-width:0}
+.settings-body {max-width:800px;padding:0 30px 42px;margin:0 auto}
+.settings-body h1 {min-height:var(--title);padding:15px 0;margin:0 0 8px;overflow-wrap:anywhere;-webkit-app-region:drag}
+.settings-body .caption,.settings-body>.warning {margin:12px 5px}
+.group {border:1px solid var(--line);background:var(--column);border-radius:14px;overflow:hidden}
+.group section {display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:15px 18px}
+.group section+section {border-top:1px solid var(--line)}
+.group section>div:not(.segmented) {flex:1 1 156px;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
+.group section>:last-child {margin-left:auto}
+.group span {font-size:12px;color:var(--soft);overflow-wrap:anywhere}
+.group button {background:var(--selection);flex-shrink:0}
+.nav-row {width:100%;display:flex;gap:10px;justify-content:flex-start;height:35px;padding-inline:10px;margin-bottom:3px}
+.segmented {display:flex;gap:2px;align-items:center;padding:3px;background:var(--selection);border-radius:9px}
+.segmented button {font-size:12px;flex:1;background:none;border-radius:6px;padding:4px 12px;white-space:nowrap}
+.segmented button[aria-pressed=true] {background:var(--card);box-shadow:var(--shadow)}
+.segmented button:focus-visible {background:var(--focus)}
+
+.manage-actions,.tree-tools,.subheading,.caption.job {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.subheading {margin:24px 0 10px 4px}
+.subheading .caption {margin:0;font-weight:400}
+.operations {margin:14px 0}
+.operations button:not(.primary),.preview-btn {background:var(--hover)}
+.confirm-summary {margin-bottom:18px;overflow-wrap:anywhere}
+.manage .nav-row small {margin-left:auto;color:var(--soft);font-size:11px;flex-shrink:0}
+.manage .nav-row {content-visibility:auto;contain-intrinsic-size:auto 35px}
+.manage .nav-row:focus-visible,.group button:focus-visible,.manage .segmented button:focus-visible {background-color:var(--focus);color:var(--ink)}
+.group span.warning {color:var(--warn)}
+.tree-tools {margin:0 0 12px;gap:12px}
+.tree-tools .filter {flex:1 1 135px}
+.tree-rows code {font-size:11px;color:var(--quiet);user-select:text}
+.tree-rows section {content-visibility:auto;contain-intrinsic-size:auto 72px}
+.tree-rows section>span {max-width:155px}
+.manage-filter,.version-choice,.version-editor {background:var(--hover);padding:7px 9px;border-radius:8px}
+.manage-filter {margin-bottom:12px}
+.manage-filter:focus,.version-choice:focus,.version-editor:focus {background:var(--selection)}
+.version-editor {width:100%;resize:vertical;min-height:90px;max-height:46vh}
+.manage .document-row {height:50px;text-align:left;contain-intrinsic-size:auto 50px}
+.document-row>span {display:grid;gap:2px}
+.manage .document-row small {margin:0}
+.document-row strong {font-weight:500}
+.resource-summary,.text-version {user-select:text;overflow-wrap:anywhere;white-space:pre-wrap}
+.preview-btn {margin-top:14px}
+.text-version {font:inherit;line-height:1.65;padding:18px;border-radius:12px;background:var(--column);border:1px solid var(--line);max-height:55vh;overflow:auto}
+.rail.labeled .nav-button {flex-direction:column;font-size:11px;gap:3px;height:50px;padding:4px 0}
+.navigation-labels {display:flex;justify-content:space-between;width:100%;align-items:center}
+.navigation-labels input {appearance:none;position:relative;width:32px;height:19px;border-radius:12px;background:var(--selection)}
+.navigation-labels input::before {content:"";position:absolute;background:var(--card);border-radius:50%;width:15px;height:15px;top:2px;left:2px;transition:transform .12s ease-out}
+.navigation-labels input:checked {background:var(--ink)}
+.navigation-labels input:checked::before {transform:translateX(13px)}
+.navigation-labels:focus-within {background:var(--focus);border-radius:7px}
+.manage-notices {pointer-events:none;position:fixed;z-index:9;top:12px;right:16px;display:grid;justify-items:end;gap:6px}
+.manage-notices .notification {position:static}
+.manage-notices .notification.error button {pointer-events:auto}
+@container (max-width:520px) {
+  .settings-body {padding-inline:16px}
+  .settings-body .group section {gap:9px;padding:12px}
+  .settings-body .segmented button {padding-inline:7px}
+}

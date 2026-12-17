@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import type { Host } from '../bridge/api'
+import { syncRestriction, type Management, type Schedule, type AutomationRequest, type SyncRequest, type Inventory,
+  type ResourceFilter, type ResourceEdit, type Pin, type ResourceDraft } from '../bridge/management'
+import { actions, id } from '../client/session'
+import type { Connection } from './connection'
+
+type Transport = Pick<Connection, 'call'>
+const field = z.string().nullish().transform(v => v ?? undefined)
+const count = z.int().nonnegative().nullish().transform(v => v ?? undefined)
+const flag = z.boolean().nullish().transform(v => v ?? undefined)
+const name = z.string().nullish().transform(v => v || '未命名')
+const segment = encodeURIComponent
+const resourcePath = (key: string) => 'resources/' + segment(key)
+const automationPath = (key: string) => 'control/automations/' + segment(key)
+const repositoryPath = (key: string) => 'worktrees/repositories/' + segment(key)
+
+export async function readHealth(connection: Transport) {
+  const caps = z.object({ service: z.literal('corptie'), inventoryLists: z.literal(true), readOnly: flag,
+    taskManagement: flag, chatCreation: flag, automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
+    worktreeSync: flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
+  return { automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,
+    worktrees: !!caps.controlWrite && !!caps.worktreeSync && !caps.readOnly, resources: !!caps.resourceLibrary,
+    chat: !!caps.chatCreation, tasks: !!caps.taskManagement }
+}
+const run = z.object({ runId: id, status: z.string(), triggerKind: field, scheduledFor: field, startedAt: field, completedAt: field })
+const schedule = z.object({ id, name, logicalSessionId: id, resourceVersion: z.int().nonnegative(), sessionId: field,
+  status: z.string(), scheduleType: field, runAt: field, intervalSeconds: count, nextRunAt: field, expiresAt: field, updatedAt: field,
+  actions: z.array(z.enum(['run','resume','cancel'])), runs: z.array(run).max(20), runCount: z.int().nonnegative() })
+const receipt = z.object({ requestId: id, kind: z.string(), status: z.string(), errorCode: field,
+  commandResult: z.object({ id, status: z.string() }).optional() })
+const branch = z.object({ branchName: field, isMain: z.boolean(), availability: z.string(), state: z.string().nullish().transform(v => v || ''),
+  dirty: flag, aheadOfMain: count, behindMain: count, pendingIntegration: flag })
+const job = z.object({ id, status: z.string() }).nullish()
+const snapshot = z.object({ repository: z.object({ id }), worktrees: z.array(branch.extend({ id })), latestJob: job })
+const workspace = branch.extend({ worktreeId: id, headOid: field, isProjectMaintenance: flag, taskId: field,
+  ownerTaskId: field, hierarchy: z.unknown().optional(), sessions: z.array(z.unknown()).nullish() }).transform(({ worktreeId, isProjectMaintenance, hierarchy, sessions, taskId, ownerTaskId, ...row }) =>
+  ({ ...row, id: worktreeId, maintenance: isProjectMaintenance, managed: !!(hierarchy || taskId || ownerTaskId || sessions?.length) }))
+const inventory = z.object({ repository: z.object({ id }), inventory: z.object({ worktrees: z.array(workspace) }), latestJob: job })
+const syncResult = z.object({ repositoryId: id, workspaceId: id, action: z.literal('synchronize'),
+  result: z.object({ sourceWorktreeId: id, sourceBranch: z.string(), synchronized: z.boolean(), alreadySynchronized: z.boolean() }) })
+const resource = z.object({ id, title: name, summary: field, projectId: field, projectName: field, sourceSessionId: field,
+  sourceTitle: field, updatedAt: field, status: z.string(), revision: z.int().nonnegative(), currentVersion: z.int().positive(),
+  capabilities: z.array(z.string()) })
+const version = z.object({ version: z.int().positive(), contentHash: z.string().min(1), byteLength: z.int().nonnegative(),
+  mimeType: z.string(), approvalStatus: field, createdAt: field, isKept: z.boolean() })
+const detail = z.object({ resource, versions: z.array(version).max(100), versionsTruncated: z.boolean().default(false) })
+const page = z.object({ items: z.array(resource).max(50), capabilities: z.array(z.string()), nextCursor: z.string().nullish() })
+const chunk = z.object({ artifactId: id, version: z.int(), contentHash: z.string(), encoding: z.string(), content: z.string().max(131072),
+  complete: z.boolean(), range: z.object({ offset: z.int(), byteLength: z.int().nonnegative().max(65536), nextOffset: count }) })
+
+function same(actual: string, expected: string) {
+  if (actual !== expected) throw new Error('TARGET_CHANGED')
+}
+export class RemoteManagement implements Management {
+  constructor(private connection: Transport, private host: Host, private target?: (key: string) => string | undefined) {}
+  async engines() {
+    const data = z.object({ defaultProviderId: field, engines: z.array(z.object({ id, name,
+      enabled: z.boolean(), controlled: z.boolean(), programs: z.array(z.object({ effective: z.boolean() })) })) })
+      .parse(await this.connection.call('provider-settings/engines'))
+    return data.engines.map(({ programs, ...row }) => ({ ...row, current: row.id === data.defaultProviderId,
+      effective: programs.some(p => p.effective) }))
+  }
+  health() { return readHealth(this.connection) }
+  async schedule(scope: string, input: Schedule) {
+    same(scope, this.host.scope)
+    const { sessionId, requestId, text, ...schedule } = input
+    const target = this.target?.(sessionId)
+    if (!this.host.automationCreation || !target) throw new Error('CAPABILITY_UNAVAILABLE')
+    const path = 'sessions/' + segment(id.parse(target)) + '/'
+    const allowed = actions(await this.connection.call(path + 'capabilities'))
+    if (!allowed.schedule || !allowed.send) throw new Error('SCHEDULE_UNAVAILABLE')
+    if (this.target?.(sessionId) !== target) throw new Error('TARGET_CHANGED')
+    if (!(Date.parse(schedule.runAt) > Date.now())) throw new Error('INVALID_SCHEDULE')
+    const raw = await this.connection.call(path + 'messages', { requestId, text, schedule }).catch(async e => {
+      if (['AUTH_REQUIRED','INVALID_SCHEDULE','INVALID_MESSAGE','CAPABILITY_UNSUPPORTED'].includes(e.message)) throw e
+      return this.connection.call('commands/' + requestId).catch(() => { throw new Error('OUTCOME_UNKNOWN') })
+    })
+    const result = receipt.parse(raw)
+    same(result.requestId, requestId)
+    same(result.kind, 'send')
+    if (result.status !== 'accepted') throw new Error('OUTCOME_UNKNOWN')
+  }
+  async automation(key: string) {
+    if (!this.host.automationDetails) throw new Error('CAPABILITY_UNAVAILABLE')
+    const data = schedule.parse(await this.connection.call(automationPath(key)))
+    same(data.id, key)
+    return data
+  }
+  async automationAction(scope: string, input: AutomationRequest) {
+    same(scope, this.host.scope)
+    if (!this.host.automationDetails) throw new Error('CAPABILITY_UNAVAILABLE')
+    const { id, ...command } = input
+    const requestId = randomUUID()
+    // If the connection drops after dispatch, only read the existing receipt.
+    const raw = await this.connection.call(automationPath(id), { ...command, requestId }).catch(async e => {
+      if (e.message === 'AUTH_REQUIRED' || e.message === 'CAPABILITY_UNAVAILABLE') throw e
+      return this.connection.call('commands/' + requestId).catch(() => { throw new Error('OUTCOME_UNKNOWN') })
+    })
+    const r = receipt.parse(raw)
+    same(r.requestId, requestId)
+    same(r.kind, 'automation_' + input.action)
+    if (r.status === 'rejected') throw new Error(r.errorCode || 'REQUEST_DENIED')
+    if (r.status !== 'completed' || !r.commandResult) throw new Error('OUTCOME_UNKNOWN')
+    same(r.commandResult.id, id)
+    if (r.commandResult.status === 'failed') throw new Error('RUN_FAILED')
+    return r.commandResult.status
+  }
+  async inventory(key: string): Promise<Inventory> {
+    if (!this.host.worktrees) {
+      const data = snapshot.parse(await this.connection.call('control/repositories/' + segment(key)))
+      same(data.repository.id, key)
+      return { trees: data.worktrees, writable: false, latestJob: data.latestJob ?? undefined }
+    }
+    const data = inventory.parse(await this.connection.call(repositoryPath(key) + '?forceFresh=true'))
+    same(data.repository.id, key)
+    return { trees: data.inventory.worktrees, writable: true, latestJob: data.latestJob ?? undefined }
+  }
+  async syncTree(scope: string, input: SyncRequest) {
+    same(scope, this.host.scope)
+    const { repository, tree, head, branch } = input
+    const { trees, writable } = await this.inventory(repository)
+    const current = trees.find(t => t.id === tree)
+    if (!current || current.headOid !== head || current.branchName !== branch || syncRestriction(current, writable))
+      throw new Error('WORKTREE_HEAD_CHANGED')
+    const path = repositoryPath(repository) + '/workspaces/' + segment(tree) + '/actions/synchronize'
+    const r = syncResult.parse(await this.connection.call(path, { expectedBranchName: branch, expectedHeadOid: head }))
+    same(r.repositoryId, repository)
+    same(r.workspaceId, tree)
+    same(r.result.sourceWorktreeId, tree)
+    same(r.result.sourceBranch, branch)
+    if (r.result.synchronized === r.result.alreadySynchronized) throw new Error('OUTCOME_UNKNOWN')
+    return r.result.synchronized ? 'synced' as const : 'current' as const
+  }
+  async resources(query: string, status: ResourceFilter, cursor: string | null) {
+    const params = new URLSearchParams({ query, status, limit: '50', sort: 'updated' })
+    if (cursor) params.set('cursor', cursor)
+    const data = page.parse(await this.connection.call('resources?' + params))
+    return { items: data.items, nextCursor: data.nextCursor ?? null, canCreate: data.capabilities.includes('create') }
+  }
+  async resource(key: string) {
+    const data = detail.parse(await this.connection.call(resourcePath(key)))
+    same(data.resource.id, key)
+    return data
+  }
+  async readVersion(pin: Pin, offset: number, readId: string) {
+    const params = new URLSearchParams({ version: String(pin.version), hash: pin.hash, offset: String(offset), readId })
+    const data = chunk.parse(await this.connection.call(resourcePath(pin.id) + '/read?' + params))
+    const { range } = data
+    if (data.artifactId !== pin.id || data.version !== pin.version || data.contentHash !== pin.hash || range.offset !== offset ||
+        (!data.complete && (!range.byteLength || range.nextOffset !== offset + range.byteLength))) throw new Error('TARGET_CHANGED')
+    if (!/^utf-?8$/i.test(data.encoding)) throw new Error('RESOURCE_BINARY')
+    return { text: data.content, next: data.complete ? undefined : range.nextOffset }
+  }
+  async editResource(scope: string, input: ResourceEdit) {
+    same(scope, this.host.scope)
+    const { id, ...command } = input
+    const data = detail.parse(await this.connection.call(resourcePath(id) + '/commands', command))
+    same(data.resource.id, id)
+    return data
+  }
+  async addResource(scope: string, input: ResourceDraft) {
+    same(scope, this.host.scope)
+    const data = detail.parse(await this.connection.call('resources', { ...input, mimeType: 'text/plain' }))
+    same(data.resource.projectId ?? '', input.projectId)
+    return data
+  }
+}

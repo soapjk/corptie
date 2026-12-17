@@ -1,0 +1,63 @@
+import type { Control, Listing } from './api'
+
+export type Run = { runId: string; status: string; triggerKind?: string; scheduledFor?: string; startedAt?: string; completedAt?: string }
+export type AutomationAction = 'run' | 'resume' | 'cancel'
+export type Automation = Control & {
+  resourceVersion: number; logicalSessionId: string; actions: AutomationAction[]
+  runAt?: string; intervalSeconds?: number; runCount: number; runs: Run[]
+}
+export type AutomationRequest = {
+  id: string; logicalSessionId: string; expectedResourceVersion: number; action: AutomationAction; confirmed: true
+}
+export type Tree = {
+  id: string; branchName?: string; headOid?: string; isMain: boolean; maintenance?: boolean; managed?: boolean
+  availability: string; state: string; dirty?: boolean; aheadOfMain?: number; behindMain?: number; pendingIntegration?: boolean
+}
+export type Inventory = { trees: Tree[]; latestJob?: { id: string; status: string }; writable: boolean }
+export type SyncRequest = { repository: string; tree: string; branch: string; head: string; confirmed: true }
+export type ResourceFilter = 'all' | 'draft' | 'approved' | 'delivered' | 'kept'
+export type Resource = {
+  id: string; title: string; summary?: string; projectId?: string; projectName?: string; sourceSessionId?: string
+  sourceTitle?: string; updatedAt?: string; status: string; revision: number; currentVersion: number; capabilities: string[]
+}
+export type Version = {
+  version: number; contentHash: string; byteLength: number; mimeType: string; approvalStatus?: string; createdAt?: string; isKept: boolean
+}
+export type ResourceDetail = { resource: Resource; versions: Version[]; versionsTruncated: boolean }
+export type Pin = { id: string; version: number; hash: string }
+export type ResourceEdit = { id: string; expectedRevision: number } & (
+  { action: 'metadata'; title: string; summary: string } |
+  { action: 'keep' | 'unkeep'; version: number; hash: string } |
+  { action: 'publish'; version: number; hash: string; content: string }
+)
+export type ResourceDraft = { projectId: string; title: string; summary: string; content: string; requestId: string }
+export type Schedule = { sessionId: string; text: string; requestId: string; runAt: string; intervalSeconds?: number; expiresAt?: string }
+export type Health = { automationCreation: boolean; controls: boolean; automationDetails: boolean; worktrees: boolean; resources: boolean; chat: boolean; tasks: boolean }
+export type Engine = { id: string; name: string; enabled: boolean; current: boolean; effective: boolean; controlled: boolean }
+export interface Management {
+  engines(): Promise<Engine[]>
+  schedule(scope: string, input: Schedule): Promise<void>
+  automation(id: string): Promise<Automation>
+  automationAction(scope: string, input: AutomationRequest): Promise<string>
+  inventory(id: string): Promise<Inventory>
+  syncTree(scope: string, input: SyncRequest): Promise<'synced' | 'current'>
+  resources(query: string, status: ResourceFilter, cursor: string | null): Promise<Listing<Resource> & { canCreate: boolean }>
+  resource(id: string): Promise<ResourceDetail>
+  readVersion(pin: Pin, offset: number, readId: string): Promise<{ text: string; next?: number }>
+  editResource(scope: string, change: ResourceEdit): Promise<ResourceDetail>
+  addResource(scope: string, draft: ResourceDraft): Promise<ResourceDetail>
+  health(): Promise<Health>
+}
+
+export function syncRestriction(tree: Tree, writable: boolean) {
+  if (!writable) return '当前设备仅可查看'
+  if (tree.isMain || tree.maintenance) return '维护分支'
+  if (tree.managed) return '请在所属任务中同步'
+  if (tree.availability !== 'available' || !tree.headOid || !tree.branchName) return '分支状态不可用'
+  if (tree.dirty !== false) return tree.dirty ? '请先提交本地改动' : '工作区状态未知'
+  if (tree.behindMain === 0) return '已是最新'
+  return ''
+}
+export function isText(mime: string) {
+  return /^(text\/|application\/(json|xml|yaml|toml|javascript)\b)/i.test(mime)
+}

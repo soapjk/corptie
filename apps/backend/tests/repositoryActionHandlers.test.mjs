@@ -69,6 +69,15 @@ test("workspace mutations require fresh target-worktree inspection and commit pr
   assert.equal(f.calls[2][1].sourceWorktreeId, "tree");
 });
 
+test("device synchronization rejects a moved worktree before mutation", async () => {
+  const f = fixture();
+  f.workspace.headOid = "new";
+  f.workspace.dirty = false;
+  await assert.rejects(f.handlers.performRepositoryWorkspaceAction(f.repository, "tree", "synchronize",
+    { expectedBranchName: "topic", expectedHeadOid: "old" }, { kind: "paired_device" }), { code: "WORKTREE_HEAD_CHANGED" });
+  assert.deepEqual(f.calls.map(([name]) => name), ["inspect"]);
+});
+
 test("deletion forwards explicit irreversible-operation acknowledgements", async () => {
   const f = fixture();
   await f.handlers.performRepositoryWorkspaceAction(f.repository, "tree", "delete", {
