@@ -213,6 +213,12 @@ struct ResidentSessionPageRoot: View {
                         self.liveResizing = false
                         self.current?.inputs.setLiveResizing(false)
                     default:
+                        // Freezing the source page cancels its screenshot and changes the
+                        // action generation before the user can confirm the selection.
+                        if name == NSWindow.didChangeOcclusionStateNotification,
+                           window.isVisible, !window.isMiniaturized, ComposerScreenshot.isCovering(window) {
+                            return
+                        }
                         Task { @MainActor [weak self, weak window] in
                             guard let self, let window, self.view.window === window else { return }
                             if !window.isVisible || !window.occlusionState.contains(.visible) {

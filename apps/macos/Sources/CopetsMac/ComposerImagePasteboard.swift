@@ -23,6 +23,7 @@ enum ComposerImagePasteboard {
     enum Representation: Sendable {
         case file(URL)
         case data(Data)
+        case screenshot(ScreenshotCrop)
     }
 
     struct Image: Sendable {
@@ -182,6 +183,22 @@ enum ComposerImagePasteboard {
         let originalData: Data?
         let sourceByteCount: Int
         switch representation {
+        case .screenshot(let crop):
+            // Only the confirmed crop reaches the image worker. Never publish to the clipboard.
+            guard crop.image.height > 0, crop.image.width <= maximumPixels / crop.image.height,
+                  let image = crop.rendered() else { throw PasteError.unreadable }
+            for format in [UTType.png, .jpeg] {
+                try Task.checkCancellation()
+                let bytes = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(bytes, format.identifier as CFString, 1, nil)
+                else { continue }
+                let options = [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary
+                CGImageDestinationAddImage(destination, image, format == .jpeg ? options : nil)
+                if CGImageDestinationFinalize(destination), bytes.length <= maximumBytes {
+                    return try prepareImage(.data(bytes as Data))
+                }
+            }
+            throw PasteError.unreadable
         case .file(let url):
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values.isRegularFile == true, let count = values.fileSize,

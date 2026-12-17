@@ -252,6 +252,7 @@ struct UnifiedConversationCreateView: View {
     private var catalog: ProviderCatalogStore? { draftState.catalog(local: localCatalog, directory: directory) }
     private var directory: DesktopProjectDirectory { backend.appState.deviceProjects }
     @ObservedObject private var draftState: UnifiedCreationDraft
+    @State private var screenshot = ComposerScreenshot()
     var onSent: (TaskSession, String) -> Void
     @State private var hasSendableText = false
     private var parentTaskID: String? { draftState.parentTaskID }
@@ -440,7 +441,10 @@ struct UnifiedConversationCreateView: View {
         .onChange(of: submissionStarted) { _, started in
             if started { draftState.editor.suspendPresentation() }
         }
-        .onDisappear { draftState.editor.suspendPresentation() }
+        .onDisappear {
+            screenshot.cancel()
+            draftState.editor.suspendPresentation()
+        }
     }
 
     private var optionsError: Error? {
@@ -471,7 +475,8 @@ struct UnifiedConversationCreateView: View {
                 guard !submissionStarted, self.catalog === source, revision == draftState.optionsRevision else { return }
                 draftState.choose(choice, models: models)
             }, logo: { id in ProviderBrandIcon.image(for: id, providers: available).map { Image(nsImage: $0) } },
-            addImages: { choosingImages = true }, importing: draftState.importingLocalImages,
+            addImages: { choosingImages = true }, takeScreenshot: takeScreenshot,
+            screenshotDisabledReason: screenshotDisabledReason, importing: draftState.importingLocalImages,
             canSend: !submissionStarted && !busy && !draftState.importingLocalImages && validation == nil
                 && (hasSendableText || !imageURLs.isEmpty),
             busy: busy, submit: submit, content: content) {
@@ -498,12 +503,32 @@ struct UnifiedConversationCreateView: View {
         draftState.reconcile(roles: roles, catalog: catalog)
     }
 
+    private var screenshotDisabledReason: String? {
+        if imageURLs.count >= ComposerShellMetrics.maximumAttachments { return ComposerImagePasteboard.PasteError.full.message }
+        // A paired host reports image support on the created session, not in its creation catalog.
+        guard let selectedProvider, draftState.usesWorkspace || selectedProvider.supports("conversation.send.image")
+        else { return ComposerImagePasteboard.PasteError.unsupported.message }
+        return nil
+    }
+
+    private func takeScreenshot() {
+        guard !submissionStarted, !busy, !draftState.importingLocalImages, screenshotDisabledReason == nil else { return }
+        let revision = draftState.optionsRevision
+        screenshot.start { snapshot in
+            guard draftState.isPresented, revision == draftState.optionsRevision, screenshotDisabledReason == nil else { return }
+            addLocalImages(snapshot)
+        } onFailure: { message in
+            draftState.error = message
+        }
+    }
+
     private func addLocalImages(_ snapshot: ComposerImagePasteboard.Snapshot) {
         guard !submissionStarted, !draftState.importingLocalImages else { return }
         draftState.importingLocalImages = true
         Task {
             defer { draftState.importingLocalImages = false }
-            let batch = await ComposerImagePreparation.shared.prepare(snapshot, capacity: max(0, 8 - imageURLs.count))
+            let batch = await ComposerImagePreparation.shared.prepare(snapshot,
+                capacity: max(0, ComposerShellMetrics.maximumAttachments - imageURLs.count))
             defer { batch.cleanup() }
             for prepared in batch.images {
                 do {

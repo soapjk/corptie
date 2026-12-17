@@ -17,7 +17,7 @@ final class ComposerToolbarLayoutTests: XCTestCase {
                                      reasoningLevel: "xhigh", serviceTier: "fast"),
                     catalog: nil, permission: .init(sandbox: "workspace-write", approval: "on-request"),
                     selectPermission: { _ in }, load: { _, _ in throw CancellationError() }, select: { _, _ in },
-                    addImages: {}, importing: false, canSend: true, busy: false, submit: {}) {
+                    addImages: {}, takeScreenshot: {}, importing: false, canSend: true, busy: false, submit: {}) {
                         ConversationCreationEditor { Color.clear } attachments: { EmptyView() }
                     } usage: { Text("96%") }
                 return NSHostingView(rootView: composer.frame(width: width).environment(\.colorScheme, scheme)).fittingSize
