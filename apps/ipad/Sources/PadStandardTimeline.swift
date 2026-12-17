@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Observation
+import CorptieConversation
 
 /// Isolated candidate sharing only the presentation contract, not ChatLayout.
 /// Frame observations never feed back into row sizes or scroll offset loops.
@@ -37,6 +38,11 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                             .id(id)
                     }
                 }
+                .environment(\.padMessageRendering, PadMessageRendering(worker: reader.worker) {
+                    guard placed, !policy.interacting, !policy.followsLatest,
+                          pendingRestore == nil else { return }
+                    pendingRestore = readingPosition()
+                })
                 .scrollTargetLayout()
                 .frame(width: viewport.size.width)
                 .padding(.top, PadTimelineLayoutMetrics.verticalPadding)
@@ -354,6 +360,7 @@ private struct StandardTimelineMetrics: Equatable {
     }
 }
 @MainActor @Observable private final class StandardTimelineReader {
+    @ObservationIgnored lazy var worker = ConversationMessageRenderer()
     @ObservationIgnored var imageGeometryCommits: [@MainActor () -> Void] = []
     @ObservationIgnored var lastDiagnosticSample: TimeInterval = 0
     @ObservationIgnored var awaitingKeyboardLayout = false

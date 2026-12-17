@@ -3,9 +3,19 @@ import UIKit
 import CorptieConversation
 import CorptieClientCore
 
+/// One worker and one reading-position callback for the life of a timeline.
+struct PadMessageRendering: Equatable, Sendable {
+    let worker: ConversationMessageRenderer
+    let willUpdate: @MainActor @Sendable () -> Void
+    static let fallback = Self(worker: ConversationMessageRenderer(), willUpdate: {})
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.worker === rhs.worker }
+}
+
 extension EnvironmentValues {
     @Entry var conversationLiveInsertionTime: CFTimeInterval? = nil
     @Entry var padResizeLane: PadTimelineLane? = nil
+    @Entry var padMessageRendering: PadMessageRendering = .fallback
 }
 
 /// UIKit is only the selectable/measurable leaf. Markdown and card styling are shared.
@@ -16,13 +26,18 @@ struct PadMessageText: UIViewRepresentable {
     var boundary: MessageTextBoundary = .both
     var openLink: ((URL) -> Void)? = nil
     var animatedMessageID: String?
+    let prepared: ConversationMessageRenderer.Fragment?
+    let preparedWidth: CGFloat?
     let completedProse: Bool
     @Binding var isTextSelectionEnabled: Bool
 
     init(text: String, fromUser: Bool, steps: [ConversationExecutionStep]? = nil,
          isTextSelectionEnabled: Binding<Bool> = .constant(false), openLink: ((URL) -> Void)? = nil,
          boundary: MessageTextBoundary = .both, animatedMessageID: String? = nil,
-         completedProse: Bool = false) {
+         completedProse: Bool = false, prepared: ConversationMessageRenderer.Fragment? = nil,
+         preparedWidth: CGFloat? = nil) {
+        self.prepared = prepared
+        self.preparedWidth = preparedWidth
         self.completedProse = completedProse
         self.text = text
         self.fromUser = fromUser
@@ -157,6 +172,13 @@ struct PadMessageText: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    private func entry(skin: ConversationSkin) -> PadMessageLayout.Entry {
+        if let value = prepared?.text {
+            return PadMessageLayout.Entry(attributed: value.value, naturalWidth: preparedWidth ?? 0)
+        }
+        return PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary, skin: skin)
+    }
+
     func makeUIView(context: Context) -> UIView {
         let view: MathCopyTextView
         if animatedMessageID != nil {
@@ -181,7 +203,7 @@ struct PadMessageText: UIViewRepresentable {
         view.delegate = context.coordinator
         if completedProse, !fromUser, steps == nil, view.appendStorage != nil,
            let lane = context.environment.padResizeLane, lane.allowsPreview {
-            let entry = PadMessageLayout.entry(text: text, style: .agent, boundary: boundary, skin: context.environment.conversationSkin)
+            let entry = self.entry(skin: context.environment.conversationSkin)
             context.coordinator.initialEntry = entry
             if entry.attributed.length >= ConversationTextMeasurement.PreviewPolicy.minimumLength {
                 return PadProseResizeHost(textView: view)
@@ -233,8 +255,7 @@ struct PadMessageText: UIViewRepresentable {
                 return ["Subagent started": "子 agent 已启动", "Subagent follow-up sent": "已发送后续指令", "Subagent completed": "子 agent 已完成", "Subagent status unknown": "子 agent 状态待确认"][key] ?? key
             })
         } else {
-            let entry = context.coordinator.initialEntry ??
-                PadMessageLayout.entry(text: text, style: fromUser ? .user : .agent, boundary: boundary, skin: skin)
+            let entry = context.coordinator.initialEntry ?? self.entry(skin: skin)
             context.coordinator.initialEntry = nil
             context.coordinator.layoutEntry = entry
             if let streaming = view as? MathCopyTextView, streaming.appendStorage != nil {
@@ -270,6 +291,10 @@ struct PadMessageText: UIViewRepresentable {
             targetWidth = maxAllowedWidth
         }
         if let entry = context.coordinator.layoutEntry {
+            if let prepared, let value = prepared.text, entry.attributed === value.value,
+               preparedWidth == targetWidth, prepared.height.isFinite, prepared.height > 0 {
+                return CGSize(width: targetWidth, height: prepared.height)
+            }
             if completedProse, !isTextSelectionEnabled,
                let accepted = context.coordinator.acceptedSize(for: entry, width: targetWidth),
                context.coordinator.animatedMessageID == animatedMessageID, context.coordinator.boundary == boundary,

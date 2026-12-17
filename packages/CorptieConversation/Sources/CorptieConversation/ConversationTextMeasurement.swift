@@ -12,6 +12,26 @@ public actor ConversationTextMeasurement {
     /// measure concurrently without sharing a TextKit object graph.
     public init() {}
 
+    /// A short-lived, unattached TextKit graph for the cold render. Never
+    /// borrow the text storage or layout manager of a displayed view.
+    nonisolated static func size(of text: NSAttributedString, width: CGFloat) -> CGSize {
+        guard text.length > 0 else { return .zero }
+        let storage = NSTextStorage(attributedString: text)
+        let manager = NSLayoutManager()
+        #if os(macOS)
+        manager.backgroundLayoutEnabled = false
+        #endif
+        manager.usesFontLeading = true
+        let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.lineBreakMode = .byWordWrapping
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        let bounds = manager.usedRect(for: container)
+        return CGSize(width: ceil(bounds.width), height: ceil(bounds.height))
+    }
+
     public final class Source: Sendable {
         fileprivate let value: AttributedString
         fileprivate let length: Int

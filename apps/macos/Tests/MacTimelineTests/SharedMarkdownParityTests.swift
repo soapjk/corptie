@@ -24,9 +24,16 @@ final class SharedMarkdownParityTests: XCTestCase {
             for (native, shared) in styles {
                 let expected = FrozenPreExtractionMarkdown.make(text: text, style: native)
                 let actual = MessageMarkdown.make(text: text, style: shared)
-                // Only exterior paragraph spacing is intentionally different.
-                // Semantic text, fonts, links and interior runs retain parity.
+                // Retain the independent oracle for every run, including code
+                // metrics. Only these two tokens in the Swift fixture change color.
                 let normalized = NSMutableAttributedString(attributedString: expected)
+                if shared != .process, text.hasPrefix("```swift\n") {
+                    for (token, color) in [("let", NSColor.systemPurple), ("\"**literal**\"", NSColor.systemRed)] {
+                        let range = (normalized.string as NSString).range(of: token)
+                        guard range.location != NSNotFound else { return XCTFail("Missing code token \(token)") }
+                        normalized.addAttribute(.foregroundColor, value: color, range: range)
+                    }
+                }
                 if shared != .process, (text.hasSuffix("```") || text.hasSuffix("~~~")),
                    normalized.string.hasSuffix("\n") {
                     // The frozen renderer emitted a newline for the invisible

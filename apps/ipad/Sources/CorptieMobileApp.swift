@@ -802,6 +802,7 @@ struct ConversationView: View {
             imageStore: messageImages,
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
+            renderSessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID,
             row: { id, width in timelineRow(id: id, width: width) },
             composer: EmptyView(),
             onScrollView: { timelineScrollView = $0 },
@@ -2310,6 +2311,15 @@ struct MobileMessageBubble: View {
     @State private var selectedResource: ConversationLocalResource?
     @State private var selectedGallery: MobileImageGalleryPreview?
     @State private var linkFailed = false
+    @Environment(\.padMessageRendering) private var rendering
+    @State private var rendered: ConversationMessageRenderer.Snapshot?
+
+    private struct RenderKey: Equatable {
+        let request: ConversationMessageRenderer.Request
+        let lane: CGFloat
+        let geometry: [MessageImageGeometry?]
+        let fullLane, suggestions, handlers, voice: Bool
+    }
 
     private var localResources: [ConversationLocalResource] {
         ConversationLocalResourceCache.shared.resources(messageID: message.id, text: rawDisplayText)
@@ -2336,12 +2346,6 @@ struct MobileMessageBubble: View {
     private var displayText: String {
         return MessageImageGalleryLayout.bodyText(ConversationMessageImageReference.removing(imageReferences, from: rawDisplayText),
             hasImages: !message.images.isEmpty)
-    }
-    private func contentBlocks(_ displayText: String) -> [ConversationLocatedContentBlock] {
-        guard displayText.contains("|") || (message.type == "agentMessage" && displayText.contains("```corptie-chart"))
-        else { return [.init(messageID: message.id, startUTF16: 0, content: .markdown(displayText))] }
-        return ConversationChartBlockCache.shared.locatedBlocks(
-            messageID: message.id, authoritativeText: displayText)
     }
     private var attachments: [ClientMessageImage] {
         groupedMessages.isEmpty ? message.images : groupedMessages.flatMap(\.images)
@@ -2371,18 +2375,20 @@ struct MobileMessageBubble: View {
         !fromUser && message.messageOrigin != "scheduled_task" && messageSkin.surface(for: .assistant) == .plain
     }
 
-    private func resolvedCardWidth(_ displayText: String) -> CGFloat {
+    private func resolvedCardWidth(_ content: ConversationMessageRenderer.Content?,
+                                   geometry: [MessageImageGeometry?]) -> CGFloat {
+        let bodyWidth = content?.fullWidth == false ? content?.naturalWidth ?? 0 : MessageBubbleWidthPolicy.fullWidthBody
         let minimum: CGFloat = fromUser && message.messageHandlers?.isEmpty == false ? 260
             : message.audio != nil ? ConversationVoicePlayback.minimumWidth : 0
         let availableLane = laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth
         if usesFullLane { return PadMessageLayout.fullLaneCardWidth(availableLane) }
-        if !attachments.isEmpty || !galleryResources.isEmpty {
+        if !geometry.isEmpty {
             return MessageImageGalleryLayout.cardWidth(
-                bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent)),
-                geometries: imageGeometries, laneWidth: availableLane)
+                bodyWidth: max(minimum, bodyWidth),
+                geometries: geometry, laneWidth: availableLane)
         }
         return MessageBubbleWidthPolicy.cardWidth(
-            bodyWidth: max(minimum, PadMessageLayout.bodyWidth(text: displayText, style: fromUser ? .user : .agent)),
+            bodyWidth: max(minimum, bodyWidth),
             hasAttachments: !suggestedReplies.isEmpty,
             laneWidth: availableLane)
     }
@@ -2391,9 +2397,18 @@ struct MobileMessageBubble: View {
         let timestamp = ConversationTimestampText.messageLabel(createdAt: message.createdAt)
         let audio = fromUser && message.withdrawn != true ? message.audio : nil
         let displayText = self.displayText
-        let blocks = contentBlocks(displayText)
+        let request = ConversationMessageRenderer.Request(sessionID: resourceSessionID, messageID: message.id,
+            text: displayText, style: fromUser ? .user : .agent,
+            typography: messageSkin.typography(for: fromUser ? .user : .assistant))
+        let key = RenderKey(request: request, lane: laneWidth, geometry: imageGeometries, fullLane: usesFullLane,
+                            suggestions: !suggestedReplies.isEmpty, handlers: message.messageHandlers?.isEmpty == false,
+                            voice: message.audio != nil)
+        let ready = rendered.flatMap { snapshot in
+            snapshot.content.request.canDisplayWhilePreparing(request) ? snapshot : nil
+        }
+        let blocks = ready?.fragments ?? []
         let resourceLinks = localResources.filter { !$0.isImage }.prefix(8)
-        let cardWidth = resolvedCardWidth(displayText)
+        let cardWidth = resolvedCardWidth(ready?.content, geometry: key.geometry)
         let copyText = ConversationMessageDisplayText.copyText(
             type: message.type, authoritativeText: message.text,
             presentationText: message.presentationText, displayedText: displayText)
@@ -2427,7 +2442,11 @@ struct MobileMessageBubble: View {
                             Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 180)
                         }
                     }
-                    if !attachments.isEmpty || !galleryResources.isEmpty { attachmentStrip }
+                    if !key.geometry.isEmpty {
+                        let width = cardWidth - MessageBubbleWidthPolicy.horizontalPadding
+                        attachmentStrip(layout: ready?.gallery(matching: key.geometry, width: width)
+                            ?? MessageImageGalleryLayout.layout(geometries: key.geometry, width: width))
+                    }
                 } prose: { isTextSelectionEnabled in
                     if let audio {
                         let scope = connection.automationNotificationScope
@@ -2440,9 +2459,12 @@ struct MobileMessageBubble: View {
                         }
                         .id([resourceSessionID, message.id, connection.serverID, connection.deviceID ?? ""])
                     }
-                    ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                        let boundary = MessageTextBoundary.fragment(index: index, count: blocks.count)
-                        switch block.content {
+                    if ready == nil && !displayText.isEmpty {
+                        Color.clear.frame(height: 22).accessibilityHidden(true)
+                    }
+                    ForEach(blocks) { fragment in
+                        let boundary = fragment.boundary
+                        switch fragment.block.content {
                         case .markdown(let text):
                             // Whitespace-only fragments around a table/image
                             // must not create a zero-height child plus a
@@ -2456,24 +2478,27 @@ struct MobileMessageBubble: View {
                                         (message.turnStatus == "complete" || message.turnStatus == "completed") &&
                                         message.audio == nil && message.replyAssociation == nil &&
                                         message.messageHandlers?.isEmpty != false && message.options?.isEmpty != false &&
-                                        resourceLinks.isEmpty && attachments.isEmpty && imageReferences.isEmpty)
+                                        resourceLinks.isEmpty && attachments.isEmpty && imageReferences.isEmpty,
+                                    prepared: fragment, preparedWidth: ready?.width)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         case .chart(let spec, _):
-                            ConversationChartView(spec: spec)
+                            ConversationChartView(spec: spec, plot: fragment.plot)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         case .table(let table):
-                            ConversationMarkdownTableView(table: table,
-                                layout: .measured(table, width: cardWidth - MessageBubbleWidthPolicy.horizontalPadding,
-                                    style: fromUser ? .user : .agent, typography: messageSkin.typography(for: .assistant)),
-                                allowsSelection: isTextSelectionEnabled.wrappedValue,
-                                openLink: openMessageLink,
-                                selectText: { isTextSelectionEnabled.wrappedValue = true })
+                            if let layout = fragment.table {
+                                ConversationMarkdownTableView(table: table, layout: layout,
+                                    viewportWidth: max(20, cardWidth - MessageBubbleWidthPolicy.horizontalPadding),
+                                    allowsSelection: isTextSelectionEnabled.wrappedValue,
+                                    openLink: openMessageLink,
+                                    selectText: { isTextSelectionEnabled.wrappedValue = true })
+                            }
                         case .invalidChart(let original, let reason):
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(reason).font(.caption2).foregroundStyle(.secondary)
                                 PadMessageText(text: original, fromUser: false,
-                                    isTextSelectionEnabled: isTextSelectionEnabled, boundary: boundary)
+                                    isTextSelectionEnabled: isTextSelectionEnabled, boundary: boundary,
+                                    prepared: fragment, preparedWidth: ready?.width)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -2524,6 +2549,14 @@ struct MobileMessageBubble: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-message")
+        .task(id: key) {
+            guard let content = try? await rendering.worker.prepare(request), !Task.isCancelled else { return }
+            let width = resolvedCardWidth(content, geometry: key.geometry) - MessageBubbleWidthPolicy.horizontalPadding
+            guard let result = try? await rendering.worker.layout(content, width: width, images: key.geometry),
+                  !Task.isCancelled else { return }
+            rendering.willUpdate()
+            rendered = result
+        }
         .sheet(item: $forkSelection) { selection in
             ConversationForkSheet(selection: selection, localize: { NSLocalizedString($0, comment: "") }, load: {
                 let api = ClientSessionForkAPI(transport: try await connection.transport(), route: .pairedDevice)
@@ -2563,9 +2596,9 @@ struct MobileMessageBubble: View {
         }
     }
 
-    private var attachmentStrip: some View {
+    private func attachmentStrip(layout: MessageImageGalleryLayout.Layout) -> some View {
         let count = attachments.count + galleryResources.count
-        let frames = imageLayout.frames
+        let frames = layout.frames
         return ZStack(alignment: .topLeading) {
             ForEach(Array(frames.enumerated()), id: \.offset) { index, frame in
                 if index < attachments.count {
@@ -2603,13 +2636,6 @@ struct MobileMessageBubble: View {
                 return images.geometry(sessionID: resourceSessionID, managedPath: local?.path ?? resource.url.absoluteString,
                     itemID: message.id)
             }
-    }
-
-    private var imageLayout: MessageImageGalleryLayout.Layout {
-        let available = MessageBubbleWidthPolicy.fullAvailableWidth(
-            laneWidth: laneWidth > 0 ? laneWidth : MessageBubbleWidthPolicy.maximumWidth)
-        return MessageImageGalleryLayout.layout(geometries: imageGeometries,
-            width: available - MessageBubbleWidthPolicy.horizontalPadding)
     }
 
     private func outgoingPreview(device: String, messageID: String, index: Int) -> UIImage? {

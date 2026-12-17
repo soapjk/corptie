@@ -1,7 +1,7 @@
 import Foundation
 
 /// Immutable reading metrics. No state observation, persistence or cache keys.
-public struct ConversationTypography: Equatable, Sendable {
+public struct ConversationTypography: Hashable, Sendable {
     public let isReading: Bool
     public let bodySize: CGFloat
     public let userBodySize: CGFloat

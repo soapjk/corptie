@@ -15,7 +15,29 @@ struct TelegramTimeline: NSViewRepresentable {
     @State private var disclosureRevision: UInt64 = 0
     @Environment(\.conversationSkin) private var skin
 
+    private struct RowVersion: Equatable, Sendable {
+        let revision: Int
+        let expanded: Bool
+        let phase: String?
+        let identity: ConversationReplyIdentity?
+        let streaming: Bool
+        let actions: Bool
+        let invalidate: Bool
+
+        init(_ row: AppKitChatTimelineRow, invalidate: Bool = false) {
+            revision = row.contentRevision
+            expanded = row.isExpanded
+            phase = row.phaseButtonTitle
+            identity = row.replyIdentity
+            streaming = row.isStreamingReply
+            actions = row.showsReplyActions
+            self.invalidate = invalidate
+        }
+    }
+
     @MainActor final class Coordinator: NSObject {
+        let planner = ConversationTimelinePlanner()
+        var planning: Task<Void, Never>?
         var session: String?
         var revision: UInt64?
         var disclosureRevision: UInt64 = 0
@@ -294,6 +316,7 @@ struct TelegramTimeline: NSViewRepresentable {
             return { position.textOrigin(in: $0) }
         }
         state.readingSpace = reading
+        table.renderingReadingSpace = reading
         table.instantRowGeometry = true
         table.changeCoordinator = { [weak reading] change in
             if let reading { reading.perform(change) } else { change() }
@@ -310,6 +333,7 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         table.scrollDidUpdate = { [weak table, weak state] _ in
             guard let table else { return }
+            table.prefetchNeighbors()
             #if CORPTIE_RESIZE_PROFILE
             if !table.limitResizeWork { table.prepareEnteringRows() }
             #endif
@@ -320,6 +344,9 @@ struct TelegramTimeline: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ table: TableView, coordinator: Coordinator) {
+        coordinator.planning?.cancel()
+        coordinator.planning = nil
+        (table as? TelegramTimelineTableView)?.cancelRendering()
         (table as? TelegramTimelineTableView)?.cancelResize()
         table.scrollDidUpdate = nil
         table.changeCoordinator = nil
@@ -388,6 +415,13 @@ struct TelegramTimeline: NSViewRepresentable {
 
     func updateNSView(_ table: TableView, context: Context) {
         let state = context.coordinator
+        state.planning?.cancel()
+        state.planning = nil
+        apply(to: table, state: state)
+    }
+
+    private func apply(to table: TableView, state: Coordinator,
+                       planned: (rows: [AppKitChatTimelineRow], changes: ConversationTimelinePlanner.Changes)? = nil) {
         state.positionChanged = input.onPositionChange
         state.requestEarlierFromWheel = input.hasMoreHistory ? input.onNearTop : nil
         state.nearTop = input.hasMoreHistory ? { table in
@@ -463,7 +497,27 @@ struct TelegramTimeline: NSViewRepresentable {
             let preparingHistory = state.remainingPrefix > 0
             state.stopHistoryPreparation()
             state.remainingPrefix = 0
-            let projected = processRows(input.rows)
+            let projected = planned?.rows ?? processRows(input.rows)
+            func priorVersions() -> [(String, RowVersion)] {
+                old.enumerated().map { i, row in
+                    (row.id, RowVersion(row, invalidate: presentationChanged ||
+                        (state.deferredTail != nil && i == old.count - 1)))
+                }
+            }
+            // The common streaming tail is already O(1). For long transcripts
+            // compare detached value snapshots away from the UI executor.
+            if planned == nil, !newSession, !preparingHistory, max(old.count, projected.count) > 64 {
+                let before = priorVersions()
+                let after = projected.map { ($0.id, RowVersion($0)) }
+                let planner = state.planner
+                state.planning = Task { @MainActor [weak state, weak table] in
+                    guard let changes = try? await planner.changes(from: before, to: after),
+                          !Task.isCancelled, let table, let state else { return }
+                    state.planning = nil
+                    apply(to: table, state: state, planned: (projected, changes))
+                }
+                return
+            }
             var next = projected
             var deleted: [Int] = []
             var inserted: [(Int, TableRowItem)] = []
@@ -495,42 +549,11 @@ struct TelegramTimeline: NSViewRepresentable {
                     next = Array(next[start...])
                 }
                 ChatPerformanceRecorder.shared.increment(.timelineStructureDiffs)
-                let changes = next.difference(from: old, by: { $0.id == $1.id })
-                for change in changes.removals {
-                    if case let .remove(index, _, _) = change { deleted.append(index) }
-                }
-                for change in changes.insertions {
-                    if case let .insert(index, _, _) = change {
-                        inserted.append((index, item(index)))
-                    }
-                }
-                var removed = deleted.makeIterator()
-                var added = inserted.makeIterator()
-                var nextRemoved = removed.next()
-                var nextAdded = added.next()?.0
-                var previous = 0
-                for index in next.indices {
-                    if nextAdded == index {
-                        nextAdded = added.next()?.0
-                        continue
-                    }
-                    while nextRemoved == previous {
-                        previous += 1
-                        nextRemoved = removed.next()
-                    }
-                    // A structural edit can move the pending reply away from
-                    // row 1 even when the server revision has not changed.
-                    if presentationChanged || (state.deferredTail != nil && previous == old.count - 1)
-                        || old[previous].contentRevision != next[index].contentRevision
-                        || old[previous].isExpanded != next[index].isExpanded
-                        || old[previous].phaseButtonTitle != next[index].phaseButtonTitle
-                        || old[previous].replyIdentity != next[index].replyIdentity
-                        || old[previous].isStreamingReply != next[index].isStreamingReply
-                        || old[previous].showsReplyActions != next[index].showsReplyActions {
-                        updated.append((index, item(index)))
-                    }
-                    previous += 1
-                }
+                let delta = planned?.changes ?? ConversationTimelinePlanner.compare(
+                    from: priorVersions(), to: next.map { ($0.id, RowVersion($0)) })
+                deleted = delta.deletions
+                inserted = delta.insertions.map { ($0, item($0)) }
+                updated = delta.replacements.map { ($0, item($0)) }
             }
             // Telegram numbers the bottom spacer zero, then messages newest first.
             // Corptie projects its rows oldest first. Translate each edit once.
@@ -663,6 +686,72 @@ struct TimelineResizeTimer {
 #endif
 
 final class TelegramTimelineTableView: TableView {
+    fileprivate let messageRenderer = ConversationMessageRenderer {
+        ClickableMessageText.rewriteLinks(in: $0, baseDirectory: nil)
+    }
+    fileprivate weak var renderingReadingSpace: ChatReadingSpace?
+    private let renderedCells = NSHashTable<TelegramMessageCell>.weakObjects()
+    private var flushScheduled = false
+    private var prefetch: Task<Void, Never>?
+    private var lastRange: NSRange?
+
+    fileprivate func cancelRendering() {
+        renderingReadingSpace = nil
+        renderedCells.removeAllObjects()
+        prefetch?.cancel()
+        lastRange = nil
+    }
+
+    fileprivate func prefetchNeighbors() {
+        let range = visibleRows()
+        guard range != lastRange, range.location != NSNotFound, range.length > 0,
+              range.location < count, range.length <= count - range.location else { return }
+        lastRange = range
+        prefetch?.cancel()
+        let requests = ConversationTimelinePlanner.neighbors(
+            of: range.location..<NSMaxRange(range), count: count).compactMap { i -> ConversationMessageRenderer.Request? in
+            guard let model = optionalItem(at: i) as? TelegramTimelineItem,
+                  model.row.nativeStyle != .process, !model.row.nativeText.isEmpty,
+                  !model.row.isStreamingReply, MacSharedMessageTextCard.supports(model.row) else { return nil }
+            let row = model.row
+            return .init(sessionID: row.sessionID ?? "", messageID: row.id, text: row.nativeText,
+                         style: row.nativeStyle == .user ? .user : .agent,
+                         typography: row.readingTypography(model.skin.typography(for: row.nativeStyle == .user ? .user : .assistant)))
+        }
+        prefetch = Task(priority: .utility) { [messageRenderer] in
+            for request in requests {
+                guard !Task.isCancelled else { return }
+                _ = try? await messageRenderer.prepare(request)
+            }
+        }
+    }
+
+    fileprivate func bodyReady(_ cell: TelegramMessageCell) {
+        renderedCells.add(cell)
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.flushScheduled = false
+            let cells = self.renderedCells.allObjects
+            self.renderedCells.removeAllObjects()
+            guard !cells.isEmpty else { return }
+            self.renderingReadingSpace?.performStreamingUpdate {
+                var indexes = IndexSet()
+                for cell in cells {
+                    guard let model = cell.model, model.mountedCell === cell,
+                          let index = self.timelineIndex(of: model),
+                          let body = cell.content as? AppKitSharedMessageTextCell,
+                          body.commitPreparedBody() else { continue }
+                    indexes.insert(index)
+                }
+                if !indexes.isEmpty {
+                    self.updateAutomaticRowHeights(indexes, resettingContainersAt: [])
+                }
+            }
+        }
+    }
+
     @MainActor private struct ResizeRequest {
         weak var cell: TelegramMessageCell?
         weak var model: TelegramTimelineItem?
@@ -1381,6 +1470,7 @@ final class TelegramTimelineTableView: TableView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        cancelReadingTarget()
         forgetReadingPosition()
         // An underfilled document has no bounds change. Animated line-wheel
         // scrolling also bypasses TableView's bounds-based pagination handler.
@@ -1439,7 +1529,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
     @MainActor fileprivate weak var mountedCell: TelegramMessageCell?
     // TGUIKit uses an estimate for preparing the initial page before AppKit installs its rows.
     override var height: CGFloat {
-        MainActor.assumeIsolated { mountedCell.map { max(1, $0.frame.height) } ?? 60 }
+        MainActor.assumeIsolated { mountedCell.map { max(1, $0.frame.height) } ?? MacSharedMessageTextCard.estimatedHeight }
     }
     override var accessibilityLabel: String? { row.title.isEmpty ? row.nativeText : row.title }
     override var accessibilityIncludesChildren: Bool { true }
@@ -1462,7 +1552,8 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
         super.init(NSSize(width: width, height: 0), stableId: row.id)
     }
 
-    @MainActor func cell(width: CGFloat, preview: Bool = false, reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
+    @MainActor func cell(width: CGFloat, preview: Bool = false, worker: ConversationMessageRenderer? = nil,
+                          reusing existing: (NSTableCellView & AppKitChatRowRendering)? = nil) -> NSTableCellView & AppKitChatRowRendering {
         let identifier = NSUserInterfaceItemIdentifier("corptie.telegramTimeline")
         let cell: NSTableCellView & AppKitChatRowRendering
         if MacSharedMessageTextCard.supports(row) {
@@ -1471,6 +1562,7 @@ fileprivate final class TelegramTimelineItem: TableRowItem, @unchecked Sendable 
             cell = existing as? AppKitChatNativeTextCell ?? AppKitChatNativeTextCell(identifier: identifier)
         }
         (cell as? AppKitSharedMessageTextCell)?.allowsProsePreview = preview
+        (cell as? AppKitSharedMessageTextCell)?.messageRenderer = worker
         cell.updateAppearance(skin: skin)
         cell.setContent(row, availableWidth: width, baseDirectory: baseDirectory, onToggleExpansion: toggle, onAction: action)
         return cell
@@ -1539,7 +1631,11 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         self.model = model
         model.mountedCell = self
         let lane = model.readingLane(viewportWidth: width)
-        let renderer = model.cell(width: max(1, lane.width), preview: timeline?.allowsProsePreview == true, reusing: content)
+        let renderer = model.cell(width: max(1, lane.width), preview: timeline?.allowsProsePreview == true, worker: timeline?.messageRenderer, reusing: content)
+        (renderer as? AppKitSharedMessageTextCell)?.scheduleBodyCommit = { [weak self, weak model] in
+            guard let self, let model, self.model === model else { return }
+            self.timeline?.bodyReady(self)
+        }
         if renderer !== content {
             content?.removeFromSuperview()
             content?.releaseRenderingResources()

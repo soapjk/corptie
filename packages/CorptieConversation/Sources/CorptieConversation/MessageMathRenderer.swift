@@ -50,6 +50,10 @@ enum MessageMathRenderer {
             image = rendered
             cache.setObject(Rendered(image, typography), forKey: key, cost: Int(image.size.width * image.size.height * 32) + 1024)
         }
+        return attachment(image: image, formula: formula)
+    }
+
+    nonisolated private static func attachment(image: MathImage, formula: MessageMath.Formula) -> NSAttributedString {
         let attachment = MessageMathAttachment(image: image, source: formula.source, display: formula.display)
         let value = NSMutableAttributedString(attachment: attachment)
         let paragraph = NSMutableParagraphStyle()
@@ -60,18 +64,22 @@ enum MessageMathRenderer {
         return value
     }
 
-    private static func render(_ formula: MessageMath.Formula, user: Bool, typography: ConversationTypography) -> MathImage? {
-        // Bound parser recursion and bitmap allocation for untrusted/streaming text.
-        guard formula.latex.utf16.count <= 8192 else { return nil }
+    nonisolated private static func balanced(_ latex: String) -> Bool {
+        guard latex.utf16.count <= 8192 else { return false }
         var depth = 0
         var escaped = false
-        for character in formula.latex {
+        for character in latex {
             if escaped { escaped = false; continue }
             if character == "\\" { escaped = true; continue }
-            if character == "{" { depth += 1; if depth > 64 { return nil } }
-            if character == "}" { depth -= 1; if depth < 0 { return nil } }
+            if character == "{" { depth += 1; if depth > 64 { return false } }
+            if character == "}" { depth -= 1; if depth < 0 { return false } }
         }
-        guard depth == 0 else { return nil }
+        return depth == 0
+    }
+
+    private static func render(_ formula: MessageMath.Formula, user: Bool, typography: ConversationTypography) -> MathImage? {
+        // Bound parser recursion and bitmap allocation for untrusted/streaming text.
+        guard balanced(formula.latex) else { return nil }
         let trimmed = formula.latex.trimmingCharacters(in: .whitespacesAndNewlines)
         // SwiftMath supports the inner expression; draw the outer \boxed frame
         // natively rather than losing this common final-result notation.
@@ -93,11 +101,6 @@ enum MessageMathRenderer {
               measured.width <= 4096, measured.height <= 1024,
               (measured.width + 14) * (measured.height + 14) <= 131072 else { return nil }
         guard prepared.textRuns.isEmpty || hasCompleteGlyphCoverage(prepared, fontSize: fontSize) else { return nil }
-        func foreground(_ dark: Bool) -> MathColor {
-            guard user else { return dark ? .white : .black }
-            let rgb = dark ? MessageTextCardPalette.darkUserForeground : MessageTextCardPalette.lightUserForeground
-            return MathColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
-        }
         func make(_ color: MathColor) -> MathImage? {
             if !prepared.textRuns.isEmpty {
                 return snapshot(prepared: prepared, size: measured, fontSize: fontSize, display: formula.display, color: color)
@@ -110,7 +113,52 @@ enum MessageMathRenderer {
                   image.size.width <= 4096, image.size.height <= 1024 else { return nil }
             return image
         }
-        guard let light = make(foreground(false)), let dark = make(foreground(true)) else { return nil }
+        guard let light = make(foreground(user, false)), let dark = make(foreground(user, true)) else { return nil }
+        return adaptiveImage(light: light, dark: dark, boxed: boxed, user: user)
+    }
+
+    /// SwiftMath's image API uses its thread-safe MathFont pool. Use it for
+    /// short expressions without text islands or sizing commands. Larger or
+    /// mixed-script formulas still need the label's pre-allocation size guard.
+    nonisolated static func inlineImage(_ formula: MessageMath.Formula, user: Bool,
+                                        typography: ConversationTypography) -> NSAttributedString? {
+        let source = formula.latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty, source.utf8.count <= 64, source.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
+              !source.contains(where: { "$%#~'&".contains($0) }),
+              balanced(source) else { return nil }
+        // The off-main image API allocates before returning dimensions. Only
+        // admit bounded operators here. Size and text commands need preflight.
+        for part in source.split(separator: "\\", omittingEmptySubsequences: false).dropFirst() {
+            switch part.prefix(while: \.isLetter) {
+            case "frac", "sqrt", "sum", "prod", "int", "log", "ln", "sin", "cos", "tan",
+                 "pi", "alpha", "beta", "gamma", "delta", "theta", "sigma", "mu", "pm",
+                 "times", "cdot", "div", "le", "ge", "neq", "infty", "approx": break
+            default: return nil
+            }
+        }
+        let size: CGFloat = typography.isReading
+            ? (formula.display ? 20 : typography.bodySize(for: user ? .user : .agent))
+            : (formula.display ? 15 : 12)
+        func make(_ dark: Bool) -> MathImage? {
+            var renderer = SwiftMath.MathImage(latex: source, fontSize: size, textColor: foreground(user, dark),
+                                               labelMode: formula.display ? .display : .text)
+            let (error, image, _) = renderer.asImage()
+            guard error == nil, let image, image.size.width > 0, image.size.height > 0,
+                  (image.size.width + 14) * (image.size.height + 14) <= 131072 else { return nil }
+            return image
+        }
+        guard let light = make(false), let dark = make(true) else { return nil }
+        return attachment(image: adaptiveImage(light: light, dark: dark, boxed: false, user: user), formula: formula)
+    }
+
+    nonisolated private static func foreground(_ user: Bool, _ dark: Bool) -> MathColor {
+        guard user else { return dark ? .white : .black }
+        let rgb = dark ? MessageTextCardPalette.darkUserForeground : MessageTextCardPalette.lightUserForeground
+        return MathColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+    }
+
+    nonisolated private static func adaptiveImage(light: MathImage, dark: MathImage,
+                                                   boxed: Bool, user: Bool) -> MathImage {
         let padding: CGFloat = boxed ? 7 : 2
         let size = CGSize(width: ceil(light.size.width) + padding * 2, height: ceil(light.size.height) + padding * 2)
         #if canImport(AppKit)
@@ -119,7 +167,7 @@ enum MessageMathRenderer {
             let selected = darkMode ? dark : light
             selected.draw(in: CGRect(origin: CGPoint(x: padding, y: padding), size: light.size))
             if boxed {
-                foreground(darkMode).setStroke()
+                foreground(user, darkMode).setStroke()
                 NSBezierPath(rect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)).stroke()
             }
             return true
@@ -135,7 +183,7 @@ enum MessageMathRenderer {
             let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
                 selected.draw(at: CGPoint(x: padding, y: padding))
                 if boxed {
-                    context.cgContext.setStrokeColor(foreground(style == .dark).cgColor)
+                    context.cgContext.setStrokeColor(foreground(user, style == .dark).cgColor)
                     context.cgContext.stroke(CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5))
                 }
             }
@@ -243,10 +291,14 @@ final class MessageMathAttachment: NSTextAttachment, @unchecked Sendable {
         super.init(data: nil, ofType: nil)
         self.image = image
         bounds = CGRect(origin: .zero, size: image.size)
-        #if canImport(UIKit)
-        accessibilityLabel = source
-        #endif
     }
+
+    #if canImport(UIKit)
+    @MainActor override var accessibilityLabel: String? {
+        get { super.accessibilityLabel ?? source }
+        set { super.accessibilityLabel = newValue }
+    }
+    #endif
 
     required init?(coder: NSCoder) { nil }
 

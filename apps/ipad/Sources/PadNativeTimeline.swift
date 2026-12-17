@@ -7,7 +7,7 @@ import ChatLayout
 import CorptieClientCore
 import CorptieConversation
 
-struct PadNativeTimelineRowVersion: Equatable {
+struct PadNativeTimelineRowVersion: Equatable, Sendable {
     var messages: [ClientMessage] = []
     var decoration: String = ""
     var expanded = false
@@ -84,6 +84,7 @@ struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentab
     var tracksVisibleFrames = true
     var resizeMode = ConversationTextMeasurement.ResizeMode.configured
     var rowAliases: [String: String] = [:]
+    var renderSessionID: String? = nil
     let row: (String, CGFloat) -> Row
     let composer: Composer
     let onScrollView: (UIScrollView) -> Void
@@ -105,10 +106,19 @@ struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentab
 
 @MainActor
 final class PadNativeTimelineController<Row: View, Composer: View>: UIViewController,
-    UICollectionViewDelegate, ChatLayoutDelegate, PadNativeTimelinePresentationSource {
+    UICollectionViewDelegate, UICollectionViewDataSourcePrefetching, ChatLayoutDelegate, PadNativeTimelinePresentationSource {
     var presentationHandle: PadNativeTimelineHandle { input.handle }
     private var input: PadNativeTimeline<Row, Composer>
     private let owner = UUID()
+    private let messageRenderer = ConversationMessageRenderer()
+    private lazy var rendering = PadMessageRendering(worker: messageRenderer) { [weak self] in
+        guard let self, !self.detached, !self.suspended, self.placed,
+              !self.userScrolling, !self.following, self.pendingRestore == nil else { return }
+        self.pendingRestore = self.position()
+    }
+    private let listPlanner = ConversationTimelinePlanner()
+    private var preparation: Task<Void, Never>?
+    private var prefetch: Task<Void, Never>?
     private var detached = false
     private var intentRevision: UInt64 = 0
     private let chatLayout = CollectionViewChatLayout()
@@ -189,6 +199,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         collection.showsVerticalScrollIndicator = false
         collection.showsHorizontalScrollIndicator = false
         collection.delegate = self
+        collection.prefetchDataSource = self
         collection.accessibilityIdentifier = "conversation-timeline"
         collection.register(TimelineCell.self, forCellWithReuseIdentifier: "message")
         collection.translatesAutoresizingMaskIntoConstraints = false
@@ -249,10 +260,13 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             finishVisiblePreview(discard: true)
         }
         let insertion = liveInsertion.flatMap { $0.id == id ? $0.time : nil }
+        let context = rendering
         if input.resizeMode == .baseline {
             let content = input.row(id, width)
             cell.contentConfiguration = UIHostingConfiguration {
-                content.frame(width: width).environment(\.conversationLiveInsertionTime, insertion).id(id)
+                content.frame(width: width)
+                    .environment(\.padMessageRendering, context)
+                    .environment(\.conversationLiveInsertionTime, insertion).id(id)
             }.margins(.all, 0)
         } else {
             let lane = cell.bindWidth(id: id, width: width, allowsPreview: input.resizeMode == .preview)
@@ -260,12 +274,44 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
                 PadHostedRow<Row>(lane: lane) { [weak self] id, width in
                     self?.input.row(id, width)
                 }
+                .environment(\.padMessageRendering, context)
                 .environment(\.conversationLiveInsertionTime, insertion).id(id)
             }.margins(.all, 0)
         }
         cell.backgroundColor = .clear
         cell.clipsToBounds = false
         cell.contentView.clipsToBounds = false
+    }
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        guard let session = input.renderSessionID, !detached, !suspended else { return }
+        let messages = indexPaths.prefix(4).compactMap { path -> ClientMessage? in
+            guard let id = dataSource.itemIdentifier(for: path),
+                  let message = versions[id]?.messages.first,
+                  message.type == "agentMessage" || message.type == "userMessage" else { return nil }
+            return message
+        }
+        prefetch?.cancel()
+        prefetch = Task.detached(priority: .utility) { [messageRenderer] in
+            for message in messages {
+                guard !Task.isCancelled else { return }
+                let raw = ConversationMessageDisplayText.resolve(text: message.text,
+                    presentationText: message.presentationText, title: message.title, type: message.type,
+                    hasImages: !message.images.isEmpty)
+                let body = MessageImageGalleryLayout.bodyText(
+                    ConversationMessageImageReference.removing(ConversationMessageImageReference.parse(raw), from: raw),
+                    hasImages: !message.images.isEmpty)
+                let user = message.type == "userMessage"
+                let request = ConversationMessageRenderer.Request(sessionID: session, messageID: message.id,
+                    text: body, style: user ? .user : .agent,
+                    typography: ConversationSkin.defaultSessionSkin.typography(for: user ? .user : .assistant))
+                _ = try? await messageRenderer.prepare(request)
+            }
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        prefetch?.cancel()
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
@@ -309,6 +355,8 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         super.didReceiveMemoryWarning()
         interruptPreview()
         previewWorker = nil
+        prefetch?.cancel()
+        Task { [messageRenderer] in await messageRenderer.removeAll() }
     }
 
     override func viewWillLayoutSubviews() {
@@ -329,6 +377,14 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         interactiveResize = false
         previewDeadline = nil
         suspended = true
+        prefetch?.cancel()
+        if let preparation {
+            preparation.cancel()
+            self.preparation = nil
+            applying = false
+            if let queuedInput { input = queuedInput; self.queuedInput = nil }
+            needsRows = true
+        }
         if activeLane != nil { needsVisibleRepair = true }
         finishVisiblePreview(discard: true)
         previewWorker = nil
@@ -348,6 +404,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         input = next
         guard isViewLoaded else { return }
         if suspended {
+            queuedInput = nil
             needsRows = needsRows || previous.ids != next.ids || versions != next.versions
             return
         }
@@ -368,7 +425,13 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             // The revision cancels a scrollbar drag; explicit intent already
             // executes synchronously through the handle, not a second writer.
         }
-        if applying { queuedInput = next; return }
+        if applying {
+            queuedInput = next
+            // Keep the source rows aligned with the current data source
+            // until the previous native transaction has committed.
+            input = previous
+            return
+        }
         if previous.ids != next.ids || versions != next.versions { applyRows() }
         else { reconcileLayout(); publish() }
     }
@@ -428,6 +491,25 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         }
         needsRows = false
         let widthChanged = input.resizeMode == .baseline && width != configuredWidth
+        let oldIDs = Set(dataSource.snapshot?.itemIdentifiers ?? [])
+        if !oldIDs.isEmpty, input.ids.count > 64 {
+            let ids = input.ids, next = input.versions, previous = versions
+            applying = true
+            preparation = Task { @MainActor [weak self, listPlanner] in
+                guard let changes = try? await listPlanner.refresh(ids: ids, installed: oldIDs,
+                    previous: previous, next: next, widthChanged: widthChanged),
+                    !Task.isCancelled, let self, !self.detached else { return }
+                self.preparation = nil
+                self.commitRows(width: width, oldIDs: oldIDs, changes: changes)
+            }
+        } else {
+            let changes = input.ids.filter { oldIDs.contains($0) && (widthChanged || versions[$0] != input.versions[$0]) }
+            commitRows(width: width, oldIDs: oldIDs, changes: changes)
+        }
+    }
+
+    private func commitRows(width: CGFloat, oldIDs: Set<String>, changes: [String]) {
+        let widthChanged = input.resizeMode == .baseline && width != configuredWidth
         let anchor = (placed && !following && !userScrolling ? position() : nil)?
             .resolvingRowID { input.rowAliases[$0] }
         pendingRestore = pendingRestore?.resolvingRowID { input.rowAliases[$0] }
@@ -438,13 +520,10 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(input.ids)
-        let oldIDs = Set(dataSource.snapshot?.itemIdentifiers ?? [])
         if placed, following, !userScrolling, !oldIDs.isEmpty, let id = input.ids.last, !oldIDs.contains(id) {
             liveInsertion = (id, CACurrentMediaTime())
         }
-        snapshot.reconfigureItems(input.ids.filter {
-            oldIDs.contains($0) && (widthChanged || versions[$0] != input.versions[$0])
-        })
+        snapshot.reconfigureItems(changes)
         let nextVersions = input.versions
         applying = true
         chatLayout.keepContentOffsetAtBottomOnBatchUpdates = following
@@ -453,7 +532,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             self.versions = nextVersions
             if self.configuredWidth == 0 || widthChanged { self.configuredWidth = width }
         }) { [weak self] in
-            guard let self else { return }
+            guard let self, !self.detached else { return }
             self.applying = false
             if self.intentRevision == anchorRevision, self.pendingRestore == nil,
                !self.following, !self.userScrolling {
@@ -911,6 +990,9 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     func detach() {
         save()
         detached = true
+        preparation?.cancel()
+        prefetch?.cancel()
+        collection.prefetchDataSource = nil
         resizeObservers.removeAll()
         finishVisiblePreview(discard: true)
         previewWorker = nil

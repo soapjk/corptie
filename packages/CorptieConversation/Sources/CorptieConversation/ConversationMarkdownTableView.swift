@@ -7,10 +7,9 @@ import UIKit
 private typealias TableFont = UIFont
 #endif
 
-/// Immutable measured cells are shared by on-screen layout and macOS row
-/// measurement. No GeometryReader, cell-size preferences, or per-frame work.
-@MainActor
-public final class ConversationMarkdownTableLayout {
+/// Public geometry and cell runs are frozen before publishing. The only
+/// mutable data retained by a layout is the bounded, locked height memo.
+public final class ConversationMarkdownTableLayout: @unchecked Sendable {
     private let measurements: [[CellMeasurement]]
     private let naturalColumnWidths: [CGFloat]
     private let typography: ConversationTypography
@@ -24,13 +23,14 @@ public final class ConversationMarkdownTableLayout {
     public static let horizontalInset: CGFloat = 8
     public static let verticalInset: CGFloat = 8
 
-    @MainActor private final class CellMeasurement {
+    private final class CellMeasurement {
         let typography: ConversationTypography
         let text: NSAttributedString
         let naturalWidth: CGFloat
+        private let lock = NSLock()
         private var heights: [(width: CGFloat, height: CGFloat)] = []
         #if os(macOS)
-        lazy var resizeSource = ConversationTextMeasurement.Source(text)
+        @MainActor lazy var resizeSource = ConversationTextMeasurement.Source(text)
         #endif
         init(_ text: NSAttributedString, typography: ConversationTypography) {
             self.typography = typography
@@ -44,12 +44,14 @@ public final class ConversationMarkdownTableLayout {
             #endif
         }
         func cachedHeight(_ width: CGFloat) -> CGFloat? {
-            heights.last(where: { $0.width == width })?.height
+            lock.withLock { heights.last(where: { $0.width == width })?.height }
         }
         func remember(_ height: CGFloat, width: CGFloat) {
-            guard cachedHeight(width) == nil else { return }
-            if heights.count == 8 { heights.removeFirst() }
-            heights.append((width, height))
+            lock.withLock {
+                guard !heights.contains(where: { $0.width == width }) else { return }
+                if heights.count == 8 { heights.removeFirst() }
+                heights.append((width, height))
+            }
         }
         func height(width: CGFloat) -> CGFloat {
             // Bounding-rect natural width and TextKit wrapping are not identical
@@ -62,25 +64,31 @@ public final class ConversationMarkdownTableLayout {
             return value
         }
     }
-    private static let cellCache: NSCache<NSString, CellMeasurement> = {
+    // NSCache serializes lookup and eviction. No text system is shared.
+    nonisolated(unsafe) private static let cellCache: NSCache<NSString, CellMeasurement> = {
         let value = NSCache<NSString, CellMeasurement>()
         value.countLimit = 2_048; value.totalCostLimit = 4 * 1_024 * 1_024
         return value
     }()
 
-    private static let cache: NSCache<NSString, ConversationMarkdownTableLayout> = {
+    nonisolated(unsafe) private static let cache: NSCache<NSString, ConversationMarkdownTableLayout> = {
         let value = NSCache<NSString, ConversationMarkdownTableLayout>()
         value.countLimit = 128
         value.totalCostLimit = 8 * 1_024 * 1_024
         return value
     }()
 
-    public static func measured(_ table: ConversationMarkdownTable, width: CGFloat,
+    @MainActor public static func measured(_ table: ConversationMarkdownTable, width: CGFloat,
                                 style: MessageMarkdown.Style = .agent, typography: ConversationTypography = .classic) -> ConversationMarkdownTableLayout {
+        measured(table, width: width, style: style, typography: typography, renderer: .native)
+    }
+
+    static func measured(_ table: ConversationMarkdownTable, width: CGFloat, style: MessageMarkdown.Style,
+                         typography: ConversationTypography, renderer: MessageMarkdown.Renderer) -> ConversationMarkdownTableLayout {
         let normalized = width.isFinite ? max(20, floor(width)) : 320
         let key = "\(style):\(normalized):\(table.originalText)" as NSString
         if let value = cache.object(forKey: key), value.typography == typography { return value }
-        let value = ConversationMarkdownTableLayout(table, width: normalized, style: style, typography: typography)
+        let value = ConversationMarkdownTableLayout(table, width: normalized, style: style, typography: typography, renderer: renderer)
         let cost = table.originalText.utf16.count * 8 + value.cells.reduce(0) {
             $0 + $1.reduce(0) { $0 + $1.length * 16 + 128 }
         }
@@ -88,14 +96,15 @@ public final class ConversationMarkdownTableLayout {
         return value
     }
 
-    private convenience init(_ table: ConversationMarkdownTable, width: CGFloat, style: MessageMarkdown.Style, typography: ConversationTypography) {
+    private convenience init(_ table: ConversationMarkdownTable, width: CGFloat, style: MessageMarkdown.Style,
+                             typography: ConversationTypography, renderer: MessageMarkdown.Renderer) {
         let measuredCells: [[CellMeasurement]] = table.exceedsDisplayBudget ? [] : table.rows.enumerated().map { row, values in
             values.enumerated().map { column, cell in
                 let alignment = table.alignments.indices.contains(column) ? table.alignments[column] : .left
                 let key = "\(style):\(row == 0):\(alignment.rawValue):\(cell.markdown)" as NSString
                 if let cached = Self.cellCache.object(forKey: key), cached.typography == typography { return cached }
                 let value = NSMutableAttributedString(attributedString:
-                    MessageMarkdown.make(text: cell.markdown, style: style, typography: typography.table))
+                    MessageMarkdown.render(text: cell.markdown, style: style, boundary: .both, typography: typography.table, renderer: renderer))
                 let range = NSRange(location: 0, length: value.length)
                 value.enumerateAttribute(.paragraphStyle, in: range) { attribute, range, _ in
                     let paragraph = (attribute as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
@@ -111,7 +120,8 @@ public final class ConversationMarkdownTableLayout {
                             ? (font.fontDescriptor.symbolicTraits.contains(.monoSpace)
                                 ? NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .semibold)
                                 : NSFont.systemFont(ofSize: font.pointSize, weight: .semibold))
-                            : NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+                            : NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(
+                                font.fontDescriptor.symbolicTraits.union(.bold)), size: font.pointSize) ?? font
                         #else
                         let descriptor = font.fontDescriptor.withSymbolicTraits(
                             font.fontDescriptor.symbolicTraits.union(.traitBold)) ?? font.fontDescriptor
@@ -200,7 +210,7 @@ public final class ConversationMarkdownTableLayout {
         }
     }
 
-    public func prepareResize(to proposedWidth: CGFloat, requests: inout [ConversationTextMeasurement.Request]) -> ResizePlan {
+    @MainActor public func prepareResize(to proposedWidth: CGFloat, requests: inout [ConversationTextMeasurement.Request]) -> ResizePlan {
         let width = proposedWidth.isFinite ? max(20, floor(proposedWidth)) : 320
         let columns = Self.columns(naturalColumnWidths, fitting: width)
         var sizes = textHeights
@@ -247,14 +257,7 @@ public final class ConversationMarkdownTableLayout {
     }
 
     private static func textHeight(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
-        let storage = NSTextStorage(attributedString: text)
-        let manager = NSLayoutManager()
-        manager.usesFontLeading = true
-        let container = NSTextContainer(size: CGSize(width: max(1, width), height: CGFloat.greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        manager.addTextContainer(container); storage.addLayoutManager(manager)
-        manager.ensureLayout(for: container)
-        return max(14, ceil(manager.usedRect(for: container).height))
+        max(14, ConversationTextMeasurement.size(of: text, width: width).height)
     }
 }
 

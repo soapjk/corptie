@@ -323,6 +323,8 @@ final class NativeTimelineLayoutCache {
         var canClipTableToLane = false
         var sourceIdentity: AppKitChatRowReuseIdentity? = nil
         var sourceSessionID: String? = nil
+        var chartPlots: [String: ConversationChartPlot] = [:]
+        var awaitingBody = false
         var rawStatusText: NSAttributedString? = nil
     }
 
@@ -353,6 +355,54 @@ final class NativeTimelineLayoutCache {
             // A split view can propose zero width before the first layout.
             return min(resolved, MessageBubbleWidthPolicy.fullAvailableWidth(laneWidth: width * (2.0 / 3.0)))
         }
+    }
+
+    /// Attach an exact-width body to the existing host. AppKit still sizes
+    /// the variable header, actions and status chrome using its constraints.
+    func preparedBody(for row: AppKitChatTimelineRow, skin: ConversationSkin,
+                      typography: ConversationTypography, width: CGFloat,
+                      metrics: ChatBubbleWidthPolicy.NaturalWidthMetrics,
+                      snapshot: ConversationMessageRenderer.Snapshot?) -> Layout {
+        var text = NSAttributedString(string: "")
+        var rich: [Layout.RichBlock] = []
+        var plots: [String: ConversationChartPlot] = [:]
+        var height: CGFloat = 0
+        if let snapshot {
+            if snapshot.fragments.count == 1, let fragment = snapshot.fragments.first,
+               case .markdown = fragment.block.content, let body = fragment.text {
+                text = body.value
+                height = fragment.height
+            } else {
+                for fragment in snapshot.fragments {
+                    switch fragment.block.content {
+                    case .markdown, .invalidChart:
+                        if let run = fragment.text {
+                            rich.append(.markdown(id: fragment.id, run.value, fragment.height))
+                        }
+                    case .table(let table):
+                        if let layout = fragment.table { rich.append(.table(id: fragment.id, table, layout)) }
+                    case .chart(let spec, _):
+                        plots[fragment.id] = fragment.plot
+                        rich.append(.chart(id: fragment.id, spec, 0))
+                    }
+                }
+            }
+        }
+        var layout = Layout(typography: typography, attributedText: text, richBlocks: rich, processBlocks: [],
+                            cardWidth: width, textHeight: height, rawStatusHeight: 0, rowHeight: 0)
+        layout.chartPlots = plots
+        layout.awaitingBody = snapshot == nil
+        layout.imageLayout = snapshot?.images ?? MessageImageGalleryLayout.layout(
+            geometries: row.imageGeometries, width: max(20, width - ChatBubbleWidthPolicy.horizontalPadding))
+        layout.sourceIdentity = AppKitChatRowReuseIdentity(id: row.id, contentRevision: row.contentRevision)
+        layout.sourceSessionID = row.sessionID
+        layout.naturalWidthMetrics = metrics
+        layout.timeSeparatorHeight = skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0
+        if rich.count == 1, case .table(_, let table, _) = rich[0], !table.exceedsDisplayBudget,
+           row.nativeStyle == .agent, row.contentSurfaceRole == .assistant, skin.surface(for: .assistant) != .legacy,
+           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty, row.attachedFailures.isEmpty,
+           row.messageHandlers?.isEmpty != false { layout.canClipTableToLane = true }
+        return layout
     }
 
     func intrinsicContent(for row: AppKitChatTimelineRow, columnWidth: CGFloat,
@@ -471,6 +521,7 @@ final class NativeTimelineLayoutCache {
             cardWidth: cardWidth, textHeight: sameWidth ? (reusable?.textHeight ?? 0) : height(prepared?.prose),
             rawStatusHeight: 0, rowHeight: 0)
         content.heldTableWidth = heldTableWidth
+        content.chartPlots = reusable?.chartPlots ?? [:]
         // A lone table has no width-dependent text outside its document.
         // Mixed replies still measure their prose on every sampled width.
         if rich.count == 1, case let .table(_, table, _) = rich[0], !table.exceedsDisplayBudget,
