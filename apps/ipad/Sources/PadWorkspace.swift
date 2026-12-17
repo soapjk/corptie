@@ -367,8 +367,12 @@ enum PadServerConnectionStatus: Equatable {
 }
 
 enum PadWorkspaceLayoutPolicy {
+    static let outlineWidth: CGFloat = 238
+    static let detailsWidth: CGFloat = 250
+    static let minimumConversationWidth: CGFloat = 440
+
     static func showsPersistentOutlineSelection(isRegularWidth: Bool, width: CGFloat) -> Bool {
-        isRegularWidth && width >= 1_072
+        isRegularWidth && width >= outlineWidth + detailsWidth + minimumConversationWidth + 2
     }
 }
 

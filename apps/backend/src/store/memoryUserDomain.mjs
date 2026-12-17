@@ -9,9 +9,10 @@ const fail = (code, message = code, statusCode = 400) => { throw Object.assign(n
 const fields = (input, allowed) => { for (const key of Object.keys(input ?? {})) if (!allowed.includes(key)) fail("INVALID_INPUT", `Unknown field "${key}".`); };
 export function createMemoryUserDomain(store) {
   assertWorker();
-  function requireMemory(id) {
+  function requireMemory(id, context) {
     const memory = store.getMemory(id);
     if (!memory) fail("MEMORY_NOT_FOUND", "Memory not found.", 404);
+    if (context && memory.version !== context.expectedVersion) fail("MEMORY_VERSION_CONFLICT", "Memory changed.", 409);
     return memory;
   }
   const handlers = {
@@ -33,8 +34,8 @@ export function createMemoryUserDomain(store) {
   };
   const commands = {
     createUserMemoryRecord(input) { validateMemoryInput(input, store); return createUserMemory(store, input, actorId); },
-    updateUserMemoryRecord(id, input) {
-      const memory = requireMemory(id);
+    updateUserMemoryRecord(id, input, context) {
+      const memory = requireMemory(id, context);
       if (memory.revoked_at) fail("MEMORY_REVOKED", "A revoked Memory is immutable.", 409);
       fields(input, ["content", "tags", "expiresAt", "primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode", "preferenceScope"]);
       if (input.tags != null && (!Array.isArray(input.tags) || input.tags.some(tag => typeof tag !== "string" || !tag.trim()))) fail("INVALID_INPUT", "tags must be an array of non-empty strings.");
@@ -46,20 +47,20 @@ export function createMemoryUserDomain(store) {
         ...(input.content != null ? { content: String(input.content).trim() } : {}),
         ...(input.tags != null ? { tags: input.tags.map(tag => tag.trim()) } : {}), ...classification,
         ...(Object.hasOwn(input, "expiresAt") ? { expiresAt: input.expiresAt || null } : {}), version: Number(memory.version ?? 1) + 1 });
-      store.createMemoryAudit({ memoryId: id, action: "update", actorType: "user", actorId, before: memory, after: updated });
+      store.createMemoryAudit({ memoryId: id, action: "update", actorType: "user", actorId: context?.actorId ?? actorId, before: memory, after: updated });
       return updated;
     },
-    setUserMemoryRevoked(id, action, input) {
+    setUserMemoryRevoked(id, action, input, context) {
       if (!["revoke", "restore"].includes(action)) fail("INVALID_INPUT");
       fields(input, ["reason"]);
-      const memory = requireMemory(id), revoke = action === "revoke";
+      const memory = requireMemory(id, context), revoke = action === "revoke";
       const already = Boolean(memory.revoked_at) === revoke;
       if (already) return { memory, already };
       const updated = store.updateMemory(id, { revokedAt: revoke ? new Date().toISOString() : null, version: Number(memory.version ?? 1) + 1 });
-      store.createMemoryAudit({ memoryId: id, action, actorType: "user", actorId, reason: input.reason ?? null, before: memory, after: updated });
+      store.createMemoryAudit({ memoryId: id, action, actorType: "user", actorId: context?.actorId ?? actorId, reason: input.reason ?? null, before: memory, after: updated });
       return { memory: updated, already: false };
     },
-    reviewUserMemoryRecord(id, input) { return reviewExtractedMemory(store, id, { ...input, actorId }); },
+    reviewUserMemoryRecord(id, input, context) { return reviewExtractedMemory(store, id, { ...input, actorId: context?.actorId ?? actorId }); },
     rollbackUserMemoryAudit(id) {
       const memory = store.rollbackMemoryAudit(id, actorId);
       if (!memory) fail("MEMORY_AUDIT_NOT_ROLLBACKABLE", "Memory audit cannot be rolled back.", 409);

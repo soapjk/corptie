@@ -1,3 +1,4 @@
+import { builtinRoleAvatarId } from "../domain/builtinRoleAvatar.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 
 const text = value => typeof value === "string" ? value : "";
@@ -9,6 +10,7 @@ const projections = {
     nextRunAt: row.nextRunAt ?? null, expiresAt: row.expiresAt ?? null,
     lastRunStatus: row.lastRunStatus ?? null, updatedAt: row.updatedAt }),
   agents: row => ({ id: row.agentId, name: row.name, description: text(row.description),
+    ...(builtinRoleAvatarId(row.avatarPath) ? { avatarReference: row.avatarPath } : {}),
     updatedAt: row.updatedAt }),
   skills: row => ({ id: row.skillId, name: row.name, description: text(row.description),
     sourceType: text(row.sourceType), installationMode: row.managedPackagePath ? "managed" : "legacy-reference",

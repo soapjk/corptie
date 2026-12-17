@@ -87,21 +87,24 @@ export class RoleRepository {
     });
   }
 
-  updateRoleWithRegistrySkills(agentId, agentInput, skillIds) {
+  updateRoleWithRegistrySkills(agentId, agentInput, skillIds, expected = null) {
     return this.runInTransaction(() => {
       const normalized = skillIds == null ? null : this.#validateRegistrySkillIds(skillIds);
       const previous = normalized ? this.listRegistrySkillIdsForAgent(agentId) : null;
-        const agent = this.updateRole(agentId, agentInput);
-        if (!agent) {
-          const error = new Error(`Agent not found: ${agentId}`);
-          error.code = "AGENT_NOT_FOUND";
-          error.statusCode = 404;
-          throw error;
-        }
-        if (normalized) this.#replaceAgentRegistrySkills(agentId, normalized);
-        if (normalized) this.#recordSkillAssignmentDelta(agentId, previous, normalized);
-        this.scheduleSave();
-        return agent;
+      if (expected && normalized && JSON.stringify([...previous].sort()) !== JSON.stringify(expected.skillIds)) {
+        throw Object.assign(new Error("Role skills changed."), { code: "ROLE_CHANGED", statusCode: 409 });
+      }
+      const agent = this.updateRole(agentId, agentInput, expected?.updatedAt);
+      if (!agent) {
+        const error = new Error(`Agent not found: ${agentId}`);
+        error.code = "AGENT_NOT_FOUND";
+        error.statusCode = 404;
+        throw error;
+      }
+      if (normalized) this.#replaceAgentRegistrySkills(agentId, normalized);
+      if (normalized) this.#recordSkillAssignmentDelta(agentId, previous, normalized);
+      this.scheduleSave();
+      return agent;
     });
   }
 
@@ -234,9 +237,12 @@ export class RoleRepository {
     return this.getRole(id);
   }
 
-  updateRole(agentId, input = {}) {
+  updateRole(agentId, input = {}, expectedUpdatedAt = null) {
     const existing = this.getRole(agentId);
     if (!existing) return null;
+    if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
+      throw Object.assign(new Error("Role changed."), { code: "ROLE_CHANGED", statusCode: 409 });
+    }
     const now = createdAtFromOrNow();
     const workDir = typeof input.workDir === "string" && input.workDir.trim()
       ? resolve(input.workDir.trim())
@@ -264,7 +270,10 @@ export class RoleRepository {
     return this.getRole(agentId);
   }
 
-  deleteRole(agentId) {
+  deleteRole(agentId, expectedUpdatedAt = null) {
+    if (expectedUpdatedAt && this.getRole(agentId)?.updatedAt !== expectedUpdatedAt) {
+      throw Object.assign(new Error("Role changed."), { code: "ROLE_CHANGED", statusCode: 409 });
+    }
     const sessionIds = this.selectAll(
       `SELECT session_id FROM agent_sessions WHERE agent_id = ? AND unbound_at IS NULL`,
       [agentId]

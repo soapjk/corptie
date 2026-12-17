@@ -27,30 +27,74 @@ struct PadControlSelection: Hashable {
 }
 
 enum PadTab: Int, CaseIterable, Identifiable {
-    case workspace, automations, worktrees, roles, resources, settings
+    case workspace, automations, worktrees, resources = 4, settings
     var id: Int { rawValue }
     var title: String {
-        switch self { case .workspace: "工作台"; case .automations: "自动化"; case .worktrees: "Worktree"; case .roles: "角色"; case .resources: "资源管理"; case .settings: "设置" }
+        switch self { case .workspace: "工作台"; case .automations: "自动化任务"; case .worktrees: "Worktree"; case .resources: "资源管理"; case .settings: "设置" }
     }
     var symbol: String {
         switch self { case .workspace: "circle.hexagongrid.fill"; case .automations: "bolt.badge.clock";
-        case .worktrees: "arrow.triangle.branch"; case .roles: "person.2"; case .resources: "tray.full"; case .settings: "gearshape" }
+        case .worktrees: "arrow.triangle.branch"; case .resources: "folder"; case .settings: "gearshape" }
     }
     var resources: [ClientControlKind] {
         switch self { case .workspace, .resources, .settings: []; case .automations: [.automations];
-        case .worktrees: [.repositories]; case .roles: [.roles, .skills] }
+        case .worktrees: [.repositories] }
     }
 
-    static let optionalTabs: [Self] = [.automations, .worktrees, .roles, .resources]
+    static let optionalTabs: [Self] = [.automations, .worktrees, .resources]
     var isRequired: Bool { self == .workspace || self == .settings }
     var preferenceID: String {
         switch self {
         case .workspace: "workspace"
         case .automations: "automations"
         case .worktrees: "worktrees"
-        case .roles: "agents"
         case .resources: "resources"
         case .settings: "settings"
+        }
+    }
+}
+
+enum PadSettingsGroup: String, CaseIterable, Identifiable {
+    case preferences = "偏好", connections = "连接", management = "管理"
+    var id: String { rawValue }
+    var tabs: [PadSettingsTab] {
+        switch self {
+        case .preferences: [.general, .provider, .appearance, .notifications]
+        case .connections: [.devices, .proxy, .gateway]
+        case .management: [.roles, .memory, .archivedSessions]
+        }
+    }
+}
+
+enum PadSettingsTab: String, CaseIterable, Hashable, Identifiable {
+    case general, provider, appearance, notifications, devices, proxy, gateway, roles, memory, archivedSessions
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: "通用"
+        case .provider: "执行引擎"
+        case .appearance: "外观"
+        case .notifications: "通知"
+        case .devices: "设备接入"
+        case .proxy: "代理"
+        case .gateway: "网关"
+        case .roles: "角色"
+        case .memory: "记忆"
+        case .archivedSessions: "已归档会话"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .provider: "cpu"
+        case .appearance: "paintpalette"
+        case .notifications: "bell"
+        case .devices: "ipad.and.iphone"
+        case .proxy: "network"
+        case .gateway: "message.badge"
+        case .roles: "person.2"
+        case .memory: "brain.head.profile"
+        case .archivedSessions: "archivebox"
         }
     }
 }
@@ -69,8 +113,8 @@ final class PadTabPreferences {
     }
 
     static func normalized(_ identifiers: [String]?) -> [PadTab] {
-        guard let identifiers else { return [.worktrees] }
-        return Array(PadTab.optionalTabs.filter { identifiers.contains($0.preferenceID) }.prefix(3))
+        guard let identifiers else { return PadTab.optionalTabs }
+        return PadTab.optionalTabs.filter { identifiers.contains($0.preferenceID) }
     }
 
     var visibleTabs: [PadTab] { [.workspace] + optionalTabs + [.settings] }
@@ -87,9 +131,9 @@ final class PadTabPreferences {
     }
 
     func restoreDefaults() {
-        guard optionalTabs != [.worktrees] else { return }
-        optionalTabs = [.worktrees]
-        defaults.set([PadTab.worktrees.preferenceID], forKey: Self.storageKey)
+        guard optionalTabs != PadTab.optionalTabs else { return }
+        optionalTabs = PadTab.optionalTabs
+        defaults.set(optionalTabs.map(\.preferenceID), forKey: Self.storageKey)
     }
 }
 
@@ -97,6 +141,16 @@ final class PadTabPreferences {
 final class PadControlStore {
     var worktrees = PadWorktreeStore()
     var items: [ClientControlKind: [ClientControlItem]] = [:]
+    private(set) var roleAvatars: [String: String] = [:]
+
+    private func replaceItems(_ values: [ClientControlItem], for kind: ClientControlKind) {
+        guard items[kind] != values else { return }
+        items[kind] = values
+        if kind == .roles {
+            let avatars = values.reduce(into: [String: String]()) { $0[$1.id] = $1.avatarReference }
+            if avatars != roleAvatars { roleAvatars = avatars }
+        }
+    }
     var cursors: [ClientControlKind: String] = [:]
     var errors: [ClientControlKind: String] = [:]
     var selections: [ClientControlKind: String] = [:]
@@ -107,6 +161,15 @@ final class PadControlStore {
     var repositoryError = ""
     var loading: Set<ClientControlKind> = []
     var visibleTab = PadTab.workspace
+    private var showingRoles = false
+    private var activeResources: [ClientControlKind] {
+        visibleTab == .settings && showingRoles ? [.roles, .skills] : visibleTab.resources
+    }
+
+    func setRolesVisible(_ visible: Bool, connection: PadConnection) {
+        showingRoles = visible
+        if visible { schedule(connection) }
+    }
     private(set) var dirty: Set<ClientControlKind> = []
     private var revision = 0
     private var repositoryRevision = 0
@@ -140,7 +203,7 @@ final class PadControlStore {
         for (kind, page) in pages {
             if kind == .automations, page.nextCursor == nil { automationPreview = nil }
             if items[kind]?.prefix(page.items.count).elementsEqual(page.items) != true || page.nextCursor == nil {
-                if items[kind] != page.items { items[kind] = page.items }
+                replaceItems(page.items, for: kind)
                 cursors[kind] = page.nextCursor
             }
             dirty.remove(kind)
@@ -157,7 +220,7 @@ final class PadControlStore {
             .roles: snapshot.roles,
             .skills: snapshot.skills
         ]
-        for (kind, values) in next where items[kind] != values { items[kind] = values }
+        for (kind, values) in next { replaceItems(values, for: kind) }
         cursors = [:]
         errors = [:]
         dirty.subtract(next.keys)
@@ -183,12 +246,12 @@ final class PadControlStore {
         loading = []
     }
     private func schedule(_ connection: PadConnection) {
-        guard active, worker == nil, visibleTab.resources.contains(where: { dirty.contains($0) }) else { return }
+        guard active, worker == nil, activeResources.contains(where: { dirty.contains($0) }) else { return }
         let token = generation
         worker = Task { @MainActor in
             defer { if generation == token { worker = nil } }
             while !Task.isCancelled, connection.connected, active {
-                guard let kind = visibleTab.resources.first(where: { dirty.contains($0) }) else { return }
+                guard let kind = activeResources.first(where: { dirty.contains($0) }) else { return }
                 do {
                     try await Task.sleep(for: .milliseconds(500))
                     // Store invalidations can include unrelated Session updates.
@@ -199,7 +262,7 @@ final class PadControlStore {
                     }
                 } catch { return }
                 guard !Task.isCancelled, generation == token else { return }
-                guard visibleTab.resources.contains(kind) else { continue }
+                guard activeResources.contains(kind) else { continue }
                 await refresh(kind, connection: connection)
                 guard !Task.isCancelled, generation == token else { return }
                 // Avoid retry storms; explicit refresh / next event retries failed reads.
@@ -229,7 +292,7 @@ final class PadControlStore {
             } while next != nil && result.count < target
             guard generation == token else { return }
             if kind == .automations, next == nil { automationPreview = nil }
-            if items[kind] != result { items[kind] = result }
+            replaceItems(result, for: kind)
             cursors[kind] = next; errors[kind] = nil
             if revision == version { dirty.remove(kind) }
             // An event never changes the selected resource or active Tab.

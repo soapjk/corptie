@@ -220,6 +220,10 @@ public struct PlatformNavigationRail: View {
     }
 
     public var body: some View {
+        #if os(iOS)
+        railContents(selectedID: settingsSelected ? settingsAccessibilityID : selectedID, moving: false)
+            .frame(maxHeight: .infinity, alignment: .top)
+        #else
         PlatformAnimatedTabSelection(selectedID: settingsSelected ? settingsAccessibilityID : selectedID) { displayedID, moving in
             PlatformNavigationGlassContainer { railContents(selectedID: displayedID, moving: moving).padding(5) }
                 .platformGlassSurface(in: Capsule(), variant: .clear)
@@ -227,6 +231,16 @@ public struct PlatformNavigationRail: View {
                 .accessibilityIdentifier("navigation-tab-capsule")
         }
         .frame(maxHeight: .infinity, alignment: verticalAlignment)
+        #endif
+    }
+
+    @ViewBuilder private func selectionBackground(moving: Bool) -> some View {
+        #if os(iOS)
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.accentColor.opacity(0.15)).padding(2)
+        #else
+        PlatformTabSelectionIndicator(namespace: selectionGlass, moving: moving)
+        #endif
     }
 
     private func railContents(selectedID: String, moving: Bool) -> some View {
@@ -252,7 +266,7 @@ public struct PlatformNavigationRail: View {
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                     .background {
                         if selected {
-                            PlatformTabSelectionIndicator(namespace: selectionGlass, moving: moving)
+                            selectionBackground(moving: moving)
                         }
                     }
                     .contentShape(Rectangle())
@@ -263,11 +277,18 @@ public struct PlatformNavigationRail: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityValue(selected ? "selected" : "not-selected")
                 .accessibilityIdentifier(item.accessibilityID)
+                #if os(iOS)
+                .padding(.bottom, 8)
+                #endif
             }
 
+            #if os(iOS)
+            Spacer(minLength: 0)
+            #else
             Divider()
                 .padding(.horizontal, expanded ? 8 : 10)
                 .padding(.vertical, 4)
+            #endif
 
             let selected = selectedID == settingsAccessibilityID
             Button {
@@ -288,7 +309,7 @@ public struct PlatformNavigationRail: View {
                 .padding(.horizontal, expanded ? 8 : 0)
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
                 .background {
-                    if selected { PlatformTabSelectionIndicator(namespace: selectionGlass, moving: moving) }
+                    if selected { selectionBackground(moving: moving) }
                 }
                 .contentShape(Rectangle())
             }

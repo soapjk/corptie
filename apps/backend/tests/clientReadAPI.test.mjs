@@ -31,6 +31,7 @@ test("real Store inventory is paginated and excludes private implementation fiel
       assert.equal(second.hasMore, false);
       assert.equal(JSON.stringify(first).includes("PRIVATE_IMPLEMENTATION_MARKER"), false);
       for (const row of first.items) {
+        if (kind === "sessions") assert.equal(row.roleId, agent.agentId);
         for (const field of ["external", "workspacePath", "avatarPath", "description", "agentId", "capabilities"]) {
           assert.equal(Object.hasOwn(row, field), false);
         }

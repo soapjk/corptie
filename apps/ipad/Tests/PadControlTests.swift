@@ -40,14 +40,14 @@ struct PadControlTests {
     @Test func inspectorScheduleRoutesToExactAutomationAndPreservesOtherTabs() throws {
         let store = PadControlStore()
         let other = PadControlSelection(kind: .roles, id: "agent:keep")
-        store.routes[.roles] = other
+        store.routes[.settings] = other
         let task = try JSONDecoder().decode(ClientInspectorValue.self, from:
             Data(#"{"taskId":"scheduled:one","logicalSessionId":"logical:target","name":"检查"}"#.utf8))
         let id = try #require(PadControlPresentation.automationID(task))
         #expect(store.selectAutomation(id: id) == .automations)
         #expect(store.selections[.automations] == "scheduled:one")
         #expect(store.routes[.automations] == PadControlSelection(kind: .automations, id: "scheduled:one"))
-        #expect(store.routes[.roles] == other)
+        #expect(store.routes[.settings] == other)
         #expect(store.automationNavigationRevision == 1)
         #expect(store.selectAutomation(id: id) == .automations)
         #expect(store.automationNavigationRevision == 2)
@@ -138,16 +138,18 @@ struct PadControlTests {
         let bitmap = NSBitmapImageRep(cgImage: image)
         let center = try #require(bitmap.colorAt(x: image.width / 2, y: image.height / 2))
         #expect(center.alphaComponent > 0 && center.alphaComponent < 1)
-        #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == center.alphaComponent)
+        let leading = try #require(bitmap.colorAt(x: 0, y: 0))
+        #expect(leading.alphaComponent > center.alphaComponent)
+        #expect(bitmap.colorAt(x: 3, y: 0)?.alphaComponent == center.alphaComponent)
         #expect(bitmap.colorAt(x: image.width - 1, y: image.height - 1)?.alphaComponent == center.alphaComponent)
     }
     #endif
 
     @Test func optionalTabsIgnoreUnknownRequiredAndDuplicateStoredEntries() {
         #expect(PadTabPreferences.normalized(["settings", "workspace", "unknown", "agents", "agents"])
-            == [.roles])
+            == [])
         #expect(PadTabPreferences.normalized(["resources", "agents", "worktrees", "automations"])
-            == [.automations, .worktrees, .roles])
+            == [.automations, .worktrees, .resources])
         #expect(PadTabPreferences.normalized([]).isEmpty)
     }
 
@@ -261,21 +263,52 @@ struct PadControlTests {
         return (connection, PadControlStore())
     }
 
-    @Test func tabsIncludeRequiredPagesAndMapSkillsUnderAgents() {
-        #expect(Set(PadTab.allCases) == Set(PadTab.optionalTabs + [.workspace, .settings]))
-        #expect(PadTab.roles.resources == [.roles, .skills])
+    @Test func settingsHaveDesktopOrderWithNoStandaloneRoleOrOverflowTab() {
+        #expect(PadTab.allCases == [.workspace, .automations, .worktrees, .resources, .settings])
+        #expect(PadTab(rawValue: 3) == nil)
+        #expect(PadTab(rawValue: 4) == .resources)
+        #expect(PadTab(rawValue: 5) == .settings)
+        #expect(PadTab.settings.resources.isEmpty)
         #expect(PadTab.worktrees.resources == [.repositories])
+        #expect(PadSettingsGroup.allCases.map(\.tabs) == [
+            [.general, .provider, .appearance, .notifications],
+            [.devices, .proxy, .gateway], [.roles, .memory, .archivedSessions]
+        ])
+        #expect(PadSettingsGroup.allCases.flatMap(\.tabs) == PadSettingsTab.allCases)
+        #expect(PadSettingsTab.allCases.map(\.title) == ["通用", "执行引擎", "外观", "通知", "设备接入",
+            "代理", "网关", "角色", "记忆", "已归档会话"])
+    }
+
+    @Test func roleAvatarsReuseControlPushWithoutReadingPerRow() async throws {
+        let (connection, store) = try fixture()
+        defer { store.pause() }
+        let update = try JSONDecoder().decode(ClientControlUpdate.self, from:
+            Data(#"{"kind":"agents","items":[{"id":"agent:1","name":"策划","avatarReference":"corptie-role-avatar://v1/ink-boy"}]}"#.utf8))
+        store.apply([.roles: update])
+        let session = try JSONDecoder().decode(ClientSession.self, from:
+            Data(#"{"id":"s","title":"Chat","roleId":"agent:1","executionStatus":"idle","updatedAt":"now"}"#.utf8))
+        let id = try #require(session.roleId)
+        #expect(store.roleAvatars[id] == "corptie-role-avatar://v1/ink-boy")
+        store.activate(.settings, connection: connection)
+        store.setRolesVisible(true, connection: connection)
+        store.invalidate(connection)
+        #expect(store.dirty.isEmpty)
+        store.apply([.roles: try JSONDecoder().decode(ClientControlUpdate.self, from:
+            Data(#"{"kind":"agents","items":[]}"#.utf8))])
+        #expect(store.roleAvatars.isEmpty)
+        #expect(ControlProtocol.calls.isEmpty)
     }
 
     @Test func hiddenPagesDoNotFetchAndInvalidationPreservesSelection() async throws {
         let (connection, store) = try fixture()
         defer { store.pause() }
-        store.routes[.roles] = PadControlSelection(kind: .roles, id: "agent:1")
-        store.activate(.roles, connection: connection)
+        store.routes[.settings] = PadControlSelection(kind: .roles, id: "agent:1")
+        store.activate(.settings, connection: connection)
+        store.invalidate(connection)
         try await Task.sleep(for: .milliseconds(600))
         #expect(ControlProtocol.calls.isEmpty)
-        // Legacy hosts send invalidations; only that compatibility path reads.
-        store.invalidate(connection)
+        // Legacy invalidations wait until the role subpage is actually open.
+        store.setRolesVisible(true, connection: connection)
         for _ in 0..<40 {
             if store.items[.skills] != nil { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -289,9 +322,9 @@ struct PadControlTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(store.items[.roles]?.first?.name == "After")
-        #expect(store.routes[.roles]?.id == "agent:1")
-        #expect(store.visibleTab == .roles)
-        store.pause()
+        #expect(store.routes[.settings]?.id == "agent:1")
+        #expect(store.visibleTab == .settings)
+        store.setRolesVisible(false, connection: connection)
         let calls = ControlProtocol.calls.count
         store.invalidate(connection)
         try await Task.sleep(for: .milliseconds(600))

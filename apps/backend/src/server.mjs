@@ -3238,6 +3238,7 @@ function startBackendRuntime() {
   firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
   startClientDeviceGateway({
     engineSettings, getSshWorkspaceServices,
+    feishuGateway, mcpRegistryService, proxyChanged: () => codexRuntime.close(),
     modelCatalogScope, reserveSessionTitle,
     verificationBudgetService,executionChecklistService,sessionForkService,
     sessionAbilityPreferences,
