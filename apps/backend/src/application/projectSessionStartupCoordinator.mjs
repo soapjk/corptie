@@ -53,13 +53,22 @@ export class ProjectSessionStartupCoordinator {
 
   async start(input = {}, authorization = null) {
     const operation = (await this.#allocate(input));
-    if (operation.state === "ready") return this.#finishReady(operation, true);
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
-    const running = this.inFlight.get(operation.startup_operation_id);
+    const id = operation.startup_operation_id;
+    return this.#runOnce(id, () => operation.state === "ready"
+      ? this.#finishReady(operation, true)
+      : this.#drive(id, authorization));
+  }
+
+  // The receipt commits before tool attachment and first-Turn admission. A
+  // retry in that window must join the producer, even if SQLite says ready.
+  // Register recovery before its first read so two callers cannot both bump
+  // the lease generation. Store claims still arbitrate across processes.
+  #runOnce(id, run) {
+    const running = this.inFlight.get(id);
     if (running) return running;
-    const promise = this.#drive(operation.startup_operation_id, authorization)
-      .finally(() => this.inFlight.delete(operation.startup_operation_id));
-    this.inFlight.set(operation.startup_operation_id, promise);
+    const promise = Promise.resolve().then(run).finally(() => this.inFlight.delete(id));
+    this.inFlight.set(id, promise);
     return promise;
   }
 
@@ -78,9 +87,12 @@ export class ProjectSessionStartupCoordinator {
   async getReceipt(input = {}) { return this.#database("readProjectSessionStartupReceipt", input); }
   async getSessionBinding(logicalSessionId) { return this.#database("readProjectSessionStartupSessionBinding", logicalSessionId); }
   async recover(startupOperationId) {
-    const running = this.inFlight.get(startupOperationId);
-    if (running) return running;
-    const operation = (await this.#operation(requiredText(startupOperationId, "startupOperationId")));
+    const id = requiredText(startupOperationId, "startupOperationId");
+    return this.#runOnce(id, () => this.#recover(id));
+  }
+
+  async #recover(startupOperationId) {
+    const operation = await this.#operation(startupOperationId);
     if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation was not found.", 404, false);
     if (operation.state === "ready") {
       if (operation.dispatch_initial_turn && operation.initial_turn_state !== "accepted") {
@@ -90,19 +102,14 @@ export class ProjectSessionStartupCoordinator {
           await this.#database("resolveProjectSessionStartupEffect", pending, { recovery: "resume_same_delivery" });
         }
       }
-      return operation.dispatch_initial_turn === 0 || operation.initial_turn_state === "accepted"
-        ? Promise.resolve((await this.#readyView(operation, true)))
-        : this.#dispatchInitialTurn(operation, true);
+      return this.#finishReady(operation, true);
     }
     if (TERMINAL_FAILURE_STATES.has(operation.state)) {
       await this.#cleanupFailedChild(operation);
       return this.#failureView(operation);
     }
     if (!(await this.#takeLease(operation))) return Promise.resolve(this.#pendingView((await this.#operation(startupOperationId))));
-    const promise = this.#drive(startupOperationId)
-      .finally(() => this.inFlight.delete(startupOperationId));
-    this.inFlight.set(startupOperationId, promise);
-    return promise;
+    return this.#drive(startupOperationId);
   }
 
   async #cleanupFailedChild(operation) {

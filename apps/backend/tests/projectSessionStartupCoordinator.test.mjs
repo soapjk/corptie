@@ -762,6 +762,49 @@ test("same idempotency key replays one operation, resource set, and receipt hash
   } finally { await cleanup(f); }
 });
 
+test("a replay during tool attachment joins startup before dispatching the first Turn", async () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const f = await fixture({ sessionReady: async ({ startupOperationId }) => {
+    entered.resolve(startupOperationId);
+    await release.promise;
+  } });
+  try {
+    const original = f.service.start(input());
+    const id = await entered.promise;
+    const replay = f.service.start(input());
+    const recovery = f.service.recover(id);
+    await new Promise(resolve => setImmediate(resolve));
+    const early = f.calls.activate;
+    release.resolve();
+    const results = await Promise.all([original, replay, recovery]);
+    assert.equal(early, 0);
+    assert.equal(f.calls.activate, 1);
+    assert.ok(results.every(r => r.turnDispatch.status === "accepted" && r.receipt.startupOperationId === id));
+    assert.equal(f.service.inFlight.size, 0);
+  } finally { release.resolve(); await cleanup(f); }
+});
+
+test("concurrent recovery and retry share the pending Turn and release the claim on refusal", async () => {
+  let count = 0;
+  const f = await fixture({ activateSession: async () => {
+    if (++count < 3) throw new Error("queue unavailable");
+  } });
+  try {
+    await assert.rejects(f.service.start(input()), { code: "START_INITIAL_TURN_FAILED" });
+    const { startup_operation_id: id } = f.store.selectOne("SELECT startup_operation_id FROM project_session_startup_operations");
+    const attempts = [f.service.recover(id), f.service.recover(" " + id), f.service.recover(id)];
+    await Promise.all(attempts.map(attempt => assert.rejects(attempt, { code: "START_INITIAL_TURN_FAILED" })));
+    assert.equal(count, 2);
+    assert.equal(f.service.inFlight.size, 0);
+    const results = await Promise.all([f.service.recover(id), f.service.recover(id), f.service.start(input())]);
+    assert.deepEqual(results.map(r => r.turnDispatch.status), ["accepted", "accepted", "accepted"]);
+    assert.equal((await f.service.recover(id)).turnDispatch.status, "accepted");
+    assert.equal(f.calls.create, 1);
+    assert.equal(count, 3);
+  } finally { await cleanup(f); }
+});
+
 test("initial Turn failure is explicit and the same idempotency key retries without a second Session", async () => {
   let attempts = 0;
   const f = await fixture({
@@ -809,6 +852,8 @@ test("Task creation can persist a ready Session without dispatching an initial T
     const replay = await f.service.start({ ...input(), dispatchInitialTurn: false });
     assert.equal(replay.idempotentReplay, true);
     assert.deepEqual(replay.turnDispatch, { status: "deferred", errorCode: null });
+    const recovered = await f.service.recover(ready.receipt.startupOperationId);
+    assert.deepEqual(recovered.turnDispatch, replay.turnDispatch);
     assert.equal(f.calls.activate, 0);
   } finally { await cleanup(f); }
 });
@@ -1098,7 +1143,9 @@ test("backend reopen recovers an expired worktree_prepared lease without duplica
         compensateSession: async () => {}
       }
     });
-    const result = await recovered.recover(operationId);
+    const [result, concurrent] = await Promise.all([recovered.recover(operationId), recovered.recover(operationId)]);
+    assert.equal(concurrent.receipt.receiptHash, result.receipt.receiptHash);
+    assert.equal(reopened.selectOne("SELECT attempt FROM project_session_startup_operations WHERE startup_operation_id=?", [operationId]).attempt, 2);
     assert.equal(result.status, "ready");
     assert.equal(created, 1);
     assert.equal(reopened.selectOne("SELECT COUNT(*) AS count FROM project_session_startup_operations").count, 1);
