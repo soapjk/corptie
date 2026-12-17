@@ -236,14 +236,16 @@ export function createRuntimeAgentWorkQueue({
 
   function advanceLive(lane, persistence) {
     lane.current = null;
-    lane.tail = persistence;
-    persistence.catch(error => logError("agent-work.persist-live-turn", error, {sessionId:lane.sessionId}));
+    // The previous turn is over. Order the next projection after its writes,
+    // but let the writer check the next claim even if those writes rolled back.
+    const tail = persistence.catch(error => logError("agent-work.persist-live-turn", error, {sessionId:lane.sessionId}));
+    lane.tail = tail;
     if (lane.holds || changingQueues.has(lane.sessionId) || lane.waiting[0]?.removing ||
         (pausedQueues.has(lane.sessionId) && lane.waiting.length)) return;
     const next = lane.waiting.shift();
     if (next) startLive(lane, next);
-    else persistence.finally(() => {
-      if (lane.current || lane.waiting.length || lane.tail !== persistence || lane.holds || changingQueues.has(lane.sessionId)) return;
+    else tail.then(() => {
+      if (lane.current || lane.waiting.length || lane.tail !== tail || lane.holds || changingQueues.has(lane.sessionId)) return;
       liveSessions.delete(lane.sessionId);
       if (logicalLanes.get(lane.logicalSessionId) === lane) logicalLanes.delete(lane.logicalSessionId);
       if (physicalRoutes.get(lane.key) === lane) physicalRoutes.delete(lane.key);
@@ -310,15 +312,20 @@ export function createRuntimeAgentWorkQueue({
       // The durable queue now owns the head. Keep later live reservations
       // behind it until the same message has run or been cancelled.
       waitForStoredHead(lane, entry);
-    }, error => {
+    }, async error => {
       if (lane.current !== entry) return;
-      if (error.code === "COMMAND_OUTCOME_UNCERTAIN" && error.providerTurnId) {
+      if (error.providerTurnId && (error.code === "COMMAND_OUTCOME_UNCERTAIN" || error.dispatchState === "unknown")) {
         entry.receiptTimedOut = true;
         bindTurn(error.providerTurnId);
         return;
       }
       if (error.dispatchState === "not_sent" || error.dispatchState === "not_dispatched")
-        advanceLive(lane, entry.finished.catch(() => {}));
+        return advanceLive(lane, entry.finished.catch(() => {}));
+      // No Turn ID can match a live terminal. Finish writing any receipt
+      // wait before the recovery tick inspects the Session. Only the stored
+      // dispatcher can release a pending receipt, never replay this entry.
+      await entry.finished.catch(() => {});
+      if (lane.current === entry) waitForStoredHead(lane, entry);
     });
   }
 

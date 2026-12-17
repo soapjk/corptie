@@ -831,6 +831,47 @@ test("busy live dispatch returns queued and holds the successor until the origin
   assert.deepEqual(sent, ["one", "two"]);
 });
 
+for (const providerId of ["codex-app-server", "claude-sdk", "openclacky", "antigravity"]) {
+  test(`${providerId}: a failed live send without a Turn waits for its stored outcome and rechecks availability`, async () => {
+    const sent = [], sessionId = "session";
+    const reference = { sessionId, providerId, providerSessionId: "thread", bindingId: "binding", routingVersion: 1,
+      metadata: { session: { id: sessionId, external: { provider: providerId } } } };
+    let enabled = true;
+    const f = fixture({
+      providerDispatchDecision: () => enabled ? { allowed: true } : { allowed: false, kind: "paused", code: "PROVIDER_DISABLED" },
+      async sendUnifiedSessionMessage(_id, text, _source, { activeAdmission }) {
+        sent.push(text);
+        if (text === "first") throw Object.assign(new Error("Missing receipt"), { dispatchState: "unknown" });
+        const result = { delivery: "accepted", turnId: text };
+        activeAdmission?.submitted.resolve(result);
+        return { result };
+      }
+    });
+    const { queue } = f;
+    f.deps.store.command = async (_method, [input, options]) => ({
+      task: f.add(input.text, { source: input.source, status: options.dispatchStartedAt ? "running" : "queued" }, false)
+    });
+    f.deps.store.projectLiveMessageStart = (_id, id) => ({ task: f.writeTask(id, { status: "running" }) });
+    const send = text => queue.admitActiveUserMessage({ sessionId, text, messageId: text, deliveryId: text,
+      source: { type: "remote-client" } }, reference, () => {}, false, null, {});
+    await assert.rejects(send("first"), { dispatchState: "unknown" });
+    await (await send("next")).projection;
+    await queue.flushLiveWrites();
+    assert.equal(f.tasks.get("first").executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
+    await queue.tickAgentWorkQueue({ forceDiscovery: false });
+    assert.deepEqual(sent, ["first"]);
+    enabled = false;
+    f.writeTask("first", { status: "completed", targetTurnId: "confirmed-late" });
+    await queue.tickAgentWorkQueue({ forceDiscovery: false });
+    await queue.flushLiveWrites();
+    assert.equal(f.tasks.get("next").source.dispatchBlock.code, "PROVIDER_DISABLED");
+    assert.deepEqual(sent, ["first"]);
+    enabled = true;
+    await queue.drainAgentWork(sessionId);
+    assert.deepEqual(sent, ["first", "next"]);
+  });
+}
+
 test("busy ordinary Session acknowledges the queued message before its background write", async () => {
   const commit = Promise.withResolvers(), scheduled = Promise.withResolvers();
   const queue = createRuntimeAgentWorkQueue({
