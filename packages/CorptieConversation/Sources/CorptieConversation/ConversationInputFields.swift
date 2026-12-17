@@ -14,6 +14,7 @@ public struct ConversationInputFields: View {
     let request: ConversationUserInput
     @Binding var selected: [String: Set<String>]
     @Binding var typed: [String: String]
+    @FocusState private var focusedQuestionID: String?
     let readOnly: Bool
     let showsSubmittedText: Bool
     let submittedAnswers: [String: [String]]?
@@ -95,7 +96,25 @@ public struct ConversationInputFields: View {
                             }
                         } else {
                             TextField(question.options == nil ? "输入答案" : "其他答案", text: binding(question), axis: .vertical)
-                                .lineLimit(1...4).corptieTextField()
+                                .lineLimit(1...4)
+                                .focused($focusedQuestionID, equals: question.id)
+                                .textFieldStyle(.plain)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                #if os(iOS)
+                                .frame(minHeight: 44)
+                                #endif
+                                .background {
+                                    // Leave caret placement and text selection to the editor above this target.
+                                    Button { focusedQuestionID = question.id } label: {
+                                        Color.clear.contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .focusable(false)
+                                    .accessibilityHidden(true)
+                                    .corptieFieldBackground()
+                                }
                                 .accessibilityLabel(question.question)
                         }
                     }

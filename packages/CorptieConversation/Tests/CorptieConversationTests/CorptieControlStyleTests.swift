@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CorptieClientCore
 import SwiftUI
 import Testing
 @testable import CorptieConversation
@@ -192,6 +193,67 @@ struct CorptieControlStyleTests {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
         window.sendEvent(event)
+    }
+
+    @Test func answerFieldPaddingFocusesTheRightQuestionWithoutChangingTheChoice() async throws {
+        // Exercise editing without activating the test process over the user's window.
+        final class TestWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        _ = NSApplication.shared
+        let json = """
+        {"schemaVersion":1,"isBlocking":true,"questions":[
+          {"id":"name","header":"","question":"Name?","isOther":false,"isSecret":false},
+          {"id":"route","header":"","question":"Route?","isOther":true,"isSecret":false,
+           "selectionMode":"single","options":[{"label":"A","description":""}]}
+        ]}
+        """
+        let request = try JSONDecoder().decode(ConversationUserInput.self, from: Data(json.utf8))
+        // The last field ends at the bottom of the form. Click its side and bottom insets.
+        let cases = [(width: 240.0, point: NSPoint(x: 2, y: 15), chooseFirst: false),
+                     (width: 480.0, point: NSPoint(x: 460, y: 2), chooseFirst: true)]
+        for (width, point, chooseFirst) in cases {
+            var selected: [String: Set<String>] = [:]
+            var typed: [String: String] = [:]
+            let fields = ConversationInputFields(request: request,
+                selected: Binding(get: { selected }, set: { selected = $0 }),
+                typed: Binding(get: { typed }, set: { typed = $0 }))
+            let host = NSHostingView(rootView: fields.frame(width: width).padding(14))
+            let size = host.fittingSize
+            let window = TestWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+                                    styleMask: .titled, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            window.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(!(window.firstResponder is NSTextView))
+
+            func click(_ position: NSPoint) async throws {
+                let location = NSPoint(x: 14 + position.x, y: 14 + position.y)
+                try sendMouse(.leftMouseDown, to: window, at: location)
+                try sendMouse(.leftMouseUp, to: window, at: location)
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            if chooseFirst {
+                try await click(NSPoint(x: 20, y: 56))
+                #expect(selected["route"] == ["A"])
+            }
+            let initialSelection = selected
+            try await click(point)
+            let editor = try #require(window.firstResponder as? NSTextView,
+                "Click at \(point) in \(host.bounds)")
+            #expect(selected == initialSelection)
+            #expect(typed["route", default: ""].isEmpty)
+            #expect(host.fittingSize == size)
+            editor.insertText("B", replacementRange: editor.selectedRange())
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(typed == ["route": "B"])
+            #expect(selected["route"] == [])
+        }
     }
 
     @Test func styledButtonActivatesOnceAndRespectsDisabledState() throws {
