@@ -79,7 +79,7 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         return ConsoleNativeOutline(groups: { [group] }) { row in
             ConsoleSidebarSessionRow(row: row, isActive: scenario != .staticRows, isSelected: false,
                 select: { _ in }, menuContent: { _, _ in EmptyView() })
-                .modifier(ConsoleSessionCardSurface(isSelected: false, open: {}))
+                .modifier(ConsoleSessionCardSurface(isSelected: false))
                 .environmentObject(BackendClient.shared)
         }
     }

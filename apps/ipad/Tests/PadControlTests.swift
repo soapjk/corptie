@@ -3,6 +3,7 @@ import Testing
 import CorptieClientCore
 #if os(macOS)
 import AppKit
+import CorptieConversation
 import SwiftUI
 #endif
 @testable import CorptieMobileState
@@ -103,12 +104,82 @@ struct PadControlTests {
     }
 
     #if os(macOS)
+    @Test func tabletSessionOwnsIndentationButDoesNotOpenOnDisclosureOrCancellation() throws {
+        _ = NSApplication.shared
+        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true, tablet: true, depth: 2)
+        var opens = 0
+        var toggles = 0
+        let host = NSHostingView(rootView: HStack(spacing: 0) {
+            Button { opens += 1 } label: {
+                layout.label { Text("子任务").font(PadOutlineMetrics.sessionTitle) }
+            }
+            .buttonStyle(ProjectOutlineRowButtonStyle())
+            Button { toggles += 1 } label: {
+                Image(systemName: "chevron.right").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+        }
+        .modifier(layout)
+        .background(Color.white)
+        .environment(\.colorScheme, .light)
+        .environment(\.layoutDirection, .leftToRight))
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 320, height: 44),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(host.fittingSize.height == 44)
+
+        func send(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat = 22) throws {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: y),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1))
+            window.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        func edgeBrightness() throws -> (left: CGFloat, right: CGFloat) {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let left = try #require(bitmap.colorAt(x: 3, y: 5)?.usingColorSpace(.sRGB))
+            let right = try #require(bitmap.colorAt(x: bitmap.pixelsWide - 4, y: 5)?.usingColorSpace(.sRGB))
+            return (left.redComponent, right.redComponent)
+        }
+        let idle = try edgeBrightness()
+        try send(.leftMouseDown, x: 2)
+        #expect(opens == 0)
+        let pressed = try edgeBrightness()
+        #expect(idle.left - pressed.left > 0.08)
+        #expect(pressed.left == pressed.right)
+        try send(.leftMouseDragged, x: 2, y: 120)
+        try send(.leftMouseUp, x: 2, y: 120)
+        #expect(opens == 0)
+        let cancelled = try edgeBrightness()
+        #expect(cancelled.left == idle.left && cancelled.right == idle.right)
+        try send(.leftMouseDown, x: 2)
+        try send(.leftMouseUp, x: 2)
+        #expect(opens == 1)
+        try send(.leftMouseDown, x: 300)
+        let accessory = try edgeBrightness()
+        #expect(accessory.left == idle.left)
+        #expect(accessory.right < idle.right)
+        try send(.leftMouseUp, x: 300)
+        #expect(toggles == 1)
+        #expect(opens == 1)
+    }
+
     @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
-        for (scheme, scale, grouped) in [(ColorScheme.light, CGFloat(2), true), (.dark, 3, false)] {
+        for (scheme, scale, grouped, tablet, titleEdge) in [
+            (ColorScheme.light, CGFloat(2), true, false, CGFloat(54)),
+            (.dark, 3, false, false, 30),
+            (.light, 2, true, true, 66)
+        ] {
             let rows = VStack(spacing: 0) {
                 ForEach(0..<2) { index in
                     Color.clear.frame(height: 44)
-                        .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0))
+                        .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0, tablet: tablet))
                 }
             }
             .frame(width: 180)
@@ -119,7 +190,7 @@ struct PadControlTests {
             let image = try #require(renderer.cgImage)
             let bitmap = NSBitmapImageRep(cgImage: image)
             let edge = Int(44 * scale)
-            let inset = Int((grouped ? 54 : 30) * scale)
+            let inset = Int(titleEdge * scale)
             #expect(image.height == 2 * edge)
             let paintedLines = (0..<image.height).filter {
                 (bitmap.colorAt(x: image.width - 1, y: $0)?.alphaComponent ?? 0) > 0
@@ -131,15 +202,19 @@ struct PadControlTests {
     }
 
     @Test func selectedSessionUsesAFlatHighlightAcrossTheRow() throws {
-        let row = Color.clear.frame(height: 44)
-            .modifier(PadSessionListRow(grouped: true, selected: true, showsSeparator: false))
-            .frame(width: 320)
-        let image = try #require(ImageRenderer(content: row).cgImage)
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        let center = try #require(bitmap.colorAt(x: image.width / 2, y: image.height / 2))
-        #expect(center.alphaComponent > 0 && center.alphaComponent < 1)
-        #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == center.alphaComponent)
-        #expect(bitmap.colorAt(x: image.width - 1, y: image.height - 1)?.alphaComponent == center.alphaComponent)
+        for scheme in [ColorScheme.light, .dark] {
+            let row = Color.clear.frame(height: 44)
+                .modifier(PadSessionListRow(grouped: true, selected: true, showsSeparator: false))
+                .frame(width: 320)
+                .environment(\.colorScheme, scheme)
+            let image = try #require(ImageRenderer(content: row).cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let center = try #require(bitmap.colorAt(x: image.width / 2, y: image.height / 2)?.usingColorSpace(.sRGB))
+            #expect(abs(center.alphaComponent - ProjectOutlineMetrics.selectionOpacity) < 0.005)
+            #expect(center.redComponent == (scheme == .light ? 0 : 1))
+            #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == center.alphaComponent)
+            #expect(bitmap.colorAt(x: image.width - 1, y: image.height - 1)?.alphaComponent == center.alphaComponent)
+        }
     }
     #endif
 

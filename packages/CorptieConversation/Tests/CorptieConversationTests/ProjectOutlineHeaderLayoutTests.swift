@@ -42,6 +42,33 @@ import AppKit
         #expect(try frame("actions", hover) == frame("actions", present))
     }
 
+    @Test func tabletHeadersKeepDiscussionAtTheTrailingEdgeAndCollapseTo44Points() throws {
+        for width in [240.0, 312.0, 600.0] {
+            for name in ["短", String(repeating: "较长的项目名称", count: 10)] {
+                let capture = FrameCapture()
+                let host = NSHostingView(rootView: ProjectOutlineHeaderRow(minimumHeight: 44, trailingDiscussion: true, toggleExpanded: {}) {
+                    HStack(spacing: 0) {
+                        ProjectOutlineDisclosureChevron(isExpanded: false)
+                        Color.clear.frame(width: 24, height: 24).padding(.trailing, ProjectOutlineMetrics.rowSpacing)
+                        Text(name).font(.system(size: 15, weight: .medium)).lineLimit(1)
+                    }.background(FrameProbe(id: "title", capture: capture))
+                } discussion: {
+                    ProjectDiscussionButton(isSelected: false, isRunning: false, minimumHitHeight: 44) {}
+                        .background(FrameProbe(id: "discussion", capture: capture)).padding(.leading, 6)
+                } actions: { UnreadSessionDot() }
+                .frame(width: width))
+                host.frame = CGRect(x: 0, y: 0, width: width, height: 44)
+                host.layoutSubtreeIfNeeded()
+                let frames = capture.views.mapValues { $0.convert($0.bounds, to: host) }
+                let title = try #require(frames["title"])
+                let discussion = try #require(frames["discussion"])
+                #expect(title.maxX <= discussion.minX - 5)
+                #expect(abs(discussion.maxX - (width - ProjectOutlineMetrics.unreadDotDiameter - 4)) < 1)
+                #expect(host.fittingSize.height == 44)
+            }
+        }
+    }
+
     @Test func multipleDiscussionsUseOverflowOnlyWhenTheyCannotFit() throws {
         let narrow = geometry(name: String(repeating: "长标题", count: 40), width: 240, discussions: 3)
         #expect(narrow.frames["overflow"] != nil)

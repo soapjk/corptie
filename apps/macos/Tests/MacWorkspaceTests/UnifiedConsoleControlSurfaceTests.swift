@@ -157,7 +157,9 @@ struct UnifiedConsoleControlSurfaceTests {
         }) { row in
             Button { selections.append(row.id) } label: {
                 Text("Session \(row.id)").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-            }.buttonStyle(SessionSelectionPressStyle()).contextMenu { Button("Action") {} }
+            }.buttonStyle(SessionSelectionPressStyle(rowFeedback: true))
+             .projectOutlineRowFeedback(selected: false)
+             .contextMenu { Button("Action") {} }
         })
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 240),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -190,13 +192,13 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @MainActor
-    @Test(.serialized, arguments: [true, false])
-    func sessionSelectionRunsBeforeMouseUpAndDoesNotRunAgainOnRelease(enabled: Bool) throws {
+    @Test(.serialized, arguments: [true, false], [true, false])
+    func sessionSelectionRunsBeforeMouseUpAndDoesNotRunAgainOnRelease(enabled: Bool, rowFeedback: Bool) throws {
         _ = NSApplication.shared
         var selections = 0
         let host = NSHostingView(rootView: Button { selections += 1 } label: {
             Text("Session").frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-        }.buttonStyle(SessionSelectionPressStyle()).disabled(!enabled))
+        }.buttonStyle(SessionSelectionPressStyle(rowFeedback: rowFeedback)).disabled(!enabled))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 40),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -231,7 +233,7 @@ struct UnifiedConsoleControlSurfaceTests {
         for (text, rowCall, disclosureCall, end, collapseLabel) in [
             (desktop, "taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)",
              "ConsoleRowDisclosureButton(isExpanded:", "func hierarchyTasks(", "收起子任务"),
-            (mobile, "taskRow(task, session: session)", "if !expandedParentIDs.insert(task.id).inserted",
+            (mobile, "taskRow(task, session: session, layout: layout)", "if !expandedParentIDs.insert(task.id).inserted",
              "func childrenFooter(", "的子任务")
         ] {
             let start = try #require(text.range(of: "func hierarchyTaskRow("))
@@ -250,7 +252,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let native = try source(named: "Console/ConsoleNativeOutline.swift")
         #expect(native.contains("let leading = rect(ofColumn: column).minX + ConsoleSessionItemLayout.compactLeadingInset"))
         #expect(native.contains("frame.origin.x = leading"))
-        #expect(mobile.contains(".padding(.leading, CGFloat(min(hierarchyProjection.depthByTaskID[task.id] ?? 0, 6)) * 24)"))
+        #expect(mobile.contains("depth: session.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0"))
         #expect(mobile.contains(".frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())"))
         #expect(mobile.contains("childrenFooter(parentTask)"))
     }
@@ -351,7 +353,7 @@ struct UnifiedConsoleControlSurfaceTests {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
-        #expect(mobile.contains("ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle)"))
+        #expect(mobile.contains("trailingDiscussion: !isPhone, toggleExpanded: toggle)"))
         #expect(mobile.components(separatedBy: titleStyle).count == 3) // Local and paired host titles.
         #expect(mobile.contains(".accessibilityLabel(project.displayName)"))
         #expect(!mobile.contains("project-header-empty-"))
@@ -1124,10 +1126,13 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func flatSessionListSharesTheOutlineRowSurfaceInsteadOfPaintingItsOwnHighlight() throws {
         let flat = try source(named: "Console/ConsoleFlatSessionList.swift")
-        #expect(flat.contains("ConsoleSidebarSessionRow(row: row,"))
+        let outline = try source(named: "Console/UnifiedConsoleOutline.swift")
+        #expect(flat.contains("projectOutlineList"))
         #expect(!flat.contains(".consoleOutlineRowSurface("))
-        #expect(flat.contains("ConsoleNativeOutline(groups:"))
-        #expect(flat.contains("ConsoleChatSection.group("))
+        #expect(outline.contains("ConsoleSidebarSessionRow(row: row,"))
+        #expect(outline.contains("ConsoleNativeOutline(groups:"))
+        #expect(outline.contains("ConsoleChatSection.group("))
+        #expect(outline.contains(".modifier(ConsoleSessionCardSurface(isSelected: selected))"))
         #expect(!flat.contains(".consoleHoverFeedback(isSelected:"))
         #expect(!flat.contains("horizontalInset: 0"))
 
@@ -1331,7 +1336,8 @@ struct UnifiedConsoleControlSurfaceTests {
         let start = try #require(shared.range(of: "public struct ProjectOutlineSessionRow<"))
         let end = try #require(shared[start.upperBound...].range(of: "public struct ProjectOutlineSessionCard:"))
         let titleRow = shared[start.lowerBound..<end.lowerBound]
-        #expect(titleRow.contains("Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)"))
+        #expect(titleRow.contains("titleFont: Font = .subheadline.weight(.semibold)"))
+        #expect(titleRow.contains("Text(title).font(titleFont).lineLimit(1)"))
         // SwiftUI defaults to tail truncation when the row does not override it.
         #expect(!titleRow.contains(".truncationMode(.head)"))
         #expect(!titleRow.contains(".truncationMode(.middle)"))
@@ -1377,7 +1383,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let observed = try #require(row.range(of: "struct ConsoleObservedSessionItem:"))
         #expect(row[observed.upperBound...].contains("ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,"))
         #expect(row.contains("if let projectName"))
-        #expect(row.contains(".frame(height: inProjectOutline ? layout.height : nil)"))
+        #expect(row.contains(".frame(height: inProjectOutline && !inCard ? layout.height : nil)"))
         #expect(ConsoleSessionItemLayout.chat.height == ConsoleSessionItemLayout.compact.height)
         #expect(row.contains("isUnread: isUnread, unreadLabel: L10n(\"Unread Session\")"))
         let shared = try sharedSource(named: "ProjectOutlineParts.swift")
@@ -1394,9 +1400,11 @@ struct UnifiedConsoleControlSurfaceTests {
         let row = try source(named: "Console/ConsoleSessionRows.swift")
 
         #expect(host.contains("isUnread: session.map(isSessionUnread) ?? false"))
-        #expect(row.contains("if isUnread"))
-        #expect(row.contains(".fill(Color.green)"))
-        #expect(row.contains(".accessibilityLabel(L10n(\"Unread Session\"))"))
+        #expect(row.contains("isUnread: isUnread, unreadLabel: L10n(\"Unread Session\")"))
+        let shared = try sharedSource(named: "ProjectOutlineParts.swift")
+        #expect(shared.contains("if isUnread"))
+        #expect(shared.contains("UnreadSessionDot(label: unreadLabel)"))
+        #expect(shared.contains(".accessibilityLabel(label)"))
     }
 
     @Test

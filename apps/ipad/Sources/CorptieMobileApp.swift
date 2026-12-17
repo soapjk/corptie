@@ -357,8 +357,6 @@ private enum CompactWorkspacePage: Hashable {
 
 struct WorkspaceView: View {
     @State private var detailPresentation = ConversationDetailPresentationRepository()
-    @State private var outlineDragActive = false
-    @State private var suppressOutlineTapUntil = Date.distantPast
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let compactOpenSessionRequest: Int
@@ -512,31 +510,14 @@ struct WorkspaceView: View {
 
     private func compactWorkspace(_ commands: PadEntityCommandState) -> some View {
         NavigationStack(path: $compactPath) {
-            projectColumn(commands, showsPersistentSelection: false, onOpenSession: { id in
-                // A Button release can arrive after the drag's end callback.
-                guard !outlineDragActive, Date() >= suppressOutlineTapUntil else { return }
-                openCompactSession(id)
-            })
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 12)
-                        .onChanged { _ in
-                            if !outlineDragActive { outlineDragActive = true }
-                        }
-                        .onEnded { value in
-                            outlineDragActive = false
-                            suppressOutlineTapUntil = Date().addingTimeInterval(0.15)
-                            guard compactPath.isEmpty, PadProjectReturnSwipePolicy.opensPreviousTask(
-                                horizontal: value.translation.width, vertical: value.translation.height),
-                                let id = workspace.previousMobileTaskSession(connection) else { return }
-                            openCompactSession(id)
-                        }
-                )
-                .onDisappear { outlineDragActive = false }
+            projectColumn(commands, showsPersistentSelection: false, onOpenSession: openCompactSession)
+                // The native horizontal pan cancels only its own touch sequence.
+                // Vertical scrolling and the next tap are handled by the scroll view.
                 .modifier(CompactPageSwipe(onBack: nil, onOpenDetail: {
                     guard compactPath.isEmpty,
                           let id = workspace.previousMobileTaskSession(connection) else { return }
                     openCompactSession(id)
-                }, enabled: navigationGesturesEnabled && compactPath.isEmpty, edgeOnly: true))
+                }, enabled: navigationGesturesEnabled && compactPath.isEmpty))
                 .padWorkspaceNavigationBackground()
                 .navigationDestination(for: CompactWorkspacePage.self) { page in
                     switch page {
@@ -1491,6 +1472,7 @@ private struct CompactConversationPan: UIViewRepresentable {
         private lazy var pan: UIPanGestureRecognizer = {
             let value = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             value.maximumNumberOfTouches = 1
+            value.cancelsTouchesInView = true
             value.delegate = self
             value.require(toFail: leftEdge)
             value.require(toFail: rightEdge)
@@ -1550,6 +1532,12 @@ private struct CompactConversationPan: UIViewRepresentable {
             let value = recognizer.translation(in: attachmentView)
             let edge: PadConversationSwipePolicy.Edge? = recognizer === leftEdge ? .left
                 : recognizer === rightEdge ? .right : nil
+            if edge == nil, onBack == nil {
+                if PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: value.x, vertical: value.y) {
+                    onOpenDetail?()
+                }
+                return
+            }
             switch PadConversationSwipePolicy.destination(horizontal: value.x, vertical: value.y, edge: edge) {
             case .taskList: onBack?()
             case .detail: onOpenDetail?()
