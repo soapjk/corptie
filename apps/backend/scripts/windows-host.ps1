@@ -82,6 +82,7 @@ function Install-CorptieHost {
         "src/runtime/windowsHostWorker.mjs", "src/store/clientInventoryDatabase.mjs",
         "src/store/nativeDatabase.mjs", "src/store/queryCache.mjs", "src/store/queryCachePolicy.mjs",
         "src/store/queryObservability.mjs", "src/store/schemaVersion.mjs", "src/store/windowsHostAuthority.mjs",
+        "src/store/migrations/manifest.mjs", "src/store/migrations/versionRules.mjs",
         "src/utils/gitWorktreeInventory.mjs", "src/utils/sqliteLockError.mjs", "scripts/windows-host.ps1"
     )
     foreach ($file in $files) {
