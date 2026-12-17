@@ -5,9 +5,7 @@ import AppKit
 import QuartzCore
 #endif
 
-/// Leaf views of the Project outline shared verbatim by the macOS sidebar and the iPad
-/// workbench. Hosts add tooltips, localization and context menus; the geometry,
-/// colors and animation policy live here so both platforms stay pixel-identical.
+/// Shared geometry and feedback for the desktop and mobile project outlines.
 public enum ProjectOutlineMetrics {
     /// Child rows: `HStack(spacing: rowSpacing)` + vertical `rowPadding`.
     public static let rowSpacing: CGFloat = 9
@@ -29,6 +27,7 @@ public enum ProjectOutlineMetrics {
 /// Chat and Task rows share the same fixed leading status and trailing unread marker.
 public struct ProjectOutlineSessionRow<Trailing: View>: View {
     private let title: String
+    private let titleFont: Font
     private let indicator: TaskActivityIndicator?
     private let isUnread: Bool
     private let unreadLabel: String
@@ -37,8 +36,10 @@ public struct ProjectOutlineSessionRow<Trailing: View>: View {
     public init(_ title: String, activity: TaskSessionActivity?, lifecycleState: String = "",
                 isActive: Bool, activityLabel: String? = nil,
                 isUnread: Bool, unreadLabel: String = "未读会话",
+                titleFont: Font = .subheadline.weight(.semibold),
                 @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.title = title
+        self.titleFont = titleFont
         self.indicator = activity.map {
             TaskActivityIndicator(activity: $0, lifecycleState: lifecycleState, label: activityLabel, isActive: isActive)
         }
@@ -50,7 +51,7 @@ public struct ProjectOutlineSessionRow<Trailing: View>: View {
     public var body: some View {
         HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
             if let indicator { indicator }
-            Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(title).font(titleFont).lineLimit(1)
             Spacer(minLength: 0)
             trailing
             if isUnread {
@@ -66,22 +67,13 @@ public struct ProjectOutlineSessionCard: ViewModifier {
     public static let verticalInset: CGFloat = 4
     let startsGroup: Bool
     let endsGroup: Bool
-    let shadow: Color
-    let open: (() -> Void)?
+    let selected: Bool
     @Environment(\.colorScheme) private var scheme
 
-    public init(startsGroup: Bool = true, endsGroup: Bool = true, selected: Bool,
-                hovered: Bool = false, open: (() -> Void)? = nil) {
+    public init(startsGroup: Bool = true, endsGroup: Bool = true, selected: Bool) {
         self.startsGroup = startsGroup
         self.endsGroup = endsGroup
-        self.shadow = Self.shadowColor(selected: selected, hovered: hovered)
-        self.open = open
-    }
-
-    public static func shadowColor(selected: Bool, hovered: Bool) -> Color {
-        if selected { return Color(red: 0.04, green: 0.42, blue: 0.20).opacity(0.95) }
-        if hovered { return Color(red: 0.32, green: 0.77, blue: 0.43).opacity(0.85) }
-        return .black.opacity(0.16)
+        self.selected = selected
     }
 
     public func body(content: Content) -> some View {
@@ -90,21 +82,81 @@ public struct ProjectOutlineSessionCard: ViewModifier {
         let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                            bottomTrailingRadius: bottom, topTrailingRadius: top)
         let surface = shape.fill(scheme == .dark ? Color(white: 0.15) : .white)
-            .shadow(color: shadow, radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
         content
-            .background {
-                if let open {
-                    surface.contentShape(shape).onTapGesture(perform: open).accessibilityHidden(true)
-                } else {
-                    surface.allowsHitTesting(false)
-                }
-            }
-            .contentShape(shape)
+            .projectOutlineRowFeedback(selected: selected, in: shape)
+            .background { surface.allowsHitTesting(false) }
             .padding(.top, startsGroup ? Self.verticalInset : 0)
             .padding(.bottom, endsGroup ? Self.verticalInset : 0)
             .padding(.horizontal, 3)
             .clipped()
             .padding(.horizontal, -3)
+    }
+}
+
+/// The primary button reports its state, but the enclosing row owns the entire
+/// surface. Disclosure and delivery buttons are siblings with their own feedback.
+private enum OutlineInteraction: Int, PreferenceKey {
+    case idle, hovered, focused, pressed
+
+    static var defaultValue: Self { .idle }
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        if next.rawValue > value.rawValue { value = next }
+    }
+
+    func opacity(selected: Bool) -> Double {
+        switch self {
+        case .pressed: 0.14
+        case .focused: 0.12
+        case .hovered where !selected: 0.05
+        default: selected ? ProjectOutlineMetrics.selectionOpacity : 0
+        }
+    }
+}
+
+public struct ProjectOutlineRowButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @State private var hovered = false
+    private let pointerPressed: Bool
+
+    public init() { pointerPressed = false }
+    init(pointerPressed: Bool) { self.pointerPressed = pointerPressed }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let state: OutlineInteraction = pointerPressed || configuration.isPressed ? .pressed
+            : focused ? .focused : hovered ? .hovered : .idle
+        configuration.label
+            .opacity(enabled ? 1 : 0.45)
+            .focusEffectDisabled()
+            .onHover { hovered = $0 }
+            .onDisappear { hovered = false }
+            .preference(key: OutlineInteraction.self, value: enabled ? state : .idle)
+    }
+}
+
+private struct OutlineFeedbackSurface<S: Shape>: ViewModifier {
+    let selected: Bool
+    let shape: S
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.backgroundPreferenceValue(OutlineInteraction.self) { state in
+            let ink: Color = scheme == .dark ? .white : .black
+            shape.fill(ink.opacity(state.opacity(selected: selected)))
+                .animation(selected && state != .pressed && !reduceMotion ? .easeOut(duration: 0.1) : nil,
+                           value: state)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+public extension View {
+    func projectOutlineRowFeedback<S: Shape>(selected: Bool, in shape: S = Rectangle()) -> some View {
+        modifier(OutlineFeedbackSurface(selected: selected, shape: shape))
     }
 }
 

@@ -35,20 +35,7 @@ extension UnifiedConsoleView {
     }
 
     var projectOutlineList: some View {
-        var selectedAncestors = Set<String>()
-        if !isShowingWorkerArchive, let selected = selectionController.presentationSessionID {
-            selectedAncestors.insert("session:" + selected)
-            var current = sessionIndexStore.row(id: selected)?.session
-            let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            while let child = current, let parentID = child.parentLogicalSessionId,
-                  let parent = sessionIndexStore.taskSessionLookup.activeSession(logicalID: parentID),
-                  parent.projectId == child.projectId,
-                  searching || expandedParentTaskIDs.contains(parent.taskId ?? parent.id),
-                  selectedAncestors.insert("session:" + parent.id).inserted {
-                current = parent
-            }
-        }
-        return ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
+        ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
             entityRevision: entityGroupingRevision &+ deviceProjects.revision,
             sessionRevision: sessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : sessionIndexStore.filterRevision),
             archiveRevision: archivedSessionIndexStore.contentRevision &+ (searchText.isEmpty ? 0 : archivedSessionIndexStore.filterRevision),
@@ -63,31 +50,12 @@ extension UnifiedConsoleView {
                 let selected = isSessionCardSelected(entry)
                 outlineEntryContent(entry)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .environment(\.colorScheme, .light)
-                    .modifier(ConsoleSessionCardSurface(isSelected: selected, selectedAncestors: selectedAncestors, open: { openSessionCard(entry) }))
+                    .modifier(ConsoleSessionCardSurface(isSelected: selected))
                     .id(entry.id)
                     .padding(.trailing, 3)
             } else {
                 outlineEntryContent(entry)
             }
-        }
-    }
-
-    private func openSessionCard(_ entry: ConsoleNativeOutlineEntry) {
-        switch entry {
-        case .session(let row):
-            if let id = row.session.taskId, entityClient.task(id)?.deletionStatus == "deleting" { return }
-            openSessionFromUserSelection(row.session)
-        case .task(let task):
-            guard task.deletionStatus != "deleting", !pendingTaskDeletionIds.contains(task.id) else { return }
-            openTask(task, session: workerSession(for: task)
-                ?? archivedSessionIndexStore.taskSessionLookup.firstSession(for: task.id))
-        case .projectChat(let project):
-            if let session = projectChatSession(for: project.id), sessionIndexStore.row(id: session.id) != nil {
-                openProjectChat(for: project, session: session)
-            }
-        default:
-            break
         }
     }
 

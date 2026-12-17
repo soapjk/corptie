@@ -31,52 +31,24 @@ private struct ConsoleHoverFeedback: ViewModifier {
     }
 }
 
-@Observable final class ConsoleCardHoverState {
-    var rowID: String?
-
-    func setHovered(_ hovered: Bool, row: String) {
-        if hovered { rowID = row }
-        else if rowID == row { rowID = nil }
-    }
-}
-
 struct ConsoleCardPosition {
-    var rootID: String?
-    var rowID: String?
-    var hover: ConsoleCardHoverState?
     var depth = 0
     var endsGroup = true
+
+    var contentInset: CGFloat {
+        ConsoleSessionItemLayout.compactLeadingInset + CGFloat(min(depth, 4)) * 12
+    }
 }
 
 struct ConsoleSessionCardSurface: ViewModifier {
     let isSelected: Bool
-    var selectedAncestors: Set<String> = []
-    let open: () -> Void
-    @State private var isHovering = false
-
-    static func shadowColor(selected: Bool, hovered: Bool) -> Color {
-        ProjectOutlineSessionCard.shadowColor(selected: selected, hovered: hovered)
-    }
-
-    private func setHover(_ hovered: Bool) {
-        if let hover = position.hover, let row = position.rowID {
-            hover.setHovered(hovered, row: row)
-        } else {
-            isHovering = hovered
-        }
-    }
-
     @Environment(\.consoleCardPosition) private var position
 
     func body(content: Content) -> some View {
         content
-            .padding(.leading, CGFloat(min(position.depth, 4)) * 12)
             .environment(\.consoleSessionCardHandlesFeedback, true)
-            .onHover(perform: setHover)
-            .modifier(ProjectOutlineSessionCard(startsGroup: position.depth == 0, endsGroup: position.endsGroup,
-                selected: isSelected || position.rootID.map(selectedAncestors.contains) == true,
-                hovered: position.hover.map { $0.rowID != nil } ?? isHovering, open: open))
-            .onDisappear { setHover(false) }
+            .modifier(ProjectOutlineSessionCard(startsGroup: position.depth == 0,
+                endsGroup: position.endsGroup, selected: isSelected))
     }
 }
 
@@ -99,6 +71,7 @@ extension EnvironmentValues {
 }
 
 struct ConsoleOutlineRowSurface: ViewModifier {
+    @Environment(\.consoleSessionCardHandlesFeedback) private var cardHandlesFeedback
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     let isSelected: Bool
     /// NSOutlineView rows are fixed at 30pt. Flat-list rows carry a project
@@ -111,15 +84,15 @@ struct ConsoleOutlineRowSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let height: CGFloat? = fixesHeightToNativeRow ? nativeRowHeight : nil
-        return HStack(spacing: 4) {
+        return HStack(spacing: cardHandlesFeedback ? 0 : 4) {
             content.environment(\.consoleTrailingDisclosure, nil)
             if let trailingDisclosure { trailingDisclosure }
         }
-            // AppKit supplies the outer row margin; only the content needs a small trailing inset.
-            .padding(.leading, leadingInset)
-            .padding(.trailing, 4)
-            .frame(maxWidth: .infinity, minHeight: height,
-                   maxHeight: height, alignment: .leading)
+            // In a card the primary button owns the insets and the full height.
+            .padding(.leading, cardHandlesFeedback ? 0 : leadingInset)
+            .padding(.trailing, cardHandlesFeedback ? 0 : 4)
+            .frame(maxWidth: .infinity, minHeight: cardHandlesFeedback ? nil : height,
+                   maxHeight: cardHandlesFeedback ? .infinity : height, alignment: .leading)
             .consoleHoverFeedback(isSelected: isSelected, leadingInset: 8)
     }
 }

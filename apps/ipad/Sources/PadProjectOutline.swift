@@ -82,12 +82,20 @@ struct PadProjectOutline: View {
     @State private var fullyExpandedProjectIDs = Set<String>()
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .headline) private var phoneHeaderFontSize: CGFloat = 16
-    @ScaledMetric(relativeTo: .caption) private var tabletHeaderFontSize: CGFloat = 11
     private var sort: PadOutlineSort { PadOutlineSort(rawValue: sortRaw) ?? .standard }
     private var hasSearch: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
-    private var headerFont: Font { .system(size: isPhone ? phoneHeaderFontSize : tabletHeaderFontSize, weight: .semibold) }
+    private var headerFont: Font {
+        isPhone ? .system(size: phoneHeaderFontSize, weight: .semibold) : PadOutlineMetrics.projectTitle
+    }
+
+    private func headerColor(selected: Bool) -> Color {
+        if selected && showsPersistentSelection { return .primary }
+        return isPhone ? .secondary : PadOutlineMetrics.projectColor(scheme)
+    }
     private var rowPadding: CGFloat { isPhone ? 8 : ProjectOutlineMetrics.rowPadding }
     private var headerPadding: CGFloat { isPhone ? 8 : ProjectOutlineMetrics.headerPadding }
 
@@ -127,16 +135,17 @@ struct PadProjectOutline: View {
                 if viewMode == "tasks" {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(workerSessions.enumerated(), id: \.element.id) { index, session in
-                            workerRow(session)
-                                .modifier(sessionListRow(session, grouped: false, showsSeparator: index + 1 < workerSessions.count))
+                            workerRow(session, grouped: false, showsSeparator: index + 1 < workerSessions.count)
                         }
                     }
                 } else {
                     if groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
                         PadProjectHostHeader(name: hostName) { onEntityRoute(.createProject) }
                     }
-                    ForEach(orderedProjects) { project in
-                        projectGroup(project)
+                    LazyVStack(alignment: .leading, spacing: isPhone ? PadOutlineMetrics.groupSpacing : 0) {
+                        ForEach(orderedProjects) { project in
+                            projectGroup(project)
+                        }
                     }
                 }
                 if workspace.projectCursor != nil || workspace.taskCursor != nil || workspace.sessionCursor != nil {
@@ -442,11 +451,12 @@ struct PadProjectOutline: View {
             Button(action: toggleChat) {
                 HStack(spacing: 0) {
                     ProjectOutlineDisclosureChevron(isExpanded: isChatExpanded || hasSearch)
-                    HStack(spacing: 7) {
+                    HStack(spacing: isPhone ? 7 : ProjectOutlineMetrics.rowSpacing) {
                         ChatGroupIcon()
+                            .frame(width: isPhone ? ProjectOutlineMetrics.headerIconSize : PadOutlineMetrics.avatarSize)
                         Text("聊天")
                             .font(headerFont)
-                            .foregroundStyle(selectedProjectID == nil ? Color.primary : Color.secondary)
+                            .foregroundStyle(headerColor(selected: selectedProjectID == nil))
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         if workspace.hasUnreadIndependentSessions {
@@ -455,9 +465,11 @@ struct PadProjectOutline: View {
                     }
                 }
                 .padding(.vertical, headerPadding)
+                .frame(minHeight: isPhone ? nil : PadOutlineMetrics.minimumHeight)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieContainer)
+            .buttonStyle(ProjectOutlineRowButtonStyle())
+            .projectOutlineRowFeedback(selected: false)
             .accessibilityLabel("聊天")
             .accessibilityValue(isChatExpanded || hasSearch ? "已展开" : "已折叠")
             .accessibilityIdentifier("outline-chat-header")
@@ -475,7 +487,7 @@ struct PadProjectOutline: View {
                     emptyRow(showingArchived ? "归档 Task 显示在项目分组中" : "暂无匹配聊天")
                 } else {
                     ForEach(visibleChats.enumerated(), id: \.element.id) { index, session in
-                        sessionRow(session)
+                        sessionRow(session, layout: sessionListRow(session, grouped: true, showsSeparator: index + 1 < visibleChats.count))
                             .contextMenu {
                                 Button {
                                     actionChat = session
@@ -489,7 +501,6 @@ struct PadProjectOutline: View {
                                 } label: { Label("删除", systemImage: "trash") }
                                 .disabled(!connection.connected || modifyingChat)
                             }
-                            .modifier(sessionListRow(session, grouped: true, showsSeparator: index + 1 < visibleChats.count))
                     }
                 }
             }
@@ -518,19 +529,23 @@ struct PadProjectOutline: View {
 
     private func toggleChat() {
         guard !hasSearch else { return }
-        withAnimation(ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
+        withAnimation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) { isChatExpanded.toggle() }
     }
 
     private func sessionListRow(_ session: ClientSession, grouped: Bool, showsSeparator: Bool) -> PadSessionListRow {
         PadSessionListRow(grouped: grouped, selected: showsPersistentSelection && workspace.selection == session.id,
-                          showsSeparator: showsSeparator)
+                          showsSeparator: showsSeparator, tablet: !isPhone,
+                          depth: session.taskId.flatMap { hierarchyProjection.depthByTaskID[$0] } ?? 0)
     }
 
     private func sessionLabel<Trailing: View>(_ session: ClientSession, activity: TaskSessionActivity?,
         lifecycleState: String, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             ProjectOutlineSessionRow(session.title, activity: activity, lifecycleState: lifecycleState,
-                isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id), trailing: trailing)
+                isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id),
+                titleFont: isPhone ? .subheadline.weight(.semibold) : PadOutlineMetrics.sessionTitle, trailing: trailing)
+                .foregroundStyle(isPhone || (showsPersistentSelection && workspace.selection == session.id)
+                    ? Color.primary : PadOutlineMetrics.sessionColor(scheme))
             if viewMode == "tasks", let projectID = session.projectId {
                 Text(projectNames[projectID] ?? "项目")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -538,30 +553,32 @@ struct PadProjectOutline: View {
             }
         }
         .padding(.vertical, rowPadding)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
 
-    private func sessionRow(_ session: ClientSession) -> some View {
+    private func sessionRow(_ session: ClientSession, layout: PadSessionListRow) -> some View {
         Button {
             onOpenSession(session.id)
         } label: {
-            sessionLabel(session,
-                activity: .resolve(hasBinding: true, sessionExecutionStatus: session.executionStatus, taskExecutionStatus: nil),
-                lifecycleState: session.lifecycleState ?? "")
+            layout.label {
+                sessionLabel(session,
+                    activity: .resolve(hasBinding: true, sessionExecutionStatus: session.executionStatus, taskExecutionStatus: nil),
+                    lifecycleState: session.lifecycleState ?? "")
+            }
         }
-        .buttonStyle(.corptieContainer)
+        .buttonStyle(ProjectOutlineRowButtonStyle())
+        .modifier(layout)
         .accessibilityValue(showsPersistentSelection && workspace.selection == session.id ? "已选中" : "")
         .accessibilityIdentifier("outline-session-\(session.id)")
     }
 
     // MARK: Project group
 
-    @ViewBuilder private func workerRow(_ session: ClientSession) -> some View {
+    @ViewBuilder private func workerRow(_ session: ClientSession, grouped: Bool, showsSeparator: Bool) -> some View {
+        let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator)
         if let task = session.taskId.flatMap({ taskMetadata[$0] }) {
-            hierarchyTaskRow(task, session: session)
+            hierarchyTaskRow(task, session: session, layout: layout)
         } else {
-            sessionRow(session)
+            sessionRow(session, layout: layout)
         }
     }
 
@@ -576,12 +593,13 @@ struct PadProjectOutline: View {
                 let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
                 let visible = showsAll || roots.count <= limit ? workers.count : roots[limit]
                 ForEach(workers.prefix(visible).enumerated(), id: \.element.id) { index, session in
-                    workerRow(session)
-                        .modifier(sessionListRow(session, grouped: true, showsSeparator: index + 1 < visible))
+                    workerRow(session, grouped: true, showsSeparator: index + 1 < visible)
                 }
                 if workers.count > visible { showAllTasksButton(projectID: project.id, hiddenCount: roots.count - limit) }
             }
         }
+        .padding(.bottom, !isPhone && isExpanded && workersByProject[project.id]?.isEmpty == false
+            ? PadOutlineMetrics.groupSpacing : 0)
         // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
         .onChange(of: project.updatedAt, initial: true) { projectAvatars.ensure(project, connection: connection) }
     }
@@ -590,12 +608,13 @@ struct PadProjectOutline: View {
         let toggle = { toggleProject(project.id) }
         let isSelected = selectedProjectID == project.id
         let discussions = workspace.discussionsByProject[project.id] ?? []
-        return ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle) {
+        return ProjectOutlineHeaderRow(minimumHeight: PadOutlineMetrics.minimumHeight,
+            trailingDiscussion: !isPhone, toggleExpanded: toggle) {
             Button(action: toggle) {
                 HStack(spacing: 0) {
                     ProjectOutlineDisclosureChevron(isExpanded: isExpanded)
-                    HStack(spacing: 7) {
-                        PadProjectAvatar(project: project, size: isPhone ? 28 : ProjectOutlineMetrics.headerIconSize,
+                    HStack(spacing: isPhone ? 7 : ProjectOutlineMetrics.rowSpacing) {
+                        PadProjectAvatar(project: project, size: isPhone ? 28 : PadOutlineMetrics.avatarSize,
                             image: projectAvatars.image(for: project))
                         VStack(alignment: .leading, spacing: 2) {
                             ConsoleProjectTitle(title: project.displayName,
@@ -603,7 +622,7 @@ struct PadProjectOutline: View {
                             isActive: isActive)
                             .font(headerFont)
                             .truncationMode(.middle)
-                            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                            .foregroundStyle(headerColor(selected: isSelected))
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                             if !groupByHost, !otherHosts.isEmpty || !relayHosts.isEmpty {
                                 Text(hostName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -697,7 +716,7 @@ struct PadProjectOutline: View {
 
     private func toggleProject(_ id: String) {
         guard !hasSearch else { return }
-        withAnimation(ConsoleProjectOutlineMetrics.disclosureAnimation) {
+        withAnimation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation) {
             if expandedProjectIDs.contains(id) {
                 fullyExpandedProjectIDs.remove(id)
                 expandedProjectIDs.remove(id)
@@ -722,13 +741,13 @@ struct PadProjectOutline: View {
         .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
     }
 
-    private func hierarchyTaskRow(_ task: ClientTask, session: ClientSession) -> some View {
+    private func hierarchyTaskRow(_ task: ClientTask, session: ClientSession, layout: PadSessionListRow) -> some View {
         let count = max(task.hierarchy?.childCount ?? 0, hierarchyProjection.childCountByParent[task.id] ?? 0)
         let parent = count > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
         let expanded = hasSearch || expandedParentIDs.contains(task.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
-                taskRow(task, session: session)
+                taskRow(task, session: session, layout: layout)
                 if !showingArchived, let activity = task.hierarchy?.activity, let target = activity.deliveryTarget {
                     OutlineDeliveryButton(target: target, api: {
                         ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
@@ -769,7 +788,7 @@ struct PadProjectOutline: View {
                     .accessibilityIdentifier("task-children-disclosure-\(task.id)")
                 }
             }
-            .padding(.leading, CGFloat(min(hierarchyProjection.depthByTaskID[task.id] ?? 0, 6)) * 24)
+            .modifier(layout)
             if let parentID = hierarchyProjection.footerParentByRowID[task.id],
                let parentTask = hierarchyProjection.taskByID[parentID] {
                 childrenFooter(parentTask)
@@ -826,7 +845,7 @@ struct PadProjectOutline: View {
                 .font(.caption).foregroundStyle(.secondary).frame(minHeight: 44)
         }
     }
-    private func taskRow(_ task: ClientTask, session: ClientSession) -> some View {
+    private func taskRow(_ task: ClientTask, session: ClientSession, layout: PadSessionListRow) -> some View {
         let sessionID: String? = session.id
         // Use the same activity projection that drives the running Project title.
         let activity = workspace.activityByTaskID[task.id]
@@ -843,23 +862,25 @@ struct PadProjectOutline: View {
                 onOpenSession(sessionID)
             }
         } label: {
-            sessionLabel(session, activity: isDeleting || reclamation != nil ? nil : activity,
-                         lifecycleState: task.lifecycleState) {
-                if task.hasPendingScheduledWake {
-                    ScheduledWakeIcon(isActive: isActive)
-                }
-                if workspace.sessionsByID[session.id]?.verificationPause != nil {
-                    Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange)
-                }
-                if isDeleting {
-                    TaskReclaimingLabel()
-                } else if let reclamation {
-                    Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
-                        .font(.caption2).fixedSize()
+            layout.label {
+                sessionLabel(session, activity: isDeleting || reclamation != nil ? nil : activity,
+                             lifecycleState: task.lifecycleState) {
+                    if task.hasPendingScheduledWake {
+                        ScheduledWakeIcon(isActive: isActive)
+                    }
+                    if workspace.sessionsByID[session.id]?.verificationPause != nil {
+                        Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange)
+                    }
+                    if isDeleting {
+                        TaskReclaimingLabel()
+                    } else if let reclamation {
+                        Label(LocalizedStringKey(reclamation.title), systemImage: reclamation.symbol)
+                            .font(.caption2).fixedSize()
+                    }
                 }
             }
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(ProjectOutlineRowButtonStyle())
         .disabled(isDeleting)
         .accessibilityValue(Text(LocalizedStringKey(isDeleting ? "回收中" : reclamation?.title ?? activity.labelKey)))
         .accessibilityIdentifier("project-task-\(task.id)")
@@ -957,6 +978,29 @@ private struct PadProjectHostHeader: View {
     }
 }
 
+private struct PadHostProjectLabel: View {
+    let project: ClientProject
+    let hostName: String?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        HStack(spacing: tablet ? ProjectOutlineMetrics.rowSpacing : nil) {
+            PadProjectAvatar(project: project,
+                size: tablet ? PadOutlineMetrics.avatarSize : ProjectOutlineMetrics.headerIconSize, image: nil)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project.displayName)
+                    .font(tablet ? PadOutlineMetrics.projectTitle : .body)
+                    .foregroundStyle(tablet ? PadOutlineMetrics.projectColor(scheme) : Color.primary)
+                    .lineLimit(2)
+                if let hostName { Text(hostName).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+            }
+        }
+        .frame(minHeight: PadOutlineMetrics.minimumHeight)
+        .contentShape(Rectangle())
+    }
+}
+
 struct PadPairedHostProjects: View {
     let hostID: String
     let address: String
@@ -983,7 +1027,8 @@ struct PadPairedHostProjects: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        VStack(alignment: .leading, spacing: tablet ? 0 : 4) {
             if grouped {
                 PadProjectHostHeader(name: address) { route = .createProject }
                     .disabled(commands == nil || failure != nil)
@@ -1007,14 +1052,11 @@ struct PadPairedHostProjects: View {
                 }
                 ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle) {
                     Button(action: toggle) {
-                        HStack {
+                        HStack(spacing: tablet ? 0 : nil) {
                             ProjectOutlineDisclosureChevron(isExpanded: expanded.contains(project.id))
-                            PadProjectAvatar(project: project, size: ProjectOutlineMetrics.headerIconSize, image: nil)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(project.displayName).lineLimit(2)
-                                if !grouped { Text(address).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-                            }
+                            PadHostProjectLabel(project: project, hostName: grouped ? nil : address)
                         }
+                        .contentShape(Rectangle())
                     }.buttonStyle(ProjectOutlineTitleButtonStyle())
                 } discussion: { EmptyView() } actions: {
                     Menu {
@@ -1032,6 +1074,7 @@ struct PadPairedHostProjects: View {
                         route = .editTask($0)
                     }
                     .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
+                    .padding(.bottom, tablet ? PadOutlineMetrics.groupSpacing : 0)
                 }
             }
             if !grouped, projects.isEmpty, commands != nil, failure == nil {
@@ -1236,7 +1279,7 @@ private struct PadSharedHostProjects: View {
     @State private var creating = false
 
     var body: some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: UIDevice.current.userInterfaceIdiom == .pad ? 0 : nil) {
             HStack {
                 if grouped { Label(host.name, systemImage: "desktopcomputer").lineLimit(1) }
                 Spacer()
@@ -1263,14 +1306,13 @@ private struct PadSharedHostProjects: View {
                     routedConnection = PadConnection(gateway: connection, host: host)
                     selectedProject = project
                 } label: {
-                    HStack {
-                    PadProjectAvatar(project: project, size: ProjectOutlineMetrics.headerIconSize, image: nil)
-                    VStack(alignment: .leading) {
-                        Text(project.displayName)
-                        if !grouped { Text(host.name).font(.caption2).foregroundStyle(.secondary) }
-                    }
-                    }.frame(minHeight: 44)
-                }.buttonStyle(.corptieContainer).disabled(!host.canOperate)
+                    PadHostProjectLabel(project: project, hostName: grouped ? nil : host.name)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ProjectOutlineRowButtonStyle())
+                .projectOutlineRowFeedback(selected: false)
+                .disabled(!host.canOperate)
             }
         }
         .sheet(item: $selectedProject, onDismiss: { revision += 1 }) { project in

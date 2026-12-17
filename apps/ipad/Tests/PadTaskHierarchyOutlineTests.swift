@@ -11,7 +11,7 @@ import CorptieClientCore
         let start = try #require(contents.range(of: "private func hierarchyTaskRow("))
         let end = try #require(contents.range(of: "@ViewBuilder private func childrenFooter("))
         let row = String(contents[start.lowerBound..<end.lowerBound])
-        let title = try #require(row.range(of: "taskRow(task, session: session)"))
+        let title = try #require(row.range(of: "taskRow(task, session: session, layout: layout)"))
         let progress = try #require(row.range(of: "Text(task.hierarchy?.disclosureSummary()"))
         let disclosure = try #require(row.range(of: "Image(systemName: expanded ?"))
         #expect(title.lowerBound < progress.lowerBound)
@@ -19,7 +19,10 @@ import CorptieClientCore
         #expect(row.contains(".frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())"))
         #expect(!row.contains("Color.clear"))
         #expect(row.contains(".disabled(hasSearch)"))
-        #expect(row.contains(".padding(.leading, CGFloat(min(hierarchyProjection.depthByTaskID[task.id] ?? 0, 6)) * 24)"))
+        let surface = try #require(row.range(of: ".modifier(layout)"))
+        let footer = try #require(row.range(of: "childrenFooter(parentTask)"))
+        #expect(disclosure.lowerBound < surface.lowerBound)
+        #expect(surface.lowerBound < footer.lowerBound)
         #expect(row.contains("workspace.loadTaskChildren(task, connection: connection)"))
     }
 

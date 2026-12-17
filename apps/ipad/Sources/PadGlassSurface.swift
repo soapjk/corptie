@@ -1,22 +1,53 @@
 import SwiftUI
 import CorptieConversation
 
-/// Keep the separator in the title column, clear of the activity indicator.
+/// Tablet project headers and session names scale together with Dynamic Type.
+enum PadOutlineMetrics {
+    static let projectTitle = Font.subheadline.weight(.medium)
+    static let sessionTitle = Font.subheadline
+    static let avatarSize: CGFloat = 24
+    static let groupSpacing: CGFloat = 8
+    static let minimumHeight: CGFloat = 44
+
+    static func projectColor(_ scheme: ColorScheme) -> Color {
+        .primary.opacity(scheme == .dark ? 0.88 : 0.78)
+    }
+
+    static func sessionColor(_ scheme: ColorScheme) -> Color {
+        .primary.opacity(scheme == .dark ? 0.82 : 0.70)
+    }
+}
+
+/// Keep content insets inside the primary button and all feedback outside it.
 struct PadSessionListRow: ViewModifier {
     static let titleInset = TaskActivityIndicator.size + ProjectOutlineMetrics.rowSpacing
     let grouped: Bool
     let selected: Bool
     let showsSeparator: Bool
+    var tablet = false
+    var depth = 0
     @Environment(\.pixelLength) private var pixelLength
 
-    func body(content: Content) -> some View {
-        let leading = ProjectOutlineMetrics.rowSpacing + (grouped ? ConsoleProjectOutlineMetrics.childIndent : 0)
-        content
+    private var leading: CGFloat {
+        // On iPad, center the status indicator under the start of the project title.
+        let groupInset = tablet
+            ? ProjectOutlineMetrics.disclosureChevronSize.width + PadOutlineMetrics.avatarSize - TaskActivityIndicator.size / 2
+            : ConsoleProjectOutlineMetrics.childIndent
+        return ProjectOutlineMetrics.rowSpacing + (grouped ? groupInset : 0)
+            + CGFloat(min(depth, 6)) * ConsoleProjectOutlineMetrics.childIndent
+    }
+
+    func label<Label: View>(@ViewBuilder _ content: () -> Label) -> some View {
+        content()
             .padding(.leading, leading)
             .padding(.trailing, ProjectOutlineMetrics.rowSpacing)
-            .background {
-                if selected { Color.primary.opacity(ProjectOutlineMetrics.selectionOpacity) }
-            }
+            .frame(maxWidth: .infinity, minHeight: PadOutlineMetrics.minimumHeight, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .projectOutlineRowFeedback(selected: selected)
             .overlay(alignment: .bottom) {
                 if showsSeparator {
                     Rectangle()

@@ -256,6 +256,8 @@ struct ConsoleRowPresentation: Equatable {
 struct ConsoleSessionListItem: View {
     @State private var presentation: ConsoleRowPresentation?
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
+    @Environment(\.consoleSessionCardHandlesFeedback) private var inCard
+    @Environment(\.consoleCardPosition) private var position
     var showsHoverFeedback = true
     var inProjectOutline = false
     let title: String
@@ -385,12 +387,14 @@ struct ConsoleSessionListItem: View {
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset)
+                .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
                 .padding(.trailing, trailingAction == nil ? (inProjectOutline ? 13 : 9) : 0)
-                .padding(.vertical, inProjectOutline ? 0 : (layout == .chat || layout == .listedTask ? 2 : 6))
-                .frame(height: inProjectOutline ? layout.height : nil)
+                .padding(.vertical, inProjectOutline || inCard ? 0 : (layout == .chat || layout == .listedTask ? 2 : 6))
+                .frame(height: inProjectOutline && !inCard ? layout.height : nil)
+                .frame(maxHeight: inCard ? .infinity : nil)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(SessionSelectionPressStyle(rowFeedback: inCard))
             if let activity = trailingAction, let target = activity.deliveryTarget {
                 OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
                     OutlineActivityLabel(activity: activity).padding(.vertical, 4).padding(.trailing, 9)
@@ -408,13 +412,13 @@ struct ConsoleSessionListItem: View {
                 trailingDisclosure.padding(.trailing, 4)
             }
         }
-        .buttonStyle(SessionSelectionPressStyle())
+        .buttonStyle(.corptieInline)
         .onReceive(ConsoleRowPresentation.updates(session.map { .init($0) }, state: .shared,
                                                   catalog: BackendClient.shared.modelCatalog)) { next in
             if presentation != next { presentation = next }
         }
         .consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)
-        .padding(.leading, inProjectOutline ? ConsoleSessionItemLayout.compactLeadingInset : 0)
+        .padding(.leading, inProjectOutline && !inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0)
         .disabled(task?.deletionStatus == "deleting")
         .help([title, outlineActivity.map { L10n($0.title) } ?? activity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
 

@@ -120,7 +120,7 @@ extension UnifiedConsoleView {
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
             || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
-        return HStack(spacing: 4) {
+        return HStack(spacing: showsHoverFeedback ? 4 : 0) {
             taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)
             if hasChildren || task.hierarchy?.reclamationBatch != nil {
                 ConsoleRowDisclosureButton(isExpanded: isExpanded,

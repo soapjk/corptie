@@ -50,16 +50,79 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     private struct RefreshProbeRow: Identifiable { let id: String }
     private final class RefreshProbe { var configurations = 0 }
 
-    func testExpandedCardKeepsSharedHoverWhenPointerEntersChildBeforeLeavingParent() {
-        let hover = ConsoleCardHoverState()
-        hover.setHovered(true, row: "parent")
-        hover.setHovered(true, row: "last-child")
-        hover.setHovered(false, row: "parent")
-        XCTAssertEqual(hover.rowID, "last-child")
-        XCTAssertEqual(ConsoleSessionCardSurface.shadowColor(selected: true, hovered: true),
-                       ConsoleSessionCardSurface.shadowColor(selected: true, hovered: false))
-        hover.setHovered(false, row: "last-child")
-        XCTAssertNil(hover.rowID)
+    private func sendMouse(_ type: NSEvent.EventType, in window: NSWindow, at point: CGPoint,
+                           flags: NSEvent.ModifierFlags = []) throws {
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point,
+            modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+            pressure: type == .leftMouseDown ? 1 : 0))
+        // Dequeue through NSApplication so currentEvent includes the button and modifiers.
+        NSApp.postEvent(event, atStart: true)
+        let queued = try XCTUnwrap(NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true))
+        XCTAssertEqual(queued.type, type)
+        NSApp.sendEvent(queued)
+    }
+
+    func testNestedSessionPressSpansTheCardAndLeavesDisclosureIndependent() throws {
+        _ = NSApplication.shared
+        var opens = 0
+        var disclosures = 0
+        let host = NSHostingView(rootView:
+            ConsoleSessionListItem(showsHoverFeedback: false, title: "Child",
+                isUnread: false, isActive: false, onOpen: { opens += 1 })
+                .consoleOutlineRowSurface(isSelected: false)
+                .modifier(ConsoleSessionCardSurface(isSelected: false))
+                .environment(\.consoleCardPosition, ConsoleCardPosition(depth: 2, endsGroup: false))
+                .environment(\.consoleTrailingDisclosure, AnyView(
+                    ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }))
+                .environment(\.colorScheme, .light)
+                .environment(\.layoutDirection, .leftToRight))
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: 44),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        settle(0.05)
+
+        func send(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, flags: NSEvent.ModifierFlags = []) throws {
+            try sendMouse(type, in: window, at: .init(x: x, y: y), flags: flags)
+            settle(0.03)
+        }
+        func brightnessAtEdges() throws -> [CGFloat] {
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return try [3, bitmap.pixelsWide - 4].map { x in
+                try XCTUnwrap(bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 5)?.usingColorSpace(.sRGB)).redComponent
+            }
+        }
+
+        let idle = try brightnessAtEdges()
+        try send(.leftMouseDown, 2, 22)
+        XCTAssertEqual(opens, 1)
+        let pressed = try brightnessAtEdges()
+        for index in idle.indices { XCTAssertGreaterThan(idle[index] - pressed[index], 0.08) }
+        try send(.leftMouseDragged, 28, 22)
+        try send(.leftMouseUp, 28, 22)
+        XCTAssertEqual(opens, 1)
+        XCTAssertEqual(try brightnessAtEdges(), idle)
+        try send(.leftMouseDown, 75, 2)
+        try send(.leftMouseUp, 75, 2)
+        XCTAssertEqual(opens, 2)
+        try send(.leftMouseDown, 288, 22)
+        try send(.leftMouseUp, 288, 22)
+        XCTAssertEqual(disclosures, 1)
+        try send(.leftMouseDown, 75, 22, flags: .control)
+        try send(.leftMouseDragged, 88, 22)
+        try send(.leftMouseUp, 88, 22)
+        XCTAssertEqual(opens, 2)
+        try send(.rightMouseDown, 75, 22)
+        try send(.rightMouseDragged, 88, 22)
+        try send(.rightMouseUp, 88, 22)
+        XCTAssertEqual(opens, 2)
+        try send(.leftMouseDown, 75, 22)
+        try send(.leftMouseUp, 75, 22)
+        XCTAssertEqual(opens, 3)
     }
 
     func testPeerChatAndProjectHeadingsHaveTheSameNativeLeadingEdge() throws {
@@ -301,7 +364,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         var opens = 0
         let host = NSHostingView(rootView: ConsoleProjectChatRowContent(row: row, isSelected: false) { opens += 1 }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(ConsoleSessionCardSurface(isSelected: false, open: { opens += 1 })))
+            .modifier(ConsoleSessionCardSurface(isSelected: false)))
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 280, height: 60),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -312,10 +375,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         for (y, expectedOpens) in [(CGFloat(30), 1), (inset + 0.5, 2), (inset - 0.5, 2)] {
             let point = CGPoint(x: 90, y: y)
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0))
-                window.sendEvent(event)
+                try sendMouse(kind, in: window, at: point)
             }
             settle(0.05)
             XCTAssertEqual(opens, expectedOpens, "Click at y=\(y)")

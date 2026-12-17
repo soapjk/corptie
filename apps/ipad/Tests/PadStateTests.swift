@@ -161,6 +161,9 @@ struct PadStateTests {
         #expect(gesture.contains("value.require(toFail: leftEdge)"))
         #expect(gesture.contains("value.require(toFail: rightEdge)"))
         #expect(gesture.contains("recognizer === leftEdge || recognizer === rightEdge"))
+        #expect(gesture.contains("value.cancelsTouchesInView = true"))
+        #expect(!app.contains("suppressOutlineTapUntil"))
+        #expect(!app.contains("outlineDragActive"))
         #expect(!gesture.contains("onAttachmentChange?(scroll)"))
         #expect(app.contains("navigationGesturesEnabled && compactPath.last == .detail(id)"))
         let detailSwipe = app.components(separatedBy: "private struct CompactBackSwipe:")[1]
