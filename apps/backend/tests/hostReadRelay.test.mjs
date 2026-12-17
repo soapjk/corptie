@@ -11,9 +11,65 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
-import { workspacePath } from "../src/application/hostWorkspaceRelay.mjs";
+import { proxyWorkspace, workspacePath } from "../src/application/hostWorkspaceRelay.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { clientProjectCreationOptions } from "../src/application/clientEntityCommands.mjs";
+
+function workspaceFixture(childScript) {
+  const route = { hostId: "target", gatewayId: "gateway", deviceId: "desktop", key: "test", hostIdentity: "pinned" };
+  const exits = [];
+  const transport = new SshWorkspaceTransport({
+    resolveConnection: async () => ({ hostIdentity: route.hostIdentity, hostAlias: "test", hostKeyAlias: "test",
+      configPath: "/config", knownHostsPath: "/pins" }),
+    spawnProcess(_binary, _args, options) {
+      // Real child stdio exercises Duplex.from's abort during HTTP teardown.
+      const child = spawn(process.execPath, ["-e", childScript], options);
+      exits.push(once(child, "close"));
+      return child;
+    }
+  });
+  const relay = (req, res, head, authorize = () => {}) => proxyWorkspace({ req, res, route, path: req.url, head,
+    open: r => transport.openBackendChannel(r), authorize, track() {} });
+  return { relay, exits };
+}
+
+test("SSH EOF before HTTP or WebSocket headers fails only that workspace request", { timeout: 10000 }, async t => {
+  const errors = t.mock.method(console, "error", () => {});
+  const { relay, exits } = workspaceFixture(`
+    process.stdin.once("data", () => process.stderr.write("private-canary: Permission denied", () => process.exit(255)));
+  `);
+  const server = http.createServer((req, res) => req.url === "/health" ? res.end("ok") : relay(req, res));
+  server.on("upgrade", relay);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = "127.0.0.1:" + server.address().port;
+  const response = await fetch("http://" + address + "/client/v1/projects");
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { code: "HOST_CONNECTION_LOST" });
+  const ws = new WebSocket("ws://" + address + "/session-sync", "corptie.session.v1");
+  const closed = new Promise(resolve => ws.once("close", resolve));
+  const [error] = await once(ws, "error");
+  assert.equal(error.code, "ECONNRESET");
+  await closed;
+  await Promise.all(exits);
+  assert.equal(exits.length, 2);
+  const log = errors.mock.calls.map(call => call.arguments.join(" ")).join("\n");
+  assert.match(log, /SSH_AUTHENTICATION_FAILED/);
+  assert.match(log, /"exitCode":255/);
+  assert.doesNotMatch(log, /private-canary/);
+  assert.equal(await (await fetch("http://" + address + "/health")).text(), "ok");
+});
+
+test("cancelling or revoking access while SSH opens releases the channel before HTTP owns it", { timeout: 5000 }, async () => {
+  const { relay, exits } = workspaceFixture("setTimeout(() => process.exit(1), 3000)");
+  const req = { headers: {}, method: "GET", url: "/client/v1/projects" };
+  await relay(req, { destroyed: true });
+  const denied = new Error("access revoked");
+  await assert.rejects(relay(req, {}, undefined, () => { throw denied; }), denied);
+  assert.equal(exits.length, 2);
+  for (const [, signal] of await Promise.all(exits)) assert.equal(signal, "SIGTERM");
+});
 
 test("Cloud peer uses read and workspace grants through SSH, with target-side revocation", async t => {
   async function host(options) {

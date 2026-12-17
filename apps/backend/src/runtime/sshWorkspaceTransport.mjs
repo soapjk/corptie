@@ -37,6 +37,18 @@ export function sshWorkspaceIdentity(hostIdentity, rootPath) {
   return `ssh-workspace:${createHash("sha256").update(JSON.stringify([hostIdentity, path])).digest("hex")}`;
 }
 
+// SSH stderr can contain usernames, key paths and proxy credentials. Only
+// classify known failures, never forward the text to a client or log.
+function sshFailureCode(chunk) {
+  const text = String(chunk);
+  if (/permission denied/i.test(text)) return "SSH_AUTHENTICATION_FAILED";
+  if (/connection refused/i.test(text)) return "SSH_CONNECTION_REFUSED";
+  if (/timed out/i.test(text)) return "SSH_CONNECTION_TIMEOUT";
+  if (/could not resolve hostname/i.test(text)) return "SSH_HOST_RESOLUTION_FAILED";
+  if (/host key verification failed/i.test(text)) return "SSH_HOST_VERIFICATION_FAILED";
+  return null;
+}
+
 /**
  * Connections contain opaque local credential references, never key material.
  * The trusted resolver supplies OpenSSH configuration/known-hosts paths. Those
@@ -143,10 +155,22 @@ while True:
   }
 
   #channel(args) {
-    const child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe","pipe","ignore"], shell: false, env: sshClientEnvironment() });
+    const child = this.spawnProcess("/usr/bin/ssh", args, { stdio: ["pipe","pipe","pipe"], shell: false, env: sshClientEnvironment() });
     const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
+    let diagnostic;
+    child.stderr.on("data", chunk => { diagnostic ??= sshFailureCode(chunk); });
+    child.once("close", exitCode => {
+      // OpenSSH may return 255 when we stop it after a completed response.
+      if (!exitCode || (child.killed && !diagnostic)) return;
+      logError("ssh.workspace", { name: "SshTransportError", exitCode,
+        code: diagnostic ?? "SSH_CHANNEL_FAILED" }, { stage: "workspace-channel" });
+    });
     child.once("error", error => stream.destroy(error));
-    stream.once("close", () => child.kill());
+    // A cancelled or revoked request can destroy the duplex before the
+    // HTTP agent has attached its socket error handler.
+    const stop = () => { if (!child.killed && child.exitCode === null) child.kill(); };
+    stream.on("error", stop);
+    stream.once("close", stop);
     return stream;
   }
 
@@ -189,17 +213,9 @@ while True:
         try { onOutput?.({ stream: "stdout", data: Buffer.from(chunk) }); }
         catch (error) { logError("ssh.output-consumer", error, { stage: "output-consumer" }); stop("output_consumer_failed"); }
       });
-      // SSH's stderr mixes remote output and transport diagnostics that can
-      // expose usernames, key/config paths and proxy credentials. The remote
-      // protocol must envelope application stderr on stdout instead.
       child.stderr.on("data", (chunk) => {
-        // Record only known categories, never SSH's private free-form output.
         if (!reportedTransportFailure) {
-          const diagnostic = /permission denied/i.test(String(chunk)) ? "SSH_AUTHENTICATION_FAILED"
-            : /connection refused/i.test(String(chunk)) ? "SSH_CONNECTION_REFUSED"
-            : /timed out/i.test(String(chunk)) ? "SSH_CONNECTION_TIMEOUT"
-            : /could not resolve hostname/i.test(String(chunk)) ? "SSH_HOST_RESOLUTION_FAILED"
-            : /host key verification failed/i.test(String(chunk)) ? "SSH_HOST_VERIFICATION_FAILED" : null;
+          const diagnostic = sshFailureCode(chunk);
           if (diagnostic) {
             reportedTransportFailure = true;
             logError("ssh.transport", { name: "SshTransportError", code: diagnostic,

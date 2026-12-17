@@ -119,14 +119,16 @@ export async function proxyWorkspace({ req, res, route, path, open, authorize, h
     agent.destroy();
   };
   const revoke = () => { res.destroy(); close(); };
-  track(revoke, res);
-  res.once("close", close);
-  upstream.once("error", () => {
+  // EOF before response headers can report ECONNRESET and then ABORT_ERR
+  // when HTTP destroys the SSH duplex. Handle both, but reply only once.
+  upstream.on("error", () => {
     clearTimeout(deadline);
-    if (res.destroyed) return;
+    if (res.destroyed || res.writableEnded) return;
     if (upgrade || res.headersSent) res.destroy();
     else { res.writeHead(502, { "content-type": "application/json" }); res.end('{"code":"HOST_CONNECTION_LOST"}'); }
   });
+  res.once("close", close);
+  track(revoke, res);
   upstream.once("response", response => {
     clearTimeout(deadline);
     if (upgrade) { response.destroy(); return revoke(); }
