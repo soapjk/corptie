@@ -195,33 +195,34 @@ extension StandardTimelineFixtureTests {
         let state = app.staticTexts["fixture-effort-state"]
         let provider = app.buttons["Fixture Provider"]
         let refresh = app.buttons["刷新模型"]
-        let low = app.buttons["推理强度 · Low"]
-        let high = app.buttons["推理强度 · High"]
+        let slider = app.sliders["composer-reasoning-slider"]
         let failure = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "配置更新尚未确认")).firstMatch
-        let option = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "High", "High,")).firstMatch
 
-        func openCard(_ menu: XCUIElement) {
+        func openCard(_ level: String) {
             XCTAssertTrue(open.waitForExistence(timeout: 10))
             XCTAssertEqual(open.label, "Local model")
             open.tap()
             XCTAssertTrue(provider.waitForExistence(timeout: 5))
             XCTAssertTrue(provider.isSelected)
-            XCTAssertTrue(menu.waitForExistence(timeout: 3))
+            XCTAssertTrue(slider.waitForExistence(timeout: 3))
+            XCTAssertEqual(slider.value as? String, level)
             let bounds = app.frame
-            let controls = provider.frame.union(refresh.frame).union(menu.frame)
+            let controls = provider.frame.union(refresh.frame).union(slider.frame)
             XCTAssertLessThanOrEqual(controls.width, min(363, bounds.width - 20) + 1)
             XCTAssertLessThanOrEqual(controls.height, 286)
             XCTAssertTrue(bounds.contains(controls), "\(controls) in \(bounds)")
-            for control in [provider, refresh, menu] {
+            for control in [provider, refresh, slider] {
                 XCTAssertTrue(control.isHittable, control.label)
             }
-            XCTAssertLessThanOrEqual(provider.frame.maxX, menu.frame.minX)
+            XCTAssertLessThanOrEqual(provider.frame.maxX, slider.frame.minX)
         }
         func chooseHigh() {
-            XCTAssertTrue(low.isEnabled)
-            low.tap()
-            XCTAssertTrue(option.waitForExistence(timeout: 3))
-            option.tap()
+            XCTAssertTrue(slider.isEnabled)
+            // High is step two of the five intervals in the fixture.
+            slider.adjust(toNormalizedSliderPosition: 0.4)
+            XCTAssertFalse(refresh.isEnabled, "The receipt must still be outstanding")
+            XCTAssertEqual(slider.value as? String, "High")
+            XCTAssertTrue(slider.isEnabled)
         }
         func dismissAndCheck(_ expected: String) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
@@ -231,19 +232,21 @@ extension StandardTimelineFixtureTests {
             XCTAssertEqual(state.label, expected)
         }
 
-        openCard(low)
+        openCard("Low")
         chooseHigh()
-        XCTAssertTrue(failure.waitForExistence(timeout: 3))
-        XCTAssertTrue(low.isHittable)
+        XCTAssertTrue(failure.waitForExistence(timeout: 5))
+        XCTAssertEqual(slider.value as? String, "Low")
+        XCTAssertTrue(slider.isHittable)
         dismissAndCheck("1/low/low/low")
 
-        openCard(low)
+        openCard("Low")
         chooseHigh()
-        XCTAssertTrue(high.waitForExistence(timeout: 3))
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(slider.value as? String, "High")
         XCTAssertFalse(failure.exists)
         dismissAndCheck("2/high/high/high")
 
-        openCard(high)
+        openCard("High")
         // Collect semantic audit issues without suppressing the locked-session checks.
         continueAfterFailure = true
         XCTAssertNoThrow(try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait]))
@@ -252,7 +255,7 @@ extension StandardTimelineFixtureTests {
         let locked = app.staticTexts["会话配置已锁定，暂时无法切换推理强度。"]
         XCTAssertTrue(locked.waitForExistence(timeout: 3))
         XCTAssertTrue(app.frame.contains(locked.frame))
-        XCTAssertFalse(high.exists)
+        XCTAssertFalse(slider.exists)
         dismissAndCheck("2/high/high/high")
     }
 

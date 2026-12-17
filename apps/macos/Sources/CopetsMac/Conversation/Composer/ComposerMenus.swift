@@ -117,8 +117,12 @@ struct SessionModelMenuSurface: View {
     }
 
     private var currentReasoningLevel: String {
-        SessionReasoningSelection.currentLevel(
-            sessionLevel: session?.external?.currentReasoningLevel,
+        let level = session.flatMap { session in
+            activity?.isActive == false ? session.external?.currentReasoningLevel
+                : backendClient.composerReasoningLevel(session, modelID: currentModelId)
+        }
+        return SessionReasoningSelection.currentLevel(
+            sessionLevel: level,
             providerDefaultLevel: currentModelId == defaultModelID ? defaultReasoningLevel : nil,
             model: currentModel
         )

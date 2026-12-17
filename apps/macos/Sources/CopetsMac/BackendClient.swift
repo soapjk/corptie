@@ -50,6 +50,7 @@ final class BackendClient: ObservableObject {
     let sessionSelectionController = SessionSelectionController()
     let supplementaryDataController = SessionSupplementaryDataController()
     let sessionCommandController = SessionCommandController()
+    let composerReasoningChanges = ComposerReasoningChanges()
     var archivedSessions: [TaskSession] { archivedSessionController.sessions }
     /// Selection has one owner: `SessionSelectionController.selectedSessionID`.
     /// Resolve the value from an authoritative collection instead of retaining

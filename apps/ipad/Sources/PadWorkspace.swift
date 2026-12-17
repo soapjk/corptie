@@ -1262,6 +1262,7 @@ final class PadWorkspace {
         if selectedSessionUsage != projected { selectedSessionUsage = projected }
     }
     var composerConfiguration: ClientComposerConfiguration?
+    let composerReasoningChanges = ComposerReasoningChanges()
     var commandCatalog: ClientConversationCommandCatalog?
     @ObservationIgnored private var composerWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     var configuringComposer = false

@@ -2,6 +2,25 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+extension TaskSession {
+    func reasoningTarget(defaultModel: String) -> ComposerReasoningChanges.Target {
+        .init(sessionID: id, provider: external?.provider, routingVersion: external?.routingVersion ?? routingVersion,
+              modelID: external?.currentModel ?? defaultModel)
+    }
+}
+
+extension BackendClient {
+    func composerReasoningLevel(_ session: TaskSession, modelID: String) -> String? {
+        let target = session.reasoningTarget(defaultModel: modelID)
+        if let pending = composerReasoningChanges[target] { return pending }
+        // The command commits to appState before the retained page receives its next render inputs.
+        guard let live = appState.session(session.id), live.reasoningTarget(defaultModel: modelID) == target else {
+            return session.external?.currentReasoningLevel
+        }
+        return live.external?.currentReasoningLevel
+    }
+}
+
 enum ComposerModelPickerContext {
     case session(TaskSession)
     case draft(provider: String, reasoning: Binding<String?>, serviceTier: Binding<String>, select: (String, String) -> Void)
@@ -127,12 +146,17 @@ struct ComposerProviderModelPicker: View {
             ?? (providers.first { $0.id == target }?.supports("configuration.reasoning.switch") == true)
     }
 
+    private var reasoningPending: Bool {
+        guard let session = context.session else { return false }
+        return backend.composerReasoningChanges[session.reasoningTarget(defaultModel: selectedID)] != nil
+    }
+
     @ViewBuilder private var reasoning: some View {
         let id = selectedID
         let model = list.first { $0.id == id }
         let levels = model?.reasoningLevels ?? []
         let draft = context.session == nil
-        let level = draft ? draftLevel : context.session?.external?.currentReasoningLevel
+        let level = context.session.flatMap { backend.composerReasoningLevel($0, modelID: id) } ?? draftLevel
         let preset = SessionReasoningSelection.currentLevel(sessionLevel: nil,
             providerDefaultLevel: id == catalog.defaultModel(for: target) ? catalog.defaultReasoning(for: target) : nil,
             model: model)
@@ -151,7 +175,8 @@ struct ComposerProviderModelPicker: View {
                         let title = L10n(ComposerModelLabel.reasoningTitle(value))
                         return draft && value == preset ? L10n("Default") + " · " + title : title
                     }, select: { value in selectReasoning(value, modelID: id, defaultLevel: preset) })
-                    .id(id)
+                    .id(context.session?.reasoningTarget(defaultModel: id)
+                        ?? .init(sessionID: "", provider: target, routingVersion: nil, modelID: id))
             }
         }
     }
@@ -177,18 +202,24 @@ struct ComposerProviderModelPicker: View {
             binding.wrappedValue = value == defaultLevel ? nil : value
             return
         }
-        guard let session = context.session, session.external?.currentReasoningLevel != value else { return }
-        applying = true
+        guard let session = context.session, backend.composerReasoningLevel(session, modelID: modelID) != value else { return }
+        let target = session.reasoningTarget(defaultModel: modelID)
         note = nil
-        Task { @MainActor in
-            defer { applying = false }
-            do {
-                let result = try await backend.configureComposer(session: session, setting: .reasoning(value))
-                guard result.external?.currentReasoningLevel == value else {
-                    note = L10n("The reasoning response did not match the current session.")
-                    return
-                }
-            } catch { note = error.localizedDescription }
+        backend.composerReasoningChanges.select(value, for: target) {
+            // A queued choice may outlive the card or the session's original binding.
+            guard canAct(), !backend.isSwitchingModel, !backend.isSwitchingReasoning,
+                  let live = backend.selectedSession, live.canSwitchReasoningNow,
+                  live.external?.providerSwitchInFlight != true,
+                  live.reasoningTarget(defaultModel: catalog.defaultModel(for: live.external?.provider) ?? modelID) == target,
+                  catalog.models(for: live.external?.provider).first(where: { $0.id == modelID })?.reasoningLevels?.contains(value) == true
+            else { throw ClientDetailConfigurationFailure.unavailable }
+            let result = try await backend.configureComposer(session: live, setting: .reasoning(value))
+            guard result.reasoningTarget(defaultModel: modelID) == target, result.external?.currentReasoningLevel == value,
+                  backend.appState.session(session.id)?.external?.currentReasoningLevel == value else {
+                throw BackendError.message(L10n("The reasoning response did not match the current session."))
+            }
+        } onFailure: { error in
+            if backend.selectedSession?.reasoningTarget(defaultModel: modelID) == target { note = error.localizedDescription }
         }
     }
 
@@ -207,7 +238,7 @@ struct ComposerProviderModelPicker: View {
     }
 
     private func selectTier(_ tier: String) {
-        guard current, canAct(), !applying, !loading,
+        guard current, canAct(), !applying, !reasoningPending, !loading,
               fastMode?.selection(enabled: ComposerServiceTier.isFast(tier)) == tier else { return }
         switch context {
         case .draft(_, _, let selection, _):
@@ -227,7 +258,7 @@ struct ComposerProviderModelPicker: View {
 
     var body: some View {
         ConversationModelPicker(search: $search, searchTitle: L10n("Search models"), refreshTitle: L10n("Reload models"),
-            refresh: { note = nil; reload += 1 }) {
+            reasoningPending: reasoningPending, refresh: { note = nil; reload += 1 }) {
                     if let defaults {
                         Button(defaults.resetTitle, action: defaults.reset)
                             .buttonStyle(.corptieLink).font(.caption).padding(6)
@@ -278,7 +309,7 @@ struct ComposerProviderModelPicker: View {
                                     : L10n(mode.reason == "SESSION_BUSY" ? "Wait for this turn to finish before switching Fast mode."
                                         : "Session is not ready. Try again shortly."),
                                 select: selectTier)
-                                .disabled(loading)
+                                .disabled(loading || reasoningPending)
                         }
                         reasoning
                     }
@@ -328,7 +359,7 @@ struct ComposerProviderModelPicker: View {
     }
 
     private func apply(_ model: CodexModel?) {
-        guard canAct(), !applying else { return }
+        guard canAct(), !applying, !reasoningPending else { return }
         let provider = target
         if case .draft(_, _, _, let select) = context {
             if let model { defaults?.onChoice(provider, model) }
