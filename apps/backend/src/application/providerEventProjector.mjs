@@ -2,6 +2,7 @@ import { executionPlanItem, finishExecutionPlan, patchExecutionPlan, replaceExec
 import { isMailboxOperation } from "./mailboxTimelinePolicy.mjs";
 import { isProviderToolItem } from "./providerEventEnvelope.mjs";
 import { timelineNotice } from "../domain/timelineItemContract.mjs";
+import { createdAtFrom } from "../utils/timestamps.mjs";
 import { normalizeProviderFailure, publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
 
 const TERMINAL_EVENT_STATUS = new Map([
@@ -107,12 +108,21 @@ export class ProviderEventProjector {
       // items must not reopen it as active: the card would start counting up
       // again after the Session already reported completion.
       const settledTurnStatus = existingTurn?.execution_status;
+      let item = event.payload.item;
+      // A delayed write must retain the original position of an untimed
+      // answer. Break millisecond ties with the start of its own turn.
+      if (item.type === "agentMessage" && event.receivedAt &&
+          (!createdAtFrom(item) || (event.rawPayload?.source === "provider_history" && event.rawPayload.inferredCreatedAt))) {
+        const start = correlatedProject?.startedAt ?? correlatedDelivery?.lastAttemptAt;
+        const ms = start && start >= event.receivedAt ? Date.parse(start) : NaN;
+        item = { ...item, createdAt: Number.isFinite(ms) ? new Date(ms + 1).toISOString() : event.receivedAt };
+      }
       timelineChanged = persistOwnedItem(
         sessionId,
-        ["completed", "failed", "cancelled"].includes(settledTurnStatus) && !isAsyncInput(event.payload.item)
-          ? { ...event.payload.item, turnStatus: settledTurnStatus,
-            status: event.payload.item.status === "pending" ? "expired" : event.payload.item.status }
-          : event.payload.item,
+        ["completed", "failed", "cancelled"].includes(settledTurnStatus) && !isAsyncInput(item)
+          ? { ...item, turnStatus: settledTurnStatus,
+            status: item.status === "pending" ? "expired" : item.status }
+          : item,
         event.bindingId,
         correlatedDelivery,
         correlatedProject

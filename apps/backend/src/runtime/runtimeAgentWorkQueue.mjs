@@ -1,5 +1,6 @@
 import { isInteractiveClientMessage, isUserConversation, userMessageWaitDecision } from "../application/conversationMessage.mjs";
 import { persistProviderFact } from "../application/persistProviderFact.mjs";
+import { writeConversationFact } from "../application/conversationPersistence.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked, dispatchPhase } from "../utils/dispatchDecision.mjs";
 import { agentWorkPreDeliveryRetryDecision } from "../utils/agentWorkQueue.mjs";
@@ -148,14 +149,12 @@ export function createRuntimeAgentWorkQueue({
     }
     return { task, route: resolved };
   }
-  function persistLiveAdmission(lane, input, options) {
+  function persistLiveAdmission(lane, input, options, view) {
     // Serialize only the writes. Otherwise a successor can take the earlier
     // timestamp and queue position while its predecessor is being retried.
     const previous = options.dispatchStartedAt ? lane.tail : lane.admissions;
-    const projection = previous.then(async () => {
-      await new Promise(resolve => setImmediate(resolve));
-      return persistProviderFact(() => store.command("admitUserMessage", [input, options]), { critical: true });
-    });
+    const projection = writeConversationFact(store, "admitUserMessage", [input, options],
+      { view, after: previous.then(() => new Promise(resolve => setImmediate(resolve))) });
     lane.admissions = projection.then(() => {}, () => {});
     return projection;
   }
@@ -268,12 +267,16 @@ export function createRuntimeAgentWorkQueue({
 
   function finishLiveTurn(lane, entry, event) {
     publishLiveTerminal(entry.reference, event);
+    // queued messages become visible at dispatch. Keep them after the
+    // preceding answer even if both arrive in the same millisecond.
+    lane.startAfter = event.receivedAt > entry.startedAt ? event.receivedAt
+      : new Date(Date.parse(entry.startedAt) + 1).toISOString();
     const status = terminalStatus.get(event.type);
     // After a missing receipt only ingestion can prove the terminal outcome.
     // Do not start a second writer projection over the still-running task.
     if (entry.receiptTimedOut) return waitForStoredHead(lane, entry);
-    const persisted = entry.finished.then(() => persistProviderFact(() => store.projectLiveMessageEnd(
-      lane.sessionId, entry.task.taskId, entry.reference.bindingId, entry.turnId, status), { critical: true }));
+    const persisted = writeConversationFact(store, "projectLiveMessageEnd",
+      [lane.sessionId, entry.task.taskId, entry.reference.bindingId, entry.turnId, status], { after: entry.finished });
     advanceLive(lane, persisted);
   }
 
@@ -292,20 +295,22 @@ export function createRuntimeAgentWorkQueue({
     }
     lane.current = entry;
     const {input, reference, assertBindingCurrent, ordinaryDispatch} = entry;
-    const startedAt = new Date().toISOString();
-    entry.onStart?.(startedAt);
+    const now = new Date().toISOString();
+    const startedAt = entry.startedAt = lane.startAfter >= now
+      ? new Date(Date.parse(lane.startAfter) + 1).toISOString() : now;
+    const item = entry.onDispatch?.(startedAt);
+    const view = item && {sessionId:lane.sessionId, bindingId:reference.bindingId, routingVersion:reference.routingVersion, item};
     const claimed = {...entry.task, status:"running", startedAt,
       source:{...entry.task.source, runtimeDispatchAttempted:true}};
     const delivery = {deliveryId:input.deliveryId, sessionId:lane.sessionId, bindingId:reference.bindingId,
       routingVersion:reference.routingVersion, lastAttemptAt:startedAt, status:"dispatching"};
     const projection = entry.queued
-      ? Promise.all([entry.projection, lane.tail]).then(() => persistProviderFact(
-          () => store.projectLiveMessageStart(lane.sessionId, claimed.taskId, startedAt), { critical: true }))
-      : persistLiveAdmission(lane, input, {dispatchStartedAt:startedAt});
+      ? writeConversationFact(store, "projectLiveMessageStart", [lane.sessionId, claimed.taskId, startedAt],
+          { view, after: Promise.all([entry.projection, lane.tail]) })
+      : persistLiveAdmission(lane, {...input, createdAt:startedAt}, {dispatchStartedAt:startedAt}, view);
     entry.projection = projection;
     projection.catch(error => logError("agent-work.persist-admission", error, {sessionId:lane.sessionId,taskId:claimed.taskId}));
     const submitted = Promise.withResolvers();
-    entry.accepted = submitted.promise;
     entry.finished = dispatchClaimed(claimed, null, {reference, delivery, assertBindingCurrent,
       superAgentEnabled:entry.superAgentEnabled, projection, submitted, ordinaryDispatch});
     entry.finished.catch(error => {
@@ -337,8 +342,10 @@ export function createRuntimeAgentWorkQueue({
         bindTurn(error.providerTurnId);
         return;
       }
-      if (error.dispatchState === "not_sent" || error.dispatchState === "not_dispatched")
+      if (error.dispatchState === "not_sent" || error.dispatchState === "not_dispatched") {
         advanceLive(lane, entry.finished.catch(() => {}));
+        if (view) view.item = entry.onDispatch(startedAt, error);
+      }
     });
   }
 
@@ -461,7 +468,7 @@ export function createRuntimeAgentWorkQueue({
     await Promise.allSettled(writes);
   }
 
-  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled, onScheduled, ordinaryDispatch, onStart) {
+  async function admitActiveUserMessage(input, reference, assertBindingCurrent, superAgentEnabled, onScheduled, ordinaryDispatch, onDispatch) {
     const scheduled = write => {
       onScheduled?.();
       return write;
@@ -496,7 +503,7 @@ export function createRuntimeAgentWorkQueue({
       const task = {kind:"user", sessionId, taskId:input.messageId, agentId:input.agentId,
         status:queued ? "queued" : "running", createdAt:input.createdAt, text:input.text, source};
       const entry = {input, reference, assertBindingCurrent, ordinaryDispatch, superAgentEnabled,
-        task, queued, onStart, earlyEnds:new Map()};
+        task, queued, onDispatch, earlyEnds:new Map()};
       if (queued) {
         entry.projection = persistLiveAdmission(lane, {...input, source:{...input.source, liveDispatchReserved:true}}, {requireBoundRole:true});
         entry.projection.catch(error => logError("agent-work.persist-queued-admission", error, {sessionId,taskId:task.taskId}));
@@ -507,12 +514,8 @@ export function createRuntimeAgentWorkQueue({
         }
       } else startLive(lane, entry);
       onScheduled?.();
-      if (!queued) {
-        try {
-          const result = await entry.accepted;
-          if (result.queued) return {inserted:true, memoryAccepted:true, task:result.task, projection:entry.projection};
-        } catch (error) { error.memoryDispatch = true; throw error; }
-      }
+      // Local acceptance is final once the live lane owns this request.
+      // Provider acknowledgement and SQLite projection update it independently.
       return {inserted:true, memoryAccepted:true, task, projection:entry.projection};
     }
     if (lane || draining.has(sessionId) || queuedBySession.has(sessionId) ||
@@ -531,7 +534,7 @@ export function createRuntimeAgentWorkQueue({
         [input, { claimIdle: true, supportsNoTools: host.supportsNoTools === true }]));
       if (admitted.inserted && admitted.task.status === "running") {
         const { task, delivery, directUserIntentContext } = admitted;
-        onStart?.(task.startedAt);
+        onDispatch?.(task.startedAt);
         dispatch = dispatchClaimed(task, null, { reference, delivery, directUserIntentContext, superAgentEnabled,
           assertBindingCurrent }).catch(error => logError("agent-work.active-dispatch", error, { sessionId, taskId: task.taskId }));
       }
@@ -556,7 +559,9 @@ export function createRuntimeAgentWorkQueue({
     let result;
     try {
       const settle = () => store.settleRuntimeQueueDispatch(claimed, outcome);
-      result = await (outcome.state === "unknown" ? persistProviderFact(settle) : settle());
+      result = await (store.conversationPersistence && outcome.state !== "not_dispatched"
+        ? writeConversationFact(store, "settleRuntimeQueueDispatch", [claimed, outcome])
+        : outcome.state === "unknown" ? persistProviderFact(settle) : settle());
     }
     catch (writeError) {
       if (writeError.outcome !== 'not_submitted') pendingSettlements.delete(sessionId);
@@ -736,23 +741,15 @@ export function createRuntimeAgentWorkQueue({
       }
       submitted = true;
       if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
-      await persistProviderFact(() => store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId }),
-        { critical: Boolean(activeAdmission) });
+      if (activeAdmission || claimed.kind === "collaboration")
+        await writeConversationFact(store, "settleRuntimeQueueDispatch", [claimed, { state: 'started', turnId }]);
+      else await persistProviderFact(() => store.settleRuntimeQueueDispatch(claimed, { state: 'started', turnId }));
       retries.delete(claimed.taskId);
     } catch (error) {
       if (!submitted && error.code === "PROVIDER_DISPATCH_TIMEOUT" && error.dispatchAttempted && error.dispatchState === "unknown") {
-        // A client receipt confirms Corptie admission. Even if the Provider
-        // has yet to acknowledge the Turn, a committed intent must not be
-        // rejected to the client or sent again.
-        if (activeAdmission?.projection) {
-          try { claimed = (await activeAdmission.projection).task; }
-          catch (cause) {
-            throw Object.assign(new Error("投递记录尚未保存。", { cause }), {
-              code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "unknown", providerTurnId: error.providerTurnId
-            });
-          }
-        }
+        // Keep receipt reconciliation off the live acceptance path.
         activeAdmission?.submitted?.resolve({ receiptPending: true, turnId: error.providerTurnId });
+        if (activeAdmission?.projection) claimed = (await activeAdmission.projection).task;
         const outcome = { state: "unknown", code: error.code, deliveryId: error.deliveryId,
           bindingId: error.bindingId, routingVersion: error.routingVersion, providerTurnId: error.providerTurnId ?? null,
           message: "正在等待 Provider 确认送达，消息不会自动重发。" };

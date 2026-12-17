@@ -39,6 +39,21 @@ test("queue overload is a definite refusal and cannot execute later with another
   await assert.rejects(ingress.run("a", {}, () => assert.fail("closed queue executed")), { code: "PROVIDER_INGRESS_CLOSED" });
 });
 
+test("a retained terminal follows its session even after exhausting the ingress reserve", async () => {
+  const ingress = new OrderedProviderIngress({ maximumPending: 1 });
+  const gate = Promise.withResolvers(), order = [];
+  const jobs = [ingress.run("a", {}, () => gate.promise)];
+  for (let i=0; i<16; i++) jobs.push(ingress.run("a", {}, () => order.push(i), true));
+  jobs.push(ingress.run("a", {}, () => assert.fail("raw frame was retained"), true, () => order.push("end")));
+  assert.deepEqual(order, []);
+  gate.resolve();
+  await Promise.all(jobs);
+  assert.deepEqual(order, [...Array.from({length:16}, (_,i) => i), "end"]);
+  await ingress.close();
+  assert.equal(ingress.pending,0);
+  assert.equal(ingress.bytes,0);
+});
+
 test("failure remains observable and does not retain the per-Session queue", async () => {
   const ingress = new OrderedProviderIngress();
   const failure = Object.assign(new Error("write outcome unknown"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });

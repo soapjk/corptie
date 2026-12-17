@@ -798,7 +798,7 @@ test('a claimed user message fails once even when its error is known to precede 
   assert.equal((await store.getMessageDelivery(deliveryId)).attemptCount, 1);
 });
 
-test("busy live dispatch returns queued and holds the successor until the original message settles", async () => {
+test("live admission acknowledges before the Provider responds and a busy response holds the successor", async () => {
   const f = fixture(), blocked = Promise.withResolvers(), sent = [];
   const reference = {sessionId:"session", bindingId:"binding", routingVersion:1, metadata:{session:{id:"session"}}};
   f.deps.store.command = async (_method, [input, options]) => ({
@@ -817,11 +817,14 @@ test("busy live dispatch returns queued and holds the successor until the origin
   }});
   const send = text => queue.admitActiveUserMessage({messageId:text, sessionId:"session",
     deliveryId:"delivery:"+text, text, source:{type:"remote-client"}}, reference, () => {}, false, undefined, {});
-  const first = send("one");
+  const first = await send("one");
+  assert.equal(first.memoryAccepted, true);
   const second = await send("two");
+  assert.equal(second.task.status, "queued");
   await second.projection;
   blocked.resolve();
-  assert.equal((await first).task.status, "queued");
+  await queue.flushLiveWrites();
+  assert.equal(f.tasks.get("one").status, "queued");
   assert.deepEqual(sent, []);
   await queue.drainAgentWork("session");
   assert.deepEqual(sent, ["one"]);

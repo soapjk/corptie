@@ -237,7 +237,8 @@ export function recoveredFinalItemEvent(binding, item, receivedAt) {
   const createdAt = item.createdAt ?? receivedAt;
   return providerEnvelope(binding, { type: "assistant.message.completed", turnId: item.turnId, itemId: item.id,
     providerEventId: `corptie:recovered-final:${binding.bindingId}:${item.turnId}:${item.id}`,
-    occurredAt: createdAt, receivedAt, payload: { item: { ...item, createdAt } }, rawPayload: { source: "provider_history" } });
+    occurredAt: createdAt, receivedAt, payload: { item: { ...item, createdAt } },
+    rawPayload: { source: "provider_history", ...(item.createdAt == null && { inferredCreatedAt: true }) } });
 }
 
 export function codexNotificationType(message) {

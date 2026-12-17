@@ -503,7 +503,7 @@ test("recovery extends only the matching partial answer and never replaces commi
   const next = await store.readProviderIngressContext(binding.providerId, binding.providerSessionId, item.turnId);
   assert.deepEqual(next.completedFinalItemIds, [item.id]);
   assert.deepEqual(next.missingFinalItems, []);
-  const blank = { ...item, id: "empty", text: "", status: "completed" };
+  const blank = { ...item, id: "empty", text: " \t\r\n ", status: "completed" };
   await store.ingestProviderEvent({ ...event("assistant.message.completed"), itemId: blank.id, payload: { item: blank } });
   const contextWithBlank = await store.readProviderIngressContext(binding.providerId, binding.providerSessionId, item.turnId);
   assert.deepEqual(contextWithBlank.completedFinalItemIds, [item.id]);

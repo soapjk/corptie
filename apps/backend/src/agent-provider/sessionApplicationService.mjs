@@ -765,7 +765,10 @@ export class SessionApplicationService {
 
   async sendMessage(sessionId, message, context = {}, claim = null, resolvedReference = null) {
     const preparedPolicy = resolvedReference?.preparedMessagePolicy;
-    const ordinary = claim && preparedPolicy && typeof context.assertDispatchCurrent === "function"
+    // A channel batch already owns its claim. Keep its standalone audit
+    // path while reusing the same verified route and prepared context.
+    const ordinary = (claim || context.source?.type === "session_channel")
+      && preparedPolicy && typeof context.assertDispatchCurrent === "function"
       && context.ordinaryDispatch === resolvedReference?.ordinaryDispatch && context.ordinaryDispatch;
     let reference;
     try {

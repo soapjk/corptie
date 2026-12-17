@@ -172,7 +172,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       binding?.assertCurrent();
       const live = !syncIntent?.retryRejectedAt && !!known && !known.has(input.requestId);
       known?.add(input.requestId);
-      // A live admission acknowledges Provider submission while its projection is queued.
+      // A live receipt acknowledges ownership by the backend's in-memory queue.
       const admitted = await api.admitReliableMessage(sessionId, { text: input.text,
         ...(clips.length && { audio: clips }), ...(attachments.length ? { images: attachments } : {}), ...(mentions.length ? { mentions } : {}) },
       { type: "remote-client", deviceId: identity.deviceId,
@@ -226,7 +226,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
         }
         throw error;
       }
-      if (error.memoryDispatch || syncIntent?.retryRejectedAt) throw error;
+      if (syncIntent?.retryRejectedAt) throw error;
       if (error.operation === "admitUserMessage") {
         if (error.outcome === "not_submitted" || error.code === "STORE_WRITE_NOT_COMMITTED") throw error;
         // The writer already stopped and its receipt lookup failed. Enqueuing a

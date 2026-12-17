@@ -3,7 +3,7 @@ import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs
 
 export function isCompletedCodexAnswer(item, turnId) {
   return Boolean(turnId && item.id && item.turnId === turnId && item.type === "agentMessage"
-    && item.presentationRole === "final_answer" && item.status === "completed" && item.text?.trim());
+    && item.presentationRole === "final_answer" && item.status === "completed" && typeof item.text === "string" && /\S/.test(item.text));
 }
 
 // Use the same evidence for terminal notifications and execution probes. A
@@ -12,7 +12,7 @@ export function recoverCodexAnswers(turnId, items, missing = [], completedIds = 
   const pending = new Map(missing.map(item => [item.id, item.createdAt]));
   const answers = [];
   for (const item of items) {
-    if (!isCompletedCodexAnswer(item, turnId) || completedIds.includes(item.id)) continue;
+    if (completedIds.includes(item.id) || !isCompletedCodexAnswer(item, turnId)) continue;
     answers.push({ ...item, createdAt: pending.get(item.id) ?? item.createdAt, turnStatus: "completed" });
     pending.delete(item.id);
   }

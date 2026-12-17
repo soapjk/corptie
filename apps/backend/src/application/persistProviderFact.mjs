@@ -34,5 +34,6 @@ export function persistProviderFact(write, { critical = false } = {}) {
 
 export function readProviderIngressContext(store, providerId, threadId, critical, completedTurnId = null) {
   const read = () => store.readProviderIngressContext(providerId, threadId, completedTurnId);
+  if (critical && store.conversationPersistence) return store.conversationPersistence.run(read);
   return critical ? retryLocal(read, { critical, readOnly: true }) : read();
 }

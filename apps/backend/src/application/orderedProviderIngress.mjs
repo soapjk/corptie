@@ -19,7 +19,7 @@ export class OrderedProviderIngress {
     this.closed = false;
   }
 
-  run(key, input, operation, completion = false) {
+  run(key, input, operation, completion = false, retained = null) {
     if (this.closed) return Promise.reject(failure("PROVIDER_INGRESS_CLOSED"));
     let bytes, serialized;
     try { serialized = JSON.stringify(input); bytes = Buffer.byteLength(serialized); }
@@ -27,7 +27,12 @@ export class OrderedProviderIngress {
     const slots = completion ? this.maximumPending + 16 : this.maximumPending;
     const capacity = completion ? this.maximumBytes + 4 * 1024 * 1024 : this.maximumBytes;
     if (this.pending >= slots || bytes > capacity - this.bytes) {
-      return Promise.reject(failure("PROVIDER_INGRESS_QUEUE_FULL"));
+      // A captured conversation fact is already retained by the persistence
+      // queue. Keep only a pointer in this chain if the raw frame cannot fit.
+      if (!completion || !retained) return Promise.reject(failure("PROVIDER_INGRESS_QUEUE_FULL"));
+      bytes = 0;
+      serialized = "null";
+      operation = retained;
     }
     this.pending++;
     this.bytes += bytes;

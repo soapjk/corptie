@@ -11,7 +11,7 @@ import { isClearCommand, parseSlashCommand } from "../commands/unifiedCommands.m
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { waitForProviderAcknowledgement } from "./providerDispatchDeadline.mjs";
-import { persistProviderFact } from "./persistProviderFact.mjs";
+import { writeConversationFact } from "./conversationPersistence.mjs";
 import { parseParentChildStop } from "./parentChildStop.mjs";
 import { isDirectUserOperation } from "./manualChildStop.mjs";
 
@@ -35,7 +35,7 @@ async function recordDispatchError(error, sessionId, deliveryId, status, taskId)
   const context = { sessionId, taskId, messageId: deliveryId, stage: error.stage ?? "provider_dispatch" };
   logError("message.dispatch", error, context);
   try {
-    const failed = await store.recordMessageDispatchFailure({sessionId, deliveryId, status, message: error.message});
+    const failed = await writeConversationFact(store, "recordMessageDispatchFailure", [{sessionId, deliveryId, status, message: error.message}]);
     if (failed.delivery) error.deliveryStatus = failed.delivery.status;
   } catch (writeError) {
     logError("message.dispatch.failure-write", writeError, context);
@@ -76,7 +76,7 @@ function captureActiveMessageBinding(sessionId, identity) {
 }
 
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
-  const { activeAdmission, selectedMode, ...sendOptions } = options;
+  const { activeAdmission, selectedMode, onChannelAccepted, ...sendOptions } = options;
   activeAdmission?.assertBindingCurrent();
   if (!options.fromAgentWorkQueue && !options.agentTask) source = captureDeviceGrant(source);
   const message = normalizeConversationMessage(input);
@@ -270,8 +270,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return { accepted: true, queued: false, requestId: request.request_id, sessionId: routedSessionId };
   }
   const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
-  // Recheck the live route, execution and delivery under the writer's transaction.
-  // Only its committed dispatch claim permits the external Provider effect.
+  // An active admission owns either the live user lane or the authorized
+  // channel batch. Other dispatches still need a transactional claim.
   let claim, auditProjection;
   const claimDispatch = async (auditRecords, authorizedReference = reference) => {
     assertDispatchCurrent();
@@ -321,7 +321,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       assertDispatchCurrent, waitForProviderAcknowledgement: waitForDispatchReceipt };
     const sendReceipt = deferClaim
       ? await sessionApplicationService.sendMessageWithClaim(sessionId, resolved, context, claimDispatch, activeAdmission?.reference)
-      : await sessionApplicationService.sendMessage(sessionId, resolved, context);
+      : await sessionApplicationService.sendMessage(sessionId, resolved, context, null, activeAdmission?.reference);
     result = validateConversationSendReceipt(sendReceipt);
     logSessionMessageLatency(latencyTrace, "provider_dispatch_completed", {
       providerId: reference.providerId, turnId: result.turnId, delivery: result.delivery
@@ -330,12 +330,16 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     else activeAdmission?.submitted?.reject(Object.assign(new Error("Provider 未确认收到消息，投递结果待确认。"), {
       code: "COMMAND_OUTCOME_UNCERTAIN", dispatchState: "unknown", stage: "provider_dispatch"
     }));
-    if (activeAdmission?.projection) await activeAdmission.projection.catch(cause => { throw Object.assign(new Error("投递记录尚未保存。", {cause}), {code:"COMMAND_OUTCOME_UNCERTAIN", dispatchState:"unknown"}); });
-    await auditProjection;
     const dispatchReceipt = { sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
       operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null };
-    receipt = await persistProviderFact(() => store.recordMessageDispatchReceipt(dispatchReceipt), { critical: true });
+    const admission = activeAdmission?.projection?.catch(cause => {
+      throw Object.assign(new Error("投递记录尚未保存。", {cause}), {code:"COMMAND_OUTCOME_UNCERTAIN", dispatchState:"unknown"});
+    });
+    const saving = writeConversationFact(store, "recordMessageDispatchReceipt", [dispatchReceipt],
+      { after: auditProjection ? Promise.all([admission, auditProjection]) : admission });
+    if (result.delivery === "accepted") onChannelAccepted?.(result.turnId);
+    receipt = await saving;
   } catch (error) {
     // The transport still owns this prompt. Let the queue persist one receipt
     // wait against the original claim. Do not publish a failed admission or
@@ -603,10 +607,13 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     rawMetadataJSON: source.syncCommandId ? JSON.stringify({commandId:source.syncCommandId,clientMessageId:source.syncClientMessageId}) : null
   };
   let announced = false;
-  const onStart = startedAt => {
+  const onDispatch = (startedAt, error) => {
     if (!announced) return;
-    publishSessionItem?.(session.id, { ...liveItem, createdAt: startedAt ?? liveItem.createdAt,
-      status: "dispatching", userMessageStatus: "preparing" });
+    const item = { ...liveItem, createdAt: startedAt ?? liveItem.createdAt,
+      ...(error ? {status:"failed", userMessageStatus:"failed", turnStatus:"failed",
+        processingError:error.code || "MESSAGE_ADMISSION_FAILED"} : {status:"dispatching", userMessageStatus:"preparing"}) };
+    publishSessionItem?.(session.id, item);
+    return item;
   };
   const prepared = active && !waiting && freshIntent && mode !== true && reference.ordinaryDispatch;
   const current = () => prepared && store.ordinaryMessageEpoch(reference) === prepared.epoch;
@@ -624,7 +631,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   try {
     if (active && !waiting) {
       const guard = sessionBindingReadinessProbe.dispatchGuard(reference);
-      created = await admitActiveUserMessage(admission, reference, guard, mode, onScheduled, ordinary, onStart);
+      created = await admitActiveUserMessage(admission, reference, guard, mode, onScheduled, ordinary, onDispatch);
     } else {
       if (pinned) assertDeviceGrantCurrent(source);
       const write = store.admitUserMessage(admission);
@@ -632,8 +639,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       created = await write;
     }
   } catch (error) {
-    if (announced && error.dispatchState !== "unknown" && error.outcome !== "unknown") publishSessionItem?.(session.id, {...liveItem, status:"failed", userMessageStatus:"failed",
-      turnStatus:"failed", processingError:error.code || "MESSAGE_ADMISSION_FAILED"});
+    if (error.dispatchState !== "unknown" && error.outcome !== "unknown") onDispatch(null, error);
     throw error;
   }
   logSessionMessageLatency(latencyTrace, created.memoryAccepted ? "admission_accepted_in_memory" : "admission_committed");

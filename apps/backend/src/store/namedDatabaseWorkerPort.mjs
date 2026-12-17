@@ -32,7 +32,7 @@ export class NamedDatabaseQueue {
     this.queue = [];
     this.slots = Array.from({ length: options.size }, () => null);
     this.failures = this.slots.map(() => 0);
-    this.lastFailureAt = this.slots.map(() => 0);
+    this.retryAt = this.slots.map(() => 0);
     this.retiring = new Set();
     this.closed = false;
     this.initializing = null;
@@ -89,8 +89,7 @@ export class NamedDatabaseQueue {
     try {
       worker = this.options.createWorker(workerData);
     } catch {
-      this.failures[index]++;
-      this.lastFailureAt[index] = Date.now();
+      this.recordFailure(index, "STORE_WORKER_STARTUP_FAILED");
       throw notSubmitted("STORE_WORKER_STARTUP_FAILED", "The database Worker could not be created.");
     }
     activity.queueDepth = () => this.queue.length;
@@ -172,12 +171,13 @@ export class NamedDatabaseQueue {
       // A terminating native call still owns its connection. Never start a
       // replacement writer until that Worker has actually exited.
       let slot = this.slots[index];
-      if (!slot && this.exhausted(index)) continue;
       if (!slot) {
+        // Recover on demand, one open at a time. A slow volume should not
+        // consume every slot's startup deadline at once.
+        if (this.exhausted(index) || this.slots.some(peer => peer && !peer.ready && !peer.retiring)) continue;
         try { slot = this.spawn(index); }
         catch (error) {
-          // Nothing was submitted. Remove the requests before rejecting them:
-          // a future user operation must never execute a previously rejected write.
+          if (this.slots.some(peer => peer && !peer.retiring)) continue;
           this.rejectQueued(error);
           return;
         }
@@ -247,17 +247,18 @@ export class NamedDatabaseQueue {
     }
   }
 
-  // A bounded restart budget stops a Worker that dies on every request from
-  // burning the host. It must not outlive its own cause: a transient I/O failure
-  // on an external volume used to disable the whole queue until the process
-  // restarted, and the product could never recover on its own. After the
-  // cooldown exactly one more attempt is allowed, so a permanent crash loop
-  // stays bounded to one restart per window instead of running forever.
+  // A timed-out open has already waited a full startup deadline. Back off
+  // progressively for these stalls, preserving the crash-loop limit otherwise.
+  recordFailure(index, code) {
+    const excess = ++this.failures[index] - bounded(this.options.maxWorkerRestarts, 2, 0, 10);
+    if (excess <= 0) return;
+    const delay = code === "STORE_WORKER_STARTUP_TIMEOUT" ? Math.min(60_000, 1000 * 2 ** (excess - 1)) : 60_000;
+    const cooldown = bounded(this.options.restartCooldownMs, delay, 0, 3600000);
+    this.retryAt[index] = cooldown ? Date.now() + cooldown : Infinity;
+  }
+
   exhausted(index) {
-    if (this.failures[index] <= bounded(this.options.maxWorkerRestarts, 2, 0, 10)) return false;
-    const cooldown = bounded(this.options.restartCooldownMs, 60000, 0, 3600000);
-    if (cooldown === 0) return true;
-    return Date.now() - (this.lastFailureAt[index] ?? 0) < cooldown;
+    return this.retryAt[index] > Date.now();
   }
 
   rejectQueued(error) {
@@ -426,10 +427,7 @@ export class NamedDatabaseQueue {
     slot.activity.phase = "retiring";
     const counted = options.countFailure !== false && !this.closed
       && !["STORE_READ_TIMEOUT", "STORE_CANCELLED"].includes(error.code);
-    if (counted) {
-      this.failures[slot.index]++;
-      this.lastFailureAt[slot.index] = Date.now();
-    }
+    if (counted) this.recordFailure(slot.index, error.code);
     clearTimeout(slot.startupTimer);
     slot.readyReject(error);
     const request = slot.current;
@@ -463,10 +461,8 @@ export class NamedDatabaseQueue {
       request.finish(failure);
       if (request.kind === "write") notify(this.options.invalidated, failure);
     }
-    // Fail queued work deterministically on startup failure. It was never run.
-    if (!slot.ready) for (const pending of this.queue.splice(0)) {
-      pending.finish(notSubmitted(error.code ?? "STORE_WORKER_UNAVAILABLE", "The database Worker could not initialize."));
-    }
+    // A peer can still drain untouched work under its original queue deadline.
+    if (!slot.ready && !this.slots.some(peer => peer && !peer.retiring)) this.rejectQueued(error);
     slot.idleResolve?.();
     slot.worker.ref?.();
     const termination = slot.worker.terminate().catch(() => {}).finally(() => {

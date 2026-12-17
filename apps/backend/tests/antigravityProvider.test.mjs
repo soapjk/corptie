@@ -28,9 +28,10 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
   }
 });
 `, { mode: 0o700 });
-  const events = [];
+  const events = [], live = [];
   const settled = Promise.withResolvers();
   const ingest = async (_reference, event) => {
+    assert.deepEqual(live, ["assistant.message.delta","assistant.message.completed","turn.completed"]);
     events.push(event);
     if (event.type.startsWith("turn.")) settled.resolve();
   };
@@ -42,7 +43,7 @@ require("node:readline").createInterface({input: process.stdin}).on("line", line
     providers: [{ id: "antigravity", name: "Google Antigravity", discover: () => executable, configure: async () => {} }]
   });
   const registry = new AgentProviderRegistry([createAntigravityProvider({
-    executable: () => settings.command("antigravity", () => executable), ingest, listModels: loadAntigravityModels,
+    executable: () => settings.command("antigravity", () => executable), ingest, listModels: loadAntigravityModels, publishLive: (_,event) => live.push(event.type),
     attachTools: attachment => attachment
   })], { executionPolicy: { isEnabled: id => settings.isEnabled(id) } });
   const provider = registry.get("antigravity");

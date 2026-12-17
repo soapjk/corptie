@@ -1,4 +1,5 @@
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
+import { messageDomainHandlers } from './messageDomainCommands.mjs';
 import { formatTrustedChannelMessage, formatTrustedChannelBatch } from '../collaboration/trustedCollaborationEvent.mjs';
 import { coordinationEffectHandlers, coordinationEffectId, enqueueCoordinationEffect } from './coordinationEffects.mjs';
 const fail=(code,message=code)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
@@ -89,7 +90,7 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
     });
     if (delivery.deliveryId !== deliveryId || delivery.bindingId !== binding.bindingId) fail('MESSAGE_DELIVERY_CONFLICT');
   }
-  function prepareChannel(deliveryId,expected=null) {
+  function prepareChannel(deliveryId,expected=null,ready=false) {
     const route=channels.resolveDeliveryRoute(deliveryId),envelope=channels.getDeliveryEnvelope(deliveryId);
     if(expected&&!sameRoute(route,expected))fail('COLLABORATION_ROUTE_CHANGED');
     if(!envelope)return {done:true,delivery:null};
@@ -97,6 +98,15 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
     const state=inspect(route.providerSessionId);
     if(state==='running')return {done:true,delivery:channels.updateDelivery(deliveryId,{status:'queued',nextAttemptAt:null,lastError:null})};
     if(state==='missing')fail('RECIPIENT_SESSION_UNAVAILABLE');
+    // For an already verified native session, check the live route and busy
+    // state in the authorized batch transaction, before claiming its effect.
+    if(ready){
+      const check=messageDomainHandlers.beginMessageDispatch(store,{sessionId:route.providerSessionId,deliveryId:null,reference:route});
+      if(!check.allowed){
+        if(check.code==='SESSION_BUSY')return {done:true,delivery:channels.updateDelivery(deliveryId,{status:'queued',nextAttemptAt:null,lastError:null})};
+        fail(check.code);
+      }
+    }
     const work=store.getRunningAgentTaskForSession(route.providerSessionId);
     if(!work)fail('CHANNEL_CLAIMED_OPERATION_REQUIRED');
     const batch=channelMailbox.prepareBatch(deliveryId,work.taskId);

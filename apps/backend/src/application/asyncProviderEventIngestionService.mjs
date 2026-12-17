@@ -1,5 +1,6 @@
 import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
 import { isConversationEvent, persistProviderFact } from "./persistProviderFact.mjs";
+import { writeConversationFact } from "./conversationPersistence.mjs";
 import { ProviderToolActivity } from "./providerToolActivity.mjs";
 import { PendingToolWrite } from "./orderedProviderIngress.mjs";
 
@@ -17,8 +18,15 @@ export class AsyncProviderEventIngestionService {
     }
   }
 
-  async ingest(input) {
-    if (input.turnId && (input.type === "turn.started" || input.type === "user.message.accepted")) {
+  async ingest(input, record) {
+    if (record?.method === "ingestProviderEvent") {
+      // A route read may finish after a rebind. Keep the original identity.
+      const original = record.args[0];
+      if (original.bindingId !== input.bindingId || original.routingVersion !== input.routingVersion)
+        input = original;
+      else record.args[0] = input;
+    } else record = null;
+    if (input.turnId && isConversationEvent(input.type)) {
       // An admission failure is reported by its owner. Still retain native
       // evidence when the local delivery cannot be recovered.
       await this.liveAdmissionForEvent?.(input)?.catch(() => {});
@@ -28,15 +36,18 @@ export class AsyncProviderEventIngestionService {
       if (item) return item instanceof PendingToolWrite ? item.committed : item;
       await this.tools.drain(input);
     }
-    return this.afterCommit(await persistProviderFact(() => this.store.ingestProviderEvent(input),
-      { critical: isConversationEvent(input.type) }));
+    return this.afterCommit(await (isConversationEvent(input.type)
+      ? writeConversationFact(this.store, "ingestProviderEvent", [input], { record })
+      : persistProviderFact(() => this.store.ingestProviderEvent(input))));
   }
 
   async ingestObservation(entry, event) {
     const identity = providerExecutionIdentity(entry);
     await this.tools?.drain(identity);
-    return this.afterCommit(await persistProviderFact(() => this.store.ingestProviderObservation({ entry: identity, event }),
-      { critical: isConversationEvent(event.type) }));
+    const input = { entry: identity, event };
+    return this.afterCommit(await (isConversationEvent(event.type)
+      ? writeConversationFact(this.store, "ingestProviderObservation", [input])
+      : persistProviderFact(() => this.store.ingestProviderObservation(input))));
   }
 
   async afterCommit(result) {

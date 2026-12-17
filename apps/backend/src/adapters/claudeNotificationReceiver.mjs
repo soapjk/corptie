@@ -23,14 +23,15 @@ export function createClaudeNotificationReceiver({
 
   function submit(event, settled) {
     const receivedAt = now();
-    publishLiveProviderEvent?.("claude-sdk", event?.providerSessionId, binding =>
+    const pending = publishLiveProviderEvent?.("claude-sdk", event?.providerSessionId, binding =>
       (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt }));
-    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled, receivedAt }, process,
-      settled || isConversationEvent(event?.type))
+    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled, receivedAt }, input => process(input, pending),
+      settled || isConversationEvent(event?.type),
+      pending?.method === "ingestProviderEvent" && (() => providerEventIngestion.ingest(pending.args[0], pending)))
       .catch(error => reportFailure(event, error));
   }
 
-  async function process({ event, settled, receivedAt }) {
+  async function process({ event, settled, receivedAt }, pending) {
     let context;
     try {
       if (!settled && event?.type?.startsWith("tool.")) {
@@ -51,7 +52,7 @@ export function createClaudeNotificationReceiver({
       };
       const envelope = (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt });
       if (!envelope) return;
-      const receipt = await providerEventIngestion.ingest(envelope);
+      const receipt = await providerEventIngestion.ingest(envelope, pending);
       if (receipt.status === "applied") {
         await handleCommittedProviderTerminalLifecycle({ event: receipt.event, projection: receipt.projection,
           logicalRoute: receipt.logicalRoute });

@@ -54,9 +54,10 @@ export function createOpenClackyRuntimeManager({
     onSessionChanged: change => {
       const receivedAt = now();
       const critical = isConversationEvent(openClackyEventType(change.event?.type));
+      let pending;
       if (change.event) {
         const physicalId = String(change.event.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");
-        publishLiveProviderEvent?.("openclacky", physicalId, binding => mapOpenClackyProviderChange({
+        pending = publishLiveProviderEvent?.("openclacky", physicalId, binding => mapOpenClackyProviderChange({
           change, binding, receivedAt
         }));
       }
@@ -96,7 +97,7 @@ export function createOpenClackyRuntimeManager({
             change, binding: envelopeBinding, receivedAt
           });
           if (envelope) {
-            const ingestion = await providerEventIngestion.ingest(envelope);
+            const ingestion = await providerEventIngestion.ingest(envelope, pending);
             if (ingestion.status === "applied") {
               await handleCommittedProviderTerminalLifecycle({
                 event: ingestion.event,
@@ -137,7 +138,7 @@ export function createOpenClackyRuntimeManager({
           if (binding) await eventStore.markProviderIngressDegraded(binding.bindingId, now());
         }
       }
-    }, critical).catch(async error => {
+    }, critical, pending?.method === "ingestProviderEvent" && (() => providerEventIngestion.ingest(pending.args[0], pending))).catch(async error => {
       try {
         console.warn(`[provider-notification] openclacky ingress unavailable code=${error?.code ?? "unknown"}`);
         const physical = String(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");
