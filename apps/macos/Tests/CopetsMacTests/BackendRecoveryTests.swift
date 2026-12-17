@@ -3,6 +3,58 @@ import Testing
 @testable import CorptieMac
 
 struct BackendRecoveryTests {
+    private let crashedJob = """
+    gui/501/com.corptie.backend = {
+        state = not running
+        last terminating signal = Trace/BPT trap: 5
+        resource coalition = {
+            state = active
+        }
+        job state = exited
+    }
+    """
+
+    @Test func runtimeRecoveryRequiresAnAbnormalExitOfAnInactiveJob() {
+        var recovery = BackendExitRecovery()
+        func check(_ job: String?) -> Bool { recovery.shouldRestartAfterMiss(job: job) }
+        #expect(!check(nil))
+        for job in [
+            "state = running\npid = 123\nlast terminating signal = Trace/BPT trap: 5",
+            "state = not running\npid = 123\nlast exit code = 1",
+            "state = spawning\nlast exit code = 1",
+            "state = not running\nlast exit code = (never exited)",
+            "state = not running\nlast exit code = 0",
+            "state = not running\nlast terminating signal = Terminated: 15",
+            "state = not running\nlast terminating signal = unknown",
+            "last exit code = 1"
+        ] {
+            #expect(!check(job))
+        }
+        #expect(check(crashedJob))
+        #expect(check("state = not running\nlast exit code = 1"))
+    }
+
+    @Test func runtimeRecoveryOnlyRearmsAfterSustainedReadiness() throws {
+        var recovery = BackendExitRecovery()
+        func crash() -> Bool { recovery.shouldRestartAfterMiss(job: crashedJob) }
+        let ready = BackendHealthSnapshot(stateReadable: true, schemaMigration: nil)
+        #expect(crash())
+        recovery.recordHealth(ready)
+        #expect(crash())
+        for _ in 0..<3 { recovery.recordHealth(ready) }
+        recovery.recordHealth(BackendHealthSnapshot(stateReadable: false, schemaMigration: nil))
+        recovery.recordHealth(ready)
+        #expect(!crash())
+        let migration = try JSONDecoder().decode(SchemaMigrationProgress.self,
+            from: Data(#"{"active":true,"phase":"backup","completed":0,"total":1}"#.utf8))
+        for _ in 0..<4 {
+            recovery.recordHealth(BackendHealthSnapshot(stateReadable: true, schemaMigration: migration))
+        }
+        #expect(!crash())
+        for _ in 0..<4 { recovery.recordHealth(ready) }
+        #expect(crash())
+    }
+
     @Test func rapidRelaunchRetriesAfterOldServiceDisappearsAndStops() {
         var state = BackendRecovery()
         let actions = (0...60).map { state.observe(now: Double($0), reachable: false, migration: nil) }
