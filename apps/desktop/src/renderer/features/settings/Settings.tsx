@@ -1,0 +1,112 @@
+import { useRef, useState } from 'react'
+import { Cpu, Laptop, Monitor, Moon, QrCode, Sun, Activity } from 'lucide-react'
+import type { Host, Theme } from '../../../bridge/api'
+import { Header, Panel } from '../management/Panel'
+import { cn, explain, Status, useLoad } from '../../ui/common'
+
+async function invitation(file: File) {
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 10000000) throw new Error('INVALID_INVITATION')
+  const image = await createImageBitmap(file)
+  try {
+    const ratio = Math.min(1, 1800 / Math.max(image.width, image.height))
+    const canvas = document.createElement('canvas')
+    const w = canvas.width = Math.round(image.width * ratio)
+    const h = canvas.height = Math.round(image.height * ratio)
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(image, 0, 0, w, h)
+    const { default: scan } = await import('jsqr')
+    const result = scan(ctx.getImageData(0, 0, w, h).data, w, h)
+    if (!result) throw new Error('INVALID_INVITATION')
+    return result.data
+  } finally { image.close() }
+}
+function Pair({ host }: { host: Host }) {
+  const [busy, setBusy] = useState(false)
+  const [notice, show] = useState('')
+  const [pending, wait] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  async function run(action: () => Promise<void>) {
+    setBusy(true); show('')
+    try { await action() } catch (e) { show(explain(e)) } finally { setBusy(false) }
+  }
+  async function claim(file: File) {
+    const code = await invitation(file)
+    wait(await window.desktop.pair(code))
+  }
+  return <>
+    <h1>连接设备</h1>
+    <div className="group">
+      <section><Laptop size={21}/><div><strong>{host.name}</strong>
+        <span>{host.demo ? '示例数据仅在本次运行期间保留，不会请求模型。' : '已配对 · 本次运行有效'}</span></div>
+        {!host.demo && <button disabled={busy} onClick={() => run(() => window.desktop.disconnect())}>断开连接</button>}
+      </section>
+      {host.demo && <section><QrCode size={21}/><div><strong>{pending ? '等待 Mac 批准' : '从 Mac 添加设备'}</strong>
+        <span>{pending ? '请在 ' + pending + ' 批准 Corptie Desktop，然后点击连接。' :
+          '在 Mac 的设备设置中选择「局域网配对 → 配对新设备」，只导入自己设备生成的二维码截图。'}</span></div>
+        <input hidden type="file" ref={input} accept="image/png,image/jpeg,image/webp" onChange={e => {
+          const file = e.target.files?.[0]; e.currentTarget.value = ''
+          if (file) void run(() => claim(file))
+        }}/>
+        {pending && <button disabled={busy} onClick={() => run(async () => { await window.desktop.cancelPair(); wait('') })}>重新选择</button>}
+        <button disabled={busy} className="primary" onClick={() => pending ? run(() => window.desktop.connect()) : input.current?.click()}>
+          {busy ? '请稍候' : pending ? '连接' : '导入二维码'}</button>
+      </section>}
+    </div>
+    {notice && <p className="warning" role="alert">{notice}</p>}
+    <p className="caption">配对信息只在本机处理。退出应用后需重新配对。切换设备会关闭会话悬浮窗，请先保留未发送内容。</p>
+  </>
+}
+function Engines({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
+  const { value, error } = useLoad(() => window.desktop.engines(), String(revision))
+  return <><h1>执行引擎</h1>
+    {!value ? <Status error={error} retry={retry}/> : <div className="group">
+      {value.length === 0 && <section>主机没有可用引擎</section>}
+      {value.map(p => <section key={p.id}><Cpu size={18}/><div><strong>{p.name}{p.current && ' · 默认'}</strong>
+        <span>{p.controlled ? '托管程序' : '主机配置'} · {p.effective ? '程序就绪' : '未检测到生效的程序'}</span>
+      </div><span>{p.enabled ? '已启用' : '未启用'}</span></section>)}
+    </div>}
+    <p className="caption">{host.demo ? '本地演示仅展示示例引擎。' : '程序和账号由主机管理。新建会话时可选择已启用的引擎。'}</p>
+  </>
+}
+function Diagnostics({ revision, retry, host }: { revision: number; retry: () => void; host: Host }) {
+  const { value, error } = useLoad(async () => {
+    const capabilities = await window.desktop.health()
+    return { capabilities, at: new Date().toLocaleTimeString('zh-CN') }
+  }, String(revision))
+  const rows = [['chat','新建会话'],['tasks','任务管理'],['controls','管理列表'],['automationDetails','自动化详情'],
+    ['worktrees','工作树同步'],['resources','交付物管理']] as const
+  return <><h1>连接检查</h1>
+    <div className="group"><section><Activity size={18}/><div><strong>{host.name}</strong>
+      <span>{error ? '检查未通过' : !value ? '正在检查' : (host.demo ? '本地演示 · 未连接主机' : '主机已响应') + ' · ' + value.at}</span>
+    </div><button disabled={!value && !error} onClick={retry}>重新检查</button></section></div>
+    {value ? <><h3 className="subheading">主机功能</h3><div className="group">
+      {rows.map(([k, title]) => <section key={k}>{title}<span>{value.capabilities[k] ? '已提供' : '未提供'}</span></section>)}
+    </div><p className="caption">具体操作还需满足主机权限和资源状态。</p></> : <Status error={error}/>}
+  </>
+}
+const pages = [['连接设备',Laptop],['外观',Sun],['执行引擎',Cpu],['连接检查',Activity]] as const
+export function Settings({ host, theme, change, labels, changeLabels }: {
+  host: Host; theme: Theme; change: (t: Theme) => void; labels: boolean; changeLabels: (value: boolean) => void
+}) {
+  const [page, choose] = useState(0)
+  const [revision, bump] = useState(0)
+  const retry = () => bump(n => n + 1)
+  return <Panel name="设置" navigation={<>
+    <Header title="设置" refresh={page >= 2 ? retry : undefined}/>
+    {pages.map(([name,Icon], i) =>
+      <button key={name} aria-pressed={page === i} onClick={() => choose(i)} className={cn('nav-row', i === page && 'selected')}>
+        <Icon size={16}/>{name}</button>)}
+  </>}>
+    <div className="settings-body">
+      <div hidden={page !== 0}><Pair host={host}/></div>
+      {page === 1 && <><h1>外观</h1><div className="group"><section>主题<div className="segmented">
+        {([['system','跟随系统',Monitor],['light','浅色',Sun],['dark','深色',Moon]] as const).map(([value, name, Icon]) =>
+          <button key={value} aria-pressed={theme === value} onClick={() => change(value)}><Icon size={14}/>{name}</button>)}
+      </div></section>
+      <section><label className="navigation-labels">显示导航文字<input type="checkbox" role="switch" checked={labels}
+        onChange={e => changeLabels(e.target.checked)}/></label></section></div></>}
+      {page === 2 && <Engines {...{ host, revision, retry }}/>}
+      {page === 3 && <Diagnostics {...{ host, revision, retry }}/>}
+    </div>
+  </Panel>
+}

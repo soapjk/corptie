@@ -203,6 +203,11 @@ test("validates time zones, schedule fields, authorization, and full lifecycle o
       resourceVersion: created.resourceVersion
     }, f.actor);
     assert.equal(updated.intervalSeconds, 120);
+    for (const operation of ["runNow", "resume"]) {
+      await assert.rejects(f.service[operation](created.taskId, f.actor, { expectedResourceVersion: created.resourceVersion }),
+        { code: "AUTOMATION_CHANGED" });
+    }
+    assert.equal(f.queued.length, 0);
     await assert.rejects(() => f.service.update(created.taskId, {
       intervalSeconds: 180,
       resourceVersion: created.resourceVersion

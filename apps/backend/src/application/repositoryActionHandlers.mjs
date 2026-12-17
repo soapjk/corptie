@@ -87,6 +87,9 @@ export function createRepositoryActionHandlers({
       return rebuildAndRestartRepositoryService(workspace.path, workspace.path);
     }
     if (action === "synchronize") {
+      if (input.expectedHeadOid != null && workspace.headOid !== input.expectedHeadOid) {
+        throw gitTargetError("WORKTREE_HEAD_CHANGED");
+      }
       return gitWorkspaces.synchronizeWorktreeWithMainForRepository({
         repositoryId: repository.id,
         workingDirectory: status.mainPath ?? repository.mainPath,

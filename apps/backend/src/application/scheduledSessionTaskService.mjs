@@ -194,10 +194,13 @@ export class ScheduledSessionTaskService {
     operationError("TASK_PAUSE_UNSUPPORTED", "Automations no longer have a paused state; cancel the Automation instead.");
   }
 
-  async resume(taskId, actor, { takeover = false } = {}) {
+  async resume(taskId, actor, { takeover = false, expectedResourceVersion } = {}) {
     await this.#expireDueTasks(this.now());
     const task = await this.#task(taskId);
     await this.#authorize(actor, task.logicalSessionId, takeover ? "takeover" : "resume", task);
+    if (expectedResourceVersion != null && task.resourceVersion !== expectedResourceVersion) {
+      operationError("AUTOMATION_CHANGED", "The Automation changed. Refresh before retrying.");
+    }
     if (takeover && (task.sourceType || actor.type !== "user")) operationError("TASK_NOT_RESUMABLE", "Only an unclaimed Automation can be taken over by a user.");
     if (task.status !== "error") operationError("TASK_NOT_RESUMABLE", `Task ${taskId} is ${task.status}.`);
     const now = this.now();
@@ -231,10 +234,13 @@ export class ScheduledSessionTaskService {
     return updated;
   }
 
-  async runNow(taskId, actor) {
+  async runNow(taskId, actor, { expectedResourceVersion } = {}) {
     await this.#expireDueTasks(this.now());
     const task = await this.#task(taskId);
     await this.#authorize(actor, task.logicalSessionId, "run", task);
+    if (expectedResourceVersion != null && task.resourceVersion !== expectedResourceVersion) {
+      operationError("AUTOMATION_CHANGED", "The Automation changed. Refresh before retrying.");
+    }
     if (task.status !== "active") operationError("TASK_NOT_ACTIVE", `Task ${taskId} is ${task.status}.`);
     const timestamp = this.now().toISOString();
     const nonce = randomUUID();

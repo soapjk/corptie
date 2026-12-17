@@ -8,6 +8,7 @@ export const gitWriteBinding = new AsyncLocalStorage();
 export function gitTargetError(code = "PROJECT_GIT_BINDING_CHANGED") {
   const message = {
     PROJECT_GIT_BINDING_CHANGED: "项目维护分支已变更，请刷新后重新确认操作。",
+    WORKTREE_HEAD_CHANGED: "工作树提交已变化，请刷新后重新确认同步。",
     PROJECT_GIT_BINDING_UNAVAILABLE: "项目维护工作树或分支不可用，请先恢复项目绑定。",
     PROJECT_GIT_SCOPE_MISMATCH: "工作树不属于同一项目，不能在此操作中跨项目集成。",
     PROJECT_MAINTENANCE_WORKTREE: "项目维护工作树及其分支受保护，不能作为任务工作树处理。"

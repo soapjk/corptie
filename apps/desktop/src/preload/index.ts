@@ -1,0 +1,56 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { Desktop, Event } from '../bridge/api'
+
+if (!process.contextIsolated || !process.sandboxed) throw new Error('DESKTOP_ISOLATION_REQUIRED')
+
+const invoke = (op: keyof Desktop, ...args: unknown[]) => ipcRenderer.invoke('desktop:' + op, ...args)
+const api: Desktop = {
+  copy: text => invoke('copy', text),
+  boot: () => invoke('boot'),
+  projects: cursor => invoke('projects', cursor),
+  sessions: (cursor, archived = false) => invoke('sessions', cursor, archived),
+  search: (q, cursor) => invoke('search', q, cursor),
+  control: (type, cursor) => invoke('control', type, cursor),
+  schedule: (scope, request) => invoke('schedule', scope, request),
+  automation: id => invoke('automation', id),
+  automationAction: (scope, request) => invoke('automationAction', scope, request),
+  inventory: id => invoke('inventory', id),
+  syncTree: (scope, request) => invoke('syncTree', scope, request),
+  resources: (q, status, cursor) => invoke('resources', q, status, cursor),
+  resource: id => invoke('resource', id),
+  readVersion: (pin, offset, readId) => invoke('readVersion', pin, offset, readId),
+  editResource: (scope, input) => invoke('editResource', scope, input),
+  addResource: (scope, draft) => invoke('addResource', scope, draft),
+  engines: () => invoke('engines'),
+  health: () => invoke('health'),
+  cancelPair: () => invoke('cancelPair'),
+  catalog: (id, provider) => invoke('catalog', id, provider),
+  create: draft => invoke('create', draft),
+  subscribe: id => invoke('subscribe', id),
+  unsubscribe: id => invoke('unsubscribe', id),
+  history: (id, anchor, around) => invoke('history', id, anchor, around),
+  composer: (id, change) => invoke('composer', id, change),
+  command: (id, command) => invoke('command', id, command),
+  changeSession: (id, change) => invoke('changeSession', id, change),
+  inspect: id => invoke('inspect', id),
+  files: (id, offset) => invoke('files', id, offset),
+  usage: id => invoke('usage', id),
+  abilities: id => invoke('abilities', id),
+  prepareVoice: id => invoke('prepareVoice', id),
+  initialPermissions: (id, sandbox) => invoke('initialPermissions', id, sandbox),
+  media: (id, item, kind, index) => invoke('media', id, item, kind, index),
+  receipt: (id, requestId) => invoke('receipt', id, requestId),
+  quick: id => invoke('quick', id),
+  float: (id, title, projectName, project) => invoke('float', id, title, projectName, project),
+  windowAction: action => invoke('windowAction', action),
+  pair: code => invoke('pair', code),
+  connect: () => invoke('connect'),
+  disconnect: () => invoke('disconnect'),
+  theme: value => invoke('theme', value),
+  onEvent(callback) {
+    const listener = (_: Electron.IpcRendererEvent, event: Event) => callback(event)
+    ipcRenderer.on('desktop:event', listener)
+    return () => { ipcRenderer.removeListener('desktop:event', listener) }
+  }
+}
+contextBridge.exposeInMainWorld('desktop', api)
