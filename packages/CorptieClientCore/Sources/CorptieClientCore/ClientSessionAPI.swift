@@ -1152,7 +1152,10 @@ public struct ClientSessionAPI: Sendable {
         var request = try transport.endpoint.request(path: path)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        // Escaping "/" in Base64 can push a 512 KiB chunk past the gateway's 720 KiB limit.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        request.httpBody = try encoder.encode(body)
         return try await read(request)
     }
     public func respondToApproval(sessionId: String, itemId: String, optionId: String) async throws -> ClientApprovalResponse {
