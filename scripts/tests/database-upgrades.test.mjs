@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -94,6 +94,30 @@ async function stageBackend(t) {
   }
   return stage;
 }
+
+test("retiring a Worker during Store module evaluation leaves the backend alive", async t => {
+  const stage = await stageBackend(t);
+  // Hold the real Worker between evaluating the migration runner and starting
+  // its own async initialization. Keep a potential native abort in a child.
+  await appendFile(join(stage, "src/store/corptieStore.mjs"), `
+    import { parentPort } from "node:worker_threads";
+    parentPort.postMessage("loading-store");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+    throw new Error("Worker was not interrupted during startup");
+  `);
+  const probe = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { once } from "node:events";
+    import { Worker } from "node:worker_threads";
+    const worker = new Worker("./src/store/storeDomainWorker.mjs", {
+      execArgv: [], workerData: { kind: "read", dbPath: ":memory:" }
+    });
+    assert.deepEqual(await once(worker, "message"), ["loading-store"]);
+    assert.equal(await worker.terminate(), 1);
+  `], { cwd: stage, encoding: "utf8", timeout: 15000 });
+  if (probe.error) throw probe.error;
+  assert.equal(probe.status, 0, probe.stderr);
+});
 
 test("an invalid SQLite backup blocks the first migration write and leaves a diagnostic", async t => {
   const stage = await stageBackend(t);
@@ -208,6 +232,11 @@ test("a generated migration reaches fresh, legacy and current stores and detects
   await writeFile(file, source + "\n// changed");
   await assert.rejects(syncManifest(stage), /manifest differ/);
   await withSandbox(paths => assert.rejects(migrate(stage, paths), /Changed migration/));
+  await withSandbox(async paths => {
+    await restoreBaseline(paths, baselines[0]);
+    await assert.rejects(migrate(stage, paths), /Changed migration/);
+    assert.ok(!(await readdir(paths.dataRoot)).includes("backups"), "a checksum failure precedes backup");
+  });
   await writeFile(file, 'import "./shared.mjs";\n' + source);
   await assert.rejects(syncManifest(stage, true), /self-contained/);
   await rm(file);

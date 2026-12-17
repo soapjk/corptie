@@ -6,7 +6,7 @@ import { atomicWriteJson } from "../../runtime/dataRootLayout.mjs";
 import { NativeDatabase } from "../nativeDatabase.mjs";
 import { configureStoreDatabase } from "../storeDatabaseConnection.mjs";
 import { EXPECTED_SCHEMA_VERSION, readSchemaVersion } from "../schemaVersion.mjs";
-import { migrations } from "./manifest.mjs";
+import { loadMigrationSteps } from "./runVersionedMigrations.mjs";
 import { inspectSchemaSource, schemaError, verifyHistory } from "./verifySchema.mjs";
 
 export function checkUpgradeSpace(bytes, source, destination) {
@@ -34,6 +34,9 @@ async function volume(path) {
 // Called only by the migration worker, under the server's data-root ownership.
 // A previous attempt's snapshot is never reused across writable lifetimes.
 export async function withSchemaBackup({ dbPath }, migrate, report) {
+  // Reject a changed implementation before opening the database or recording
+  // an upgrade attempt. The migration then runs these same verified steps.
+  const migrations = loadMigrationSteps();
   const file = await stat(dbPath).catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
