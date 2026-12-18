@@ -752,6 +752,12 @@ final class TelegramTimelineTableView: TableView {
                           let index = self.timelineIndex(of: model),
                           let body = cell.content as? AppKitSharedMessageTextCell,
                           body.commitPreparedBody() else { continue }
+                    // A streaming revision can replace the model that owned the
+                    // parked width. Settle the new model even without another frame.
+                    if body.hasDeferredTables {
+                        if self.isResizing { self.deferResizeUntilEnd(cell, model: model) }
+                        else { self.requestResize(cell, model: model) }
+                    }
                     indexes.insert(index)
                 }
                 if !indexes.isEmpty {

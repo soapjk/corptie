@@ -320,6 +320,9 @@ final class NativeTimelineLayoutCache {
         // original width when both are below the table's minimum width.
         var heldTableWidth: CGFloat?
         var hasDeferredTables: Bool { heldTableWidth != nil }
+        @MainActor var tableViewportWidth: CGFloat {
+            heldTableWidth ?? max(20, floor(cardWidth - ChatBubbleWidthPolicy.horizontalPadding))
+        }
         var canClipTableToLane = false
         var sourceIdentity: AppKitChatRowReuseIdentity? = nil
         var sourceSessionID: String? = nil
@@ -379,6 +382,7 @@ final class NativeTimelineLayoutCache {
         var text = NSAttributedString(string: "")
         var rich: [Layout.RichBlock] = []
         var plots: [String: ConversationChartPlot] = [:]
+        var heldTableWidth: CGFloat?
         var height: CGFloat = 0
         if let snapshot {
             if snapshot.fragments.count == 1, let fragment = snapshot.fragments.first,
@@ -393,7 +397,12 @@ final class NativeTimelineLayoutCache {
                             rich.append(.markdown(id: fragment.id, run.value, fragment.height))
                         }
                     case .table(let table):
-                        if let layout = fragment.table { rich.append(.table(id: fragment.id, table, layout)) }
+                        if let layout = fragment.table {
+                            rich.append(.table(id: fragment.id, table, layout))
+                            if !table.exceedsDisplayBudget, layout.viewportWidth != max(20, floor(snapshot.width)) {
+                                heldTableWidth = layout.viewportWidth
+                            }
+                        }
                     case .chart(let spec, _):
                         plots[fragment.id] = fragment.plot
                         rich.append(.chart(id: fragment.id, spec, 0))
@@ -404,6 +413,7 @@ final class NativeTimelineLayoutCache {
         var layout = Layout(typography: typography, attributedText: text, richBlocks: rich, processBlocks: [],
                             cardWidth: width, textHeight: height, rawStatusHeight: 0, rowHeight: 0)
         layout.chartPlots = plots
+        layout.heldTableWidth = heldTableWidth
         layout.awaitingBody = snapshot == nil
         layout.imageLayout = snapshot?.images ?? MessageImageGalleryLayout.layout(
             geometries: row.imageGeometries, width: max(20, width - ChatBubbleWidthPolicy.horizontalPadding))
@@ -468,7 +478,7 @@ final class NativeTimelineLayoutCache {
         var heldTableWidth: CGFloat?
         func hold(_ block: Layout.RichBlock) -> Layout.RichBlock {
             if case let .table(_, data, _) = block, !data.exceedsDisplayBudget, let held {
-                let width = held.heldTableWidth ?? max(20, floor(held.cardWidth - ChatBubbleWidthPolicy.horizontalPadding))
+                let width = held.tableViewportWidth
                 if width != floor(textWidth) { heldTableWidth = width }
             }
             return block

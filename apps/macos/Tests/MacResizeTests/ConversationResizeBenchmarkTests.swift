@@ -491,12 +491,20 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
     }
 
     func testTableDragKeepsProseAndStreamingContentLive() throws {
+        try assertStreamingTableDrag(includesProse: true)
+    }
+
+    func testTableOnlyStreamSettlesAfterRelease() throws {
+        try assertStreamingTableDrag(includesProse: false)
+    }
+
+    private func assertStreamingTableDrag(includesProse: Bool) throws {
         _ = NSApplication.shared
         let table = try XCTUnwrap(messages(.table).first)
         let paragraph = try XCTUnwrap(messages(.paragraph).first?.nativeText)
         func page(_ revision: Int, session: String = "stream") -> some View {
             let addition = revision > 1 ? "\n| 20 | 追加项目 | 完成 | 追加说明 | 通过 |" : ""
-            let text = paragraph + "\n\n" + table.nativeText + addition
+            let text = (includesProse ? paragraph + "\n\n" : "") + table.nativeText + addition
             var row = AppKitChatTimelineRow(id: table.id, contentRevision: revision, nativeText: text,
                 copyText: text, nativeStyle: .agent, title: "", metadata: "", expandableTurnId: nil,
                 isExpanded: false, showsHeader: false)
@@ -511,9 +519,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         defer { window.orderOut(nil); window.contentView = nil; window.close() }
         let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
         let originalWidth = try XCTUnwrap(tableScroll(in: host).documentView).bounds.width
-        let prose = try XCTUnwrap(descendants(host).compactMap { $0 as? NativeTimelineTextView }
-            .first { $0.identifier?.rawValue == "chat.timeline.body" })
-        let originalHeight = prose.bounds.height
+        let prose = descendants(host).compactMap { $0 as? NativeTimelineTextView }
+            .first { $0.identifier?.rawValue == "chat.timeline.body" }
+        let originalHeight = prose?.bounds.height ?? 0
         var batches: [Int] = []
         timeline.resizeMeasurer = { measurement, requests, preview in
             batches.append(requests.count)
@@ -522,10 +530,23 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         window.dragging = true
         window.setContentSize(NSSize(width: 475, height: 640))
         finishPendingResize(timeline, in: window)
-        XCTAssertGreaterThan(prose.bounds.height, originalHeight)
-        XCTAssertEqual(batches, [1], "Only the paragraph needs live measurement")
+        if includesProse {
+            XCTAssertGreaterThan(try XCTUnwrap(prose).bounds.height, originalHeight)
+            XCTAssertEqual(batches, [1], "Only the paragraph needs live measurement")
+        } else {
+            XCTAssertTrue(batches.isEmpty, "The table alone needs no live measurement")
+        }
         host.rootView = page(2)
         finishPendingResize(timeline, in: window)
+        // The renderer can finish after the width queue has drained. Check
+        // the appended body, not the old table still on screen.
+        waitForResizeEvent {
+            window.layoutIfNeeded()
+            return descendants(host).contains { ($0 as? NSTextView)?.string.contains("追加项目") == true }
+        }
+        let cell = try XCTUnwrap(descendants(host).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        XCTAssertEqual(cell.canClipTableToLane, !includesProse)
+        XCTAssertTrue(cell.hasDeferredTables)
         let scroll = try tableScroll(in: host)
         let updated = try XCTUnwrap(scroll.documentView)
         XCTAssertTrue(descendants(updated).contains { ($0 as? NSTextView)?.string.contains("追加项目") == true })
@@ -536,6 +557,8 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         window.dragging = false
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         finishPendingResize(timeline, in: window)
+        XCTAssertFalse(cell.hasDeferredTables)
+        XCTAssertLessThan(scroll.bounds.width, originalWidth)
         XCTAssertEqual(updated.bounds.width, scroll.bounds.width, accuracy: 1)
         XCTAssertTrue(timeline.isAtBottom)
 
@@ -544,6 +567,9 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         finishPendingResize(timeline, in: window)
         host.rootView = page(3, session: "other")
         finishPendingResize(timeline, in: window)
+        waitForResizeEvent {
+            descendants(host).contains { ($0 as? NativeTimelineTextView)?.string == "已完成。" }
+        }
         let commits = timeline.resizeCommits
         window.dragging = false
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)

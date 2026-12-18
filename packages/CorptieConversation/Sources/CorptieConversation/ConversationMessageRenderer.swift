@@ -77,6 +77,7 @@ public actor ConversationMessageRenderer {
         public let fragments: [Fragment]
         public let images: MessageImageGalleryLayout.Layout
         fileprivate let geometries: [MessageImageGeometry?]
+        fileprivate let tableWidth: CGFloat
 
         public func gallery(matching images: [MessageImageGeometry?], width: CGFloat) -> MessageImageGalleryLayout.Layout? {
             self.width == width && geometries == images ? self.images : nil
@@ -166,14 +167,17 @@ public actor ConversationMessageRenderer {
 
     /// The host resolves the card width with its existing header, attachment and
     /// lane policy between prepare and layout. A width change reuses the runs.
+    /// During a live resize tables can retain their last viewport while the
+    /// surrounding text and images follow the new width.
     public func layout(_ content: Content, width proposed: CGFloat,
-                       images: [MessageImageGeometry?] = []) async throws -> Snapshot {
+                       images: [MessageImageGeometry?] = [], tableWidth: CGFloat? = nil) async throws -> Snapshot {
         try Task.checkCancellation()
         let width = proposed.isFinite ? max(1, proposed) : MessageBubbleWidthPolicy.fullWidthBody
+        let tableWidth = tableWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? width
         let request = content.request
         let entry = entries.object(forKey: request.messageID as NSString)
         if let ready = entry?.snapshot, ready.content === content, ready.width == width,
-           ready.geometries == images { return ready }
+           ready.tableWidth == tableWidth, ready.geometries == images { return ready }
         var fragments = content.fragments
         for index in fragments.indices {
             try Task.checkCancellation()
@@ -185,7 +189,7 @@ public actor ConversationMessageRenderer {
             case .table(let table):
                 let sources = table.exceedsDisplayBudget ? [] : table.rows.flatMap { $0.map(\.markdown) }
                 let renderer = try await makeRenderer(for: sources, request: request, typography: request.typography.table)
-                let geometry = ConversationMarkdownTableLayout.measured(table, width: width, style: request.style,
+                let geometry = ConversationMarkdownTableLayout.measured(table, width: tableWidth, style: request.style,
                     typography: request.typography, renderer: renderer)
                 fragments[index].table = geometry
                 fragments[index].height = geometry.height
@@ -196,7 +200,8 @@ public actor ConversationMessageRenderer {
         }
         try Task.checkCancellation()
         let ready = Snapshot(content: content, width: width, fragments: fragments,
-            images: MessageImageGalleryLayout.layout(geometries: images, width: width), geometries: images)
+            images: MessageImageGalleryLayout.layout(geometries: images, width: width), geometries: images,
+            tableWidth: tableWidth)
         if entry?.content === content { entry?.snapshot = ready }
         return ready
     }
