@@ -34,13 +34,12 @@ struct MainWindowPageHeader<Actions: View>: View {
                 .accessibilityIdentifier(titleIdentifier ?? "main-window.page-header.title")
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
+            MainWindowTaskSurfaceView()
             HStack(spacing: 4) {
                 actions
             }
             .controlSize(.small)
         }
-        // The trailing task-status surface floats above the top-right corner;
-        // keep the action slot clear of it.
         .padding(.leading, 16)
         .frame(height: MainWindowLayoutMetrics.titlebarHeight)
         .modifier(MainHeaderInset())

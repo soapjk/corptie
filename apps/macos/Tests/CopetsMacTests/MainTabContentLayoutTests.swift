@@ -282,7 +282,7 @@ struct MainTabContentLayoutTests {
             #expect(abs(body.width - width) <= 1)
             #expect(abs(body.height + top - host.bounds.height) <= 1)
             #expect(button.size == NSSize(width: 28, height: 28))
-            #expect(button.maxX <= width - MainWindowLayoutMetrics.taskSurfaceWidth - MainWindowLayoutMetrics.titlebarTrailingInset)
+            #expect(abs(width - button.maxX - MainWindowLayoutMetrics.titlebarTrailingInset) <= 1)
             #expect(!button.intersects(body.insetBy(dx: 1, dy: 1)))
         }
     }

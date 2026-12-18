@@ -69,9 +69,11 @@ public struct ResourceBrowserColumnLayout {
     let titlebarHeight: CGFloat
     let titlebarLeadingInset: CGFloat
     let titlebarTrailingInset: CGFloat
-
+    let titlebarStatus: AnyView?
     public init(sidebarBackground: Color, readingBackground: Color, contentTopInset: CGFloat = 0,
-                titlebarHeight: CGFloat = 0, titlebarTrailingInset: CGFloat = 0, titlebarLeadingInset: CGFloat = 0) {
+                titlebarHeight: CGFloat = 0, titlebarTrailingInset: CGFloat = 0, titlebarLeadingInset: CGFloat = 0,
+                titlebarStatus: AnyView? = nil) {
+        self.titlebarStatus = titlebarStatus
         self.titlebarLeadingInset = titlebarLeadingInset
         self.titlebarHeight = titlebarHeight
         self.titlebarTrailingInset = titlebarTrailingInset
@@ -318,6 +320,7 @@ public struct ResourceBrowser: View {
                     Button("创建资源") { showCreate = true }.buttonStyle(.corptiePrimary)
                 }
             }
+            .overlay(alignment: .topTrailing) { desktopHeader?.titlebarStatus?.padding(.trailing, 16) }
         }
     }
     private func load(more: Bool = false) async {
@@ -547,12 +550,19 @@ private struct ResourceDetail: View {
                         title.layoutPriority(1)
                         versionInfo(detail)
                         Spacer(minLength: 8)
+                        desktopHeader?.titlebarStatus
                         documentActions(detail)
                     }
                     .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
                     .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
                     VStack(alignment: .leading, spacing: 4) {
-                        title
+                        HStack {
+                            title
+                            if let status = desktopHeader?.titlebarStatus {
+                                Spacer(minLength: 8)
+                                status
+                            }
+                        }
                             .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
                             .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
                         ViewThatFits(in: .horizontal) {
@@ -576,6 +586,8 @@ private struct ResourceDetail: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.background)
                 .overlay(alignment: .bottom) { Divider() }
+            } else if let status = desktopHeader?.titlebarStatus {
+                status.frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 16)
             }
         }
         .task(id: "\(active):\(metadataRefresh)") {

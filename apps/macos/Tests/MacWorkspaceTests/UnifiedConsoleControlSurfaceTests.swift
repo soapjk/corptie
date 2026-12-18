@@ -488,19 +488,13 @@ struct UnifiedConsoleControlSurfaceTests {
 
         let toolbarPosition = try #require(controls.range(of: "consoleSidebarToolbar"))
         let creationPosition = try #require(controls.range(of: "outlineCreationMenu"))
-        #expect(toolbarPosition.lowerBound < creationPosition.lowerBound)
-        #expect(!controls.contains("Menu {"))
-        #expect(!controls.contains("ellipsis"))
-        #expect(controls.contains("VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)"))
+        #expect(creationPosition.lowerBound < toolbarPosition.lowerBound)
+        #expect(controls.contains("sessionSearchBar"))
+        #expect(!source.contains("searchToggleButton"))
+        #expect(source.contains("ConsoleToolbarGlyph.search"))
+        #expect(controls.contains(".frame(height: MainWindowLayoutMetrics.titlebarHeight)"))
         #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)"))
-        #expect(controls.contains(".padding(.leading, 13)"))
-        #expect(!source.contains("consoleSidebarCreationRow"))
-        #expect(!controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerRowHeight, alignment: .top)"))
-        #expect(controls.contains(".padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)"))
-        #expect(MainWindowPageLayoutMetrics.sidebarCreationRowHeight == 34)
-        #expect(MainWindowPageLayoutMetrics.headerPrimaryRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing
-            + MainWindowPageLayoutMetrics.sidebarCreationRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderBottomInset == 66)
-        #expect(source.contains(".frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)"))
+        #expect(!controls.contains("isSearching"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
         #expect(source.contains("Picker(\"排序方式\", selection:"))
         #expect(source.contains("setWorkerArchiveVisible(!isShowingWorkerArchive)"))
@@ -552,7 +546,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleToolbarKeepsFourDirectControlsInOneRowWithoutDuplicatingTheWindowControl() async throws {
+    func consoleToolbarFitsSearchAndThreeActionsInOneRow() async throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarToolbar
             .environment(\.accessibilityEnabled, true))
@@ -564,7 +558,6 @@ struct UnifiedConsoleControlSurfaceTests {
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
 
-        // The shared window header owns the sidebar control. This row only owns console actions.
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
@@ -579,24 +572,32 @@ struct UnifiedConsoleControlSurfaceTests {
             }
         }
 
-        #expect(host.fittingSize.width <= MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
         #expect(host.fittingSize.height == height)
         let cases: [(CGFloat, NSAppearance.Name)] = [
             (MainWindowMinimumSizePolicy.projectColumnMinimumWidth, .aqua),
             (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
+        var previousSearchWidth: CGFloat = 0
         for (width, appearance) in cases {
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(.init(width: width, height: height))
             host.layoutSubtreeIfNeeded()
             _ = host.accessibilityChildrenInNavigationOrder()
             try await Task.sleep(for: .milliseconds(60))
-            #expect(!descendants(host).compactMap { $0 as? NSButton }.contains {
+            let views = descendants(host)
+            // The shared window header owns the sidebar control.
+            #expect(!views.compactMap { $0 as? NSButton }.contains {
                 $0.accessibilityIdentifier() == "project-outline-collapse"
+                    || $0.accessibilityIdentifier() == "main-window.sidebar"
             })
             var frames: [String: NSRect] = [:]
             collectSwiftUIFrames(host, into: &frames)
+            #expect(frames["project-outline-collapse"] == nil)
+            // SwiftUI can expose a plain TextField directly as a native field.
+            if let field = views.compactMap({ $0 as? NSTextField }).first(where: \.isEditable) {
+                frames["project-outline-search"] = window.convertToScreen(field.convert(field.bounds, to: nil))
+            }
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             #expect(row.width == width)
             var previousEdge = row.minX
@@ -605,7 +606,12 @@ struct UnifiedConsoleControlSurfaceTests {
                 let frame = try #require(frames[identifier], "Missing \(identifier) at \(width) pt: \(frames)")
                 #expect(frame.minX >= previousEdge && frame.maxX <= row.maxX)
                 #expect(abs(frame.midY - row.midY) < 1)
-                #expect(frame.size == NSSize(width: height, height: height))
+                if name == "search" {
+                    #expect(frame.width > previousSearchWidth && frame.height > 0)
+                    previousSearchWidth = frame.width
+                } else {
+                    #expect(frame.size == NSSize(width: height, height: height))
+                }
                 previousEdge = frame.maxX
             }
         }
