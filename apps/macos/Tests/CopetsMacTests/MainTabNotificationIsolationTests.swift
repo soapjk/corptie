@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import Testing
 @testable import CorptieMac
 
@@ -43,7 +44,7 @@ struct MainTabNotificationIsolationTests {
             through: "struct MainWindowFixedChromeView: View {"
         )
 
-        #expect(tabSurface.contains("MainWindowNavigationRail(selection:"))
+        #expect(tabSurface.contains("@StateObject private var sidebar = MainSidebarController()"))
         #expect(!tabSurface.contains("BackgroundTaskStatusBar"))
         #expect(!tabSurface.contains("backgroundTasks.records"))
         #expect(!tabSurface.contains("Connecting to the server…"))
@@ -52,7 +53,7 @@ struct MainTabNotificationIsolationTests {
     @Test
     func navigationUsesOneSplitAndOneIconFooter() throws {
         let source = try mainTabSource()
-        #expect(source.contains("MainSidebarSlot(tab: selectionState.selectedTab)"))
+        #expect(source.contains("MainSidebarSlot(controller: sidebar)"))
         #expect(source.contains("sharedSidebar: MainSidebar.shared"))
         #expect(!source.contains(".padding(.leading, navigationWidth)"))
         let railURL = URL(fileURLWithPath: #filePath)
@@ -61,6 +62,9 @@ struct MainTabNotificationIsolationTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/MainWindowNavigationRail.swift")
         let rail = try String(contentsOf: railURL, encoding: .utf8)
+        let chrome = try String(contentsOf: railURL.deletingLastPathComponent()
+            .appendingPathComponent("MainSidebarController.swift"), encoding: .utf8)
+        #expect(chrome.components(separatedBy: "MainWindowNavigationRail(selection:").count == 2)
         #expect(rail.contains("main-window.tab-menu"))
         #expect(rail.contains("MainWindowSidebarToggleButton(sidebar: sidebar)"))
         #expect(!rail.contains("CompactWindowControls()"))
@@ -92,21 +96,30 @@ struct MainTabNotificationIsolationTests {
 
     @Test
     func onlySelectedContentIsAttachedToTheSharedSlot() {
-        let sidebar = MainSidebar(defaults: .standard)
-        let slot = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 540))
-        let console = NSView(), settings = NSView()
-        sidebar.slot = slot
-        sidebar.register(console, for: .console)
-        sidebar.register(settings, for: .settings)
-        #expect(console.superview === slot)
-        #expect(settings.superview == nil)
-        sidebar.display(.settings)
-        #expect(console.superview == nil)
-        #expect(settings.superview === slot)
-        #expect(settings.frame == slot.bounds)
-        sidebar.display(.console)
-        #expect(slot.subviews.count == 1)
-        #expect(console.superview === slot)
+        let controller = MainSidebarController()
+        let slot = controller.slot
+        let editor = controller.search
+        let root = controller.view
+        let pages = AppTab.allCases.map { tab in
+            SidebarPage(tab: tab, configuration: MainSidebarConfiguration(
+                placeholder: tab.title, identifier: tab.rawValue, text: .constant(tab.title)))
+        }
+        for page in pages { controller.register(page, content: AnyView(Text(page.tab.title))) }
+        for page in pages + Array(pages.reversed()) {
+            controller.select(page.tab)
+            #expect(controller.view === root)
+            #expect(controller.slot === slot)
+            #expect(controller.search === editor)
+            #expect(slot.subviews.count == 1)
+            #expect(slot.subviews.first === page.host)
+            #expect(page.host.frame == slot.bounds)
+        }
+        let replacement = SidebarPage(tab: .console, configuration: pages[0].configuration)
+        controller.register(replacement, content: AnyView(Text("new")))
+        controller.unregister(pages[0])
+        #expect(slot.subviews.first === replacement.host)
+        controller.unregister(replacement)
+        #expect(slot.subviews.isEmpty)
     }
 
     @Test

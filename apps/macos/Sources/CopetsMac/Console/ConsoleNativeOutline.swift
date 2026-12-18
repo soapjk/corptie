@@ -486,6 +486,11 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         scroll.scrollerStyle = .overlay
         scroll.documentView = outline
         ProjectNavigationScrollStyle.configure(scroll)
+        let inset = context.environment.sidebarScrollInset
+        if inset > 0 {
+            scroll.automaticallyAdjustsContentInsets = false
+            scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: inset, right: 0)
+        }
         context.coordinator.update(outline, initial: true)
         return scroll
     }

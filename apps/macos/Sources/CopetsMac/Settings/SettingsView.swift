@@ -141,12 +141,9 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.categoryMenu")
             }
         }
-        .mainSidebar(.settings) {
-            VStack(spacing: 0) {
-                MainSidebarSearch(placeholder: L10n("搜索设置"), text: $categoryQuery)
-                settingsCategories
-            }
-        }
+        .mainSidebar(.settings, configuration: MainSidebarConfiguration(
+            placeholder: L10n("搜索设置"), identifier: "settings.search", text: $categoryQuery
+        )) { settingsCategories }
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
         .task { if loadsSettings { await loadSettings() } }

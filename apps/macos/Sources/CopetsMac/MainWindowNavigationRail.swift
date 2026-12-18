@@ -13,11 +13,9 @@ final class MainSidebar: ObservableObject {
     static let tabKey = "main.sidebar.tab"
     private let defaults: UserDefaults
     @Published private(set) var collapsed: Bool
+    @Published var controlsInset: CGFloat = 78
     @Published private(set) var width: CGFloat
     weak var controller: (any ProjectColumnControlling)?
-    weak var slot: NSView?
-    private let pages = NSMapTable<NSString, NSView>.strongToWeakObjects()
-    private var selected: AppTab = .console
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -36,73 +34,7 @@ final class MainSidebar: ObservableObject {
         defaults.set(value, forKey: Self.collapsedKey)
     }
 
-    func register(_ page: NSView, for tab: AppTab) {
-        pages.setObject(page, forKey: tab.rawValue as NSString)
-        if selected == tab { display(tab) }
-    }
-
-    func display(_ tab: AppTab) {
-        selected = tab
-        guard let slot else { return }
-        let page = pages.object(forKey: tab.rawValue as NSString)
-        if let page, page.superview === slot { return }
-        slot.subviews.forEach { $0.removeFromSuperview() }
-        guard let page else { return }
-        page.frame = slot.bounds
-        page.autoresizingMask = [.width, .height]
-        slot.addSubview(page)
-    }
 }
-
-// The owning page retains its sidebar content and bindings. Only the selected
-// host is attached to the single split pane, even while other tabs are cached.
-private struct SidebarSource<Content: View>: NSViewRepresentable {
-    let tab: AppTab
-    let content: Content
-
-    func makeCoordinator() -> NSHostingView<Content> {
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        return host
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        MainSidebar.shared.register(context.coordinator, for: tab)
-        return NSView()
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.rootView = content
-    }
-}
-
-extension View {
-    func mainSidebar<Content: View>(_ tab: AppTab, @ViewBuilder content: () -> Content) -> some View {
-        background {
-            // The NSHostingView boundary does not inherit the split pane's safe area.
-            SidebarSource(tab: tab, content: content()
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Color.clear.frame(height: MainWindowNavigationRail.clearance).allowsHitTesting(false)
-                }
-                .modifier(ConversationSkinHost()))
-                .frame(width: 0, height: 0)
-        }
-    }
-}
-
-struct MainSidebarSlot: NSViewRepresentable {
-    let tab: AppTab
-    func makeNSView(context: Context) -> NSView {
-        let slot = NSView()
-        MainSidebar.shared.slot = slot
-        MainSidebar.shared.display(tab)
-        return slot
-    }
-    func updateNSView(_ slot: NSView, context: Context) {
-        MainSidebar.shared.display(tab)
-    }
-}
-
 struct MainWindowNavigationRail: View {
     static let height: CGFloat = 46
     static let bottomInset: CGFloat = 12
@@ -145,6 +77,7 @@ struct MainWindowNavigationRail: View {
         .background {
             Color.clear
                 .modifier(SessionSidebarFunctionBarGlassModifier(regular: true))
+                .overlay { Capsule().fill(WorkbenchStyle.sidebarColor.opacity(0.82)) }
                 .overlay { Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
                 .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
         }
@@ -183,12 +116,9 @@ struct MainSidebarHeading: View {
                 .corptieIconMenuStyle()
                 .menuIndicator(.hidden)
                 .accessibilityIdentifier("main-window.tab-menu")
-            } else {
-                Text(selection.title).font(WorkbenchTypography.font(for: .conversationTitle))
-                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
             }
         }
-        .padding(.leading, 78)
+        .padding(.leading, sidebar.controlsInset)
         .frame(height: MainWindowLayoutMetrics.titlebarHeight)
     }
 }
@@ -242,14 +172,3 @@ struct MainHeaderInset: ViewModifier {
     }
 }
 
-struct MainSidebarSearch: View {
-    let placeholder: String
-    @Binding var text: String
-
-    var body: some View {
-        TextField(placeholder, text: $text)
-            .corptieTextField()
-            .padding(.horizontal, 12)
-            .frame(height: 44)
-    }
-}

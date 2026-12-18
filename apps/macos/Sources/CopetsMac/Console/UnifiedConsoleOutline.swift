@@ -527,6 +527,7 @@ extension UnifiedConsoleView {
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(.secondary)
         .padding(8)
+        .padding(.bottom, MainWindowNavigationRail.clearance)
     }
 
     var selectedProject: Project? {
