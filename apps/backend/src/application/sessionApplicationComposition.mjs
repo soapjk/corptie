@@ -1,4 +1,6 @@
 import { preferencePrompt } from "./preferenceSelection.mjs";
+import { memoryMessageProfile } from "./memoryMessageProfile.mjs";
+import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
 import { createHash } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { createSessionErasure } from "./sessionErasureService.mjs";
@@ -14,6 +16,10 @@ import { desiredToolDomainIds, appliedToolDomainIds } from "./sessionToolBinding
 import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { firstRunGuideInstructions } from "./firstRunProductGuide.mjs";
+
+const MEMORY_LOOKUP_GUIDANCE = "Use relevant saved facts as background and prefer the user's current corrections. "
+  + "If a personalized answer needs missing context, discover corptie_memory_search through corptie_tool_catalog_search "
+  + "and search with focused terms before asking the user to repeat details. Keep unrelated information private.";
 
 // Product policy wired into the common Session service. Later-created services
 // enter through narrow deferred operations to preserve startup dependency order.
@@ -149,7 +155,7 @@ export function createSessionApplicationComposition({
       } : null;
       const needsReferences = (snapshot.hasEnabledReferences !== false || messageContext.preparingOrdinary && publishedContexts) && (session?.sessionKind === "worker"
         || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
-      const topicProfile = memoryTopicService?.cachedProfile?.(reference.sessionId)
+      const initialProfile = memoryTopicService?.cachedProfile?.(reference.sessionId)
         ?? memoryTopicService?.rememberProfile?.(reference.sessionId, snapshot.topicProfile)
         ?? { topics: [], contexts: [], keywords: [] };
       const toolContext = {
@@ -160,7 +166,7 @@ export function createSessionApplicationComposition({
           providerBindingId: reference.bindingId }
       };
       const canVerify = toolHostService?.catalog?.canExecute("corptie_verification", toolContext) === true;
-      const [referenceContext, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
+      const [referenceContext, toolDiscovery, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
         measure("references", () => needsReferences ? resolveContextReferences(reference.sessionId, messageContext.preparingOrdinary && publishedContexts
           ? { fileChanged: id => publishedContexts.sourceChanged(id) } : undefined) : null, true),
         measure("toolDiscovery", () => toolHostService?.discoveryContext(toolContext, { compact: true }), true),
@@ -206,6 +212,18 @@ export function createSessionApplicationComposition({
 
       async function assemble(messageContext, recallService, mentionContext, directUserIntentContext, discussion) {
         const currentMessage = conversationMessageText(messageContext.message);
+        const source = messageContext.source;
+        const personalChat = session?.sessionKind === "assistantChat" && isDirectUserMessageSource(source?.type)
+          && !source.taskId && !source.automationId && !source.scheduledTaskId && !source.mailboxMessageId;
+        // Published contexts can serve many sends between rebuilds. Read the
+        // latest completed profile and resolve the current intent at send time.
+        const topicProfile = memoryMessageProfile(currentMessage,
+          memoryTopicService?.cachedProfile?.(reference.sessionId) ?? initialProfile,
+          { projectProfile: snapshot.projectProfile, personalChat });
+        const discoveryContext = personalChat && session.agentId && toolDiscovery?.prompt
+          && agentProviderRegistry.supports?.(reference.providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
+          && toolHostService.catalog?.canExecute("corptie_memory_search", toolContext)
+          ? { ...toolDiscovery, prompt: toolDiscovery.prompt + "\n" + MEMORY_LOOKUP_GUIDANCE } : toolDiscovery;
         memoryTopicService?.noteMessage?.(session, currentMessage);
         let memoryContext = null, recallDecision = null, globalPreferenceContext = null;
         const globalPreferences = recallScope
@@ -220,12 +238,14 @@ export function createSessionApplicationComposition({
             globalPreferenceRecall: globalPreferences };
         }
         if (session?.agentId && recallService) {
-          const excludeIds = new Set(globalPreferences?.memories.map((memory) => memory.id) ?? []);
+          const recallOptions = {
+            excludeIds: new Set(globalPreferences?.memories.map(memory => memory.id) ?? []),
+            preferencesHandled: true, profile: topicProfile, deepRecall: messageContext.deepRecall === true,
+            personalChat
+          };
           const recall = await measure("recallState", () => recallService.hasStartupRecall?.(session.id)) === false
-            ? await measure("startupRecall", () => recallService.startup(recallScope, { excludeIds, intent: currentMessage,
-              preferencesHandled: true, profile: topicProfile, deepRecall: messageContext.deepRecall === true }))
-            : await measure("turnRecall", () => recallService.turn(currentMessage, recallScope,
-              { deepRecall: messageContext.deepRecall === true, excludeIds, preferencesHandled: true, profile: topicProfile }));
+            ? await measure("startupRecall", () => recallService.startup(recallScope, { ...recallOptions, intent: currentMessage }))
+            : await measure("turnRecall", () => recallService.turn(currentMessage, recallScope, recallOptions));
           recallDecision = recall;
           if (recall.memories.length > 0) {
             const sections = recall.memories.map(memory => ({

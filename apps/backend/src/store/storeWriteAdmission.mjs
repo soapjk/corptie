@@ -30,9 +30,15 @@ function schemaReady(store, tables, indexes) {
   return rows.length === names.length && rows.every(row => row.type === (tables.includes(row.name) ? "table" : "index"));
 }
 
+// These handlers take positional arguments and use the Store transaction receipt.
+// They never receive the operationId/args envelope consumed by runKnowledgeCommand.
+const directWrites = new Set([
+  "acknowledgeKnowledgeEffect", "drainArtifactIndexJobs",
+  "stageStandaloneMemoryAudit", "settleStandaloneMemoryAudit", "projectDispatchAudit"
+]);
 const receiptProbes = Object.fromEntries(
   Object.values({ ...knowledgeDomainBundleOperations, ...memoryUserDomainOperations })
-    .filter(({ kind, method }) => kind === "write" && method !== "acknowledgeKnowledgeEffect" && method !== "drainArtifactIndexJobs")
+    .filter(({ kind, method }) => kind === "write" && !directWrites.has(method))
     .map(({ method }) => [method, (store, [request]) => probeKnowledgeCommand(store, method, request)])
 );
 

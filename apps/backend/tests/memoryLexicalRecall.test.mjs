@@ -25,3 +25,16 @@ test("removing stopwords preserves word boundaries and technical identifiers", a
     [{ ...cat, content: "Use UserDefaults for local settings." }], { allowEmbedding: false });
   assert.ok(technical.score >= 0.18);
 });
+
+test("saved keywords can identify a fact without overlapping prose or accidental identifier prefixes", async () => {
+  const fact = { content: "周末固定去市郊露营。", confidence: 0.5,
+    keywords_json: JSON.stringify(["户外", "Go", "用户", "我"]) };
+  for (const intent of ["我的户外活动一般怎么安排？", "Go 相关信息"]) {
+    const [hit] = await hub.rankMemory(intent, [fact], { allowEmbedding: false });
+    assert.ok(hit.score >= 0.18, intent);
+  }
+  for (const intent of ["Google", "用户", "我今天做什么？"]) {
+    const [miss] = await hub.rankMemory(intent, [fact], { allowEmbedding: false });
+    assert.equal(miss.score, 0, intent);
+  }
+});

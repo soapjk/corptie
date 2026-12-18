@@ -102,8 +102,10 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const taskId = delegation?.taskId ?? ownership?.taskId;
     const task = taskId ? store.getTask(taskId) : null;
     if (taskId && !task) fail("TASK_NOT_FOUND");
+    let projectProfile = baseContext?.projectProfile;
     if (task) {
       const project = task?.project_id ? store.getProject(task.project_id) : null;
+      projectProfile = project?.profile;
       taskTitle = task?.title;
       const startupReceiptRow = store.selectOne(`SELECT receipt.receipt_json, operation.updated_at FROM project_session_startup_receipts receipt
         JOIN project_session_startup_operations operation ON operation.startup_operation_id=receipt.startup_operation_id
@@ -148,7 +150,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const firstRunAssistant = isFirstRunAssistantCandidate(session)
       && store.sessionHasCapability(session.id, "platform.manage")
       && isFirstRunGreeting(session.id, store.getSessionItem(session.id, firstRunGreetingId(session.id)));
-    return { session, baseContext, mentionContext, hasEnabledReferences, taskTitle,
+    return { session, baseContext, mentionContext, hasEnabledReferences, taskTitle, projectProfile,
       ...(firstRunAssistant && { firstRunAssistant }),
       ...(includeTopicProfile ? { topicProfile: store.getSessionMemoryTopics(session.id)?.profile ?? null } : {}),
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),

@@ -6,6 +6,7 @@ import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvid
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
+import { memoryDynamicTools } from "../src/application/memoryDynamicTools.mjs";
 import { verificationBudgetDynamicTools } from "../src/application/verificationBudgetDynamicTools.mjs";
 import { collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
 import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
@@ -19,6 +20,30 @@ function verificationToolHost() {
 }
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
+  test(providerId + ": direct Chat receives Memory search guidance only when the tool is usable", async () => {
+    for (const [attached, authorized] of [[true, true], [false, true], [true, false]]) {
+      const registry = new AgentProviderRegistry([new CallbackAgentProvider({
+        id: providerId, displayName: providerId, transport: "test", capabilities: attached ? [C.TOOL_HOST_ATTACH] : []
+      }, { attachTools: async () => ({}) })]);
+      const session = { id: "session:chat", sessionKind: "assistantChat", agentId: "assistant" };
+      const catalog = new HostToolCatalog([
+        { id: "memory", tools: memoryDynamicTools, authorize: () => authorized, execute: () => null }
+      ]);
+      const service = createProductionComposition({
+        store: { readSessionDispatchContext: () => ({ session }) },
+        agentProviderRegistry: registry, toolHostService: new ToolHostService({ registry, catalog }),
+        resolveContextReferences: async () => null, mcpAssignmentRevisionForAgent: () => null
+      });
+      const assemble = await service.resolveMessageContext({ providerId, sessionId: session.id }, { preparingOrdinary: true });
+      for (const type of ["desktop", "remote-client", "session_channel", "scheduled_session_task"]) {
+        const ctx = await assemble({ source: { type }, message: "What do you remember about me?" });
+        const expected = attached && authorized && ["desktop", "remote-client"].includes(type);
+        assert.equal(ctx.prompt.includes("corptie_memory_search"), expected);
+        assert.equal(ctx.contextSections.find(s => s.id === "tool-discovery").prompt.includes("corptie_memory_search"), expected);
+      }
+    }
+  });
+
   test(`${providerId}: only the marked first-run chat receives guide context`, async () => {
     const registry = new AgentProviderRegistry([new CallbackAgentProvider({
       id: providerId, displayName: providerId, transport: "test", capabilities: [C.TOOL_HOST_ATTACH]
