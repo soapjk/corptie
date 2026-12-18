@@ -11,10 +11,25 @@ import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { presentTaskAcceptance } from "../src/application/taskAcceptance.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
-async function fixture() {
+// Exercise the existing one-shot approval and audit transaction only for
+// child deliveries. Git and artifact verification have separate integration tests.
+function approvalService(options) {
+  const service = new ChildDeliveryApprovalService(options);
+  service.childDelivery = {
+    async prepareVersion(taskId) {
+      const task = await options.store.getTask(taskId);
+      return { taskId, taskRevision: task.revision, parentTaskId: task.parent_task_id,
+        projectId: task.project_id, artifacts: [] };
+    },
+    async wake() {}
+  };
+  return service;
+}
+
+async function fixture({ child = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-task-completion-"));
   const dbPath = join(directory, "db.sqlite");
   const configPath = join(directory, "config.json");
@@ -31,14 +46,17 @@ async function fixture() {
     id: "task:completion", projectId: project.id,
     title: "Ship_completion_authorization", lifecycleState: "in_progress"
   }));
-  return { directory, dbPath, configPath, store, entities, agent, project, task };
+  const target = child ? store.createTask({projectId:project.id,title:"Delivery",parentTaskId:task.id,
+    lifecycleState:"in_progress"}, {}, {expectedParentResourceVersion:store.getTask(task.id).resource_version}) : task;
+  return { directory, dbPath, configPath, store, entities, agent, project, task:target };
+
 }
 
 function uiIntentInput(task, suffix = "one") {
   return {
     requestId: `intent-request:${suffix}`,
     interactionId: `interaction:${suffix}`,
-    uiSurface: "task_completion_confirmation",
+    uiSurface: "child_delivery_confirmation",
     displayedTaskId: task.id,
     displayedTaskTitle: task.title,
     displayedAcceptanceStatus: "passed"
@@ -48,7 +66,7 @@ function uiIntentInput(task, suffix = "one") {
 test("macOS direct intent is target-bound, one-time, audited, and idempotently retryable", async () => {
   const f = await fixture();
   try {
-    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
+    const service = approvalService({ store: projectWorkspaceTestStore(f.store) });
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task), { type: "user", id: "user:local-macos" }
     );
@@ -57,9 +75,9 @@ test("macOS direct intent is target-bound, one-time, audited, and idempotently r
       requestId: "intent-request:one",
       idempotencyKey: "complete:one"
     };
-    const first = await service.completeFromMacOS(f.task.id, request);
-    const replay = await service.completeFromMacOS(f.task.id, request);
-    assert.equal(first.task.lifecycle_state, "done");
+    const first = await service.approveFromMacOS(f.task.id, request);
+    const replay = await service.approveFromMacOS(f.task.id, request);
+    assert.equal(first.task.lifecycle_state, "in_progress");
     assert.equal(first.operation.sourceType, "direct_macos_ui_action");
     assert.equal(replay.idempotentReplay, true);
     assert.equal(replay.operation.operationId, first.operation.operationId);
@@ -86,7 +104,7 @@ test("ordinary PATCH semantics and direct Store updates cannot complete", async 
       (error) => error.code === "TASK_COMPLETION_INTENT_REQUIRED"
     );
     await assert.rejects(
-      () => new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) }).completeFromMacOS(f.task.id, {
+      () => approvalService({ store: projectWorkspaceTestStore(f.store) }).approveFromMacOS(f.task.id, {
         requestId: "missing-token-request", idempotencyKey: "missing-token-idempotency"
       }),
       (error) => error.code === "COMPLETION_INTENT_REQUIRED"
@@ -108,10 +126,9 @@ test("ordinary PATCH semantics and direct Store updates cannot complete", async 
 test("stale UI snapshots, cross-target receipts, expiration, and nonce replay fail closed with audit", async () => {
   const f = await fixture();
   try {
-    const other = (await f.entities.createTask({
-      id: "task:other", projectId: f.project.id, title: "Other_target", lifecycleState: "in_progress"
-    }));
-    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
+    const other = f.store.createTask({projectId:f.project.id,title:"Other",parentTaskId:f.task.parent_task_id},
+      {}, {expectedParentResourceVersion:f.store.getTask(f.task.parent_task_id).resource_version});
+    const service = approvalService({ store: projectWorkspaceTestStore(f.store) });
     await service.issueMacOSIntent(f.task.id, { ...uiIntentInput(f.task, "renamed"), displayedTaskTitle: "Old title" },
       { type: "user", id: "user:local-macos" });
     await assert.rejects(
@@ -124,20 +141,20 @@ test("stale UI snapshots, cross-target receipts, expiration, and nonce replay fa
       f.task.id, uiIntentInput(f.task, "cross"), { type: "user", id: "user:local-macos" }
     );
     await assert.rejects(
-      () => service.completeFromMacOS(other.id, {
+      () => service.approveFromMacOS(other.id, {
         intentToken: receipt.intentToken, requestId: "intent-request:cross", idempotencyKey: "cross-target"
       }),
       (error) => error.code === "COMPLETION_INTENT_TARGET_MISMATCH"
     );
-    const expiring = new TaskCompletionService({
+    const expiring = approvalService({
       store: projectWorkspaceTestStore(f.store), uiTtlMs: 1, now: () => new Date("2026-08-29T00:00:00.000Z")
     });
     const expired = await expiring.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "expired"), { type: "user", id: "user:local-macos" }
     );
-    const later = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store), now: () => new Date("2026-08-29T00:00:01.000Z") });
+    const later = approvalService({ store: projectWorkspaceTestStore(f.store), now: () => new Date("2026-08-29T00:00:01.000Z") });
     await assert.rejects(
-      () => later.completeFromMacOS(f.task.id, {
+      () => later.approveFromMacOS(f.task.id, {
         intentToken: expired.intentToken, requestId: "intent-request:expired", idempotencyKey: "expired"
       }),
       (error) => error.code === "COMPLETION_INTENT_EXPIRED"
@@ -158,16 +175,16 @@ test("UI receipt survives restart and concurrent distinct operations produce at 
   const f = await fixture();
   let store = f.store;
   try {
-    const receipt = await new TaskCompletionService({ store:projectWorkspaceTestStore(store) }).issueMacOSIntent(
+    const receipt = await approvalService({ store:projectWorkspaceTestStore(store) }).issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "restart"), { type: "user", id: "user:local-macos" }
     );
     await store.close();
     store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
     await store.initialize();
-    const service = new TaskCompletionService({ store:projectWorkspaceTestStore(store) });
+    const service = approvalService({ store:projectWorkspaceTestStore(store) });
     const attempts = await Promise.all(["race:a", "race:b"].map(async (idempotencyKey) => {
       try {
-        return (await service.completeFromMacOS(f.task.id, {
+        return (await service.approveFromMacOS(f.task.id, {
           intentToken: receipt.intentToken, requestId: "intent-request:restart", idempotencyKey
         })).operation.result;
       } catch (error) {
@@ -175,7 +192,7 @@ test("UI receipt survives restart and concurrent distinct operations produce at 
       }
     }));
     assert.equal(attempts.filter((value) => value === "succeeded").length, 1);
-    assert.equal(store.getTask(f.task.id).lifecycle_state, "done");
+    assert.equal(store.getTask(f.task.id).lifecycle_state, "in_progress");
   } finally {
     await store.close();
     await rm(f.directory, { recursive: true, force: true });
@@ -185,7 +202,7 @@ test("UI receipt survives restart and concurrent distinct operations produce at 
 test("completion transaction rolls back receipt consumption and status when audit persistence fails", async () => {
   const f = await fixture();
   try {
-    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
+    const service = approvalService({ store: projectWorkspaceTestStore(f.store) });
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "rollback"), { type: "user", id: "user:local-macos" }
     );
@@ -193,7 +210,7 @@ test("completion transaction rolls back receipt consumption and status when audi
     f.store.db.run(`CREATE TRIGGER reject_completion_audit
       BEFORE INSERT ON task_completion_operations
       BEGIN SELECT RAISE(ABORT, 'simulated audit persistence failure'); END`);
-    await assert.rejects(() => service.completeFromMacOS(f.task.id, {
+    await assert.rejects(() => service.approveFromMacOS(f.task.id, {
       intentToken: receipt.intentToken,
       requestId: "intent-request:rollback",
       idempotencyKey: "complete:rollback"
@@ -201,12 +218,12 @@ test("completion transaction rolls back receipt consumption and status when audi
     assert.equal(f.store.getTask(f.task.id).lifecycle_state, "in_progress");
     assert.equal(f.store.getTaskCompletionIntent(receipt.receiptId).consumedOperationId, null);
     f.store.db.run("DROP TRIGGER reject_completion_audit");
-    const recovered = await service.completeFromMacOS(f.task.id, {
+    const recovered = await service.approveFromMacOS(f.task.id, {
       intentToken: receipt.intentToken,
       requestId: "intent-request:rollback",
       idempotencyKey: "complete:rollback"
     });
-    assert.equal(recovered.task.lifecycle_state, "done");
+    assert.equal(recovered.task.lifecycle_state, "in_progress");
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
@@ -216,11 +233,11 @@ test("completion transaction rolls back receipt consumption and status when audi
 test("completion audit is queryable and completion metadata is omitted without authorization", async () => {
   const f = await fixture();
   try {
-    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
+    const service = approvalService({ store: projectWorkspaceTestStore(f.store) });
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "query"), { type: "user", id: "user:local-macos" }
     );
-    const result = await service.completeFromMacOS(f.task.id, {
+    const result = await service.approveFromMacOS(f.task.id, {
       intentToken: receipt.intentToken,
       requestId: "intent-request:query",
       idempotencyKey: "complete:query"
@@ -255,7 +272,7 @@ test("completion audit is queryable and completion metadata is omitted without a
 });
 
 async function sessionFixture(t) {
-  const f = await fixture();
+  const f = await fixture({child:false});
   t.after(async () => {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
@@ -274,7 +291,7 @@ async function sessionFixture(t) {
   });
   new CollaborationCore(f.store).bindSession({ agentId, sessionId });
   const store = projectWorkspaceTestStore(f.store);
-  const service = new TaskCompletionService({ store });
+  const service = approvalService({ store });
   const input = {
     targetTaskId: f.task.id, projectId: f.project.id,
     requestId: "session-request:one", idempotencyKey: "session-completion:one"
@@ -282,11 +299,11 @@ async function sessionFixture(t) {
   return { ...f, logical, service, input, metadata: { sessionId, logicalSessionId, agentId } };
 }
 
-test("the Tool Host completes without a user message or turn and the service preserves the receipt", async t => {
+test("a stale tool call at turn end leaves the next user instruction queued and the binding available", async t => {
   const f = await sessionFixture(t);
   const store = projectWorkspaceTestStore(f.store);
   const commands = createSessionTaskCommands({
-    store, taskCompletionService: f.service, presentTaskForClient: presentTaskAcceptance
+    store, childDeliveryApprovalService: f.service, presentTaskForClient: presentTaskAcceptance
   });
   const host = new ToolHostService({
     registry: {}, catalog: createHostToolCatalog({ ...commands, getProjectCodeApplicationService: () => null }),
@@ -296,74 +313,19 @@ test("the Tool Host completes without a user message or turn and the service pre
     evidence: { kind: "provider-binding", providerBindingId: f.logical.activeBinding.bindingId },
     tool: "corptie_tool_call", arguments: { tool: "corptie_task_complete", arguments: f.input }
   });
-  const first = await invoke();
-  assert.equal(first.task.lifecycleState, "done");
-  assert.equal(first.task.completionSource.sourceType, "session_tool");
-  assert.equal(first.operation.logicalSessionId, f.metadata.logicalSessionId);
-  assert.deepEqual(first.operation.details.actor, {
-    type: "session", id: f.metadata.logicalSessionId, agentId: f.agent.agentId
-  });
-  assert.equal(first.operation.userMessageEventId, null);
-  assert.equal(first.operation.userMessageSequence, null);
-  assert.equal(first.operation.turnId, null);
-  assert.equal(first.operation.uiReceiptId, null);
-  // Completion archives the worker and closes its gateway. Already admitted retries
-  // must still resolve to the original operation in the completion service.
-  assert.equal(f.store.getSession(f.metadata.sessionId).archived, true);
-  await assert.rejects(invoke(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
-  const replay = await f.service.completeFromSession(f.input, f.metadata);
-  assert.equal(replay.idempotentReplay, true);
-  assert.equal(replay.operation.operationId, first.operation.operationId);
-  assert.equal(f.store.listTaskCompletionOperations(f.task.id).length, 1);
-  await assert.rejects(f.service.completeFromSession(f.input, {
-    ...f.metadata, sessionId: "provider-session:other"
-  }), { code: "LOGICAL_SESSION_MISMATCH" });
-  await assert.rejects(f.service.completeFromSession({
-    ...f.input, requestId: "new-request"
-  }, f.metadata), { code: "COMPLETION_IDEMPOTENCY_CONFLICT" });
-});
-
-for (const source of [
-  { type: "desktop" },
-  { type: "collaboration", taskId: "task:one" },
-  { type: "scheduled_session_task", automationId: "automation:one" }
-]) {
-  test(`Session completion is independent of the ${source.type} message and its wording`, async t => {
-    const f = await sessionFixture(t);
-    f.store.createUserMessageDelivery({
-      deliveryId: "delivery:completion", messageId: "message:completion",
-      sessionId: f.metadata.sessionId, binding: f.logical.activeBinding,
-      agentId: f.agent.agentId, text: "现在进展如何？", source
-    });
-    const result = await f.service.completeFromSession(f.input, { ...f.metadata, turnId: "turn:current" });
-    assert.equal(result.task.lifecycle_state, "done");
-    assert.equal(result.operation.sourceType, "session_tool");
-    assert.equal(result.operation.userMessageEventId, null);
-    assert.equal(result.operation.turnId, "turn:current");
-  });
-}
-
-test("Session completion still checks the authenticated binding, exact Task and Project", async t => {
-  const f = await sessionFixture(t);
-  const other = await f.entities.createTask({
-    id: "task:other", projectId: f.project.id, title: "Other_target", lifecycleState: "in_progress"
-  });
-  const cases = [
-    { scope: { logicalSessionId: null }, code: "LOGICAL_SESSION_MISMATCH" },
-    { scope: { logicalSessionId: f.metadata.sessionId }, code: "LOGICAL_SESSION_MISMATCH" },
-    { scope: { bindingId: "binding:stale" }, code: "SESSION_BINDING_CHANGED" },
-    { scope: { routingVersion: f.logical.routingVersion + 1 }, code: "SESSION_BINDING_CHANGED" },
-    { scope: { agentId: "agent:other" }, code: "SESSION_ACTOR_MISMATCH" },
-    { args: { targetTaskId: other.id }, code: "TASK_SESSION_UNAUTHORIZED" },
-    { args: { projectId: "work:other" }, code: "TASK_PROJECT_MISMATCH" }
-  ];
-  for (const [index, { args, scope, code }] of cases.entries()) {
-    const input = { ...f.input, idempotencyKey: `attempt:${index}`, ...args };
-    await assert.rejects(f.service.completeFromSession(input, { ...f.metadata, ...scope }), { code });
-    const audit = f.store.getTaskCompletionOperationByIdempotency("session_tool", input.idempotencyKey);
-    assert.equal(audit.result, "rejected");
-    assert.equal(audit.errorCode, code);
+  const {sessionId, logicalSessionId} = f.metadata;
+  f.store.enqueueAgentTask({taskId:"next",agentId:f.agent.agentId,sessionId,kind:"user",
+    text:"中英文",source:{type:"desktop"},priority:100});
+  await assert.rejects(invoke(), { code: "SESSION_TOOL_FORBIDDEN" });
+  assert.equal(f.service.completeFromSession,undefined);
+  assert.equal(f.store.getSession(sessionId).archived,false);
+  assert.equal(f.store.getLogicalSession(logicalSessionId).archived,false);
+  assert.equal(f.store.getAgentTask("next").status,"queued");
+  assert.equal(f.store.listTaskCompletionOperations(f.task.id).length,0);
+  for (const id of ["user:local-macos","user:paired-device:ipad"]) {
+    await assert.rejects(f.service.issueUserIntent(f.task.id,uiIntentInput(f.task),{type:"user",id}),
+      {code:"CHILD_DELIVERY_REQUIRED"});
   }
-  assert.equal(f.store.getTask(f.task.id).lifecycle_state, "in_progress");
-  assert.equal(f.store.getTask(other.id).lifecycle_state, "in_progress");
+  assert.equal(f.store.getTask(f.task.id).lifecycle_state,"in_progress");
+  assert.equal(f.store.getSession(sessionId).archived,false);
 });

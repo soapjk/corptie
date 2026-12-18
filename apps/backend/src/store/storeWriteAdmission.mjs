@@ -1,7 +1,7 @@
 import { firstRunGreetingId } from "../application/firstRunProductGuide.mjs";
 import { ensureBuiltinComputerUse } from "./startupCatalogDomain.mjs";
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
-import { probeTaskCompletionPreparation } from "./taskCompletionDomain.mjs";
+import { probeChildDeliveryApproval } from "./childDeliveryApprovalDomain.mjs";
 import { PROVIDER_TERMINAL_TOPIC } from "./providerTerminalDomain.mjs";
 import { readMailboxDispatchPage } from "./dispatchReadQueries.mjs";
 import { probeKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
@@ -72,8 +72,8 @@ export const writeProbes = Object.freeze({
   reconcileInterruptedSkillInstallations(store) {
     if (!store.listPendingInstallOperations().length) return done([]);
   },
-  authorizeTaskCompletionPreparation(store, args) {
-    return probeTaskCompletionPreparation(store, ...args);
+  prepareChildDeliveryApproval(store, args) {
+    return probeChildDeliveryApproval(store, ...args);
   },
   settleTaskSessionExecution(store, [id], handlers) {
     const result = handlers.probeTaskSessionExecution(id);

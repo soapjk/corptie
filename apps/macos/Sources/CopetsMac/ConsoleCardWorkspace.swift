@@ -486,7 +486,6 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func status(_ task: CorptieTask, _ session: TaskSession?) -> String {
         if browsing == nil, canvas.tasksByID[task.id] == nil { return "已移出活动集合 · 刷新后收起" }
         if task.archived == true { return "已归档" }
-        if task.lifecycleState == "done" { return "已完成 · 验证情况见详情" }
         switch session?.attention?.kind {
         case "choice": return "等待选择"
         case "failed": return "执行失败"

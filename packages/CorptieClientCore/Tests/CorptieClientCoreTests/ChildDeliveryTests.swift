@@ -76,12 +76,12 @@ struct ChildDeliveryTests {
                 #expect(body["skipConfirmation"] == nil)
                 #expect(body["requestId"] as? String == "user_click_123")
                 let response: String
-                if url.path.hasSuffix("completion-intents") {
-                    #expect(url.path == prefix + "/sessions/logical:child/completion-intents")
+                if url.path.hasSuffix("child-acceptance-intents") {
+                    #expect(url.path == prefix + "/sessions/logical:child/child-acceptance-intents")
                     #expect(body["displayedTaskTitle"] as? String == "Child")
                     response = #"{"logicalSessionId":"logical:child","intentToken":"fixed-token","requestId":"user_click_123","taskId":"task:c"}"#
                 } else {
-                    #expect(url.path == prefix + "/sessions/logical:child/confirm-completion")
+                    #expect(url.path == prefix + "/sessions/logical:child/child-acceptance-confirmations")
                     #expect(body["idempotencyKey"] as? String == "child-acceptance:user_click_123")
                     response = #"{"childDelivery":{"operationId":"delivery:1","taskId":"task:c","parentTaskId":"task:p","title":"Child","state":"queued","phase":"code","errorMessage":null,"canRetry":false,"artifacts":[]}}"#
                 }

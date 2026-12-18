@@ -39,63 +39,32 @@ const result = {
 };
 
 export const taskAcceptanceDynamicTools = Object.freeze([
-  tool("corptie_task_capture_integration", "Capture the exact committed integration version of the parent Task bound to this Session before running verification. Capturing a version alone proves no tests and leaves the Task status unchanged.", {
+  tool("corptie_session_capture_integration", "Capture the exact committed integration version of the parent Session before running verification. Capturing a version alone proves no tests and does not affect the Session.", {
     requestId:{type:"string",minLength:8,maxLength:200},expectedHierarchyRevision:{type:"integer",minimum:1},expectedBindingRevision:{type:"integer",minimum:1}
   },["requestId","expectedHierarchyRevision","expectedBindingRevision"]),
   tool(
-    "corptie_task_get_bound",
-    "Read the complete authoritative Task definition bound to the authenticated current Session. This Provider-neutral recovery path never accepts a Task id and cannot cross Session scope.",
+    "corptie_session_get_bound",
+    "Read the current Session scope, version numbers and verification evidence. This Provider-neutral recovery path never accepts an external target and cannot cross Session scope.",
     {}
   ),
   tool(
-    "corptie_task_report_acceptance",
-    "Report a criterion-by-criterion acceptance assessment for the Task bound to this Session. Call only after verification. A passed criterion requires reproducible evidence; Session completion alone is never evidence.",
+    "corptie_session_report_acceptance",
+    "Report a criterion-by-criterion acceptance assessment for the current Session. Call only after verification. A passed criterion requires reproducible evidence; Session completion alone is never evidence.",
     {
-      integrationSnapshotId:{type:"string",minLength:1,description:"Required for a parent code Task; capture before testing and report only the unchanged version."},
+      integrationSnapshotId:{type:"string",minLength:1,description:"Required for a parent coding Session; capture before testing and report only the unchanged version."},
       results: {
         type: "array",
         minItems: 1,
         items: result,
-        description: "Non-empty, unique checked outcomes for the current Task revision. Each passed outcome requires reproducible evidence."
+        description: "Non-empty, unique checked outcomes for the current revision. Each passed outcome requires reproducible evidence."
       }
     },
     ["results"]
-  ),
-  tool(
-    "corptie_task_complete",
-    "Mark the Task bound to this Session complete at your discretion, without user authorization or message evidence. Completing a child Task starts delivery and reclamation. Reuse requestId and idempotencyKey when retrying the same operation.",
-    {
-      targetTaskId: { type: "string", minLength: 1 },
-      projectId: { type: "string", minLength: 1 },
-      requestId: { type: "string", minLength: 1 },
-      idempotencyKey: { type: "string", minLength: 1 }
-    },
-    ["targetTaskId", "projectId", "requestId", "idempotencyKey"]
-  ),
-  tool(
-    "corptie_task_revise",
-    "Evolve the Task bound to this Session after the user switches to a new problem. Corptie atomically snapshots the previous Task definition and updates its title without creating another Task.",
-    {
-      expectedRevision: { type: "integer", minimum: 1 },
-      next: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          title: { type: "string", minLength: 1 }
-        },
-        minProperties: 1
-      },
-      executionSummary: { type: "string" },
-      completionEvidence: { type: "array", items: evidence },
-      sourceMessageId: { type: "string", minLength: 1,
-        description: "Actual direct user message id or user-message event id in this Session that changes the Task definition. Never use assistant, collaboration or scheduled messages." }
-    },
-    ["expectedRevision", "next", "sourceMessageId"]
   )
 ]);
 
 export async function callTaskAcceptanceDynamicTool(handlers, input = {}) {
-  if (!["corptie_task_capture_integration", "corptie_task_get_bound", "corptie_task_report_acceptance", "corptie_task_complete", "corptie_task_revise"].includes(input.tool)) {
+  if (!taskAcceptanceDynamicTools.some(tool => tool.name === input.tool)) {
     const error = new Error(`Unsupported Task acceptance tool: ${input.tool}`);
     error.code = "HOST_TOOL_UNSUPPORTED";
     throw error;
@@ -108,17 +77,10 @@ export async function callTaskAcceptanceDynamicTool(handlers, input = {}) {
   }
   const reportAcceptance = typeof handlers === "function" ? handlers : handlers?.reportAcceptance;
   const getBoundTask = typeof handlers === "object" ? handlers?.getBoundTask : null;
-  const completeTask = typeof handlers === "object" ? handlers?.completeTask : null;
-  const reviseTask = typeof handlers === "object" ? handlers?.reviseTask : null;
-  const operation = input.tool === "corptie_task_capture_integration" ? handlers?.captureIntegration : input.tool === "corptie_task_get_bound"
-    ? getBoundTask
-    : input.tool === "corptie_task_complete"
-    ? completeTask
-    : input.tool === "corptie_task_revise"
-      ? reviseTask
-      : reportAcceptance;
+  const operation = input.tool === "corptie_session_capture_integration" ? handlers?.captureIntegration
+    : input.tool === "corptie_session_get_bound" ? getBoundTask : reportAcceptance;
   if (typeof operation !== "function") {
-    const error = new Error("Task acceptance reporting is unavailable.");
+    const error = new Error("Session acceptance reporting is unavailable.");
     error.code = "TASK_ACCEPTANCE_UNAVAILABLE";
     throw error;
   }

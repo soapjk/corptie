@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { createHash } from "node:crypto";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
@@ -1864,6 +1865,7 @@ test("upgrading populated hash pins keeps the authorized version and reads the c
     const artifact = await f.service.create(managerContext(f), { title: "Upgrade", content: "before" });
     const reference = f.service.createReference(managerContext(f), artifact.artifactId, { taskId: "task:one", relation: "handoff" });
     const version = artifact.versions[0];
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run(`ALTER TABLE artifact_versions ADD COLUMN content_hash TEXT NOT NULL DEFAULT 'legacy';
       ALTER TABLE artifact_references ADD COLUMN pinned_hash TEXT NOT NULL DEFAULT 'legacy';
       ALTER TABLE artifact_references ADD COLUMN pending_hash TEXT;

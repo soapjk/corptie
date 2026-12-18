@@ -561,10 +561,10 @@ struct PadRenameTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Task 标题") {
+                Section("会话标题") {
                     TextField("标题", text: $title)
                     Text(EntityTitlePolicy.guidance).font(.caption).foregroundStyle(.secondary)
-                    Toggle("自动更新 Task 标题", isOn: $autoTitleEnabled)
+                    Toggle("自动更新会话标题", isOn: $autoTitleEnabled)
                 }
                 if let commandNotice {
                     Section {
@@ -572,7 +572,7 @@ struct PadRenameTaskSheet: View {
                     }
                 }
             }
-            .navigationTitle("重命名 Task")
+            .navigationTitle("重命名会话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -584,7 +584,7 @@ struct PadRenameTaskSheet: View {
                         commandNotice = nil
                         Task {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "重命名 Task") { api, requestID in
+                            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "重命名会话") { api, requestID in
                                 var req = ClientTaskUpdate(requestId: requestID)
                                 if title != (session?.title ?? task.title) { req.title = trimmed; req.titleSessionId = task.logicalSessionId }
                                 req.autoTitleEnabled = autoTitleEnabled
@@ -651,7 +651,7 @@ struct PadEditTaskSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Task 信息") {
+                Section("会话信息") {
                     TextField("标题", text: $title)
                 }
                 if let definition = detailDefinition {
@@ -666,7 +666,7 @@ struct PadEditTaskSheet: View {
                         }
                         .corptiePickerStyle()
                     }
-                    if management == nil { Section { Text("正在核验 Task 编辑能力").font(.footnote) } }
+                    if management == nil { Section { Text("正在核验会话编辑能力").font(.footnote) } }
                 }
                 if let commandNotice {
                     Section {
@@ -674,7 +674,7 @@ struct PadEditTaskSheet: View {
                     }
                 }
             }
-            .navigationTitle("编辑 Task")
+            .navigationTitle("编辑会话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -686,7 +686,7 @@ struct PadEditTaskSheet: View {
                         commandNotice = nil
                         Task {
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "编辑 Task") { api, requestID in
+                            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_update", label: "编辑会话") { api, requestID in
                                 if let detailScope, let detailSessionID {
                                     guard try connection.detailActionScope(sessionID: detailSessionID, negotiation: .legacy) == detailScope else {
                                         throw ClientServiceFailure(statusCode: 401, code: "INVALID_CREDENTIAL")
@@ -734,7 +734,7 @@ struct PadEditTaskSheet: View {
                     }
                 }
                 management = current
-                if !current.actions.edit.available { commandNotice = current.actions.edit.reason ?? "当前凭据不具备 Task 编辑能力" }
+                if !current.actions.edit.available { commandNotice = current.actions.edit.reason ?? "当前凭据不具备会话编辑能力" }
             } catch { if !Task.isCancelled { commandNotice = PadConnection.explain(error) } }
         }
     }
@@ -777,7 +777,7 @@ struct PadDeleteTaskSheet: View {
                     deletionForm(plan)
                 }
             }
-            .navigationTitle("删除 Task")
+            .navigationTitle("删除会话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -798,7 +798,7 @@ struct PadDeleteTaskSheet: View {
         Section("Task") {
             Text(task.title).font(.headline)
             if plan.parentTaskId != nil {
-                Text("删除此任务及其子任务；已合入父分支的代码不受影响。")
+                Text("删除此会话及其子会话；已合入父分支的代码不受影响。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Text("删除会永久清除所有关联会话及完整会话历史，无法撤销。Worktree 和 Artifact 仅按下方选项处理。")
@@ -878,7 +878,7 @@ struct PadDeleteTaskSheet: View {
                 Toggle("取消占用的集成作业后删除", isOn: $deletionOptions.cancelIntegration)
             }
             if !(plan.childTaskIds ?? []).isEmpty {
-                Text("将级联删除 \(plan.childTaskIds?.count ?? 0) 个子任务。")
+                Text("将级联删除 \(plan.childTaskIds?.count ?? 0) 个子会话。")
             }
         }
 
@@ -901,7 +901,7 @@ struct PadDeleteTaskSheet: View {
                 .buttonStyle(.corptieAction)
                 .disabled(submitting || commands.isBusy || blockers.contains { !["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) })
             }
-            Button(plan.recoveryAvailable == true ? "继续清理" : "删除 Task", role: .destructive) { executeDeletion(plan: plan, force: true) }
+            Button(plan.recoveryAvailable == true ? "继续清理" : "删除会话", role: .destructive) { executeDeletion(plan: plan, force: true) }
                 .buttonStyle(.corptieAction)
                 .disabled(submitting || commands.isBusy || !blockers.isEmpty)
         }
@@ -961,7 +961,7 @@ struct PadDeleteTaskSheet: View {
         submitting = true
         deleteNotice = nil
         Task {
-            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_delete", label: "删除 Task") { api, requestID in
+            let receipt = await commands.run(connection, target: .task(task.id), kind: "task_delete", label: "删除会话") { api, requestID in
                 var request = ClientTaskDeletion(requestId: requestID)
                 request.mode = force ? "force" : "safe"
                 request.deleteWorktree = deleteWorktree
@@ -1002,7 +1002,7 @@ struct PadDeleteProjectSheet: View {
                 Section {
                     Text("确定要删除项目「\(project.displayName)」吗？")
                         .font(.headline)
-                    Text("删除后会永久清除该项目、头像，以及其中的所有 Task 和关联数据，无法撤销。如果已有 Task 正在删除，请稍后重试。")
+                    Text("删除后会永久清除该项目、头像，以及其中的所有会话和关联数据，无法撤销。如果已有会话正在删除，请稍后重试。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 

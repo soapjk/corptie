@@ -2,22 +2,6 @@ import Testing
 @testable import CorptieMac
 
 struct CorptieTaskAcceptanceInteractionTests {
-    @Test func completionRetrySkipsAnAlreadyCompletedCorptieTask() {
-        for status in ["done", "complete", "completed"] {
-            #expect(CorptieTaskCompletionBackgroundDecision.resolve(status: status) == .alreadyCompleted)
-        }
-        #expect(CorptieTaskCompletionBackgroundDecision.resolve(status: "in_progress") == .submit)
-        for status in ["in_progress", "doing", "running"] {
-            #expect(CorptieTaskCompletionBackgroundDecision.requiresExplicitUserConfirmation(status: status))
-        }
-        #expect(!CorptieTaskCompletionBackgroundDecision.requiresExplicitUserConfirmation(status: "review"))
-    }
-
-    @Test func statusOverrideUsesBackgroundSubmissionOnlyAfterTheRequiredConfirmation() {
-        #expect(CorptieTaskEditSubmissionPolicy.submitsInBackground(statusChanged: true))
-        #expect(!CorptieTaskEditSubmissionPolicy.submitsInBackground(statusChanged: false))
-    }
-
     @Test func passedAssessmentPresentsItsConclusionDetails() {
         let result = acceptanceResult(verdict: "passed")
         let presentation = CorptieTaskAutomaticAcceptancePresentation.resolve(

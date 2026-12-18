@@ -19,7 +19,7 @@ import { AsyncMemoryLifecycleService } from "../src/application/asyncMemoryLifec
 import { AssistantService } from "../src/application/assistantService.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { SkillRegistryService } from "../src/application/skillRegistryService.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import { ProjectBranchService } from "../src/application/projectBranchService.mjs";
 import { ProjectInitializationService } from "../src/application/projectInitializationService.mjs";
 import { createGitWorkspaceSnapshot } from "../src/utils/gitWorktreeInventory.mjs";
@@ -116,9 +116,7 @@ async function createServices() {
   const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
   const port = projectWorkspaceTestStore(store);
   const projectService = new ProjectApplicationService({ store: port, onEntityChanged });
-  const taskCompletionService = new TaskCompletionService({ store: port, onCompleted: (entity) => {
-    onEntityChanged("TaskChanged", { action: "user-intent-completion", entity });
-  } });
+  const childDeliveryApprovalService = new ChildDeliveryApprovalService({store:port});
   const hubService = new AsyncHubService({ store: port });
   return {
     store,
@@ -126,7 +124,7 @@ async function createServices() {
     entityEvents,
     onEntityChanged,
     projectService,
-    taskCompletionService,
+    childDeliveryApprovalService,
     hubService,
     memoryRecallService: new AsyncMemoryRecallService({ store: port, hubService }),
     memoryLifecycleService: new AsyncMemoryLifecycleService({ store: port }),
@@ -270,7 +268,7 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     getTaskDeletionOperation: services.getTaskDeletionOperation,
     restartTask: services.restartTask,
     restoreTaskExecution: services.restoreTaskExecution,
-    taskCompletionService: services.taskCompletionService,
+    childDeliveryApprovalService: services.childDeliveryApprovalService,
     resolveAgentAvailability: services.resolveAgentAvailability,
     suggestAgentSessionTitle: services.suggestAgentSessionTitle,
     observeTaskPerformance: services.observeTaskPerformance,
@@ -317,32 +315,13 @@ test("Task restart API resolves execution through the Task-facing command", asyn
   }
 });
 
-async function completeThroughMacOSIntent(services, task, suffix = randomUUID()) {
-  const requestId = `completion-intent:${suffix}`;
-  const intent = await callApi({
-    method: "POST",
-    pathname: `/tasks/${task.id}/completion-intents`,
-    body: {
-      requestId,
-      interactionId: `interaction:${suffix}`,
-      uiSurface: "task_completion_confirmation",
-      displayedTaskId: task.id,
-      displayedTaskTitle: task.title,
-      displayedAcceptanceStatus: task.acceptanceAssessment?.status ?? "not_assessed"
-    },
-    ...services
-  });
-  assert.equal(intent.statusCode, 201);
-  return callApi({
-    method: "POST",
-    pathname: `/tasks/${task.id}/confirm-completion`,
-    body: {
-      intentToken: intent.body.intentToken,
-      requestId,
-      idempotencyKey: `completion:${suffix}`
-    },
-    ...services
-  });
+async function assertRetiredCompletionRoutes(services, id) {
+  for (const operation of ["completion-intents","confirm-completion"]) {
+    const result = await callApi({method:"POST",pathname:"/tasks/"+id+"/"+operation,body:{},...services});
+    assert.equal(result.statusCode,404);
+  }
+  assert.notEqual(services.store.getTask(id).lifecycle_state,"done");
+  assert.equal(services.store.getTask(id).archived,0);
 }
 
 test("Task Worktree endpoints inspect and reclaim through the project service", async () => {
@@ -571,7 +550,7 @@ test("Task deletion HTTP errors preserve forbidden, missing, and association blo
   }
 });
 
-test("Task restore endpoint delegates the atomic execution recovery flow", async () => {
+test("Session restore endpoint delegates workspace recovery", async () => {
   const services = await createServices();
   try {
     const agent = services.store.createAgent({ name: "Recovery agent", role: "independentContributor" });
@@ -583,20 +562,6 @@ test("Task restore endpoint delegates the atomic execution recovery flow", async
       })).id,
       title: "Recover_me",
       lifecycleState: "in_progress"
-    });
-    const restoreReceipt = await services.taskCompletionService.issueMacOSIntent(
-      task.id,
-      {
-        requestId: "restore-setup-intent", interactionId: "restore-setup-click",
-        uiSurface: "task_completion_confirmation", displayedTaskId: task.id,
-        displayedTaskTitle: task.title, displayedAcceptanceStatus: "not_assessed"
-      },
-      { type: "user", id: "user:local-macos" }
-    );
-    await services.taskCompletionService.completeFromMacOS(task.id, {
-      intentToken: restoreReceipt.intentToken,
-      requestId: "restore-setup-intent",
-      idempotencyKey: "restore-setup-completion"
     });
     const calls = [];
     const restored = await callApi({
@@ -627,7 +592,7 @@ test("Task restore endpoint delegates the atomic execution recovery flow", async
   }
 });
 
-test("Task restore endpoint preserves an actionable Worktree rebuild failure", async () => {
+test("Session restore endpoint preserves an actionable Worktree rebuild failure", async () => {
   const services = await createServices();
   try {
     const failed = await callApi({
@@ -1814,7 +1779,7 @@ test("binding a valid Workspace is persisted and immediately visible to Task sta
   }
 });
 
-test("Task completion requires a passing evidence-backed acceptance assessment", async () => {
+test("passing acceptance evidence does not enable completion", async () => {
   const services = await createServices();
   try {
     const project = await callApi({
@@ -1939,19 +1904,14 @@ test("Task completion requires a passing evidence-backed acceptance assessment",
     assert.equal(reassessed.statusCode, 200);
     assert.equal(reassessed.body.completionSuggestion.recommended, true);
 
-    const completed = await completeThroughMacOSIntent(
-      services, await services.projectService.getTask(created.body.id), "passing-assessment"
-    );
-    assert.equal(completed.statusCode, 200);
-    assert.equal(completed.body.task.lifecycleState, "done");
-    assert.equal(completed.body.operation.sourceType, "direct_macos_ui_action");
+    await assertRetiredCompletionRoutes(services,created.body.id);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
   }
 });
 
-test("explicit user confirmation completes an in-progress Task without automatic proof", async () => {
+test("obsolete completion routes reject requests without automatic proof", async () => {
   const services = await createServices();
   try {
     const project = await callApi({
@@ -1972,42 +1932,14 @@ test("explicit user confirmation completes an in-progress Task without automatic
       ...services
     });
 
-    const missingConfirmation = await callApi({
-      method: "POST",
-      pathname: `/tasks/${created.body.id}/confirm-completion`,
-      body: { confirmed: false },
-      ...services
-    });
-    assert.equal(missingConfirmation.statusCode, 400);
-    assert.equal(missingConfirmation.body.code, "INVALID_INPUT");
-    assert.equal(services.store.listTaskCompletionOperations(created.body.id).length, 0);
-
-    const completed = await completeThroughMacOSIntent(
-      services, await services.projectService.getTask(created.body.id), "without-assessment"
-    );
-    assert.equal(completed.statusCode, 200);
-    assert.equal(completed.body.task.lifecycleState, "done");
-    assert.equal(completed.body.task.completionSuggestion, null);
-    assert.equal(completed.body.task.completionSource.sourceType, "direct_macos_ui_action");
-    const auditByTask = await callApi({
-      method: "GET", pathname: `/tasks/${created.body.id}/completion-audit`, ...services
-    });
-    assert.equal(auditByTask.statusCode, 200);
-    assert.equal(auditByTask.body.operations[0].operationId, completed.body.operation.operationId);
-    const auditByOperation = await callApi({
-      method: "GET",
-      pathname: `/task-completion-operations/${encodeURIComponent(completed.body.operation.operationId)}`,
-      ...services
-    });
-    assert.equal(auditByOperation.statusCode, 200);
-    assert.equal(auditByOperation.body.operation.taskId, created.body.id);
+    await assertRetiredCompletionRoutes(services,created.body.id);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
   }
 });
 
-test("explicit user confirmation completes an in-progress Task after automated acceptance fails", async () => {
+test("obsolete completion routes reject requests after automated acceptance fails", async () => {
   const services = await createServices();
   try {
     const project = await callApi({
@@ -2053,12 +1985,7 @@ test("explicit user confirmation completes an in-progress Task after automated a
     assert.equal(assessed.body.acceptanceAssessment.status, "not_proven");
     assert.equal(assessed.body.completionSuggestion, null);
 
-    const completed = await completeThroughMacOSIntent(
-      services, await services.projectService.getTask(created.body.id), "failed-assessment"
-    );
-    assert.equal(completed.statusCode, 200);
-    assert.equal(completed.body.task.lifecycleState, "done");
-    assert.equal(completed.body.task.acceptanceAssessment.status, "not_proven");
+    await assertRetiredCompletionRoutes(services,created.body.id);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });

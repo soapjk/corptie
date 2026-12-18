@@ -159,7 +159,7 @@ export class ProjectRepository {
             prospective.workspaceId, "Select a ready local folder for this Project.");
         }
         const activeTask = this.selectOne(
-          `SELECT t.id FROM tasks t WHERE t.project_id=? AND t.lifecycle_state <> 'done'
+          `SELECT t.id FROM tasks t WHERE t.project_id=?
              AND COALESCE(t.deletion_status, '') <> 'deleted' AND (
                EXISTS (SELECT 1 FROM task_delivery_worktrees d WHERE d.task_id=t.id)
                OR EXISTS (SELECT 1 FROM project_session_startup_operations o WHERE o.task_id=t.id
@@ -169,8 +169,8 @@ export class ProjectRepository {
              ) LIMIT 1`, [id]
         );
         if (activeTask) {
-          throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "no unfinished Task using the old folder",
-            activeTask.id, `任务 ${activeTask.id} 仍在使用原文件夹，请在任务完成后更换。`);
+          throw associationError("PROJECT_SCOPE_CONFLICT", "workspaceId", "no Session using the old folder",
+            activeTask.id, `仍有会话在使用原文件夹，请先释放对应工作区。`);
         }
       }
       this.db.run(

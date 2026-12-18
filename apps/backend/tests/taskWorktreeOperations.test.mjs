@@ -5,7 +5,7 @@ import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOpe
 
 function fixture() {
   const calls = [];
-  const task = { id: "task:one", current_session_id: "session:one", lifecycle_state: "completed" };
+  const task = { id: "task:one", current_session_id: "session:one", lifecycle_state: "in_progress" };
   const session = { id: "session:one", taskId: task.id, status: "idle" };
   const logical = { logicalSessionId: "logical:one", activeBinding: {}, activeWorkspaceId: "tree:one" };
   const worktree = {
@@ -46,9 +46,10 @@ test("inspection reports an absent task without attempting cleanup", async () =>
   assert.deepEqual(f.calls, []);
 });
 
-test("reclamation refuses incomplete, main, dirty, unmerged and pending-integration worktrees", async () => {
+test("reclamation refuses busy, main, dirty, unmerged and pending-integration worktrees", async () => {
   for (const [mutate, blocker] of [
-    [(f) => { f.task.lifecycle_state = "active"; }, "TASK_NOT_COMPLETED"],
+    [(f) => { f.session.status = "running"; }, "SESSION_BUSY"],
+    [(f) => { f.store.getSessionRuntimeBlocker = (_, options) => options.includeQueued && { reason: "PENDING_MESSAGE" }; }, "SESSION_BUSY"],
     [(f) => { f.worktree.isMain = true; }, "MAIN_WORKTREE"],
     [(f) => { f.worktree.dirty = true; }, "UNCOMMITTED_CHANGES"],
     [(f) => { f.worktree.mergedIntoMain = false; }, "NOT_MERGED_INTO_MAIN"],

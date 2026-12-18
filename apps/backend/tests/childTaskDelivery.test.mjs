@@ -13,7 +13,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { AsyncArtifactService as ArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTaskDeliveryRepository.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { worktreeDispatchBlocker } from "../src/application/worktreeExecutionBarrier.mjs";
 import { handleChildTaskDeliveryHttp } from "../src/application/childTaskDeliveryHttp.mjs";
@@ -47,11 +47,11 @@ async function fixture(t,provider="codex-app-server",nested=false) {
   service=new ChildTaskDeliveryService({readChildArtifacts:input=>store.getChildArtifactReadPool().readChildArtifacts(input),store:projectWorkspaceTestStore(store),gitWorkspaces:{},jobs:{},artifactService:artifacts,deletionService:deletion});
   const requestShadow=service.requestShadowDelivery.bind(service);
   override(service,"requestShadowDelivery",async taskId=>{await requestShadow(taskId);await drainChildEffects(service);const row=store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1",[taskId]);return row?(await service.repository.getOperation(row.operation_id)):null;});
-  const completion=new TaskCompletionService({store:projectWorkspaceTestStore(store)});completion.childDelivery=service;
+  const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(store)});completion.childDelivery=service;
   const context={kind:"local_user",actorId:actor.id,projectId:project.id};
   const issue=async(suffix="one",user=actor)=>(await completion.issueUserIntent(child.id,{requestId:`request:${suffix}`,interactionId:`click:${suffix}`,
-    uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:store.getTask(child.id).title},user));
-  const accept=async(receipt,user=actor)=>(await completion.completeFromUser(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:`accept:${receipt.requestId}`},user));
+    uiSurface:"child_delivery_confirmation",displayedTaskId:child.id,displayedTaskTitle:store.getTask(child.id).title},user));
+  const accept=async(receipt,user=actor)=>(await completion.approveFromUser(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:`accept:${receipt.requestId}`},user));
   return {store,options,directory,grandparent,parent,child,agent,project,artifacts,service,deletion,completion,context,issue,accept};
 }
 async function settled(f,id) {
@@ -256,7 +256,7 @@ test("empty child can be retired without a Git Job or Artifact",async t=>{
   assert.equal((await settled(f,result.childDelivery.operationId)).state,"completed");
 });
 
-test("a child Session can complete its Task and deliver its result after the turn ends without a user receipt", async t => {
+test("child acceptance waits for the active turn and replays the same delivery without archiving", async t => {
   const f = await fixture(t);
   const sessionId = "session:child", logicalSessionId = "logical:child";
   const file = await workingFile(f, "Result");
@@ -266,14 +266,14 @@ test("a child Session can complete its Task and deliver its result after the tur
     providerThreadId: "thread:child", boundCwd: f.directory, sessionName: "Child"
   });
   f.store.upsertSession({ ...f.store.getSession(sessionId), status: "running" });
-  const complete = () => f.completion.completeFromSession({
-    targetTaskId: f.child.id, projectId: f.project.id, requestId: "finish", idempotencyKey: "finish:child"
-  }, { sessionId, logicalSessionId });
+  const receipt = await f.issue("finish");
+  const complete = () => f.accept(receipt);
   const result = await complete();
   const id = result.childDelivery.operationId;
   const waiting = await settled(f, id);
   assert.equal(waiting.state, "waiting");
-  assert.deepEqual(waiting.actor, { type: "child_session", id: logicalSessionId, agentId: f.agent.agentId });
+  assert.deepEqual(waiting.actor, actor);
+  assert.equal(f.store.getSession(sessionId).archived, false);
   assert.equal(waiting.approvalOperationId, result.operation.operationId);
   assert.equal((await complete()).childDelivery.operationId, id);
   f.store.upsertSession({ ...f.store.getSession(sessionId), status: "idle" });
@@ -352,16 +352,15 @@ test("paired native acceptance is actor-bound and device revocation is revalidat
   const f=await fixture(t),paired={type:"user",id:"user:paired-device:phone"};
   const receipt=await f.issue("paired",paired);
   await assert.rejects(()=>f.accept(receipt,actor),{code:"COMPLETION_INTENT_TARGET_MISMATCH"});
-  await assert.rejects(async ()=>(await f.completion.completeFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"revoked"},paired,
+  await assert.rejects(async ()=>(await f.completion.approveFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"revoked"},paired,
     {revalidate:()=>{throw Object.assign(new Error("revoked"),{code:"DEVICE_REVOKED"});}})),{code:"DEVICE_REVOKED"});
-  const accepted=await f.completion.completeFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"paired:actual"},paired);
+  const accepted=await f.completion.approveFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"paired:actual"},paired);
   assert.equal((await settled(f,accepted.childDelivery.operationId)).state,"completed");
 });
 test("machine assessment and historical done tasks never enqueue automatic retirement",async t=>{
-  const f=await fixture(t);const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});
-  const receipt=await completion.issueMacOSIntent(f.child.id,{requestId:"legacy",interactionId:"legacy",uiSurface:"task_completion_confirmation",
-    displayedTaskId:f.child.id,displayedTaskTitle:f.child.title},actor);
-  await completion.completeFromMacOS(f.child.id,{requestId:"legacy",intentToken:receipt.intentToken,idempotencyKey:"legacy"});
+  const f=await fixture(t);const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(f.store)});
+  await assert.rejects(completion.issueMacOSIntent(f.child.id,{requestId:"legacy",interactionId:"legacy",
+    uiSurface:"task_completion_confirmation", displayedTaskId:f.child.id},actor),{code:"CHILD_DELIVERY_REQUIRED"});
   await f.service.recover();assert.equal(f.store.selectAll("SELECT operation_id FROM child_task_delivery_operations WHERE state IN ('queued','running','waiting')").length,0);assert.ok(f.store.getTask(f.child.id));
 });
 test("approval and durable enqueue roll back together",async t=>{
@@ -381,7 +380,7 @@ test("new Artifact writes into an approved child are frozen, but parent writes a
 });
 test("native route rejects unknown approval fields and does not accept a caller-supplied actor",async t=>{
   const f=await fixture(t);
-  await assert.rejects(()=>handleChildTaskDeliveryHttp({request:{method:"POST"},response:{},url:new URL(`http://local/client/v1/tasks/${f.child.id}/completion-intents`),
+  await assert.rejects(()=>handleChildTaskDeliveryHttp({request:{method:"POST"},response:{},url:new URL(`http://local/client/v1/tasks/${f.child.id}/child-acceptance-intents`),
     prefix:"/client/v1",service:f.service,completion:f.completion,actor,revalidate:()=>{},readJson:async()=>({actor:{type:"user"}}),sendJson:()=>{}}),{code:"INVALID_INPUT"});
   await assert.rejects(()=>handleChildTaskDeliveryHttp({request:{method:"POST"},response:{},url:new URL("http://local/child-deliveries/id/retry"),
     writesAllowed:false,service:f.service,completion:f.completion,actor,revalidate:()=>{},readJson:async()=>({}),sendJson:()=>{}}),{code:"DEVELOPMENT_PREVIEW_READ_ONLY"});
@@ -992,8 +991,8 @@ test("grandparent message survives two levels of reclamation without inheriting 
   assert.equal((await settled(f,accepted.childDelivery.operationId)).state,"completed");
   reply(f,"代码改动已交付。","middle-final","session:middle");
   const intent=await f.completion.issueUserIntent(f.parent.id,{requestId:"request:parent",interactionId:"click:parent",
-    uiSurface:"task_completion_confirmation",displayedTaskId:f.parent.id,displayedTaskTitle:f.parent.title},actor);
-  const parent=await f.completion.completeFromUser(f.parent.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"accept-parent"},actor);
+    uiSurface:"child_delivery_confirmation",displayedTaskId:f.parent.id,displayedTaskTitle:f.parent.title},actor);
+  const parent=await f.completion.approveFromUser(f.parent.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"accept-parent"},actor);
   const final=await settled(f,parent.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
   assert.equal(f.store.getArtifact(transient.artifactId),null);

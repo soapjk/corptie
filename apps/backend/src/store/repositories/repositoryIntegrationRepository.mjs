@@ -284,13 +284,6 @@ export class RepositoryIntegrationRepository {
       [repositoryId, jobId, JSON.stringify(treeIds)]).map(row => row.id);
   }
 
-  listConflictResolutionJobIds(sessionId) {
-    return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE (status IN ('paused','queued','running')
-      AND json_extract(details_json,'$.conflictResolution.sessionId')=?) OR
-      (json_extract(details_json,'$.conflictAutomation.sessionId')=? AND ${outstandingConflictCleanup})
-      ORDER BY created_at DESC`,[sessionId,sessionId]).map(row=>row.id);
-  }
-
   findReplacementIntegrationJobId(repositoryId, excludedId) {
     return this.selectOne(`SELECT id FROM worktree_integration_jobs WHERE repository_id=? AND id<>?
       AND status IN ('awaiting_confirmation','queued','running','paused') ORDER BY created_at DESC LIMIT 1`,

@@ -220,7 +220,7 @@ export class ClientDeviceGateway {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
       const url = new URL(request.url, "https://client.invalid");
-      const ownerResourceRoute = /^\/client\/v1\/sessions\/([^/]+)\/(integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies)|completion-intents|confirm-completion|execution-checklist|verification-budgets(?:\/[^/]+\/(?:extend|stop))?)$/.exec(url.pathname);
+      const ownerResourceRoute = /^\/client\/v1\/sessions\/([^/]+)\/(integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies)|child-acceptance-intents|child-acceptance-confirmations|execution-checklist|verification-budgets(?:\/[^/]+\/(?:extend|stop))?)$/.exec(url.pathname);
       if (ownerResourceRoute) {
         this.authenticateRequest(request);
         integrationOwner = ownerResourceRoute[2].startsWith('integration-');

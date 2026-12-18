@@ -80,10 +80,11 @@ function projectTask(task) {
 export async function taskActions(api, task) {
   const deleting = task.deletion_status === "deleting";
   const archived = Boolean(task.archived);
-  const done = task.lifecycle_state === "done";
+  let retired = false;
   let restart = action(false, deleting ? "TASK_DELETING" : "SESSION_NOT_AVAILABLE");
   if (!deleting && task.current_session_id) {
     const session = await api.store.getSession(task.current_session_id);
+    retired = Boolean(session?.rawStatus?.workspaceRetired);
     if (session && session.archived !== true) {
       const projected = (await api.actions?.(session))?.restart;
       restart = action(projected?.available === true, projected?.reason ?? "RESTART_UNAVAILABLE");
@@ -93,8 +94,8 @@ export async function taskActions(api, task) {
     rename: action(!deleting, "TASK_DELETING"),
     edit: action(!deleting, "TASK_DELETING"),
     restart,
-    archive: action(!deleting && !archived && !done, deleting ? "TASK_DELETING" : archived ? "TASK_ARCHIVED" : "TASK_COMPLETED"),
-    unarchive: action(!deleting && archived, deleting ? "TASK_DELETING" : "TASK_NOT_ARCHIVED"),
+    archive: action(!deleting && !archived, deleting ? "TASK_DELETING" : "TASK_ARCHIVED"),
+    unarchive: action(!deleting && archived && !retired, deleting ? "TASK_DELETING" : retired ? "WORKSPACE_RETIRED" : "TASK_NOT_ARCHIVED"),
     delete: action(!deleting, "TASK_DELETING")
   };
 }

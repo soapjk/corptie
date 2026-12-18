@@ -64,7 +64,7 @@ extension UnifiedConsoleView {
             Section {
                 ForEach(rows) { row in sessionRow(row) }
             } header: {
-                Text(L10n("Tasks"))
+                Text(L10n("会话"))
             }
         }
         .listStyle(.sidebar)
@@ -81,10 +81,10 @@ extension UnifiedConsoleView {
             Button {
                 Task { await entityClient.loadTaskChildren(parent, more: more, force: true) }
             } label: {
-                Label(error ?? L10n("加载更多子任务"), systemImage: error == nil ? "ellipsis" : "arrow.clockwise")
+                Label(error ?? L10n("加载更多子会话"), systemImage: error == nil ? "ellipsis" : "arrow.clockwise")
                     .font(.caption).lineLimit(1)
             }.buttonStyle(.corptieContainer).consoleHoverFeedback()
-                .help(error ?? L10n("加载更多子任务"))
+                .help(error ?? L10n("加载更多子会话"))
         }
     }
 
@@ -134,7 +134,7 @@ extension UnifiedConsoleView {
                         Task { await entityClient.loadTaskChildren(task) }
                     }
                 }
-                .accessibilityLabel(L10n(isExpanded ? "收起子任务" : "展开子任务"))
+                .accessibilityLabel(L10n(isExpanded ? "收起子会话" : "展开子会话"))
                 .accessibilityIdentifier("task.subtasks.toggle.\(task.id)")
                 .disabled(nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -250,7 +250,7 @@ extension UnifiedConsoleView {
             taskContextMenuContent(for: task, session: session)
         } else {
             if session.resolvedSessionKind == .worker {
-                Text(L10n("Associated Task Unavailable"))
+                Text(L10n("会话暂不可用"))
             }
             SessionContextMenuContent(session: session, isRenaming: isRenaming,
                 usesExplicitTargetLabels: session.resolvedSessionKind == .worker)
@@ -290,15 +290,15 @@ extension UnifiedConsoleView {
             Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
         }
         if task.hierarchy?.canCreateChild == true {
-            Button(L10n("新建子任务"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(projectID:task.projectId,parentTaskId:task.id) }
+            Button(L10n("新建子会话"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(projectID:task.projectId,parentTaskId:task.id) }
         }
         if let id = currentSession?.parentLogicalSessionId,
            let parent = sessionIndexStore.taskSessionLookup.activeSession(logicalID: id),
            parent.projectId == task.projectId {
-            Button(L10n("打开父任务"), systemImage: "arrow.turn.up.left") { openSessionFromUserSelection(parent) }
+            Button(L10n("打开父会话"), systemImage: "arrow.turn.up.left") { openSessionFromUserSelection(parent) }
         }
         Divider()
-        Button(L10n("Rename Task"), systemImage: "pencil") {
+        Button(L10n("重命名会话"), systemImage: "pencil") {
             if let session { sessionPendingRename = session } else { taskPendingRename = task }
         }
         .disabled(task.deletionStatus == "deleting")
@@ -309,11 +309,11 @@ extension UnifiedConsoleView {
                 taskPendingEdit = task
             }
             .disabled(task.deletionStatus == "deleting")
-            SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: currentSession, title: L10n("Restart Task Current Session"),
+            SessionRestartMenuButton(commandState: backendClient.sessionCommandController, session: currentSession, title: L10n("重启会话"),
                 isPending: pendingTaskRestartIds.contains(task.id) || task.deletionStatus == "deleting") {
                 restartTask(task)
             }
-            Button(task.archived == true ? L10n("恢复 Task") : L10n("归档 Task"), systemImage: "archivebox") {
+            Button(task.archived == true ? L10n("恢复会话") : L10n("归档会话"), systemImage: "archivebox") {
                 Task { await setTaskArchived(task.archived != true, task: task) }
             }
             .disabled(task.deletionStatus == "deleting")
@@ -327,7 +327,7 @@ extension UnifiedConsoleView {
                 .disabled(task.deletionStatus == "deleting" || pendingTaskDeletionIds.contains(task.id))
                 Divider()
             }
-            Button(L10n("Delete Task and Associated Sessions…"), systemImage: "trash", role: .destructive) {
+            Button(L10n("Delete Session and Associated Sessions…"), systemImage: "trash", role: .destructive) {
                 taskDeletionPresentation = task.deletionTarget(for: session)
             }
             .disabled(pendingTaskDeletionIds.contains(task.id) || task.deletionStatus == "deleting")

@@ -10,6 +10,7 @@ export function sessionOwnerLifecycleSQL(logical, session) {
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
     projection_task.processing_source AS processing_source,
+    projection_task.deletion_status AS deletion_status,
     projection_task.coordination_enabled AS super_agent_enabled,
     projection_task.current_session_id AS mode_owner_session_id,
     (SELECT sh.main_session_id FROM coordination_shadow_sessions sh WHERE sh.shadow_session_id=projection_logical.logical_session_id) AS projection_summary_owner,
@@ -63,8 +64,6 @@ export function sessionProjectionSelectSQL() {
        ON cursors.binding_id = bindings.binding_id
      WHERE logical.legacy_session_id = sessions.id
      LIMIT 1) AS projection_provider_connection_status,
-    projection_task.lifecycle_state AS projection_task_status,
-    projection_task.archived AS projection_task_archived,
     (SELECT cursors.sync_health
      FROM logical_sessions logical
      JOIN provider_thread_bindings bindings
@@ -94,15 +93,7 @@ export function sessionPresentationTitle(row) {
 }
 
 export function effectiveSessionArchivedSQL() {
-  return `CASE
-    WHEN sessions.archived = 1 THEN 1
-    WHEN sessions.session_kind = 'worker' AND EXISTS (
-      SELECT 1 FROM tasks archive_task
-      WHERE archive_task.id = sessions.task_id
-        AND (archive_task.lifecycle_state = 'done' OR archive_task.archived = 1)
-    ) THEN 1
-    ELSE 0
-  END`;
+  return "sessions.archived";
 }
 
 export function normalizedExecutionStatus(value) {

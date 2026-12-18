@@ -20,7 +20,7 @@ export function handleSessionOwnershipHttpRequest({ request, response, url, stor
         if (request.method === 'GET') { sendJson(response,200,presentSessionManagement(owner)); return; }
         if (request.method !== 'PATCH') throw Object.assign(new Error('METHOD_NOT_ALLOWED'),{statusCode:405});
         const input = await readJson(request);
-        const allowed = ['title','titleSessionId','priority','lifecycleState','mainAgentId','autoTitleEnabled','coordinationEnabled'];
+        const allowed = ['title','titleSessionId','priority','mainAgentId','autoTitleEnabled','coordinationEnabled'];
         if (!input || Object.keys(input).some(key => !allowed.includes(key))) throw Object.assign(new Error('INVALID_SESSION_COMMAND'),{statusCode:400});
         desktopUserIdentity(request);
         const updated = await store.patchOwnedSessionMetadata(id,input,owner.routingVersion);

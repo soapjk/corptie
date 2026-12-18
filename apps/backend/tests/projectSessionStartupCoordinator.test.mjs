@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { deleteSessionWithOptionalMerge } from "../src/application/sessionDeletionOperation.mjs";
@@ -443,6 +444,7 @@ test("upgrading v44 adds the missing service tier before starting a project sess
   const f = await fixture();
   try {
     f.store.db.run("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier");
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run("PRAGMA user_version = 44");
 
     assert.equal(f.store.migrate(), true);
@@ -460,6 +462,7 @@ test("upgrading v44 preserves service tiers already recorded by fresh installs",
   try {
     const command = { ...input(), serviceTier: "priority" };
     await f.service.start(command);
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run("PRAGMA user_version = 44");
 
     assert.equal(f.store.migrate(), true);
@@ -475,6 +478,7 @@ test("upgrading v20 removes the required task version and allows child session s
   const f = await fixture({ child: true });
   try {
     f.store.db.run("ALTER TABLE project_session_startup_operations ADD COLUMN expected_task_version INTEGER NOT NULL");
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run("PRAGMA user_version = 20");
 
     assert.equal(f.store.migrate(), true);
@@ -495,6 +499,7 @@ test("upgrading v19 permits a ready binding without a tool contract but still re
       BEFORE UPDATE OF status ON project_session_startup_bindings
       WHEN NEW.status='ready' AND NEW.tool_contract_hash IS NULL
       BEGIN SELECT RAISE(ABORT, 'START_PROVIDER_ACTIVATION_PROOF_REQUIRED'); END`);
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run("PRAGMA user_version = 19");
     assert.equal(f.store.migrate(), true);
     const result = await f.service.start({ ...input(), dispatchInitialTurn: false });
@@ -560,6 +565,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
 test("a v44 database missing the service tier accepts startup and deduplicates the original request after upgrade", async () => {
   const f = await fixture();
   try {
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run("ALTER TABLE project_session_startup_operations DROP COLUMN requested_service_tier; PRAGMA user_version=44");
     assert.equal(f.store.migrate(), true);
     const command = { ...input(), serviceTier: "priority" };

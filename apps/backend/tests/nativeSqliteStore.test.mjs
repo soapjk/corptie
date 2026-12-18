@@ -1521,6 +1521,8 @@ test("retiring a Worktree preserves the Project Session while making its workspa
     assert.equal(session.rawStatus.capabilities.canInterrupt, false);
     assert.equal(session.rawStatus.capabilities.canReconnect, false);
     assert.equal(session.rawStatus.workspaceRetired.worktreeId, "worktree:feature");
+    assert.equal(store.getTask("task:retired").archived, 1);
+    assert.throws(() => store.setTaskArchived("task:retired",false), {code:"WORKSPACE_RETIRED"});
     assert.equal(store.getTask("task:retired").current_session_id, "worker-session:retired");
     assert.equal(store.assertLogicalSessionRoute("logical:retired"), true);
 
@@ -1555,6 +1557,7 @@ test("retiring a Worktree preserves the Project Session while making its workspa
     assert.equal(restored.activeWorkspaceId, "worktree:feature");
     assert.equal(store.getSession("worker-session:retired").archived, false);
     assert.equal(store.getSession("worker-session:retired").rawStatus.workspaceRetired, undefined);
+    assert.equal(store.getTask("task:retired").archived, 0);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

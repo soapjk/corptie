@@ -1,3 +1,4 @@
+import { readTaskResource } from "./repositories/sessionOwnershipRepository.mjs";
 import { sessionForkDomainHandlers } from "./sessionForkDomain.mjs";
 import { migrationComplete } from "./historyReadSources.mjs";
 import { eraseSessionRowsPage, eventErasurePredicates, fenceErasedBindings, logicalSessionCleanupStage } from "./sessionErasure.mjs";
@@ -12,7 +13,6 @@ import { buildDirectUserMessageEvidence } from "../application/directUserMessage
 import { appliedToolDomainIds } from "../application/sessionToolBindingProjection.mjs";
 import { taskLifecycleDispatchBlocker } from "../application/taskLifecycleDispatchBlocker.mjs";
 import { ProjectChatContextService } from "./projectChatContextDatabaseService.mjs";
-import { createProjectTaskDatabaseDomain } from "./projectTaskDomainCommands.mjs";
 import { isProductSessionKind } from "../utils/sessionKinds.mjs";
 import { mergeStoredSessionPresentation, sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createSessionWorkspacePresentation } from "../application/sessionWorkspacePresentation.mjs";
@@ -23,7 +23,6 @@ const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 
 export function createSessionApplicationDomain(store, { core, productEvents }) {
   if (isMainThread) throw new Error("Session application persistence requires a database Worker.");
   const projectChat = new ProjectChatContextService({ store });
-  const { projectService } = createProjectTaskDatabaseDomain(store);
   const { sessionWithLogicalWorkspace } = createSessionWorkspacePresentation({ store });
   function bindExistingManagedSessionAgent(sessionId, preferredAgentId = null) {
     if (!sessionId || !store.getSession(sessionId)) return null;
@@ -52,7 +51,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     bindExistingManagedSessionAgent(managed.id, preferredAgentId);
     return managed;
   }
-  function readBoundTaskForActor(agentId, metadata = {}) {
+  function readBoundTaskForActor(agentId, metadata = {}, includeDeliveryRevision = false) {
     const requested = String(metadata.sessionId ?? "").trim();
     if (!requested) fail("SESSION_SCOPE_REQUIRED");
     const logical = store.getLogicalSession(requested) ?? store.getLogicalSessionByLegacySessionId(requested);
@@ -65,7 +64,9 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       || (metadata.routingVersion != null && metadata.routingVersion !== binding.routingVersion)) fail("SESSION_BINDING_CHANGED");
     if (!session.taskId) fail("TASK_REQUIRED");
     if (metadata.taskId && metadata.taskId !== session.taskId) fail("TASK_SESSION_MISMATCH");
-    const task = store.getTask(session.taskId);
+    const task = includeDeliveryRevision
+      ? readTaskResource(store.selectOne.bind(store), session.taskId, {includeDeliveryRevision:true})
+      : store.getTask(session.taskId);
     if (!task) fail("TASK_NOT_FOUND");
     return { sessionId: session.id, task, expectedExecution: { sessionId: session.id,
       logicalSessionId: logical.logicalSessionId, bindingId: binding.bindingId,
@@ -206,11 +207,6 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return upsertManagedProviderSession(session);
     },
     readBoundTaskForActor,
-    reviseBoundTaskForActor(agentId, input, metadata) {
-      const { sessionId, task } = readBoundTaskForActor(agentId, metadata);
-      if (typeof input.sourceMessageId !== "string" || !input.sourceMessageId.trim()) fail("TASK_REVISION_SOURCE_REQUIRED");
-      return projectService.reviseTask(task.id, { ...input, createdBySessionId: sessionId });
-    },
     readSessionExecutionPolicy: executionPolicy,
     readContextMentionTargets() {
       return store.selectAll(`SELECT 'session' AS targetType, COALESCE(l.logical_session_id,s.id) AS targetId,

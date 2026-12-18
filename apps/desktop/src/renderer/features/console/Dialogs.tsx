@@ -47,7 +47,7 @@ export function Create({ project, close, submit, retry }: {
     submit({ title: title.trim(), agentId: role, projectId, providerId: active,
       model: model || undefined, priority: options.priorities.includes('normal') ? 'normal' : options.priorities[0] }, permission)
   }
-  return <Modal close={close} label={project ? '新建任务 · ' + project.name : '新建聊天'}>
+  return <Modal close={close} label={project ? '新建会话 · ' + project.name : '新建聊天'}>
     <form onSubmit={e => { e.preventDefault(); create() }}>
       <fieldset>
         <label>名称<input autoFocus required maxLength={180} value={title} onChange={e => setTitle(e.target.value)} placeholder="会话名称"/></label>

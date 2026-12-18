@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -38,6 +39,7 @@ test("a current schema version skips the migration pass on the next open", async
       "SELECT name FROM sqlite_master WHERE name IN ('navigation_messages','navigation_insert','navigation_update','navigation_delete')"
     );
     assert.deepEqual(navigationObjects(), []);
+    prepareLegacySchemaFixture(store.db);
     store.db.run(`CREATE TABLE navigation_messages(preview TEXT);
       CREATE TRIGGER navigation_insert AFTER INSERT ON session_items BEGIN SELECT 1; END;
       CREATE TRIGGER navigation_update AFTER UPDATE ON session_items BEGIN SELECT 1; END;
@@ -48,10 +50,12 @@ test("a current schema version skips the migration pass on the next open", async
     assert.deepEqual(navigationObjects(), []);
     assert.equal(store.selectOne("SELECT 1 FROM data_migrations WHERE migration_id='navigation-messages-v1'"), null);
     store.db.run("CREATE INDEX idx_session_events_cursor ON session_events(session_id, sequence)");
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 35");
     assert.equal(store.migrate(), true);
     assert.equal(store.selectOne("SELECT 1 FROM sqlite_master WHERE name='idx_session_events_cursor'"), null);
     store.db.run("DROP INDEX idx_artifact_audit_page");
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 31");
     assert.equal(store.migrate(), true);
     assert.ok(store.selectOne("SELECT 1 FROM sqlite_master WHERE name='idx_artifact_audit_page'"));
@@ -68,6 +72,7 @@ test("v44 repairs only the optional startup service tier, then reopens with read
   await store.initialize({ resolveDataPath: false });
   await store.quickMessageBuild;
   const table = "project_session_startup_operations";
+  prepareLegacySchemaFixture(store.db);
   store.db.run(`ALTER TABLE ${table} DROP COLUMN requested_service_tier; PRAGMA user_version=44`);
   const sql = [];
   for (const method of ["get","all","run"]) {
@@ -78,10 +83,15 @@ test("v44 repairs only the optional startup service tier, then reopens with read
     });
   }
   for (const missing of [true, false]) {
-    if (!missing) store.db.run("PRAGMA user_version=44");
+    if (!missing) {
+      prepareLegacySchemaFixture(store.db);
+      store.db.run("PRAGMA user_version=44");
+    }
     sql.length = 0;
     assert.equal(store.migrate(), true);
-    assert.deepEqual(sql.filter(s => /^(PRAGMA table_info|ALTER|DROP|CREATE|UPDATE|INSERT|DELETE)/i.test(s)), [
+    // Measure the v44 -> v45 pass separately from subsequent manifest steps.
+    const legacy = sql.slice(0, sql.indexOf("PRAGMA user_version = 45"));
+    assert.deepEqual(legacy.filter(s => /^(PRAGMA table_info|ALTER|DROP|CREATE|UPDATE|INSERT|DELETE)/i.test(s)), [
       `PRAGMA table_info(${table})`,
       ...(missing ? [`ALTER TABLE ${table} ADD COLUMN requested_service_tier TEXT`] : [])
     ]);
@@ -102,6 +112,7 @@ test("v41 upgrades the receipt column and indexes the actual Turn lookups by ide
   try {
     await store.initialize();
     await store.quickMessageBuild;
+    prepareLegacySchemaFixture(store.db);
     store.db.run(`DROP INDEX idx_delivery_pending_turn;
       DROP INDEX idx_delivery_provider_turn;
       DROP INDEX idx_delivery_active_session;
@@ -141,6 +152,7 @@ test("v36 upgrades the session projection before its first provider read", async
     store.createSession({ id, title: "Legacy title", provider: "codex-app-server" });
     // Reconstruct a v36 database without the v40 indexes and triggers that
     // reference the additive ownership columns.
+    prepareLegacySchemaFixture(store.db);
     store.db.run(`DROP INDEX idx_session_hierarchy_page;
       DROP INDEX idx_session_project_page;
       DROP TRIGGER logical_session_parent_insert_v2;
@@ -193,6 +205,7 @@ test("a stale schema version re-runs the migration pass", async () => {
     store.db.run(`CREATE TRIGGER ${guardName} BEFORE UPDATE OF status ON project_session_startup_bindings
       WHEN NEW.status='ready' AND NEW.tool_contract_hash IS NULL
       BEGIN SELECT RAISE(ABORT, 'START_PROVIDER_ACTIVATION_PROOF_REQUIRED'); END`);
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 19");
     assert.equal(store.migrate(), true, "a stale database must re-run the migration pass");
     assert.equal(store.getSession(session.id).sessionKind, "projectChat");
@@ -218,6 +231,7 @@ test("version 20 databases drop the required legacy startup task version", async
   try {
     await store.initialize();
     store.db.run("ALTER TABLE project_session_startup_operations ADD COLUMN expected_task_version INTEGER NOT NULL");
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 20");
     assert.equal(store.migrate(), true);
     const columns = store.selectAll("PRAGMA table_info(project_session_startup_operations)");
@@ -277,6 +291,7 @@ test("v42 upgrades both project branch tables without rebuilding existing Projec
     await store.quickMessageBuild;
     const agent = store.createAgent({name:"Test",role:"independentContributor"});
     const project = store.createProject({name:"Legacy",contributorAgentIds:[agent.agentId]});
+    prepareLegacySchemaFixture(store.db);
     store.db.run("DROP TABLE project_branch_changes; DROP TABLE project_git_bindings; PRAGMA user_version=42;");
     assert.equal(store.migrate(),true);
     assert.equal(store.migrate(),false);

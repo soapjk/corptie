@@ -274,7 +274,7 @@ test("deletion delegates the exact binding to one durable command", async () => 
     providerId: null, logicalSessionId: null, routingVersion: null }]);
 });
 
-test("Worker message context injects bounded selected references after authoritative Task binding", async () => {
+test("Worker message context injects bounded selected references after the Session scope", async () => {
   const session = { id: "session:worker", sessionKind: "worker", taskId: "task:one", projectId: "work:one" };
   const task = { id: "task:one", project_id: "work:one", title: "Task one", description: "Build it",
     acceptance_criteria: "Verified", verification_criteria: "Run tests", revision: 1, resource_version: 1 };
@@ -307,9 +307,9 @@ test("Worker message context injects bounded selected references after authorita
   assert.ok(context.contextSections.some(section => section.id === "tool-discovery" && section.prompt));
   assert.match(context.prompt, /prefer a native fenced/);
   assert.deepEqual(calls, [[session.id, undefined]]);
-  assert.match(context.prompt, /Authoritative bound Task definition/);
+  assert.match(context.prompt, /Current Session scope and verification criteria/);
   assert.match(context.prompt, /Reference: test document/);
-  assert.ok(context.prompt.indexOf("Authoritative bound Task definition") < context.prompt.indexOf("Reference: test document"));
+  assert.ok(context.prompt.indexOf("Current Session scope and verification criteria") < context.prompt.indexOf("Reference: test document"));
 });
 
 test("Worker message context retains user-saved Global preferences independently of optional recall", async () => {
@@ -341,7 +341,7 @@ test("Worker message context retains user-saved Global preferences independently
   assert.match(context.prompt, /Run one combined test pass after development/);
   assert.equal(context.globalPreferenceRecall, globalRecall);
   assert.ok(context.prompt.indexOf("Run one combined test pass")
-    > context.prompt.indexOf("Authoritative bound Task definition"));
+    > context.prompt.indexOf("Current Session scope and verification criteria"));
   assert.deepEqual(statuses, [["recall:global", "context_included"], ["recall:ordinary", "not_selected"]]);
 });
 

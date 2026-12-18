@@ -232,9 +232,9 @@ struct UnifiedConsoleControlSurfaceTests {
         // Target disclosure itself, not the processing action or the pagination button.
         for (text, rowCall, disclosureCall, end, collapseLabel) in [
             (desktop, "taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)",
-             "ConsoleRowDisclosureButton(isExpanded:", "func hierarchyTasks(", "收起子任务"),
+             "ConsoleRowDisclosureButton(isExpanded:", "func hierarchyTasks(", "收起子会话"),
             (mobile, "taskRow(task, session: session, layout: layout)", "if !expandedParentIDs.insert(task.id).inserted",
-             "func childrenFooter(", "的子任务")
+             "func childrenFooter(", "的子会话")
         ] {
             let start = try #require(text.range(of: "func hierarchyTaskRow("))
             let tail = text[start.lowerBound...]
@@ -245,7 +245,7 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(content.lowerBound < disclosure.lowerBound)
             #expect(!row.contains("Color.clear"))
             #expect(!row[..<disclosure.lowerBound].contains(".padding(.leading"))
-            #expect(text.contains("加载更多子任务"))
+            #expect(text.contains("加载更多子会话"))
             #expect(row.contains(collapseLabel))
             #expect(row[disclosure.lowerBound...].contains("task.hierarchy?.disclosureSummary("))
         }
@@ -903,8 +903,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!unifiedSource.contains("Completed Tasks remain available until archived."))
 
         let createSource = try source(named: "CorptieTaskCreateView.swift")
-        #expect(createSource.contains("Text(L10n(\"新建 Task\"))"))
-        #expect(createSource.contains("TextField(L10n(\"Task 标题\")"))
+        #expect(createSource.contains("Text(L10n(\"新建会话\"))"))
+        #expect(createSource.contains("TextField(L10n(\"会话标题\")"))
         #expect(createSource.contains("Picker(L10n(\"Project\"), selection: $selectedProjectId)"))
         #expect(createSource.contains("initialProjectId: String? = nil"))
         #expect(!createSource.contains("新建工作项"))
@@ -1447,7 +1447,7 @@ struct UnifiedConsoleControlSurfaceTests {
         ))
         let pendingState = source[pendingStart.lowerBound..<pendingEnd.lowerBound]
 
-        #expect(pendingState.contains("此 Task 的聊天会话尚未就绪。"))
+        #expect(pendingState.contains("Session is not ready. Try again shortly."))
         #expect(!pendingState.contains(".background(.regularMaterial"))
         #expect(!pendingState.contains("RoundedRectangle(cornerRadius: 12"))
     }

@@ -159,10 +159,10 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
     @State private var isExpanded = false
 
     public init(summary: ConversationTaskSummary?,
-                title: String = "Task 信息", summaryTitle: String = "当前摘要",
+                title: String = "会话信息", summaryTitle: String = "当前摘要",
                 expandLabel: String = "展开",
                 collapseLabel: String = "收起", showsWhenEmpty: Bool = false,
-                autoTitleEnabled: Bool? = nil, autoTitleLabel: String = "自动更新 Task 标题",
+                autoTitleEnabled: Bool? = nil, autoTitleLabel: String = "自动更新会话标题",
                 autoTitleUpdating: Bool = false, onAutoTitleChange: ((Bool) -> Void)? = nil,
                 coordinationEnabled: Bool? = nil, coordinationUpdating: Bool = false,
                 coordinationDispatches: [ClientTaskCoordinationDispatch] = [],
@@ -197,7 +197,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
             ConversationDetailModuleCard(title: title, systemImage: "checklist", headerActions: { actions }) {
                 VStack(alignment: .leading, spacing: 14) {
                     if let hierarchy, hierarchy.childCount > 0 {
-                        Text("\(hierarchy.completedChildCount)/\(hierarchy.childCount) 子任务已完成")
+                        Text("子会话 · \(hierarchy.childCount)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ConversationTaskSummaryView(summary: summary, title: summaryTitle)

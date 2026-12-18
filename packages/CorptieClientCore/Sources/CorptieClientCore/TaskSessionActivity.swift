@@ -14,7 +14,7 @@ public struct TaskActivityBinding: Sendable {
 
     public init?(taskID: String, projectID: String, logicalSessionID: String?, currentSessionID: String?,
                  archived: Bool, lifecycleState: String, purpose: SessionPurpose?) {
-        guard !archived, lifecycleState != "done", (purpose ?? .ordinary) == .ordinary,
+        guard !archived, (purpose ?? .ordinary) == .ordinary,
               !taskID.isEmpty, !projectID.isEmpty else { return nil }
         self.taskID = taskID
         self.projectID = projectID
@@ -31,7 +31,7 @@ public struct TaskActivityBinding: Sendable {
     /// `key`. Matching taskId alone could select a previous run of the Task.
     public func matches(taskID: String?, projectID: String?, kind: String?, purpose: SessionPurpose?,
                         archived: Bool, lifecycleState: String?) -> Bool {
-        guard !archived, lifecycleState != "done", projectID == self.projectID,
+        guard !archived, projectID == self.projectID,
               (purpose ?? .ordinary) == .ordinary, kind == nil || kind == "worker" else { return false }
         if let taskID { return taskID == self.taskID }
         // Session-owned workers may no longer have a historical Task link.

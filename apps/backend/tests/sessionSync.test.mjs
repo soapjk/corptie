@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { sessionInterruptTarget } from "../src/store/sessionInteractionDomain.mjs";
 import { readMessageQueue, startQueueMessage } from "../src/store/messageQueue.mjs";
 import assert from "node:assert/strict";
@@ -34,6 +35,7 @@ test("upgrading an existing version 16 database installs the sync journal withou
   for (const { name } of store.selectAll("SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'session_sync_*'")) {
     store.db.run(`DROP TRIGGER "${name}"`);
   }
+  prepareLegacySchemaFixture(store.db);
   store.db.run("DROP TABLE session_sync_changes; DROP TABLE session_sync_summary_changes; PRAGMA user_version=16");
   assert.throws(() => readSessionSync(store, sessionId, null), /no such table: session_sync_changes/);
 

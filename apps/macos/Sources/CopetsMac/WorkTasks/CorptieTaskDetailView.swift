@@ -23,7 +23,6 @@ struct CorptieTaskDetailView: View {
     @State private var showEdit = false
     @State private var isUpdatingAutoTitle = false
     @State private var isUpdatingCoordination = false
-    @State private var showCompleteConfirmation = false
     @State private var isLaunchingExecution = false
     @State private var sessionCreationAgent: Role?
     @State private var worktreeStatus: CorptieTaskWorktreeStatus?
@@ -58,7 +57,10 @@ struct CorptieTaskDetailView: View {
             // 以 task 作为 task 标识：当父层重新拉取、currentSessionId 等字段变化时，
             // 本视图会拿到新的 task 值并重新刷新「当前执行」，避免依赖陈旧的 currentSessionId。
             await refreshExecution()
-            if isCompleted { await refreshWorktree() }
+        }
+        .task(id: task.archived == true ? task.id : nil) {
+            worktreeStatus = nil
+            if task.archived == true { await refreshWorktree() }
         }
         .sheet(isPresented: $showEdit) {
             CorptieTaskEditView(task: task) {
@@ -111,17 +113,6 @@ struct CorptieTaskDetailView: View {
         } message: {
             Text(executionError?.message ?? "")
         }
-        .sheet(isPresented: $showCompleteConfirmation) {
-            CorptieTaskCompletionConfirmationView(
-                task: task,
-                assessment: task.acceptanceAssessment,
-                suggestion: task.completionSuggestion,
-                onConfirm: { enqueueCompletion() },
-                onCancel: {
-                    showCompleteConfirmation = false
-                }
-            )
-        }
         .sheet(isPresented: $showAcceptanceReview) {
             CorptieTaskAcceptanceReviewView(
                 task: task,
@@ -153,7 +144,7 @@ struct CorptieTaskDetailView: View {
                 )
             }
         }
-        .alert(L10n("Task deletion"), isPresented: Binding(
+        .alert(L10n("删除会话"), isPresented: Binding(
             get: { deletionFeedback != nil },
             set: { if !$0 { deletionFeedback = nil } }
         )) {
@@ -178,11 +169,11 @@ struct CorptieTaskDetailView: View {
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             ConversationTaskInformationCard(summary: task.conversationDetailSummary,
-                title: L10n("Task 信息"),
+                title: L10n("会话信息"),
                 expandLabel: L10n("Expand"),
                 collapseLabel: L10n("Collapse"), showsWhenEmpty: true,
                 autoTitleEnabled: task.autoTitleEnabled ?? true,
-                autoTitleLabel: L10n("自动更新 Task 标题"),
+                autoTitleLabel: L10n("自动更新会话标题"),
                 autoTitleUpdating: isUpdatingAutoTitle,
                 onAutoTitleChange: { enabled in
                     guard !isUpdatingAutoTitle else { return }
@@ -208,11 +199,11 @@ struct CorptieTaskDetailView: View {
                 }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                     .buttonStyle(.corptieInline)
-                    .help(L10n("编辑工作项"))
-                    .accessibilityLabel(L10n("编辑工作项"))
+                    .help(L10n("编辑会话"))
+                    .accessibilityLabel(L10n("编辑会话"))
             }
 
-            if isCompleted {
+            if task.archived == true {
                 worktreeSection.modifier(ConversationDetailModuleSurface())
             }
 
@@ -234,16 +225,16 @@ struct CorptieTaskDetailView: View {
                     }
                     .disabled(liveSession.actions?.restart?.available != true)
                 }
-                Button(task.archived == true ? L10n("恢复 Task") : L10n("归档 Task"), systemImage: "archivebox") {
+                Button(task.archived == true ? L10n("恢复会话") : L10n("归档会话"), systemImage: "archivebox") {
                     Task {
                         if await client.setTaskArchived(task.archived != true, taskId: task.id) == nil {
                             executionError = EntityLaunchError(message: client.errorMessage ?? L10n("归档失败"), code: nil)
                         }
                     }
                 }
-                .disabled(task.lifecycleState == "done" || isDeletionPending)
+                .disabled(isDeletionPending || worktreeStatus?.status == "retired")
                 Divider()
-                Button(L10n("Delete Task"), systemImage: "trash", role: .destructive) {
+                Button(L10n("Delete Session"), systemImage: "trash", role: .destructive) {
                     if let onRequestDeletion {
                         onRequestDeletion()
                     } else {
@@ -262,7 +253,7 @@ struct CorptieTaskDetailView: View {
             }
             .corptieIconMenuStyle()
             .menuIndicator(.hidden)
-            .help(L10n("Task Actions"))
+            .help(L10n("会话操作"))
         }
         .padding(.leading, 14)
         .padding(.trailing, 10)
@@ -272,7 +263,7 @@ struct CorptieTaskDetailView: View {
     private var overviewSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                compactStatusBadge(task.lifecycleState)
+                statusBadgeLabel(currentSession?.status ?? task.executionStatus ?? "idle")
                 metadataPill(priorityLabel, systemImage: "flag")
                 if let origin = task.creationOrigin {
                     metadataPill(creationOriginLabel(origin), systemImage: "arrow.turn.down.right")
@@ -314,7 +305,7 @@ struct CorptieTaskDetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             executionSection
 
-            if isCompleted {
+            if task.archived == true {
                 Divider()
 
                 worktreeSection
@@ -418,7 +409,7 @@ struct CorptieTaskDetailView: View {
     }
 
     private var memorySection: some View {
-        ConversationInspectorSection(title: L10n("Task 记忆"), systemImage: "brain", headerActions: {
+        ConversationInspectorSection(title: L10n("会话记忆"), systemImage: "brain", headerActions: {
                 if !memories.isEmpty {
                     Text("\(memories.count)")
                         .font(.system(size: 9, weight: .semibold))
@@ -444,12 +435,6 @@ struct CorptieTaskDetailView: View {
     private var currentAgent: Role? {
         guard let roleId = task.mainRoleId else { return nil }
         return client.roles.first { $0.roleId == roleId }
-    }
-
-    // 是否已完成：只看 CorptieTask 自身状态。Session complete 只代表一次执行落定，
-    // 只有证据支持的验收建议经用户确认后 status 才为 done。
-    private var isCompleted: Bool {
-        task.lifecycleState == "done"
     }
 
     private var acceptanceReviewState: CorptieTaskAcceptanceReviewState {
@@ -497,7 +482,7 @@ struct CorptieTaskDetailView: View {
                 onRequestReload()
                 return .success(L10nFormat("CorptieTask“%@”已删除。", task.title))
             }
-            return .failure(client.errorMessage ?? L10n("Unable to delete Task."))
+            return .failure(client.errorMessage ?? L10n("删除会话失败。"))
         }
     }
 
@@ -591,7 +576,7 @@ struct CorptieTaskDetailView: View {
         case "UNCOMMITTED_CHANGES": L10n("Commit the Worktree changes before reclaiming it.")
         case "NOT_MERGED_INTO_MAIN", "INTEGRATION_PENDING": L10n("Merge this Worktree into main before reclaiming it.")
         case "SESSION_BUSY": L10n("Wait for the Session to finish before reclaiming its Worktree.")
-        case "SHARED_WITH_ACTIVE_TASK": L10n("This Worktree is still used by an active CorptieTask.")
+        case "SHARED_WITH_ACTIVE_TASK": L10n("此工作树仍由其他会话使用。")
         default: L10n("This Worktree is not safe to reclaim yet.")
         }
     }
@@ -620,10 +605,10 @@ struct CorptieTaskDetailView: View {
     }
 
     // Task 创建时已经自动启动伴生 Project Session，因此这里不再提供手动开始按钮。
-    // 仅保留运行中的终止操作，以及已完成 Task 的显式恢复操作。
+    // 重建工作树需要明确操作，普通取消归档不启动执行。
     @ViewBuilder
     private var executionControlButton: some View {
-        if isCompleted {
+        if worktreeStatus?.status == "retired" {
             Button {
                 Task { await startOrResumeExecution() }
             } label: {
@@ -635,7 +620,7 @@ struct CorptieTaskDetailView: View {
             }
             .buttonStyle(.corptieShaped)
             .disabled(isLaunchingExecution)
-            .help(L10n("Resume"))
+            .help(L10n("恢复工作树并继续会话"))
         } else if isRunning {
             Button {
                 interruptExecution()
@@ -654,11 +639,11 @@ struct CorptieTaskDetailView: View {
     // 开始执行：已有会话则恢复；否则优先使用 CorptieTask 已绑定的 Agent，未绑定时才让用户选择。
     private func startOrResumeExecution() async {
         switch CorptieTaskExecutionStartDecision.resolve(
-            status: task.lifecycleState,
+            workspaceRetired: worktreeStatus?.status == "retired",
             currentSessionId: currentSession?.id,
             mainRoleId: task.mainRoleId
         ) {
-        case .restoreCompleted:
+        case .restoreWorkspace:
             guard !isLaunchingExecution else { return }
             isLaunchingExecution = true
             defer { isLaunchingExecution = false }
@@ -668,7 +653,7 @@ struct CorptieTaskDetailView: View {
                 onRequestReload()
             } else {
                 executionError = result.error ?? EntityLaunchError(
-                    message: client.errorMessage ?? L10n("Unable to restore CorptieTask execution"),
+                    message: client.errorMessage ?? L10n("恢复会话工作树失败。"),
                     code: nil
                 )
             }
@@ -721,57 +706,6 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    // 用户在前台完成证据审阅与最终裁决；确认后立即关闭审阅窗，
-    // 专用完成接口由全局后台任务执行。重试前先查询权威状态，防止
-    // 首次请求已落库但客户端丢失响应时重复提交。
-    private func enqueueCompletion() {
-        let target = task
-        let requestId = "completion-request:\(UUID().uuidString.lowercased())"
-        let interactionId = "completion-click:\(UUID().uuidString.lowercased())"
-        let idempotencyKey = "completion:\(UUID().uuidString.lowercased())"
-        Task {
-            guard let receipt = await client.issueCorptieTaskCompletionIntent(
-                task: target,
-                interactionId: interactionId,
-                requestId: requestId,
-                uiSurface: "task_completion_confirmation"
-            ) else {
-                executionError = EntityLaunchError(
-                    message: client.errorMessage ?? L10n("Unable to authorize CorptieTask completion"),
-                    code: "COMPLETION_INTENT_FAILED"
-                )
-                return
-            }
-            guard let submission = CorptieTaskCompletionSubmission.freeze(
-                task: target, receipt: receipt, requestId: requestId, idempotencyKey: idempotencyKey
-            ) else { return }
-            startCompletionBackgroundTask(submission: submission)
-        }
-    }
-
-    private func startCompletionBackgroundTask(submission: CorptieTaskCompletionSubmission) {
-        let taskId = "task.complete:\(submission.taskId)"
-        let title = submission.displayedTitle
-        let started = BackgroundTaskCenter.shared.start(
-            id: taskId,
-            title: L10nFormat("完成 CorptieTask：%@", title)
-        ) {
-            if let latest = await client.task(id: submission.taskId),
-               CorptieTaskCompletionBackgroundDecision.resolve(status: latest.lifecycleState) == .alreadyCompleted {
-                onRequestReload()
-                return .success(L10nFormat("CorptieTask“%@”已完成。", title))
-            }
-            guard await client.confirmCorptieTaskCompletion(submission: submission) != nil else {
-                return .failure(client.errorMessage ?? L10n("Unable to confirm CorptieTask completion"))
-            }
-            onRequestReload()
-            return .success(L10nFormat("CorptieTask“%@”已完成。", title))
-        }
-        if started || BackgroundTaskCenter.shared.records.contains(where: { $0.id == taskId }) {
-            showCompleteConfirmation = false
-        }
-    }
-
     private var priorityLabel: String {
         switch task.priority {
         case "low": L10n("Low")
@@ -811,37 +745,12 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    private func statusLabel(_ status: String) -> String {
-        switch status {
-        case "running": L10n("Running")
-        case "blocked": L10n("Waiting for Input")
-        case "completed", "complete", "done": L10n("Complete")
-        case "failed": L10n("Failed")
-        default: status
-        }
-    }
-
-    @ViewBuilder
-    private func compactStatusBadge(_ status: String) -> some View {
-        if CorptieTaskAcceptancePresentationDecision.canOpenCompletionConfirmation(status: status) {
-            Button {
-                showCompleteConfirmation = true
-            } label: {
-                statusBadgeLabel(status)
-            }
-            .buttonStyle(.corptieInline)
-            .help(L10n("打开完成确认"))
-        } else {
-            statusBadgeLabel(status)
-        }
-    }
-
     private func statusBadgeLabel(_ status: String) -> some View {
         let (label, color): (String, Color) = {
             switch status {
             case "in_progress", "doing", "running": (L10n("In Progress"), .orange)
-            case "review", "reviewing": (L10n("Awaiting Completion Approval"), .blue)
-            case "done", "complete", "completed": (L10n("Completed"), .green)
+            case "blocked": (L10n("Waiting for Input"), .orange)
+            case "idle", "complete", "completed": (L10n("Idle"), .secondary)
             case "failed": (L10n("Failed"), .red)
             default: (L10n("Preparing"), .secondary)
             }

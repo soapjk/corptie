@@ -17,7 +17,7 @@ enum CorptieTaskCreateFormPolicy {
         roleId: String?
     ) -> String? {
         if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return L10n("请输入 Task 标题。")
+            return L10n("请输入会话标题。")
         }
         if !EntityNamePolicy.isValid(title) {
             return EntityNamePolicy.validationMessage
@@ -26,7 +26,7 @@ enum CorptieTaskCreateFormPolicy {
             return L10n("请选择项目。")
         }
         if roleId == nil {
-            return L10n("请选择负责该 CorptieTask 的角色。")
+            return L10n("请选择负责该会话的角色。")
         }
         return nil
     }
@@ -88,7 +88,7 @@ struct CorptieTaskCreateView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(L10n("新建 Task")).font(.title3.bold())
+                Text(L10n("新建会话")).font(.title3.bold())
                 Spacer()
             }.padding(20)
             Divider()
@@ -102,7 +102,7 @@ struct CorptieTaskCreateView: View {
                         }, onApply: applyGeneratedFields)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L10n("标题 *")).font(.caption).foregroundStyle(.secondary)
-                        TextField(L10n("Task 标题"), text: $title)
+                        TextField(L10n("会话标题"), text: $title)
                         EntityNameValidationMessage(value: title)
                     }
                     projectSection
@@ -114,8 +114,8 @@ struct CorptieTaskCreateView: View {
                         VStack(alignment: .leading, spacing: 16) {
                             providerSection
                             if !parentChoices.isEmpty {
-                                CorptiePicker(L10n("父任务"), selection: $parentTaskId) {
-                                    Text(L10n("独立 Task")).tag(String?.none)
+                                CorptiePicker(L10n("父会话"), selection: $parentTaskId) {
+                                    Text(L10n("独立会话")).tag(String?.none)
                                     ForEach(parentChoices) { Text($0.title).tag(Optional($0.id)) }
                                 }
                             }
@@ -286,7 +286,7 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if creatableProviders.isEmpty {
-                Text(L10n("没有可创建项目 Session 的 Provider，暂时无法创建 CorptieTask。"))
+                Text(L10n("没有可创建项目 Session 的 Provider，暂时无法创建会话。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             } else {
@@ -401,11 +401,11 @@ struct CorptieTaskCreateView: View {
         guard validationMessage == nil,
               let selectedProjectId,
               let selectedRoleId else {
-            submissionError = validationMessage ?? L10n("请选择负责该 CorptieTask 的角色。")
+            submissionError = validationMessage ?? L10n("请选择负责该会话的角色。")
             return
         }
         guard !selectedProviderId.isEmpty else {
-            submissionError = L10n("没有可创建项目 Session 的 Provider，无法创建 CorptieTask。")
+            submissionError = L10n("没有可创建项目 Session 的 Provider，无法创建会话。")
             return
         }
 
@@ -416,7 +416,7 @@ struct CorptieTaskCreateView: View {
         let requestPriority = priority
         let parent=parentChoices.first{$0.id == parentTaskId}
         guard parentTaskId == nil || (parent != nil && parent?.resourceVersion != nil) else {
-            submissionError = L10n("父任务已变化，请重新选择父任务。")
+            submissionError = L10n("父会话已变化，请重新选择父会话。")
             return
         }
         let providerId = selectedProviderId
@@ -444,8 +444,8 @@ struct CorptieTaskCreateView: View {
                 )
             }
             guard let task = created else {
-                submissionError = client.errorMessage ?? L10n("CorptieTask 创建失败，可重试。")
-                return .failure(submissionError ?? L10n("CorptieTask 创建失败，可重试。"))
+                submissionError = client.errorMessage ?? L10n("会话创建失败，可重试。")
+                return .failure(submissionError ?? L10n("会话创建失败，可重试。"))
             }
 
             onCreated(task)

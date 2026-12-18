@@ -126,7 +126,7 @@ export function SessionOutline({ projects, rows, current, archived, mode, order,
             {renderRows(limited ? tasks.slice(0,previewCount) : tasks)}
             {!tasks.length && !discussions.length && <p className="no-rows">暂无会话</p>}
             {limited && <button className="reveal" onClick={() => showAll(new Set(all).add(project.id))}>
-              展开其余 {tasks.length - previewCount} 个任务
+              展开其余 {tasks.length - previewCount} 个会话
             </button>}
           </>
         }}/>}

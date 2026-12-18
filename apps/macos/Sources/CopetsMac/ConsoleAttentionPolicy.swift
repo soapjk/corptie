@@ -92,8 +92,7 @@ enum ConsoleAttentionPolicy {
     /// the user's first instruction. A temporarily missing companion Session
     /// is treated the same way so state-sync ordering cannot hide a new Task.
     static func awaitsInitialInstruction(_ task: CorptieTask, session: TaskSession?) -> Bool {
-        guard task.archived != true, task.deletionStatus == nil,
-              task.lifecycleState != "done" else { return false }
+        guard task.archived != true, task.deletionStatus == nil else { return false }
         if session?.executionTaskStatus == .running ||
             (session == nil && task.executionStatus == "running") { return false }
         guard let session else { return true }

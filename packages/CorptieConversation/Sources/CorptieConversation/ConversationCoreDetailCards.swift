@@ -44,7 +44,7 @@ public struct ConversationFocusTask: Equatable, Identifiable, Sendable {
 
     public init?(inspectorValue: ClientInspectorValue, sessionID: String?) {
         guard let id = inspectorValue["id"].text else { return nil }
-        self.init(id: id, title: inspectorValue["title"].text ?? "Task", sessionID: sessionID,
+        self.init(id: id, title: inspectorValue["title"].text ?? "会话", sessionID: sessionID,
             summary: ConversationTaskSummary(inspectorValue: inspectorValue["summary"],
                 taskRevision: inspectorValue["taskRevision"].number.map(Int.init)))
     }
@@ -61,7 +61,7 @@ public struct ConversationFocusTasksCard: View {
 
     public var body: some View {
         if !tasks.isEmpty {
-            ConversationDetailModuleCard(title: "重点 Task", systemImage: "checklist") {
+            ConversationDetailModuleCard(title: "重点会话", systemImage: "checklist") {
                 ForEach(tasks) { task in
                     Group {
                         if let sessionID = task.sessionID {

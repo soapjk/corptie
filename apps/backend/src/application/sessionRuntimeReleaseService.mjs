@@ -76,14 +76,6 @@ export class SessionRuntimeReleaseService {
     ));
   }
 
-  async releaseCompletedTaskSessions(taskId) {
-    const sessions = this.store.listArchivedSessionsPendingRuntimeRelease
-      ? (await this.store.listArchivedSessionsPendingRuntimeRelease({ taskId, limit: 100 }))
-      : (await this.store.listSessions({ archived: true })).filter((session) => session.taskId === taskId);
-    for (const session of sessions) void this.request(session.id, "task-completed");
-    return sessions.length;
-  }
-
   #launchAttempt(sessionId,reason,state){
     void this.#attempt(sessionId,reason,state).catch(error=>this.#finish(sessionId,state,{status:isWorkspaceOutcomeUnknown(error)?'unknown':'error',reason:isWorkspaceOutcomeUnknown(error)?'outcome_unknown':error.code??'runtime_release_unavailable'}));
   }

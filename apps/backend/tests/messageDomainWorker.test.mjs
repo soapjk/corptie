@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { ConversationPersistence, writeConversationFact } from "../src/application/conversationPersistence.mjs";
 import { createClaudeAcpProvider } from "../src/agent-provider/providers/claudeAcpProvider.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
@@ -1812,6 +1813,7 @@ for (const version of [37, 38]) test(`version ${version} upgrade hides only unat
     local.db.run("UPDATE message_deliveries SET attempt_count=1 WHERE delivery_id='delivery:attempted'");
     local.db.run("UPDATE message_deliveries SET status='failed' WHERE delivery_id='delivery:failure'");
     local.db.run("DELETE FROM data_migrations WHERE migration_id='pending-user-messages-v1'");
+    prepareLegacySchemaFixture(local.db);
     local.db.run(`PRAGMA user_version=${version}`);
     assert.equal(local.migrate(),true);
     assert.equal(local.migrate(),false);

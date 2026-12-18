@@ -63,8 +63,7 @@ struct SessionDetailPanel: View {
         var top: [CorptieTask] = []
         for task in tasks {
             guard !Task.isCancelled else { return [] }
-            guard task.projectId == projectID, task.archived != true, task.deletionStatus == nil,
-                  task.lifecycleState != "done" else { continue }
+            guard task.projectId == projectID, task.archived != true, task.deletionStatus == nil else { continue }
             let position = top.firstIndex { current in
                 if task.summaryNeedsIntervention != current.summaryNeedsIntervention { return task.summaryNeedsIntervention }
                 return task.updatedAt > current.updatedAt

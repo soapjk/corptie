@@ -52,7 +52,7 @@ function fixture(providerId, capabilities, registeredCatalog = null) {
 }
 
 for (const [id, capabilities] of Object.entries(providers)) {
-  test(id + " lets a bound worker invoke task completion without user evidence", async () => {
+  test(id + " rejects retired completion calls for both worker and chat sessions", async () => {
     const catalog = createHostToolCatalog({
       getProjectCodeApplicationService: () => null,
       completeTaskForSession: (actorId, args, metadata) => ({ actorId, args, taskId: metadata.taskId })
@@ -64,7 +64,7 @@ for (const [id, capabilities] of Object.entries(providers)) {
     const call = route => f.host.execute(f.request(route, "corptie_tool_call", {
       tool: "corptie_task_complete", arguments: args
     }));
-    assert.deepEqual(await call("worker"), { actorId: "same-role", taskId: "task:worker", args });
+    await assert.rejects(call("worker"), { code: "SESSION_TOOL_FORBIDDEN" });
     await assert.rejects(call("chat"), { code: "SESSION_TOOL_FORBIDDEN" });
   });
 
@@ -118,7 +118,7 @@ test("production gateway filters task operations and child creation before retur
   f.activate("child");
   f.routes.get("child").parentTaskId = "task:root";
   for (const [domain, tool] of [["verification", "corptie_verification"],
-    ["execution-checklist", "corptie_execution_checklist_manage"], ["task-acceptance", "corptie_task_get_bound"]]) {
+    ["execution-checklist", "corptie_execution_checklist_manage"], ["task-acceptance", "corptie_session_get_bound"]]) {
     assert.ok((await search("root", tool)).includes(tool));
     assert.ok((await load("child", domain)).includes(tool));
     assert.ok(!(await search("chat", tool)).includes(tool));

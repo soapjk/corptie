@@ -65,7 +65,7 @@ public struct ConversationTaskStartupRecovery: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(localize(value.status == "ready" ? "会话已就绪" : value.status == "pending"
                             ? "正在准备工作区与会话" : value.status == "failed"
-                            ? "Task 已保存，但会话未启动。" : "尚未找到可恢复的启动记录。"))
+                            ? "会话已保存，尚未启动。" : "尚未找到可恢复的启动记录。"))
                             .font(.headline)
                         if let error = value.error {
                             Text(localize(value.reasonKey))
@@ -99,20 +99,20 @@ public struct ConversationTaskStartupRecovery: View {
                     }
                 } else if value.status == "failed", value.parentTaskId != nil {
                     if let delivery, let id = delivery.preservableStartupId {
-                        Button(localize("保留工作树和分支，仅清理失败子任务")) {
+                        Button(localize("保留工作树和分支，仅清理失败子会话")) {
                             Task { await reclaim(preserving: (id,delivery.operationId)) }
                         }
                         .buttonStyle(.corptieAction)
                     } else if let reclamationBatch {
                         Text(verbatim: reclamationBatch).font(.caption.monospaced()).textSelection(.enabled)
                     } else {
-                        Button(localize("回收此子任务")) { Task { await reclaim() } }
+                        Button(localize("回收此子会话")) { Task { await reclaim() } }
                             .buttonStyle(.corptieAction)
                             .accessibilityIdentifier("task.startup.reclaim")
                     }
                 }
                 if let parent = value.parentTaskId, let openParent {
-                    Button(localize("打开父任务")) { openParent(parent); dismiss() }
+                    Button(localize("打开父会话")) { openParent(parent); dismiss() }
                         .buttonStyle(.corptieInline)
                 }
             }
@@ -157,7 +157,7 @@ public struct ConversationTaskStartupRecovery: View {
             }
         } catch {
             guard !Task.isCancelled, active else { return }
-            failure = localize("无法确认启动结果，请刷新状态，不要重复创建 Task。")
+            failure = localize("无法确认启动结果，请刷新状态，不要重复创建会话。")
         }
     }
 }

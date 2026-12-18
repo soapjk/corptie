@@ -18,12 +18,6 @@ enum ProjectDiscussionRouteDecision: Equatable {
     }
 }
 
-enum CorptieTaskAcceptancePresentationDecision {
-    static func canOpenCompletionConfirmation(status: String) -> Bool {
-        ["in_progress", "doing", "running"].contains(status)
-    }
-}
-
 struct CorptieTaskAutomaticAcceptancePresentation: Equatable {
     enum State: Equatable {
         case passed

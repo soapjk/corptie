@@ -11,7 +11,7 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
   const status=path.match(/^\/tasks\/([^/]+)\/child-delivery$/);
   const page=path.match(/^\/tasks\/([^/]+)\/child-deliveries$/);
   const operation=path.match(/^\/child-deliveries\/([^/]+)(\/(?:retry|withdraw))?$/);
-  const acceptance=prefix && path.match(/^\/tasks\/([^/]+)\/(completion-intents|confirm-completion)$/);
+  const acceptance=path.match(/^\/tasks\/([^/]+)\/(child-acceptance-intents|child-acceptance-confirmations)$/);
   if(!status && !page && !operation && !acceptance) return false;
   if(!writesAllowed && request.method!=="GET") throw error("DEVELOPMENT_PREVIEW_READ_ONLY","Preview delivery records are read-only.",403);
   if(!service || !completion) throw error("CAPABILITY_UNAVAILABLE","Child delivery is unavailable.",503);
@@ -71,13 +71,13 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     await revalidate(); sendJson(response,200,await service.retry(decodeURIComponent(operation[1])));
   } else if(acceptance && request.method==="POST") {
     const input=await readJson(request),taskId=decodeURIComponent(acceptance[1]);
-    const allowed=acceptance[2]==="completion-intents"
+    const allowed=acceptance[2]==="child-acceptance-intents"
       ? ["requestId","interactionId","uiSurface","displayedTaskId","displayedTaskTitle","displayedAcceptanceStatus"]
       : ["intentToken","requestId","idempotencyKey"];
     if(Object.keys(input).some(key=>!allowed.includes(key))) throw error("INVALID_INPUT","Unknown completion field.",400);
-    const result=acceptance[2]==="completion-intents"
+    const result=acceptance[2]==="child-acceptance-intents"
       ? await completion.issueUserIntent(taskId,input,actor,{revalidate})
-      : await completion.completeFromUser(taskId,input,actor,{revalidate});
+      : await completion.approveFromUser(taskId,input,actor,{revalidate});
     sendJson(response,200,result);
   } else throw error("METHOD_NOT_ALLOWED","Method not allowed.",405);
   return true;

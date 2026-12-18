@@ -64,10 +64,7 @@
 "Off" = "关闭";
 "Expand" = "展开";
 "Collapse" = "收起";
-"Advance CorptieTask Status" = "推进工作项状态";
-"Change CorptieTask status from “%@” to “%@”? This manually overrides the execution-managed status." = "将工作项状态从“%@”推进到“%@”？此操作会手动覆盖执行流程维护的状态。";
 "Advance status to %@" = "推进状态至%@";
-"Unable to update CorptieTask status" = "无法更新工作项状态";
 "Workspace missing" = "工作区已丢失";
 "Git status unavailable" = "Git 状态不可用";
 "Git branch: %@" = "Git 分支：%@";
@@ -216,7 +213,7 @@
 "请选择项目" = "请选择项目";
 "请选择项目。" = "请选择项目。";
 "当前没有可用的项目。" = "当前没有可用的项目。";
-"Create Task in %@" = "在 %@ 中创建 Task";
+"Create Task in %@" = "在“%@”中新建会话";
 "Running" = "运行中";
 "Blocked" = "等待处理";
 "Complete" = "已完成";
@@ -486,7 +483,7 @@
 "The selected Session is not attached to a Project." = "当前 Session 未关联项目，无法启动 Worktree 一键集成。";
 "Integrated %d Worktrees; %d have conflicts; %d failed" = "已集成 %d 个 Worktree；%d 个存在冲突；%d 个失败";
 "Integration finished with %d failed Worktrees. Review the failure details below." = "集成已结束，但有 %d 个 Worktree 失败。请查看下方失败详情。";
-"No completed Worktrees are eligible for integration. Complete the CorptieTask, stop its active Session, and commit its local changes before trying again." = "当前没有符合条件的已完成 Worktree。请先完成 CorptieTask、停止仍在运行的 Session，并提交本地修改后重试。";
+"No completed Worktrees are eligible for integration. Complete the CorptieTask, stop its active Session, and commit its local changes before trying again." = "没有可合并的工作树。请等待会话执行结束并提交本地修改后重试。";
 "Click to see why no Worktrees can be integrated" = "点击查看当前没有可集成 Worktree 的原因";
 "Click to review the blocking integration conflict" = "点击查看阻止本次集成的冲突";
 "Worktree integration failures" = "Worktree 集成失败详情";
@@ -498,18 +495,18 @@
 "%d integrated" = "已集成 %d 个";
 "%d conflicts" = "%d 个冲突";
 "%d failed" = "%d 个失败";
-"Conflicting files will be inspected by the resolution CorptieTask" = "冲突处理 CorptieTask 将进一步检查冲突文件";
+"Conflicting files will be inspected by the resolution CorptieTask" = "冲突处理会话将进一步检查冲突文件";
 "%d Worktrees require conflict resolution" = "%d 个 Worktree 需要处理冲突";
 "Resolve Conflicts…" = "一键处理冲突…";
-"Open Conflict CorptieTask" = "打开冲突处理 CorptieTask";
-"Add an IC Role to this Project before creating the resolution CorptieTask" = "请先为此项目添加 IC 角色，再创建冲突处理 CorptieTask";
-"Create and immediately start a CorptieTask to resolve these merge conflicts" = "创建并立即启动一个 CorptieTask 来处理这些合并冲突";
-"Create Conflict-Resolution CorptieTask" = "创建冲突处理 CorptieTask";
-"This CorptieTask will be created under Project %@ and start immediately." = "此 CorptieTask 将创建在项目「%@」下，并立即开始运行。";
-"This operation creates one dedicated CorptieTask to resolve the merge conflicts in the following %d branches and merge the result into main:" = "此操作会单独建立一个 CorptieTask，处理以下 %d 个分支的合并冲突，并将结果合并到主分支：";
-"CorptieTask title" = "CorptieTask 标题";
+"Open Conflict CorptieTask" = "打开冲突处理会话";
+"Add an IC Role to this Project before creating the resolution CorptieTask" = "请先为此项目添加 IC 角色，再创建冲突处理会话。";
+"Create and immediately start a CorptieTask to resolve these merge conflicts" = "创建并立即启动一个会话来处理这些合并冲突";
+"Create Conflict-Resolution CorptieTask" = "创建冲突处理会话";
+"This CorptieTask will be created under Project %@ and start immediately." = "此会话将创建在项目「%@」下，并立即开始运行。";
+"This operation creates one dedicated CorptieTask to resolve the merge conflicts in the following %d branches and merge the result into main:" = "此操作会单独建立一个会话，处理以下 %d 个分支的合并冲突，并将结果合并到主分支：";
+"CorptieTask title" = "会话标题";
 "Resolve completed Worktree merge conflicts" = "处理已完成 Worktree 的合并冲突";
-"After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Project Session in a dedicated Integration Worktree." = "确认后，Corptie 会将此 CorptieTask 绑定到角色「%@」，并在独立的集成 Worktree 中启动其项目 Session。";
+"After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Project Session in a dedicated Integration Worktree." = "确认后，角色“%@”将在独立的集成工作树中处理冲突。";
 "This Project has no available IC Role." = "此项目中没有可用的 IC 角色。";
 "Create and Start CorptieTask" = "创建并开始运行";
 "Connecting to the server…" = "正在连接服务器…";
@@ -828,7 +825,6 @@
 "执行失败" = "执行失败";
 "好" = "好";
 "确认完成" = "确认完成";
-"会话的判定已满足验收标准，确认将该工作项标记为「已完成」？" = "会话的判定已满足验收标准，确认将该工作项标记为「已完成」？";
 "负责角色 *" = "负责角色 *";
 "负责角色" = "负责角色";
 "请选择角色" = "请选择角色";
@@ -1021,7 +1017,6 @@
 "No %@" = "暂无 %@";
 "Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone." = "确定删除“%@”吗？其下所有 CorptieTask 都将被删除，此操作不可撤销。";
 "Ask a Role to write “%@”" = "让角色帮忙写“%@”";
-"You are manually overriding the CorptieTask status (%@), bypassing execution-managed status. Continue?" = "你正在手动覆盖 CorptieTask 状态（%@），这会绕过由执行流程自动维护的状态。确认继续？";
 "用一段话填写整个表单" = "用一段话填写整个表单";
 "AI 只会回填草稿，你仍可逐项检查和编辑。" = "AI 只会回填草稿，你仍可逐项检查和编辑。";
 "使用默认角色" = "使用默认角色";
@@ -1053,15 +1048,12 @@
 "自动验收已通过" = "自动验收已通过";
 "人工验收未通过" = "人工验收未通过";
 "取消验收通过" = "取消验收通过";
-"打开完成确认" = "打开完成确认";
 "自动验收：已通过" = "自动验收：已通过";
 "自动验收：未通过" = "自动验收：未通过";
 "自动验收：尚未验收" = "自动验收：尚未验收";
-"无论自动验收结果如何，你都可以将此 CorptieTask 标记为完成。" = "无论自动验收结果如何，你都可以将此 CorptieTask 标记为完成。";
 "自动验收结论详情" = "自动验收结论详情";
 "暂无自动验收结论详情" = "暂无自动验收结论详情";
 "该结论暂无证据详情" = "该结论暂无证据详情";
-"标记为完成" = "标记为完成";
 "已通过" = "已通过";
 "未通过" = "未通过";
 "未知" = "未知";
@@ -1078,7 +1070,6 @@
 "Restore CorptieTask" = "恢复 CorptieTask";
 "Restore CorptieTask execution" = "恢复 CorptieTask 执行";
 "Unable to restore CorptieTask execution" = "无法恢复 CorptieTask 执行";
-"Restore this completed CorptieTask to In Progress? Corptie will reuse its Worktree when available, or recreate it before restoring the bound Session." = "要将这个已完成的 CorptieTask 恢复为进行中吗？Corptie 会优先复用原 Worktree；如果原 Worktree 已不存在，会先重新创建，再恢复绑定的会话。";
 "All" = "全部";
 "New Project" = "新建项目";
 "初始化 Git 仓库？" = "初始化 Git 仓库？";
@@ -2108,7 +2099,7 @@
 
 "impact" = "作用范围";
 
-"New Task" = "新建 Task";
+"New Task" = "新建会话";
 
 
 "无可用执行引擎，请检查设置" = "无可用执行引擎，请检查设置";
@@ -2127,7 +2118,7 @@
 
 "会话状态与用量" = "会话状态与用量";
 
-"Create Task, Project, or chat" = "新建 Task、项目或聊天";
+"Create Task, Project, or chat" = "新建会话、项目或聊天";
 
 "Create" = "新建";
 
@@ -3025,3 +3016,37 @@
 "本地服务未响应" = "本地服务未响应";
 "查看诊断" = "查看诊断";
 "正在启动本地服务…" = "正在启动本地服务…";
+"归档会话" = "归档会话";
+"恢复会话" = "恢复会话";
+"会话标题" = "会话标题";
+"编辑会话" = "编辑会话";
+"Delete Session" = "删除会话";
+"加载更多子会话" = "加载更多子会话";
+"展开子会话" = "展开子会话";
+"收起子会话" = "收起子会话";
+"新建子会话" = "新建子会话";
+"打开父会话" = "打开父会话";
+"会话信息" = "会话信息";
+"会话记忆" = "会话记忆";
+"自动更新会话标题" = "自动更新会话标题";
+"父会话" = "父会话";
+"独立会话" = "独立会话";
+"会话操作" = "会话操作";
+"重启会话" = "重启会话";
+"重命名会话" = "重命名会话";
+"删除会话" = "删除会话";
+"会话暂不可用" = "会话暂不可用";
+"删除会话失败。" = "删除会话失败。";
+"恢复会话工作树失败。" = "恢复会话工作树失败。";
+"此工作树仍由其他会话使用。" = "此工作树仍由其他会话使用。";
+"恢复工作树并继续会话" = "恢复工作树并继续会话";
+"请输入会话标题。" = "请输入会话标题。";
+"请选择负责该会话的角色。" = "请选择负责该会话的角色。";
+"会话创建失败，可重试。" = "会话创建失败，可重试。";
+"会话保存失败。" = "会话保存失败。";
+"会话已保存，尚未启动。" = "会话已保存，尚未启动。";
+"无法确认启动结果，请刷新状态，不要重复创建会话。" = "无法确认启动结果，请刷新状态，不要重复创建会话。";
+"返回活动会话" = "返回活动会话";
+"查看归档会话" = "查看归档会话";
+"搜索项目和会话记录" = "搜索项目和会话记录";
+"刷新会话" = "刷新会话";

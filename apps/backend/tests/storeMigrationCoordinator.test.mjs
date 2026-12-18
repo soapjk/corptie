@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -12,6 +13,7 @@ test("migration composition stops at a failed step and retries without schema or
     const beforeReceipts = receipts();
     // Force the complete pass. Current versions intentionally skip all steps,
     // and v31+ upgrades use a dedicated incremental path.
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 30");
     const migrateMemories = store.migrateTaskMemoryAssociations;
     const sort = store.initializeSortOrder;

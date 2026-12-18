@@ -62,7 +62,7 @@ struct ConsoleOutlineProjection {
 
 struct ConsoleOutlineTaskRecord: Equatable, Sendable {
     let id: String, projectID: String, parentID: String?, title: String, updatedAt: String
-    let archived: Bool, done: Bool
+    let archived: Bool
     var pendingChildIDs: [String] = []
 }
 
@@ -108,7 +108,7 @@ struct ConsoleOutlineSnapshot: Sendable {
         self.tasks = tasks.lazy.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }.map {
             ConsoleOutlineTaskRecord(id: $0.id, projectID: $0.projectId, parentID: $0.outlineParentID,
                 title: searching || key.sort == .name ? $0.title : "",
-                updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true, done: $0.lifecycleState == "done",
+                updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true,
                 pendingChildIDs: $0.hierarchy?.pendingChildren?.map(\.id) ?? [])
         }
         self.projects = projects.map { ProjectRecord(id: $0.id) }
@@ -128,7 +128,7 @@ struct ConsoleOutlineSnapshot: Sendable {
         var rebuilt: Set<String> = []
         func groups(archived: Bool, old: [String: ConsoleOutlineComputedGroup]) -> [String: ConsoleOutlineComputedGroup] {
             let matching = tasks.filter {
-                $0.archived == archived && (archived || !$0.done)
+                $0.archived == archived
                     && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
             }
             var result: [String: ConsoleOutlineComputedGroup] = [:]

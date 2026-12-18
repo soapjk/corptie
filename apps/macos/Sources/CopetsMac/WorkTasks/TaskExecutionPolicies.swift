@@ -3,14 +3,14 @@ import CorptieClientCore
 import CorptieConversation
 
 enum CorptieTaskExecutionStartDecision: Equatable {
-    case restoreCompleted
+    case restoreWorkspace
     case resume(sessionId: String)
     case createSession(roleId: String)
     case chooseAgent
 
-    static func resolve(status: String, currentSessionId: String?, mainRoleId: String?) -> Self {
-        if ["done", "complete", "completed"].contains(status) {
-            return .restoreCompleted
+    static func resolve(workspaceRetired: Bool, currentSessionId: String?, mainRoleId: String?) -> Self {
+        if workspaceRetired {
+            return .restoreWorkspace
         }
         if let currentSessionId = normalized(currentSessionId) {
             return .resume(sessionId: currentSessionId)
@@ -27,24 +27,5 @@ enum CorptieTaskExecutionStartDecision: Equatable {
             return nil
         }
         return value
-    }
-}
-
-enum CorptieTaskCompletionBackgroundDecision: Equatable {
-    case submit
-    case alreadyCompleted
-
-    static func resolve(status: String) -> Self {
-        ["done", "complete", "completed"].contains(status) ? .alreadyCompleted : .submit
-    }
-
-    static func requiresExplicitUserConfirmation(status: String) -> Bool {
-        ["in_progress", "doing", "running"].contains(status)
-    }
-}
-
-enum CorptieTaskEditSubmissionPolicy {
-    static func submitsInBackground(statusChanged: Bool) -> Bool {
-        statusChanged
     }
 }

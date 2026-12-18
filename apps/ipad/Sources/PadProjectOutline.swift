@@ -129,7 +129,7 @@ struct PadProjectOutline: View {
                 }
                 if !showingArchived, focusedProject == nil { chatGroup }
                 if showingArchived && archiveLoaded && workerSessions.isEmpty {
-                    Text("没有归档 Task")
+                    Text("没有归档会话")
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity).padding()
                 }
@@ -266,12 +266,12 @@ struct PadProjectOutline: View {
             guard sort == .updated else { return }
             rebuildOrder()
         }
-        .confirmationDialog("归档 Task", isPresented: Binding(
+        .confirmationDialog("归档会话", isPresented: Binding(
             get: { selectedArchivedTask != nil },
             set: { if !$0 { selectedArchivedTask = nil } }
         ), titleVisibility: .visible, presenting: selectedArchivedTask) { task in
-            Button("恢复 Task") { toggleTaskArchive(task) }
-            Button("编辑 Task") { onEntityRoute(.editTask(task)) }
+            Button("恢复会话") { toggleTaskArchive(task) }
+            Button("编辑会话") { onEntityRoute(.editTask(task)) }
         } message: { task in
             Text(task.title)
         }
@@ -404,7 +404,7 @@ struct PadProjectOutline: View {
                 )
             }
             .platformProjectOutlineToolbarControl()
-            .accessibilityLabel(showingArchived ? "返回活动 Task" : "查看归档 Task")
+            .accessibilityLabel(showingArchived ? "返回活动会话" : "查看归档会话")
             .accessibilityIdentifier("project-outline-archive")
         } trailing: {
             if otherHosts.isEmpty && !relayHosts.contains(where: \.canOperate) {
@@ -425,7 +425,7 @@ struct PadProjectOutline: View {
         if isSearching {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索项目、Task 和聊天", text: $searchText)
+                TextField("搜索项目和会话", text: $searchText)
                     .textFieldStyle(.plain).focused($searchFocused)
                     .submitLabel(.search)
                 Button {
@@ -486,7 +486,7 @@ struct PadProjectOutline: View {
             }
             if isChatExpanded || hasSearch {
                 if visibleChats.isEmpty {
-                    emptyRow(showingArchived ? "归档 Task 显示在项目分组中" : "暂无匹配聊天")
+                    emptyRow(showingArchived ? "归档会话显示在项目分组中" : "暂无匹配聊天")
                 } else {
                     ForEach(visibleChats.enumerated(), id: \.element.id) { index, session in
                         sessionRow(session, layout: sessionListRow(session, grouped: true, showsSeparator: index + 1 < visibleChats.count))
@@ -691,7 +691,7 @@ struct PadProjectOutline: View {
             Button {
                 createTask(project)
             } label: {
-                Label("新建 Task", systemImage: "plus")
+                Label("新建会话", systemImage: "plus")
             }
             .disabled(entityCommands.isBusy)
             Divider()
@@ -737,7 +737,7 @@ struct PadProjectOutline: View {
         Button {
             fullyExpandedProjectIDs.insert(projectID)
         } label: {
-            Label("展开其余 \(hiddenCount) 个 Task", systemImage: "chevron.down")
+            Label("展开其余 \(hiddenCount) 个会话", systemImage: "chevron.down")
                 .font(isPhone ? .caption : .system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, rowPadding)
@@ -745,7 +745,7 @@ struct PadProjectOutline: View {
         }
         .buttonStyle(.corptieInline)
         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent + 24)
-        .accessibilityLabel("展开全部 Task，还剩 \(hiddenCount) 个")
+        .accessibilityLabel("展开全部会话，还剩 \(hiddenCount) 个")
     }
 
     private func hierarchyTaskRow(_ task: ClientTask, session: ClientSession, layout: PadSessionListRow) -> some View {
@@ -790,7 +790,7 @@ struct PadProjectOutline: View {
                     }
                     .buttonStyle(.corptieInline)
                     .disabled(hasSearch)
-                    .accessibilityLabel("\(expanded ? "收起" : "展开")\(task.title)的子任务")
+                    .accessibilityLabel("\(expanded ? "收起" : "展开")\(task.title)的子会话")
                     .accessibilityValue(expanded ? "已展开" : "已收起")
                     .accessibilityIdentifier("task-children-disclosure-\(task.id)")
                 }
@@ -823,14 +823,14 @@ struct PadProjectOutline: View {
         if workspace.taskChildrenLoading.contains(parent.id) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("正在加载子任务…").font(.caption).foregroundStyle(.secondary)
+                Text("正在加载子会话…").font(.caption).foregroundStyle(.secondary)
             }.frame(minHeight: 44)
                 .accessibilityIdentifier("task-children-loading-\(parent.id)")
         } else if let error = workspace.taskChildrenErrors[parent.id] {
             VStack(alignment: .leading, spacing: 2) {
                 Text(error).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("重试加载子任务") {
+                Button("重试加载子会话") {
                     Task { await workspace.loadTaskChildren(parent, connection: connection,
                         more: workspace.taskChildrenCursors[parent.id] != nil, force: true) }
                 }.font(.caption).frame(minHeight: 44).buttonStyle(.corptieInline)
@@ -840,7 +840,7 @@ struct PadProjectOutline: View {
             Button {
                 Task { await workspace.loadTaskChildren(parent, connection: connection, more: true) }
             } label: {
-                Label("加载更多子任务", systemImage: "chevron.down")
+                Label("加载更多子会话", systemImage: "chevron.down")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
@@ -848,7 +848,7 @@ struct PadProjectOutline: View {
                 .accessibilityIdentifier("task-children-more-\(parent.id)")
         } else if pending.isEmpty, workspace.loadedTaskChildrenVersions[parent.id] != nil,
                   (hierarchyProjection.childCountByParent[parent.id] ?? 0) == 0 {
-            Text(showingArchived ? "没有归档子任务" : "没有可显示的子任务")
+            Text(showingArchived ? "没有归档子会话" : "没有可显示的子会话")
                 .font(.caption).foregroundStyle(.secondary).frame(minHeight: 44)
         }
     }
@@ -896,10 +896,10 @@ struct PadProjectOutline: View {
                 Button("启动状态与恢复", systemImage: "arrow.clockwise") { startupRecoveryTask = task }
             }
             if task.hierarchy?.canCreateChild == true {
-                Button("新建子任务",systemImage:"plus") {createChild(task)}
+                Button("新建子会话",systemImage:"plus") {createChild(task)}
             }
             if let parentID = task.parentLogicalSessionId, let sessionID = workspace.detailSession(parentID)?.id {
-                Button("打开父任务",systemImage:"arrow.turn.up.left") {onOpenSession(sessionID)}
+                Button("打开父会话",systemImage:"arrow.turn.up.left") {onOpenSession(sessionID)}
             }
             Button {
                 onEntityRoute(.renameTask(task, session))
@@ -917,19 +917,19 @@ struct PadProjectOutline: View {
 
             Button {
                 Task {
-                    _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_restart", label: "重启 Task") { api, requestID in
+                    _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_restart", label: "重启会话") { api, requestID in
                         try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .restart, body: ClientEntityRequest(requestId: requestID))
                     }
                 }
             } label: {
-                Label("重启 Task", systemImage: "arrow.clockwise")
+                Label("重启会话", systemImage: "arrow.clockwise")
             }
             .disabled(isDeleting || entityCommands.isBusy || sessionID == nil)
 
             Button {
                 toggleTaskArchive(task)
             } label: {
-                Label(task.archived ? "恢复 Task" : "归档 Task", systemImage: "archivebox")
+                Label(task.archived ? "恢复会话" : "归档会话", systemImage: "archivebox")
             }
             .disabled(isDeleting || entityCommands.isBusy)
 
@@ -951,7 +951,7 @@ struct PadProjectOutline: View {
         let willArchive = !task.archived
         Task {
             _ = await entityCommands.run(connection, target: .task(task.id), kind: "task_archive",
-                                          label: willArchive ? "归档 Task" : "恢复 Task") { api, requestID in
+                                          label: willArchive ? "归档会话" : "恢复会话") { api, requestID in
                 try await api.taskCommand(logicalSessionID: task.logicalSessionId, command: .archive,
                     body: ClientTaskArchive(requestId: requestID, archived: willArchive))
             }
@@ -1173,7 +1173,7 @@ private struct PadPairedProjectTasks: View {
                 Text(error).font(.caption).foregroundStyle(.secondary)
                 Button("重试") { retry += 1 }.buttonStyle(.corptieAction)
             } else if tasks.isEmpty {
-                Text("暂无进行中的 Task").font(.caption).foregroundStyle(.secondary)
+                Text("暂无进行中的会话").font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(tasks) { task in
                     Button { editTask(task) } label: {

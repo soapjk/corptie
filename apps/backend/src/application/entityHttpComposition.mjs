@@ -8,7 +8,7 @@ export function createEntityHttpRoutes({
   requestedProviderId, createSessionThroughApplication, backgroundAgentService,
   skillRegistryService, inspectTaskWorktree, reclaimTaskWorktree, taskDeletionService,
   restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes, taskExecutionOrchestrator,
-  taskCompletionService, sessionTitleReservations, emitEvent
+  childDeliveryApprovalService, sessionTitleReservations, emitEvent
 }) {
   return function handleEntityRoutes({ request, response, url }) {
     return handleEntityHttpRequest({
@@ -49,7 +49,7 @@ export function createEntityHttpRoutes({
     restartTask: restartTaskForEntityRoutes,
     setTaskArchived: setTaskArchivedForEntityRoutes,
     restoreTaskExecution: (taskId) => taskExecutionOrchestrator.restore(taskId),
-    taskCompletionService,
+    childDeliveryApprovalService,
     resolveAgentAvailability: (agent) => {
       return { status: "available", reason: null };
     },

@@ -10,7 +10,7 @@ const text = (value, max = 2000) => {
 };
 const states = new Set(["pending", "inProgress", "completed", "blocked"]);
 
-// Task-owned plans; only explicitly enabled runtimes participate in Session continuation.
+// Each plan tracks one instruction. Only explicitly enabled plans can continue the Session.
 export class ExecutionChecklistService {
   constructor({ store, changed = () => {}, clock = () => new Date().toISOString() }) {
     Object.assign(this, { store, changed, clock });
@@ -51,17 +51,19 @@ export class ExecutionChecklistService {
     const authorized = this.authorizedSession(context);
     const { session } = authorized;
     const operation=this.store.getRunningAgentTaskForSession(session.id);
-    return { ...authorized,
+    return { ...authorized, sourceOperationId: operation?.taskId ?? null,
       instructionId:operation?.source?.checklistContinuation?.instructionId??operation?.taskId??session.external?.activeTurnId,
       planId:operation?.source?.checklistContinuation?.planId??operation?.source?.executionPlanId??null };
   }
-  save(value, {makeCurrent=false} = {}) {
+  save(value, {initialRuntime = null} = {}) {
     value.completedCount = value.steps.filter(step => step.status === "completed").length;
     value.updatedAt = this.clock();
     this.repository.save(value);
-    const currentPlan = this.store.records.executionChecklist.currentPlan(value.taskId);
-    // Updating an older concurrent plan must not replace the current pointer.
-    if(makeCurrent||!currentPlan||currentPlan.planId===value.planId)this.store.records.executionChecklist.saveCurrentPlan(value);
+    // Only creation selects a plan. Concurrent revisions always update their own history.
+    if (initialRuntime) {
+      this.repository.saveRuntime(value.planId, initialRuntime);
+      this.store.records.executionChecklist.saveCurrentPlan(value);
+    }
     // Stable timeline identity within a batch; a new batch retains the closed
     // predecessor as a historical item. Closing only changes presentation.
     const logical = this.store.getLogicalSession(value.logicalSessionId);
@@ -85,18 +87,17 @@ export class ExecutionChecklistService {
       || (taskId && (!task || task.parent_task_id !== parentTaskId || task.project_id !== parent?.project_id));
     if (invalid) {
       if (strict) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID", 403);
-      return { ...assignment, title: "关联任务不可用", status: "unavailable" };
+      return { ...assignment, title: "关联会话不可用", status: "unavailable" };
     }
     const session = task?.current_session_id && this.store.getSession(task.current_session_id);
     let title = task?.title;
     if (!title && dispatch?.request_json) {
       try { title = JSON.parse(dispatch.request_json).creation?.title; } catch {}
     }
-    return { ...assignment, taskId, title: title ?? "正在创建子任务",
+    return { ...assignment, taskId, title: title ?? "正在创建子会话",
       sessionId: session?.id ?? null,
-      status: task?.lifecycle_state === "done" ? "done"
-        : ["running", "blocked"].includes(session?.status) ? session.status
-        : dispatch?.status ?? session?.status ?? task?.lifecycle_state ?? "pending",
+      status: ["running", "blocked"].includes(session?.status) ? session.status
+        : dispatch?.status ?? session?.status ?? "pending",
       reason: dispatch?.error_message ?? null };
   }
   display(value, enrichAssignments = true) {
@@ -126,14 +127,14 @@ export class ExecutionChecklistService {
     const operationId = text(input.operationId, 200);
     const allowed = ["operationId", "expectedRevision", "action", "itemId", "text", "condition", "status", "reason", "position", "steps", "itemIds", "taskId", "dispatchId", "planId", "phase", "dependsOnStepIds", "executionEnabled"];
     if (Object.keys(input).some(key => !allowed.includes(key))) fail("CHECKLIST_UNKNOWN_FIELD", 400);
-    let value, receipt, archived;
+    let value, receipt, archived, initialRuntime;
     this.store.runInTransaction(() => {
-      value = this.read(taskId,input.planId?{planId:input.planId}:{});
       const replay = this.store.records.executionChecklist.operationReceipt(taskId, operationId);
       if (replay) {
         if (!isDeepStrictEqual(replay.request, input)) fail("CHECKLIST_OPERATION_CONFLICT");
         receipt = replay.receipt; value=this.read(taskId,receipt.planId?{planId:receipt.planId}:{});return;
       }
+      value = this.read(taskId,input.planId?{planId:input.planId}:{});
       if ((value?.revision ?? 0) !== input.expectedRevision) fail("CHECKLIST_STALE_REVISION");
       const owner=context.ownerLogicalSessionId??context.logicalSessionId;
       if (value && owner && value.logicalSessionId !== owner) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
@@ -142,7 +143,8 @@ export class ExecutionChecklistService {
         const steps = input.steps;
         if (!Array.isArray(steps) || steps.length < 1 || steps.length > 200) fail("CHECKLIST_INVALID_STEPS", 400);
         const previousRevision = value?.revision ?? 0;
-        const sourceOperationId=context.sourceOperationId??this.store.getRunningAgentTaskForSession(this.store.getLogicalSession(context.logicalSessionId)?.legacySessionId)?.taskId??null;
+        const sourceOperationId = Object.hasOwn(context, "sourceOperationId") ? context.sourceOperationId
+          : this.store.getRunningAgentTaskForSession(this.store.getLogicalSession(context.logicalSessionId)?.legacySessionId)?.taskId ?? null;
         const instructionRoot=sourceOperationId&&this.instructionRoot?.(sourceOperationId);
         const request = this.store.records.executionChecklist.shadowRequest(context.logicalSessionId, owner);
         const previousPlanId = value?.planId;
@@ -161,10 +163,9 @@ export class ExecutionChecklistService {
           lifecycle: "active", stopReason: null, explanation: null, createdAt: this.clock(), updatedAt:this.clock(), steps: steps.map((step, ordinal) => ({
             stepId: `item:${randomUUID()}`, ordinal, text: text(step.text), condition: step.condition ? text(step.condition) : "",
             status: "pending", reason: null,phase:step.phase??"implementation",dependsOnStepIds:step.dependsOnStepIds??[] })) };
-        this.repository.save(value);
-        this.repository.saveRuntime(value.planId,{enabled:context.model===true&&input.executionEnabled!==false,state:'idle',generation:0,
+        initialRuntime = {enabled:context.model===true&&input.executionEnabled!==false,state:'idle',generation:0,
           responsibleSessionId:coordinationDelegation(this.store,context.logicalSessionId)?.kind==='request-shadow'?owner:context.logicalSessionId,ownerSessionId:owner,pauseReason:null,nextStepIds:[],
-          instructionId:value.instructionId,sourceOperationId});
+          instructionId:value.instructionId,sourceOperationId};
       } else if (input.action === "close") {
         if (!value) fail("CHECKLIST_NOT_FOUND", 404);
         value.closed = true;
@@ -235,13 +236,13 @@ export class ExecutionChecklistService {
       value.revision++;
       if(value.steps.some(step=>!['implementation','verification','delivery'].includes(step.phase??'implementation')))fail('CHECKLIST_INVALID_PHASE',400);
       validateChecklistDependencies(value.steps);
-      this.save(value,{makeCurrent:input.action==='create'});
+      this.save(value, {initialRuntime});
       receipt = { operationId, revision: value.revision, planId:value.planId };
       this.store.records.executionChecklist.recordReceipt(taskId, operationId, input, receipt);
     });
     if (archived) this.publish(archived);
     this.publish(value);
-    return this.result(this.read(taskId,{planId:value.planId}), receipt);
+    return this.result(value, receipt);
   }
 
   control(taskId, input, user = {}) {

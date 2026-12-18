@@ -462,7 +462,7 @@ extension UnifiedConsoleView {
         }
         Divider()
         if ClientWorkspaceScope.isScoped(project.id) {
-            Button(L10n("刷新任务"), systemImage: "arrow.clockwise") { Task { await deviceProjects.load(project.id) } }
+            Button(L10n("刷新会话"), systemImage: "arrow.clockwise") { Task { await deviceProjects.load(project.id) } }
         } else {
             Button(L10n("编辑"), systemImage: "square.and.pencil") { projectPendingEdit = project }
             Divider()
@@ -583,7 +583,7 @@ extension UnifiedConsoleView {
         guard let selectedProjectId else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return entityClient.tasks
-            .filter { ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.projectId == selectedProjectId && $0.lifecycleState != "done" && $0.archived != true }
+            .filter { ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.projectId == selectedProjectId && $0.archived != true }
             .filter { task in
                 query.isEmpty
                     || task.title.localizedCaseInsensitiveContains(query)

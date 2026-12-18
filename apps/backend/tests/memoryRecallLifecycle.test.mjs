@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -322,6 +323,25 @@ function recallDispatchPorts(seed) {
   return { store, hubService, recallService, sessionBindingRepository };
 }
 
+// Standalone audit writes intentionally run outside the Provider latency path.
+// Wait for settlement before draining the projection worker in these tests.
+async function sendWithAudit(service, sessionId, message) {
+  const audit = service.standaloneMemoryAudit;
+  const settled = Promise.withResolvers();
+  service.standaloneMemoryAudit = {
+    stage: (...args) => audit.stage(...args).catch(error => {
+      settled.reject(error);
+      throw error;
+    }),
+    settle: (...args) => audit.settle(...args).then(settled.resolve, settled.reject)
+  };
+  try {
+    await Promise.all([service.sendMessage(sessionId, message), settled.promise]);
+  } finally {
+    service.standaloneMemoryAudit = audit;
+  }
+}
+
 async function drainDispatchAudits(store) {
   // Standalone sends return before staging and settlement finish. An empty
   // snapshot while either write is in flight does not mean the drain is done.
@@ -437,6 +457,7 @@ test("opening a v24 database without preference indexes backfills existing rules
     createRecallProjectChat(f, id, f.scope.projectId);
     const preference = memory(f.store, { kind: "preference", ownerType: "project", ownerId: f.scope.projectId,
       content: "Always include a concise summary.", appliesTo: ["all"], deliveryMode: "applicable_preference" });
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run(`DROP TABLE memory_preference_terms;
       DROP TABLE memory_preference_rules;
       DELETE FROM data_migrations WHERE migration_id='preference-selection-explicit-writes-v2';
@@ -457,7 +478,7 @@ test("opening a v24 database without preference indexes backfills existing rules
       sessionBindingRepository, memoryRecallService: recallService, assertForkDispatchAllowed: () => {},
       assertSessionRecoveryMessageBoundary: () => {}, resolveContextReferences: async () => null,
       mcpAssignmentRevisionForAgent: () => null, emitEvent: () => {} });
-    await service.sendMessage(id, { text: "继续" });
+    await sendWithAudit(service, id, { text: "继续" });
     assert.equal(prompts.length, 1);
     assert.ok(prompts[0].includes(preference.content));
     await drainDispatchAudits(store);
@@ -515,7 +536,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
       mcpAssignmentRevisionForAgent: () => null,
       emitEvent: () => {}
     });
-    await service.sendMessage(sessionId, { text: "提交之前怎么验证？" });
+    await sendWithAudit(service, sessionId, { text: "提交之前怎么验证？" });
     assert.deepEqual(f.store.listMemoryRecallAudit({ sessionId }), []);
     await drainDispatchAudits(store);
     assert.match(providerContext.prompt, /以后提交代码前先运行本地测试/);
@@ -524,7 +545,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
     assert.equal(presented.phase, "applicable_preference");
     assert.equal(presented.injectionStatus, "provider_accepted");
     assert.equal(presented.selectedEntries[0].content, "以后提交代码前先运行本地测试");
-    await service.sendMessage(sessionId, { text: "提交之前怎么验证？" });
+    await sendWithAudit(service, sessionId, { text: "提交之前怎么验证？" });
     await drainDispatchAudits(store);
     const nextAudit = f.store.listMemoryRecallAudit({ sessionId }).find(a => a.id !== audit.id && a.selectedIds.includes(candidate.id));
     assert.equal(nextAudit.phase, "applicable_preference");
@@ -572,8 +593,8 @@ test("user-saved Global preferences reach existing Sessions across Projects on u
         memoryTopicService: { cachedProfile: () => ({ topics: ["programming"], contexts: ["development"] }) },
         resolveContextReferences: async () => null,
         mcpAssignmentRevisionForAgent: () => null, emitEvent: () => {} });
-      await service.sendMessage(session.id, { text: "hi" });
-      await service.sendMessage(session.id, { text: "ok" });
+      await sendWithAudit(service, session.id, { text: "hi" });
+      await sendWithAudit(service, session.id, { text: "ok" });
       await drainDispatchAudits(store);
       const audits = f.store.listMemoryRecallAudit({ sessionId: session.id });
       const pinned = audits.filter((audit) => audit.phase === "applicable_preference");
@@ -780,7 +801,7 @@ test("reliable dispatch switches scoped rules without reintroducing an excluded 
       assertForkDispatchAllowed:()=>{}, assertSessionRecoveryMessageBoundary:()=>{},
       resolveContextReferences: async()=>null, mcpAssignmentRevisionForAgent:()=>null, emitEvent:()=>{} });
     for (const text of ["为什么这个展开按钮还在左边？","现在看后端投递队列","iOS 消息列表展开交互"]) {
-      await service.sendMessage(id,{text});
+      await sendWithAudit(service, id,{text});
     }
     await drainDispatchAudits(store);
     for (const [i, selected] of [[0,[button,general]],[1,[queue,general]],[2,[mobile,button,general]]]) {

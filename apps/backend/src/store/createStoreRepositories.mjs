@@ -131,7 +131,6 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       getProject: (...args) => ports.getProject(...args),
       getWorkspace: (...args) => ports.getWorkspace(...args),
       getGitRepositoryForWorkspace: (...args) => ports.getGitRepositoryForWorkspace(...args),
-      listSessionsByTask: (...args) => ports.listSessionsByTask(...args),
       hasPendingScheduledWakeForTask: (...args) => ports.hasPendingScheduledWakeForTask(...args),
       recordRejectedTaskCompletionBypass: (...args) => ports.recordRejectedTaskCompletionBypass(...args),
       getSession: (...args) => ports.getSession(...args),

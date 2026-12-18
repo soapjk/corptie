@@ -254,7 +254,7 @@ export function Workbench({ host, navigation }: { host: Host; navigation?: Navig
         <IconButton label={archive ? '返回活动会话' : '查看归档会话'} aria-pressed={archive}
           onClick={() => { searching(false); setArchive(!archive) }}><Archive size={16}/></IconButton>
       </header>
-      {search && <Field autoFocus value={query} onChange={setQuery} label="搜索项目、任务和聊天记录"/>}
+      {search && <Field autoFocus value={query} onChange={setQuery} label="搜索项目和会话记录"/>}
       {!archive && <button className="create-session" aria-label="新建会话" disabled={!initialProject}
         onClick={() => setCreation(initialProject)}><SquarePen size={15}/>新建</button>}
       {results && <Find key={query.trim()} query={query.trim()} pick={pick}/>}

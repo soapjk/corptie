@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -590,6 +591,7 @@ test("migration quarantines old extracted candidates and keeps a rollback audit"
       sourceSessionId: "session:a", promotionStatus: "candidate", trustLevel: "untrusted" });
     f.store.db.run("DELETE FROM data_migrations WHERE migration_id = ?",
       ["memory-model-extraction-quarantine-v2"]);
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run("PRAGMA user_version = 0");
     await f.store.close();
     f.store = new CorptieStore({ dbPath: join(f.directory, "store.sqlite"),

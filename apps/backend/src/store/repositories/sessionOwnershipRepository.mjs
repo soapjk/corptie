@@ -1,3 +1,4 @@
+import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { createHash } from 'node:crypto';
 // Task operations still address resources by ID. Resolve that ID from the
 // actual parent route, never from an independently stored historical edge.
@@ -10,8 +11,9 @@ const parentResourceSQL = `(SELECT COALESCE(parent.historical_task_id, owner.tas
 // Use the same resource lookup for dispatch, delivery and reclamation. A
 // reservation or a retired resource can exist without a live session. Keep
 // the immutable allocation receipt for those stages and for cleanup.
-export function readTaskResource(selectOne, id, { includeDeleted = false } = {}) {
+export function readTaskResource(selectOne, id, { includeDeleted = false, includeDeliveryRevision = false } = {}) {
   const row = selectOne(`SELECT t.*, l.parent_logical_session_id AS session_parent,
+      ${includeDeliveryRevision ? "(SELECT binding_revision FROM task_delivery_worktrees WHERE task_id=t.id) AS delivery_revision," : ""}
       CASE WHEN l.project_id=t.project_id AND l.parent_logical_session_id IS NOT NULL THEN ${parentResourceSQL} END AS resolved_parent
     FROM task_presentation t LEFT JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
       AND l.deleted_at IS NULL
@@ -154,7 +156,7 @@ export class SessionOwnershipRepository {
   }
 
   patchOwnedSessionMetadata(logicalSessionId, input, expectedRoutingVersion) {
-    const columns = { title: 'title', priority: 'priority', lifecycleState: 'lifecycle_state',
+    const columns = { title: 'title', priority: 'priority',
       mainAgentId: 'role_id', autoTitleEnabled: 'auto_title_enabled', coordinationEnabled: 'coordination_enabled', archived: 'archived' };
     const titleSessionId = input?.titleSessionId;
     if (titleSessionId !== undefined && (typeof titleSessionId !== 'string' || !titleSessionId.trim() || typeof input.title !== 'string'))
@@ -165,22 +167,23 @@ export class SessionOwnershipRepository {
     for (const [key,value] of entries) {
       const valid = key === 'title' ? typeof value === 'string' && value.trim().length > 0 && value.length <= 512
         : key === 'priority' ? ['low','medium','high','urgent'].includes(value)
-        : key === 'lifecycleState' ? ['todo','in_progress','done'].includes(value)
         : key === 'mainAgentId' ? value === null || typeof value === 'string' && value.length > 0
         : typeof value === 'boolean';
       if (!valid) throw Object.assign(new Error('INVALID_SESSION_COMMAND'), { statusCode: 400 });
     }
     this.runInTransaction(() => {
       const db = this.getDatabase();
+      if (input.archived && this.selectOne(`SELECT 1 FROM logical_sessions l JOIN sessions s ON s.id=l.legacy_session_id
+          WHERE l.logical_session_id=? AND ${sessionArchiveBlocked}`,[logicalSessionId]))
+        throw Object.assign(new Error("会话还有执行或排队消息。"),{code:"TASK_ARCHIVE_BUSY",statusCode:409});
       const roleGuard = Object.hasOwn(input,'mainAgentId') ? ` AND (active_thread_id IS NULL OR role_id IS ?)
         AND (? IS NULL OR EXISTS(SELECT 1 FROM agents a JOIN project_contributors pc ON pc.agent_id=a.agent_id
           WHERE a.agent_id=? AND a.status<>'inactive' AND pc.project_id=logical_sessions.project_id))` : '';
       const metadata = titleSessionId === undefined ? entries : entries.filter(([key]) => key !== 'title');
       db.run(`UPDATE logical_sessions SET ${metadata.map(([key]) => columns[key]+'=?,').join('')}
         updated_at=?,ownership_revision=ownership_revision+1 WHERE logical_session_id=? AND routing_version=? AND deleted_at IS NULL
-        AND (? IS NULL OR ? <> 'done' OR lifecycle_state='done')${roleGuard}`,
+        ${roleGuard}`,
       [...metadata.map(([,value]) => typeof value === 'boolean' ? Number(value) : value),new Date().toISOString(),logicalSessionId,expectedRoutingVersion,
-        input.lifecycleState ?? null,input.lifecycleState ?? null,
         ...(roleGuard ? [input.mainAgentId,input.mainAgentId,input.mainAgentId] : [])]);
       if (db.getRowsModified() !== 1) throw Object.assign(new Error('SESSION_REVISION_CONFLICT_OR_ROLE_BUSY'), { statusCode: 409 });
       if (titleSessionId !== undefined) {

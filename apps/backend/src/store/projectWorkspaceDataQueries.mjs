@@ -29,8 +29,7 @@ export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.sel
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readConflictDecisionWait(store, taskId, sessionId, instructionId) {
   if (!taskId || !sessionId || !instructionId) return null;
-  const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?", [taskId]);
-  const saved = row && JSON.parse(row.body_json);
+  const saved = store.records.executionChecklist.currentPlan(taskId);
   const plan = saved?.instructionId === instructionId &&
     store.getLogicalSession(saved.logicalSessionId)?.legacySessionId === sessionId ? saved : null;
   const completed = plan?.lifecycle === "completed" ? plan : null;

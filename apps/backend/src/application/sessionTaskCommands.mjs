@@ -1,21 +1,31 @@
-// Authenticated Session-scoped Task commands. Agent IDs here are binding
-// resources from the existing tool contract, not independent authorization actors.
-export function createSessionTaskCommands({
-  store, collaborationCore, projectService, taskCompletionService, presentTaskForClient
-}) {
+import { parseAcceptanceAssessment } from "./taskAcceptance.mjs";
+
+// These tools use the authenticated route. They never build a client projection.
+export function createSessionTaskCommands({store, projectService}) {
   async function reportTaskAcceptanceForAgent(agentId, input = {}, metadata = {}) {
     const { sessionId, task, expectedExecution } = await resolveBoundTaskForAgent(agentId, metadata);
-    return presentTaskForClient(await projectService.recordAcceptanceAssessment(task.id, {
+    const updated = await projectService.recordAcceptanceAssessment(task.id, {
       sourceSessionId: sessionId,
       expectedExecution,
       results: input.results,
       ...(input.integrationSnapshotId ? {integrationSnapshotId:input.integrationSnapshotId} : {})
-    }));
+    });
+    return { logicalSessionId: expectedExecution.logicalSessionId,
+      acceptanceAssessment: parseAcceptanceAssessment(updated.acceptance_assessment_json) };
   }
 
   async function getBoundTaskForAgent(agentId, _input = {}, metadata = {}) {
-    return presentTaskForClient((await resolveBoundTaskForAgent(agentId, metadata)).task);
+    const { task, expectedExecution } = await resolveBoundTaskForAgent(agentId, metadata, true);
+    return {
+      logicalSessionId: expectedExecution.logicalSessionId,
+      resourceId: task.id, parentResourceId: task.parent_task_id ?? null,
+      projectId: task.project_id, title: task.title,
+      revision: task.revision, resourceVersion: task.resource_version,
+      hierarchyRevision: task.hierarchy_revision, bindingRevision: task.delivery_revision ?? null,
+      acceptanceAssessment: parseAcceptanceAssessment(task.acceptance_assessment_json)
+    };
   }
+
   async function captureTaskIntegrationForAgent(agentId,input={},metadata={}) {
     const {task,sessionId,expectedExecution}=await resolveBoundTaskForAgent(agentId,metadata);
     return projectService.integrationAcceptance.captureSnapshot(task.id,input,{revalidate:async()=>{
@@ -26,43 +36,13 @@ export function createSessionTaskCommands({
     }});
   }
 
-  function resolveBoundTaskForAgent(agentId, metadata = {}) {
+  function resolveBoundTaskForAgent(agentId, metadata = {}, includeDeliveryRevision = false) {
     const scope = Object.fromEntries(["sessionId", "logicalSessionId", "providerBindingId", "bindingId", "routingVersion", "taskId"].map(key => [key, metadata[key] ?? null]));
-    return store.readBoundTaskForActor(agentId, scope);
-  }
-
-  async function reviseTaskForSession(agentId, input = {}, metadata = {}) {
-    const scope = Object.fromEntries(["sessionId", "logicalSessionId", "providerBindingId", "bindingId", "routingVersion", "taskId"].map(key => [key, metadata[key] ?? null]));
-    const result = await store.reviseBoundTaskForActor(agentId, input, scope);
-    return { task: await presentTaskForClient(result.task), snapshot: result.snapshot };
-  }
-
-  async function completeTaskForSession(agentId, input = {}, metadata = {}) {
-    const requestedSessionId = String(metadata.sessionId ?? "").trim();
-    const logicalSessionId = String(metadata.logicalSessionId ?? "").trim();
-    if (!requestedSessionId || !logicalSessionId) {
-      const error = new Error("Task completion requires an authenticated logical Session scope.");
-      error.code = "SESSION_SCOPE_REQUIRED";
-      throw error;
-    }
-    const { task, expectedExecution } = await resolveBoundTaskForAgent(agentId, {
-      ...metadata, sessionId: requestedSessionId, logicalSessionId
-    });
-    const result = await taskCompletionService.completeFromSession(input, {
-      ...expectedExecution,
-      taskId: task.id,
-      turnId: metadata.turnId ?? null
-    });
-    return {
-      task: await presentTaskForClient(result.task),
-      operation: result.operation,
-      idempotentReplay: result.idempotentReplay
-    };
+    return store.readBoundTaskForActor(agentId, scope, includeDeliveryRevision);
   }
 
   return {
     reportTaskAcceptanceForAgent, getBoundTaskForAgent,
-    captureTaskIntegrationForAgent,
-    reviseTaskForSession, completeTaskForSession
+    captureTaskIntegrationForAgent
   };
 }

@@ -25,8 +25,7 @@ export function createHostToolCatalog({
   getProjectCodeApplicationService,
   sessionCollaborationV2Enabled, port, skillRegistryService,
   scheduledSessionTaskService, getBoundTaskForAgent,
-  reportTaskAcceptanceForAgent, completeTaskForSession, captureTaskIntegrationForAgent,
-  reviseTaskForSession, sceneService,
+  reportTaskAcceptanceForAgent, captureTaskIntegrationForAgent, sceneService,
   getToolMaterializationPort, getPlatformOperationService,
   getProjectChatOperationService, getSessionMailboxService, contextReadService, mcpRegistryService, onIntegrationChanged
 }) {
@@ -105,15 +104,13 @@ export function createHostToolCatalog({
     },
     {
       id: "task-acceptance",
-      domainRevision: "2",
+      domainRevision: "3",
       tools: taskAcceptanceDynamicTools,
       authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
       execute: (input) => callTaskAcceptanceDynamicTool({
         getBoundTask: getBoundTaskForAgent,
         reportAcceptance: reportTaskAcceptanceForAgent,
-        captureIntegration: captureTaskIntegrationForAgent,
-        completeTask: completeTaskForSession,
-        reviseTask: reviseTaskForSession
+        captureIntegration: captureTaskIntegrationForAgent
       }, input)
     },
     {

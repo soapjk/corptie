@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import {drainCoordinationTestEffects,committedProductEvents} from './helpers/coordinationEffectsTest.mjs';
 import {CoordinationEffectDispatcher} from "../src/application/coordinationEffectDispatcher.mjs";
 import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
@@ -675,12 +676,12 @@ test("ordinary coordination context exposes useful children without an extra pla
   const task = { id: "task:parent", coordination_enabled: 0 };
   const empty = buildTaskCoordinationContext(task, { children: [], dispatches: [] });
   assert.match(empty, /delegate independent modules when useful/);
-  assert.match(empty, /Prefer Corptie child Tasks/);
+  assert.match(empty, /Prefer Corptie child Sessions/);
   assert.match(empty, /Provider-native subagents may assist local reading or review/);
   assert.match(empty, /without an extra planning call or explicit user request to create children/);
   assert.match(empty, /without an extra planning call/);
   assert.doesNotMatch(empty, /Current bounded child\/dispatch index/);
-  assert.match(buildTaskCoordinationContext({parent_task_id:task.id}, {}), /corptie_child_deliver with your bound Task ID/);
+  assert.match(buildTaskCoordinationContext({parent_task_id:task.id}, {}), /corptie_child_deliver with your bound resource ID/);
   const populated = buildTaskCoordinationContext(task, { children: [{ id: "task:existing", title: "已有工作" }], dispatches: [] });
   assert.match(populated, /task:existing/);
   assert.match(populated, /Reuse suitable children and pending dispatches/);
@@ -5067,6 +5068,7 @@ test("an unattempted delivery rejected by reclamation settles live and after mig
   assert.equal(f.store.getMessageDeliveryForMessage(messageId).status,"failed");
   f.store.db.run("UPDATE message_deliveries SET status='queued' WHERE message_id=?",[messageId]);
   f.store.db.run("DELETE FROM data_migrations WHERE migration_id='task-auto-reclaim-and-rejected-mail-v1'");
+  prepareLegacySchemaFixture(f.store.db);
   f.store.db.run("PRAGMA user_version=6");
   assert.equal(f.store.migrate(),true);
   assert.equal(f.store.getMessageDeliveryForMessage(messageId).status,"failed");

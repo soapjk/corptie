@@ -17,8 +17,8 @@ const DOMAIN_PROFILES = Object.freeze({
     "corptie_collaboration_channel_open"
   ),
   "task-acceptance": profile(
-    ["task acceptance", "acceptance", "bound task", "task definition", "project item acceptance", "验收", "任务验收", "绑定任务", "任务定义", "工作项验收"],
-    "corptie_task_get_bound"
+    ["session acceptance", "acceptance", "bound session", "session scope", "验收", "会话验收", "会话范围", "绑定会话"],
+    "corptie_session_get_bound"
   ),
   "project-code": profile(
     ["project code", "code search", "source snapshot", "代码", "代码搜索", "源码快照"],
@@ -146,12 +146,12 @@ function profile(aliases, recommendedTool) {
 // Discovery metadata is code-owned and shared by Host/MCP search and turn context.
 // It is not an execution grant or a second tool registry.
 const CAPABILITY_SUMMARIES = Object.freeze({
-  collaboration: "普通 Task/子任务与伴随 Worker Session；会话 Channel 通信。不是 Automation。",
-  "task-acceptance": "读取、修订和验收绑定 Task；不创建新 Task。",
+  collaboration: "创建会话、委派子会话和发送协作消息。",
+  "task-acceptance": "读取当前会话范围、记录集成版本和验收证据。",
   "execution-checklist": "保存执行清单、更新事项进度；Markdown 勾选列表不会创建清单卡片。",
   "scheduled-tasks": "Automation：定时、提醒、监控进程退出；不是普通 Task。",
   artifacts: "管理文档 Artifact 与安全物化；不等于 Git 追踪授权。",
-  workspace: "仓库、Workspace、Worktree；不改变 Task 绑定。"
+  workspace: "仓库、Workspace、Worktree；保留当前会话绑定。"
 });
 
 export function normalizeDiscoveryText(value) {

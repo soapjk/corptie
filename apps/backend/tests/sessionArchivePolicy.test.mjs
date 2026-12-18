@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import {
   resolveSessionArchiveState
 } from "../src/domain/sessionArchivePolicy.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 
 test("the shared archive policy varies by Session kind", () => {
   assert.deepEqual(
@@ -22,7 +23,7 @@ test("the shared archive policy varies by Session kind", () => {
       { sessionKind: "worker", archived: false },
       { taskStatus: "done" }
     ),
-    { archived: true, reason: "taskCompleted" }
+    { archived: false, reason: null }
   );
   assert.deepEqual(
     resolveSessionArchiveState({ sessionKind: "projectChat", archived: false }),
@@ -43,7 +44,7 @@ test("only Assistant Sessions allow manual archive operations", () => {
   }
 });
 
-test("Worker archive membership follows Task completion and publishes live State changes", async () => {
+test("Worker archive membership follows explicit archive actions and publishes live State changes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-session-archive-policy-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
@@ -69,6 +70,7 @@ test("Worker archive membership follows Task completion and publishes live State
       projectId: "work:one",
       taskId: "task:one"
     });
+    store.bindSessionToTask("session:worker","task:one","work:one");
     store.upsertSession({
       id: "session:assistant",
       title: "Assistant",
@@ -114,9 +116,15 @@ test("Worker archive membership follows Task completion and publishes live State
 
     let revision = (await sync.snapshot()).revision;
     const beforeArchive = store.getTask("task:one");
-    store.setTaskArchived("task:one", true);
+    const expected = { historicalSessionId:"session:worker", logicalSessionId:"logical:worker", routingVersion:1 };
+    for (const replacement of [{logicalSessionId:"logical:assistant"},{routingVersion:2},{historicalSessionId:"session:assistant"}]) {
+      assert.throws(() => store.setTaskArchived("task:one", true, {...expected,...replacement}),{code:"SESSION_BINDING_CHANGED"});
+    }
+    assert.equal(store.getSession("session:worker").archived,false);
+    store.setTaskArchived("task:one", true, expected);
+    assert.throws(() => store.setTaskArchived("task:one", true, {...expected, routingVersion: -1}), {code:"SESSION_BINDING_CHANGED"});
     assert.equal(store.getTask("task:one").lifecycle_state, beforeArchive.lifecycle_state);
-    assert.equal(store.getSession("session:worker").archiveReason, "taskArchived");
+    assert.equal(store.getSession("session:worker").archiveReason, "system");
     assert.deepEqual(store.listSessions({ archived: false }), []);
     assert.deepEqual((await sync.changesAfter(revision)).deletes.sessions, ["session:worker"]);
     assert.equal(store.listSessionPage({ archived: true, sessionKind: "worker", limit: 50 }).items.length, 1);
@@ -134,26 +142,21 @@ test("Worker archive membership follows Task completion and publishes live State
     store.hasPendingScheduledWakeForTask = originalPendingWake;
     assert.equal(store.getTask("task:one").archived, 0);
     revision = (await sync.snapshot()).revision;
-    const completionService = new TaskCompletionService({ store:projectWorkspaceTestStore(store) });
-    const receipt = await completionService.issueMacOSIntent("task:one", {
+    const completionService = new ChildDeliveryApprovalService({ store:projectWorkspaceTestStore(store) });
+    await assert.rejects(completionService.issueMacOSIntent("task:one", {
       requestId: "archive-completion-intent", interactionId: "archive-completion-click",
-      uiSurface: "task_completion_confirmation", displayedTaskId: "task:one",
-      displayedTaskTitle: "Work_item", displayedAcceptanceStatus: "not_assessed"
-    }, { type: "user", id: "user:local-macos" });
-    await completionService.completeFromMacOS("task:one", {
-      intentToken: receipt.intentToken, requestId: "archive-completion-intent",
-      idempotencyKey: "archive-completion"
-    });
-    const completedChanges = (await sync.changesAfter(revision));
-    assert.deepEqual(completedChanges.deletes.sessions, ["session:worker"]);
-    assert.deepEqual(completedChanges.deletes.tasks, ["task:one"], "completed tasks leave the resident projection");
-    assert.deepEqual(store.listSessions({ archived: false }), []);
-    assert.deepEqual(
-      store.listSessions({ archived: true })
-        .filter((session) => session.sessionKind === "worker")
-        .map(({ id, archived, archiveReason }) => ({ id, archived, archiveReason })),
-      [{ id: "session:worker", archived: true, archiveReason: "taskCompleted" }]
-    );
+      uiSurface: "task_completion_confirmation", displayedTaskId: "task:one"
+    }, { type: "user", id: "user:local-macos" }), { code: "CHILD_DELIVERY_REQUIRED" });
+    assert.equal(store.getSession("session:worker").archived, false);
+    assert.ok(!(await sync.changesAfter(revision)).deletes.sessions.includes("session:worker"));
+    store.enqueueAgentTask({ taskId: "follow-up", agentId: agent.agentId, sessionId: "session:worker",
+      kind: "user", priority: 0, text: "中英文", source: {type:"desktop"} });
+    assert.throws(() => store.setTaskArchived("task:one", true), { code:"TASK_ARCHIVE_BUSY" });
+    assert.equal(store.getAgentTask("follow-up").status, "queued");
+    assert.equal(store.getSession("session:worker").archived, false);
+    store.updateAgentTask("follow-up", { status: "cancelled" });
+    store.setTaskArchived("task:one", true, expected);
+    assert.equal(store.getLogicalSession("logical:worker").archived, true);
     const firstArchivePage = store.listSessionPage({ archived: true, limit: 1 });
     assert.equal(firstArchivePage.items.length, 1);
     assert.equal(firstArchivePage.hasMore, true);
@@ -188,8 +191,8 @@ test("Worker archive membership follows Task completion and publishes live State
     assert.deepEqual([...store.listSessionMessageCursors(["session:worker"]).keys()], ["session:worker"]);
     assert.deepEqual([...store.listLatestSessionMessageTimes(["session:worker"]).keys()], []);
 
-    revision = completedChanges.revision;
-    store.updateTask("task:one", { lifecycleState: "in_progress" });
+    revision = (await sync.snapshot()).revision;
+    store.setTaskArchived("task:one", false);
     const reopenedChanges = (await sync.changesAfter(revision));
     assert.deepEqual(reopenedChanges.upserts.sessions.map((session) => session.id), ["session:worker"]);
     assert.equal(reopenedChanges.upserts.sessions[0].archived, false);
@@ -201,4 +204,38 @@ test("Worker archive membership follows Task completion and publishes live State
     await store.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("v45 retains a historical archive, the original checklist and unattempted follow-up until manual restore", async t => {
+  const store = new CorptieStore({dbPath:":memory:", configPath:"/unused-archive-migration", manageProcessEnvironment:false});
+  t.after(() => store.close());
+  await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
+  const agent = store.createAgent({name:"Legacy"});
+  const project = store.createProject({name:"Legacy", contributorAgentIds:[agent.agentId]});
+  const task = store.createTask({title:"Legacy",projectId:project.id,mainAgentId:agent.agentId});
+  const sessionId = "session:old", logicalSessionId = "logical:old", now = new Date().toISOString();
+  store.createSession({id:sessionId,status:"complete",title:"Legacy",agentId:agent.agentId,provider:"test",
+    sessionKind:"worker",projectId:project.id,taskId:task.id});
+  store.createLogicalSessionRoute({logicalSessionId,legacySessionId:sessionId,providerThreadId:"old-thread",
+    providerSessionId:"old-native",providerId:"test",boundCwd:"/tmp",sessionName:"Legacy"});
+  store.enqueueAgentTask({taskId:"next",sessionId,agentId:agent.agentId,kind:"user",priority:100,
+    text:"中英文",source:{type:"desktop"}});
+  prepareLegacySchemaFixture(store.db);
+  store.db.run("PRAGMA user_version=45");
+  const plan = {planId:"plan",logicalSessionId,taskId:task.id,anchorTurnId:"initial",steps:[{status:"completed"}]};
+  store.db.run("INSERT INTO execution_checklists VALUES(?,?,?,?)",[task.id,logicalSessionId,JSON.stringify(plan),now]);
+  store.db.run("INSERT INTO task_completion_authorizations VALUES(?,?,?,?,?,?)",
+    ["old",task.id,project.id,"session_tool","nonce",now]);
+  store.db.run("UPDATE tasks SET lifecycle_state='done',completion_operation_id='old' WHERE id=?",[task.id]);
+  assert.equal(store.migrate(),true);
+  assert.equal(store.migrate(),false);
+  assert.equal(store.getSession(sessionId).archived,true);
+  assert.equal(store.getLogicalSession(logicalSessionId).archived,true);
+  assert.equal(store.getAgentTask("next").status,"queued");
+  assert.deepEqual(store.records.executionChecklist.currentPlan(task.id),plan);
+  store.setTaskArchived(task.id,false);
+  assert.equal(store.getSession(sessionId).archived,false);
+  assert.equal(store.getLogicalSession(logicalSessionId).activeBinding.providerSessionId,"old-native");
+  assert.equal(store.getAgentTask("next").status,"queued");
+  assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"),[]);
 });

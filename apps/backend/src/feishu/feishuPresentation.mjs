@@ -59,9 +59,9 @@ export function buildSessionListCard({
               content: `<font color='grey'>Agent：${escapeCardMarkdown(session.agentName || "未绑定")}</font>`,
               text_size: "notation"
             },
-            ...(session.taskTitle ? [{
+            ...(session.taskTitle && session.taskTitle !== session.title ? [{
               tag: "markdown",
-              content: `<font color='grey'>Task：${escapeCardMarkdown(session.taskTitle)}</font>`,
+              content: `<font color='grey'>会话标题：${escapeCardMarkdown(session.taskTitle)}</font>`,
               text_size: "notation"
             }] : [])
           ]

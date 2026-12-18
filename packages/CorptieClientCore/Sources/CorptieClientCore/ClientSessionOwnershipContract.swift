@@ -45,7 +45,7 @@ extension ClientSessionOwnershipContract {
               responseFields: ["schemaVersion", "logicalSessionId", "routingVersion", "task", "agents", "priorities", "actions"],
               consumers: ["ClientSessionAPI.taskManagement", "PadEntityMenus"]),
         .init(method: "PATCH", route: "sessions/:logicalSessionId/management",
-              requestFields: ["title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
+              requestFields: ["title", "priority", "mainAgentId", "autoTitleEnabled", "coordinationEnabled"],
               responseFields: ["id", "logicalSessionId", "projectId", "title", "lifecycleState", "executionStatus"],
               consumers: ["EntityAPIClient.updateCorptieTask"]),
         .init(method: "POST", route: "sessions/:logicalSessionId/:command",
@@ -125,7 +125,7 @@ extension ClientSessionOwnershipContract {
         "executionChecklistService.mjs": ["corptie_execution_checklist_manage"],
         "verification": ["corptie_verification"],
         "collaboration": ["corptie_child_deliver", "corptie_child_reclaim", "corptie_collaboration_channel_open", "corptie_collaboration_message_send"],
-        "integration": ["corptie_task_capture_integration"]
+        "integration": ["corptie_session_capture_integration"]
     ]
     // Backend invariants: resolve ownership once from authenticated invocation;
     // compare bindingId+routingVersion again inside the existing write transaction.
@@ -146,18 +146,21 @@ extension ClientSessionOwnershipContract {
     /// reauthorize mutations inside the transaction. Body sourceSessionId is
     /// provenance, never permission to impersonate the authenticated caller.
     public static let remainingEndpoints: [Endpoint] = [
+        .init(method: "POST", route: "sessions/:logicalSessionId/actions/archive",
+              requestFields: ["archived"], responseFields: ["id", "logicalSessionId", "archived"],
+              consumers: ["EntityAPIClient.setTaskArchived"]),
         .init(method: "POST", route: "sessions/:logicalSessionId/actions/delete",
               requestFields: ["mode", "deleteWorktree", "artifactDisposition", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration", "idempotencyKey", "acknowledgeDataLoss"],
               responseFields: ["existing deletion receipt and operation status"],
               consumers: ["EntityAPIClient.deleteCorptieTask"]),
-        .init(method: "POST", route: "sessions/:logicalSessionId/completion-intents",
+        .init(method: "POST", route: "sessions/:logicalSessionId/child-acceptance-intents",
               requestFields: ["requestId", "interactionId", "uiSurface", "displayedTaskId", "displayedTaskTitle", "displayedAcceptanceStatus (desktop)"],
               responseFields: ["logicalSessionId", "taskId", "intentToken", "requestId"],
-              consumers: ["EntityAPIClient.issueCorptieTaskCompletionIntent", "ClientTaskHierarchyAPI.prepareChildAcceptance"]),
-        .init(method: "POST", route: "sessions/:logicalSessionId/confirm-completion",
+              consumers: ["ClientTaskHierarchyAPI.prepareChildAcceptance"]),
+        .init(method: "POST", route: "sessions/:logicalSessionId/child-acceptance-confirmations",
               requestFields: ["intentToken", "requestId", "idempotencyKey"],
               responseFields: ["task", "childDelivery"],
-              consumers: ["EntityAPIClient.confirmCorptieTaskCompletion", "ClientTaskHierarchyAPI.acceptChild"]),
+              consumers: ["ClientTaskHierarchyAPI.acceptChild"]),
         .init(method: "POST", route: "sessions/:logicalSessionId/actions/restore",
               requestFields: [], responseFields: ["existing EntityCorptieTaskRestoreResult"],
               consumers: ["EntityAPIClient.restoreCorptieTaskExecution"]),

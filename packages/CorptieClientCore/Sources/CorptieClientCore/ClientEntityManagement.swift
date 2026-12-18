@@ -142,7 +142,6 @@ public struct ClientTaskUpdate: Codable, Sendable, Equatable {
     public var title: String?
     public var autoTitleEnabled: Bool?
     public var coordinationEnabled: Bool?
-    public var lifecycleState: String?
     public var priority: String?
     public var mainRoleId: String?
     public init(requestId: String? = nil) { self.requestId = requestId }
@@ -152,7 +151,7 @@ public struct ClientTaskUpdate: Codable, Sendable, Equatable {
         case title
         case autoTitleEnabled, titleSessionId
         case coordinationEnabled
-        case priority, lifecycleState
+        case priority
         case mainRoleId = "mainAgentId"
     }
 }

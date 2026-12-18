@@ -293,16 +293,17 @@ test("durable user-input claims reject duplicates and preserve answers across a 
   assert.deepEqual(JSON.parse(submitted.rawMetadataJSON).userInput.submittedAnswers, input.answers);
 });
 
-test("Session Task reads and revisions reject stale execution identities in the database Worker", { timeout: 40000 }, async t => {
+test("Session scope reads reject stale execution identities and cannot revise ownership", { timeout: 40000 }, async t => {
   const { store } = await fixture(t);
   const scope = { sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one", routingVersion: 1 };
-  const {task} = await store.readBoundTaskForActor("agent:events", scope);
+  const {task} = await store.readBoundTaskForActor("agent:events", scope, true);
+  assert.equal(task.delivery_revision, null);
   assert.equal(task.id, "task:one");
   assert.equal(task.title, "Events", "the bound Session owns the title");
   await assert.rejects(store.readBoundTaskForActor("agent:other", scope), { code: "SESSION_ACTOR_MISMATCH" });
   await assert.rejects(store.readBoundTaskForActor("agent:events", { ...scope, bindingId: "replaced" }), { code: "SESSION_BINDING_CHANGED" });
-  await assert.rejects(store.reviseBoundTaskForActor("agent:events", { sourceMessageId: "user:one", title: "Stale write" },
-    { ...scope, routingVersion: 99 }), { code: "SESSION_BINDING_CHANGED" });
+  assert.equal(store.reviseBoundTaskForActor,undefined);
+  await assert.rejects(store.readBoundTaskForActor("agent:events",{...scope,routingVersion:99}),{code:"SESSION_BINDING_CHANGED"});
   assert.equal((await store.getTask(task.id)).title, task.title);
 });
 

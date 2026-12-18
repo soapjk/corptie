@@ -2049,7 +2049,6 @@ final class PadWorkspace {
     }
 
     func rebuildGroups() {
-        // The desktop outline hides archived Tasks (`archived != true`) and completed Tasks (`lifecycleState != "done"`).
         // Also filter tasks whose bound currentSessionId is known unavailable (session was archived by effectiveSessionArchivedSQL).
         sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         if !modeReceipts.isEmpty {
@@ -2066,7 +2065,7 @@ final class PadWorkspace {
             }
         }
         tasksByProject = Dictionary(grouping: tasks.filter { task in
-            guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived && task.lifecycleState != "done" else { return false }
+            guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived else { return false }
             if let sessionID = task.logicalSessionId, !sessionID.isEmpty,
                sessionCursor == nil && activitySession(for: task) == nil {
                 return false

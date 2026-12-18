@@ -169,7 +169,7 @@ import { createSessionChannelDeliveryOperation } from "./application/sessionChan
 import { createCollaborationHttpRoutes } from "./application/collaborationHttpComposition.mjs";
 import { ProjectApplicationService } from "./application/projectApplicationService.mjs";
 import { createTaskAndSession } from "./application/taskCreationApplicationService.mjs";
-import { TaskCompletionService } from "./application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "./application/childDeliveryApprovalService.mjs";
 import { ChildTaskDeliveryService } from "./application/childTaskDeliveryService.mjs";
 let childTaskDeliveryService = null;
 let taskCoordinationService = null;
@@ -590,25 +590,10 @@ const projectService = new ProjectApplicationService({
 });
 const projectDiscussionService = new ProjectDiscussionApplicationService({ projectService, launch: (input) => launchProjectChatSession(input) });
 let sessionRuntimeReleaseService = null;
-const taskCompletionService = new TaskCompletionService({
-  store: domainStore,
-  onCompleted: (task, operation) => {
-    emitEvent("TaskChanged", {
-      action: operation.logicalSessionId ? "session-completion" : "user-intent-completion",
-      entity: task,
-      completionOperationId: operation.operationId
-    });
-    sessionRuntimeReleaseService?.releaseCompletedTaskSessions(task.id);
-  }
-});
 const {
   reportTaskAcceptanceForAgent, getBoundTaskForAgent,
-  captureTaskIntegrationForAgent,
-  reviseTaskForSession, completeTaskForSession
-} = createSessionTaskCommands({
-  store: domainStore, projectService, taskCompletionService,
-  presentTaskForClient: (task) => presentTaskForClient(task)
-});
+  captureTaskIntegrationForAgent
+} = createSessionTaskCommands({store: domainStore, projectService});
 const cleanupRepositoryArtifactCommitHook = path => cleanupArtifactCommitHook(path);
 const artifactService = new AsyncArtifactService({ store: domainStore,
   contentRootResolver: () => dataLocation.layout.artifactsDirectory });
@@ -908,8 +893,7 @@ const hostToolCatalog = createHostToolCatalog({
   getProjectCodeApplicationService: () => projectCodeApplicationService,
   sessionCollaborationV2Enabled, port, skillRegistryService,
   scheduledSessionTaskService, getBoundTaskForAgent,
-  reportTaskAcceptanceForAgent, completeTaskForSession, captureTaskIntegrationForAgent,
-  reviseTaskForSession, sceneService,
+  reportTaskAcceptanceForAgent, captureTaskIntegrationForAgent, sceneService,
   getToolMaterializationPort: () => toolMaterializationPort,
   getPlatformOperationService: () => platformOperationService,
   getSessionMailboxService: () => sessionMailbox,
@@ -2088,7 +2072,7 @@ childTaskDeliveryService = new ChildTaskDeliveryService({ store: domainStore, gi
     return childArtifactReadPool.readChildArtifacts(input);
   }
 });
-taskCompletionService.childDelivery = childTaskDeliveryService;
+const childDeliveryApprovalService = new ChildDeliveryApprovalService({store:domainStore,childDelivery:childTaskDeliveryService});
 projectService.childTaskDeliveryService = childTaskDeliveryService;
 shadowSessionService.deliverChild = taskId => childTaskDeliveryService.requestShadowDelivery(taskId);
 const childTaskReclamationService = new ChildTaskReclamationService({ store: domainStore,
@@ -2176,7 +2160,7 @@ async function closeCoordinationEffects() {
   const pool = childArtifactReadPool; childArtifactReadPool = null;
   await pool?.close();
 }
-projectService.taskCompletionService = taskCompletionService;
+projectService.childDeliveryApprovalService = childDeliveryApprovalService;
 async function syncSessionChannelDeliveriesIntoAgentWorkQueue() {
   let after = 0;
   do {
@@ -2787,7 +2771,7 @@ const handleEntityRoutes = createEntityHttpRoutes({
   requestedProviderId, createSessionThroughApplication, backgroundAgentService,
   skillRegistryService, inspectTaskWorktree, reclaimTaskWorktree, taskDeletionService,
   restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes, taskExecutionOrchestrator,
-  taskCompletionService, sessionTitleReservations, emitEvent
+  childDeliveryApprovalService, sessionTitleReservations, emitEvent
 });
 
 const backendHttpPorts = Object.freeze({

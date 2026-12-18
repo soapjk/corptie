@@ -41,7 +41,6 @@ export { fetchBotIdentity, formatFeishuFailureForLog } from "./feishuCliRuntime.
 import { isClearCommand } from "../commands/unifiedCommands.mjs";
 
 const pairingCodePattern = /^\d{6}$/;
-const completedTaskStatuses = new Set(["done", "complete", "completed"]);
 
 export class FeishuGatewayManager {
   constructor(options) {
@@ -635,7 +634,7 @@ export class FeishuGatewayManager {
     const lines = sessions.map((session, index) => {
       const marker = current?.sessionId === session.id ? "●" : "○";
       const agent = ` · Agent：${session.agentName || "未绑定"}`;
-      const task = session.taskTitle ? ` · Task：${session.taskTitle}` : "";
+      const task = session.taskTitle && session.taskTitle !== session.title ? ` · 会话标题：${session.taskTitle}` : "";
       return `${index + 1}. ${marker} ${session.title} · ${displayStatus(session.status)}${agent}${task}`;
     });
     return `会话列表：\n${lines.join("\n")}\n\n发送 /use 序号 切换，例如 /use 2`;
@@ -657,11 +656,10 @@ export class FeishuGatewayManager {
 
   async presentedSessions() {
     const sessions = await this.listSessions({ archived: false });
-    const presented = await Promise.all(sessions.filter((session) => session.archived !== true).map(async (session) => ({
+    return Promise.all(sessions.filter((session) => session.archived !== true).map(async (session) => ({
       ...session,
       ...(await this.describeSession(session) ?? {})
     })));
-    return presented.filter((session) => !isCompletedProjectSession(session));
   }
 
   async sendSessionListCard(botId, chatId, page = 0, notice = null) {
@@ -1168,13 +1166,6 @@ function feishuSource(botId, event) {
 function pairingHash(code) {
   return createHash("sha256").update(`corptie-feishu:${code}`).digest("hex");
 }
-
-function isCompletedProjectSession(session) {
-  const isWorker = session?.sessionKind === "worker" || Boolean(optionalText(session?.taskId));
-  return isWorker && completedTaskStatuses.has(optionalText(session?.taskStatus).toLowerCase());
-}
-
-
 
 function sentMessageId(result) {
   return result?.data?.message_id ?? result?.data?.message?.message_id ?? null;

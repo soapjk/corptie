@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -66,6 +67,7 @@ test("upgrade removes old Git command records and observations while preserving 
     store.enqueueEventOutbox({ ...effect, outboxId: "old-git", eventType: "git-command" });
     store.enqueueEventOutbox({ ...effect, outboxId: "keep-provider", eventType: "workspace-provider" });
     store.db.run("DELETE FROM data_migrations WHERE migration_id='retire-git-command-effects-v1'");
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=0");
     store.migrate();
     assert.equal(store.selectAll("SELECT outbox_id FROM event_outbox WHERE outbox_id='old-git'").length, 0);
