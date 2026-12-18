@@ -71,6 +71,7 @@ private struct AutomationTarget: Equatable {
 
 struct AutomationsView: View {
     private let router = AppTabRouter.shared
+    @ObservedObject private var sharedSidebar = MainSidebar.shared
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient = BackendClient.shared
     @ObservedObject private var scheduling = BackendClient.shared.scheduledTaskController
@@ -109,19 +110,10 @@ struct AutomationsView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let inlineSidebar = geometry.size.width >= 820 && sidebarState.isVisible
-            HStack(spacing: 0) {
-                if inlineSidebar {
-                    categoryList
-                        .frame(width: 284)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .background(WorkbenchStyle.sidebarColor)
-                    Divider()
-                }
+        Group {
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
-                        if !inlineSidebar {
+                if sharedSidebar.collapsed {
                             CorptiePicker(L10n("Automations"), selection: $category) {
                                 ForEach(AutomationCategory.allCases) { item in
                                     Text(item.title).tag(Optional(item))
@@ -131,9 +123,7 @@ struct AutomationsView: View {
                             .frame(maxWidth: 160)
                             .accessibilityLabel(L10n("Automations"))
                         }
-                        TextField(L10n("搜索自动化名称、消息或会话"), text: $searchText)
-                            .corptieTextField()
-                            .accessibilityIdentifier("automations.search")
+                    Spacer(minLength: 0)
                         Picker(L10n("视图"), selection: $showsCards) {
                             Text(L10n("列表")).tag(false)
                             Text(L10n("卡片")).tag(true)
@@ -144,11 +134,16 @@ struct AutomationsView: View {
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(WorkbenchStyle.canvas)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .mainWindowPageHeader { pageHeader }
+        .mainSidebar(.automations) {
+            VStack(spacing: 0) {
+                MainSidebarSearch(placeholder: L10n("搜索自动化名称、消息或会话"), text: $searchText)
+                    .accessibilityIdentifier("automations.search")
+                categoryList
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if let error = scheduling.automationsError {
                 HStack {
@@ -213,7 +208,7 @@ struct AutomationsView: View {
             systemImage: AutomationCategory.all.symbol
         ) {
             Button { showsCreationHelp = true } label: {
-                Label(L10n("创建自动化"), systemImage: "plus")
+                Label(L10n("创建自动化"), systemImage: "plus").labelStyle(.iconOnly)
             }
                 .buttonStyle(.corptieAction)
                 .conversationCard(isPresented: $showsCreationHelp) {

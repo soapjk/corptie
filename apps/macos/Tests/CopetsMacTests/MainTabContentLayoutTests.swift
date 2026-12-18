@@ -275,11 +275,10 @@ struct MainTabContentLayoutTests {
             let body = content.convert(content.bounds, to: host)
             let center = host.isFlipped ? button.midY : host.bounds.maxY - button.midY
             let top = host.isFlipped ? body.minY : host.bounds.maxY - body.maxY
-            let inset = MainWindowPageLayoutMetrics.outerPadding
-            let row = MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+            let row = MainSidebar.height
             #expect(action.window === window && content.window === window)
-            #expect(abs(center - inset - row / 2) <= 1)
-            #expect(abs(top - inset - row) <= 1)
+            #expect(abs(center - MainWindowLayoutMetrics.titlebarHeight / 2) <= 1)
+            #expect(abs(top - row) <= 1)
             #expect(abs(body.width - width) <= 1)
             #expect(abs(body.height + top - host.bounds.height) <= 1)
             #expect(button.size == NSSize(width: 28, height: 28))
@@ -306,7 +305,8 @@ struct MainTabContentLayoutTests {
             + String(contentsOf: source.appendingPathComponent("Application/MainWindowRuntime.swift"), encoding: .utf8)
 
         #expect(contents.contains("let hostingView = MainWindowSurfaceContainer("))
-        #expect(contents.contains("rootView: FirstRunSetupRoot { MainWindowContentView() }"))
+        #expect(contents.contains("rootView: FirstRunSetupRoot(onSetupRequired:"))
+        #expect(contents.contains("}) { MainWindowContentView() }"))
         #expect(contents.contains(".environmentObject(resizeState)"))
         #expect(!contents.contains("window.addTitlebarAccessoryViewController("))
         #expect(contents.contains("window.titlebarAppearsTransparent = true"))

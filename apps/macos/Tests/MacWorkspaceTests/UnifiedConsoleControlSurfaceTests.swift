@@ -414,9 +414,10 @@ struct UnifiedConsoleControlSurfaceTests {
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(!source.contains("showsCardTaskDetails"))
         #expect(!source.contains("显示或隐藏 Task Info"))
-        #expect(source.contains("SessionDetailPanel(session: session, railWidth: ConversationDetailWidgetMetrics.railWidth,"))
+        let switcher = try self.source(named: "Console/SessionPageHostSwitcher.swift")
+        #expect(switcher.contains("SessionDetailPanel(session: inputs.session, railWidth: ConversationDetailWidgetMetrics.railWidth,"))
         #expect(source.contains("SessionCorptieTaskDetailCard(taskId: task.id)"))
-        #expect(source.contains("ConsoleWindowSplitView(mode: navigationMode"))
+        #expect(source.contains(".mainSidebar(.console)"))
     }
 
     @Test
@@ -500,7 +501,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(MainWindowPageLayoutMetrics.headerPrimaryRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing
             + MainWindowPageLayoutMetrics.sidebarCreationRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderBottomInset == 66)
         #expect(source.contains(".frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)"))
-        #expect(MainWindowPageLayoutMetrics.headerRowHeight == 48)
+        #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
         #expect(source.contains("Picker(\"排序方式\", selection:"))
         #expect(source.contains("setWorkerArchiveVisible(!isShowingWorkerArchive)"))
         #expect(source.contains(".modifier(ConsoleTopEdgeEffectModifier())"))

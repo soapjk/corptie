@@ -25,7 +25,7 @@ struct ConsoleWindowSplitViewTests {
     func embeddedConsoleUsesTitlebarSpaceAndReceivesClicks() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
-                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -33,7 +33,7 @@ struct ConsoleWindowSplitViewTests {
         let surface = MainWindowSurfaceContainer(rootView: MainWindowContentView().environmentObject(state), resizeState: state)
         surface.frame = try #require(window.contentView).bounds
         window.contentView = surface
-        window.makeKeyAndOrderFront(nil)
+        window.orderBack(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -48,14 +48,55 @@ struct ConsoleWindowSplitViewTests {
         let sidebar = try #require(split.arrangedSubviews.first)
         #expect(abs(sidebar.convert(sidebar.bounds, to: surface).maxY - surface.bounds.maxY) < 1)
         #expect(abs(rect.maxY - surface.bounds.maxY) < 1)
-        let button = try #require(descendants(sidebar).compactMap { $0 as? NSButton }.first {
-            $0.accessibilityIdentifier() == "project-outline-collapse"
+        let button = try #require(descendants(surface).compactMap { $0 as? NSButton }.first {
+            $0.accessibilityIdentifier() == "main-window.sidebar"
         })
         let frameView = try #require(surface.superview)
         for point in [NSPoint(x: 3, y: 3), NSPoint(x: button.bounds.maxX - 3, y: button.bounds.maxY - 3)] {
             let hit = frameView.hitTest(button.convert(point, to: frameView.superview))
             #expect(hit === button || hit?.isDescendant(of: button) == true, "Point \(button.convert(point, to: nil)) hit \(String(describing: hit))")
         }
+        let detail = try #require(split.arrangedSubviews.last)
+        func checkColumns() {
+            window.layoutIfNeeded()
+            split.layoutSubtreeIfNeeded()
+            if MainSidebar.shared.collapsed {
+                #expect(detail.frame.width >= split.bounds.width - split.dividerThickness - 1)
+            } else {
+                #expect(sidebar.frame.width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
+                #expect(detail.frame.minX >= sidebar.frame.maxX)
+            }
+        }
+        checkColumns()
+        let original = MainSidebar.shared.collapsed
+        let initial = button.convert(button.bounds, to: surface)
+        func capture(_ state: String) {
+            guard ProcessInfo.processInfo.environment["CORPTIE_HEADER_PREVIEW"] == "1",
+                  let bitmap = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else { return }
+            frameView.cacheDisplay(in: frameView.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / frameView.bounds.width
+            let region = CGRect(x: 0, y: 0, width: 420 * scale, height: 96 * scale)
+            if let close = window.standardWindowButton(.closeButton) {
+                let delta = button.convert(button.bounds, to: surface).midY - close.convert(close.bounds, to: surface).midY
+                print("HEADER_CENTER_DELTA", state, delta)
+            }
+            if let header = bitmap.cgImage?.cropping(to: region),
+               let bytes = NSBitmapImageRep(cgImage: header).representation(using: .png, properties: [:]) {
+                print("WINDOW_PREVIEW_" + state + "=" + bytes.base64EncodedString())
+            }
+        }
+        capture(original ? "closed" : "open")
+        button.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        checkColumns()
+        #expect(MainSidebar.shared.collapsed != original)
+        #expect(button.window === window)
+        #expect(button.convert(button.bounds, to: surface) == initial)
+        capture(original ? "open" : "closed")
+        button.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        checkColumns()
+        #expect(MainSidebar.shared.collapsed == original)
         #expect(window.titlebarAppearsTransparent)
         #expect(window.toolbar == nil)
         #expect(window.titlebarAccessoryViewControllers.isEmpty)
@@ -142,13 +183,13 @@ struct ConsoleWindowSplitViewTests {
         controller.splitView.setPosition(400, ofDividerAt: 0)
         controller.view.layoutSubtreeIfNeeded()
         NotificationCenter.default.post(name: ConsoleNativeSplitView.didEndDividerTracking, object: window)
-        #expect(window.contentMinSize.width == 436 + children[0].view.frame.width + controller.splitView.dividerThickness)
+        #expect(window.contentMinSize.width == 372 + children[0].view.frame.width + controller.splitView.dividerThickness)
         let before = children[1].view.frame.width
         let commits = controller.contentUpdateCount
         collapse.performClick(nil)
         controller.view.layoutSubtreeIfNeeded()
         #expect(controller.splitViewItems[0].isCollapsed)
-        #expect(window.contentMinSize.width == 436)
+        #expect(window.contentMinSize.width == 372)
         #expect(!handle.isHidden)
         #expect(children[1].view.frame.width >= before + 399)
         #expect(!handle.showsButton)

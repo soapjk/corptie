@@ -50,26 +50,63 @@ struct MainTabNotificationIsolationTests {
     }
 
     @Test
-    func navigationRailFitsCompactTrafficLightsAndRetainsTheLabelToggle() throws {
-        _ = NSApplication.shared
-        #expect(MainNavigationRailLayout.width == 64)
+    func navigationUsesOneSplitAndOneIconFooter() throws {
         let source = try mainTabSource()
-        #expect(!source.contains("navigationRailExpanded"))
-        #expect(source.contains("let navigationWidth = showsNavigationLabels"))
-        #expect(source.contains("MainWindowMinimumSizePolicy.labelledNavigationRailWidth"))
-        #expect(source.contains(".padding(.leading, navigationWidth)"))
-        #expect(source.contains(".frame(width: navigationWidth)"))
+        #expect(source.contains("MainSidebarSlot(tab: selectionState.selectedTab)"))
+        #expect(source.contains("sharedSidebar: MainSidebar.shared"))
+        #expect(!source.contains(".padding(.leading, navigationWidth)"))
         let railURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/MainWindowNavigationRail.swift")
         let rail = try String(contentsOf: railURL, encoding: .utf8)
-        #expect(rail.contains("Toggle(L10n(\"显示导航文字\"), isOn: $showsLabels)"))
-        #expect(!rail.contains("isExpanded"))
-        #expect(!rail.contains("DragGesture"))
-        #expect(!rail.contains("accessibilityAdjustableAction"))
-        #expect(!rail.contains("navigation-rail-resizer"))
+        #expect(rail.contains("main-window.tab-menu"))
+        #expect(rail.contains("MainWindowSidebarToggleButton(sidebar: sidebar)"))
+        #expect(!rail.contains("CompactWindowControls()"))
+        #expect(!rail.contains("ui.navigation.showLabels"))
+    }
+
+    @Test
+    func restoresSelectionAndSharedCollapseWithoutChangingTheSavedWidth() throws {
+        let suite = "MainSidebarTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(345.0, forKey: "console.nativeSidebar.listWidth.v2")
+        let router = AppTabRouter(defaults: defaults)
+        let sidebar = MainSidebar(defaults: defaults)
+        #expect(!sidebar.collapsed)
+        sidebar.synchronize(true)
+        router.selectTab(.resources)
+        router.selectTab(.settings)
+        let restored = AppTabRouter(defaults: defaults)
+        #expect(restored.selectedTab == .settings)
+        #expect(restored.sidebarState(for: .settings).isSelected)
+        #expect(!restored.sidebarState(for: .console).isSelected)
+        let restoredSidebar = MainSidebar(defaults: defaults)
+        #expect(restoredSidebar.collapsed)
+        #expect(restoredSidebar.width == 345)
+        restoredSidebar.synchronize(false)
+        #expect(!MainSidebar(defaults: defaults).collapsed)
+    }
+
+    @Test
+    func onlySelectedContentIsAttachedToTheSharedSlot() {
+        let sidebar = MainSidebar(defaults: .standard)
+        let slot = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 540))
+        let console = NSView(), settings = NSView()
+        sidebar.slot = slot
+        sidebar.register(console, for: .console)
+        sidebar.register(settings, for: .settings)
+        #expect(console.superview === slot)
+        #expect(settings.superview == nil)
+        sidebar.display(.settings)
+        #expect(console.superview == nil)
+        #expect(settings.superview === slot)
+        #expect(settings.frame == slot.bounds)
+        sidebar.display(.console)
+        #expect(slot.subviews.count == 1)
+        #expect(console.superview === slot)
     }
 
     @Test

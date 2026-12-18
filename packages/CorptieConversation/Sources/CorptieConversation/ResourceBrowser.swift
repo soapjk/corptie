@@ -67,10 +67,12 @@ public struct ResourceBrowserColumnLayout {
     let contentTopInset: CGFloat
 
     let titlebarHeight: CGFloat
+    let titlebarLeadingInset: CGFloat
     let titlebarTrailingInset: CGFloat
 
     public init(sidebarBackground: Color, readingBackground: Color, contentTopInset: CGFloat = 0,
-                titlebarHeight: CGFloat = 0, titlebarTrailingInset: CGFloat = 0) {
+                titlebarHeight: CGFloat = 0, titlebarTrailingInset: CGFloat = 0, titlebarLeadingInset: CGFloat = 0) {
+        self.titlebarLeadingInset = titlebarLeadingInset
         self.titlebarHeight = titlebarHeight
         self.titlebarTrailingInset = titlebarTrailingInset
         self.sidebarBackground = sidebarBackground
@@ -97,6 +99,7 @@ public struct ResourceBrowser: View {
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let openFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)?
+    let desktopColumns: (@MainActor (AnyView, AnyView) -> AnyView)?
     let columnLayout: ResourceBrowserColumnLayout?
     @State private var store = ResourceBrowserStore()
     @State private var query = ""
@@ -121,7 +124,9 @@ public struct ResourceBrowser: View {
                 revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 openFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)? = nil,
-                columnLayout: ResourceBrowserColumnLayout? = nil) {
+                columnLayout: ResourceBrowserColumnLayout? = nil,
+                desktopColumns: (@MainActor (AnyView, AnyView) -> AnyView)? = nil) {
+        self.desktopColumns = desktopColumns
         _focus = focus; self.active = active; self.connected = connected; self.projects = projects
         self.currentProjectId = currentProjectId; self.api = api; self.openSession = openSession
         self.revealFile = revealFile
@@ -133,7 +138,9 @@ public struct ResourceBrowser: View {
     private var requestKey: String { "\(active):\(connected):\(query):\(project):\(status):\(sort):\(refreshID)" }
     public var body: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 700 {
+            if let desktopColumns {
+                desktopColumns(AnyView(catalogColumn()), AnyView(readingColumn(desktopHeader: columnLayout)))
+            } else if geometry.size.width >= 700 {
                 let width = columnLayout == nil ? listWidth
                     : ResourceBrowserColumnLayout.sidebarWidth(preferred: listWidth, available: geometry.size.width)
                 HStack(spacing: 0) {
@@ -228,12 +235,22 @@ public struct ResourceBrowser: View {
     }
     private func catalog(trailingInset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            catalogHeader(trailingInset: trailingInset)
-                .buttonStyle(.corptieInline)
-                .controlSize(.small)
+            if desktopColumns == nil {
+                catalogHeader(trailingInset: trailingInset)
+                    .buttonStyle(.corptieInline)
+                    .controlSize(.small)
+            } else {
+                HStack {
+                    TextField("搜索标题、摘要、标签", text: $query)
+                        .corptieTextField().accessibilityIdentifier("resources.catalog.search")
+                    catalogActions
+                }.buttonStyle(.corptieInline).controlSize(.small)
+            }
+            if desktopColumns == nil {
             TextField("搜索标题、摘要、标签", text: $query)
                 .corptieTextField()
                 .accessibilityIdentifier("resources.catalog.search")
+            }
             CorptiePicker("项目", selection: $project) {
                 Text("全部项目").tag("")
                 if let currentProjectId { Text("当前项目").tag(currentProjectId) }
@@ -552,6 +569,7 @@ private struct ResourceDetail: View {
                     }
                 }
                 .controlSize(.small)
+                .padding(.leading, desktopHeader?.titlebarLeadingInset ?? 0)
                 .padding(.horizontal, 16)
                 .padding(.top, desktopHeader == nil ? 8 : 0)
                 .padding(.bottom, desktopHeader == nil ? 8 : 4)

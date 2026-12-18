@@ -400,7 +400,7 @@ final class NativeTimelineLayoutCache {
         layout.timeSeparatorHeight = skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0
         if rich.count == 1, case .table(_, let table, _) = rich[0], !table.exceedsDisplayBudget,
            row.nativeStyle == .agent, row.contentSurfaceRole == .assistant, skin.surface(for: .assistant) != .legacy,
-           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty, row.attachedFailures.isEmpty,
+           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty,
            row.messageHandlers?.isEmpty != false { layout.canClipTableToLane = true }
         return layout
     }

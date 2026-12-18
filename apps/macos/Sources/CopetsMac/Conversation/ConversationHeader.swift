@@ -151,6 +151,8 @@ struct SessionConversationHeaderSurface: View {
         }
     }
 
+    @Environment(\.compactMainHeader) private var compactMainHeader
+
     private var headerControlRow: some View {
         HStack(alignment: .top, spacing: 10) {
             HStack {
@@ -176,8 +178,9 @@ struct SessionConversationHeaderSurface: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 6) {
-                if let action = primaryHeaderAction { headerActionButton(action) }
+                if !compactMainHeader, let action = primaryHeaderAction { headerActionButton(action) }
                 if session != nil {
+                    if !compactMainHeader {
                     if let visibility = detailColumnVisibility {
                         Button {
                             guard canAct else { return }
@@ -215,7 +218,23 @@ struct SessionConversationHeaderSurface: View {
                     .accessibilityLabel(L10n("Open chat in floating window"))
                     .accessibilityIdentifier("session.detail.detach")
 
+                    }
                     Menu {
+                        if compactMainHeader {
+                            if let action = primaryHeaderAction { headerActionButton(action) }
+                            if let visibility = detailColumnVisibility {
+                                Button("打开会话信箱") {
+                                    mailboxVisibility?.wrappedValue = true
+                                    visibility.wrappedValue = true
+                                }.disabled(mailboxVisibility == nil || !canAct)
+                                Button(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail")) {
+                                    visibility.wrappedValue.toggle()
+                                }
+                            }
+                            Button(L10n("Open chat in floating window")) {
+                                if canAct, let session { DetachedChatWindowManager.shared.show(session: session) }
+                            }
+                        }
                         headerActionMenu
                         Button(L10n("Resources and audit"), systemImage: "doc.text.magnifyingglass") {
                             AppTabRouter.shared.selectTab(.resources)
