@@ -79,7 +79,12 @@ private struct SidebarSource<Content: View>: NSViewRepresentable {
 extension View {
     func mainSidebar<Content: View>(_ tab: AppTab, @ViewBuilder content: () -> Content) -> some View {
         background {
-            SidebarSource(tab: tab, content: content().modifier(ConversationSkinHost()))
+            // The NSHostingView boundary does not inherit the split pane's safe area.
+            SidebarSource(tab: tab, content: content()
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Color.clear.frame(height: MainWindowNavigationRail.clearance).allowsHitTesting(false)
+                }
+                .modifier(ConversationSkinHost()))
                 .frame(width: 0, height: 0)
         }
     }
@@ -99,6 +104,9 @@ struct MainSidebarSlot: NSViewRepresentable {
 }
 
 struct MainWindowNavigationRail: View {
+    static let height: CGFloat = 46
+    static let bottomInset: CGFloat = 12
+    static let clearance = height + bottomInset + 6
     @Binding var selection: AppTab
     @State private var pressed: AppTab?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -121,7 +129,7 @@ struct MainWindowNavigationRail: View {
                         .frame(maxWidth: .infinity, minHeight: 32)
                         .foregroundStyle(selection == tab ? Color.primary : Color.secondary)
                         .background(selection == tab ? Color.primary.opacity(0.08) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 7))
+                                    in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieContainer)
@@ -131,7 +139,17 @@ struct MainWindowNavigationRail: View {
                 .accessibilityIdentifier(tab.navigationAccessibilityIdentifier)
             }
         }
-        .frame(maxWidth: 320).padding(.horizontal, 9).frame(height: 48)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: 320)
+        .frame(height: Self.height)
+        .background {
+            Color.clear
+                .modifier(SessionSidebarFunctionBarGlassModifier(regular: true))
+                .overlay { Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, Self.bottomInset)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigation-rail")
     }
@@ -179,7 +197,16 @@ private struct CompactMainHeaderKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct WideTaskStatusKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var wideTaskStatus: Bool {
+        get { self[WideTaskStatusKey.self] }
+        set { self[WideTaskStatusKey.self] = newValue }
+    }
+
     var compactMainHeader: Bool {
         get { self[CompactMainHeaderKey.self] }
         set { self[CompactMainHeaderKey.self] = newValue }
@@ -193,20 +220,22 @@ struct MainHeaderMetrics {
 
     @MainActor init(available: CGFloat, sidebar: MainSidebar) {
         leading = sidebar.collapsed ? max(228, min(sidebar.width + 1, available - 360)) : 0
-        trailing = available - leading >= 600 ? MainWindowLayoutMetrics.taskSurfaceWidth + 48 : 72
+        trailing = MainWindowLayoutMetrics.titlebarTrailingInset
         compact = available - leading - trailing < 275
     }
 }
 
 struct MainHeaderInset: ViewModifier {
+    var outerInset: CGFloat = 0
     @ObservedObject private var sidebar = MainSidebar.shared
     func body(content: Content) -> some View {
         GeometryReader { proxy in
             let metrics = MainHeaderMetrics(available: proxy.size.width, sidebar: sidebar)
             content
                 .environment(\.compactMainHeader, metrics.compact)
+                .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600)
                 .padding(.leading, metrics.leading)
-                .padding(.trailing, metrics.trailing)
+                .padding(.trailing, metrics.trailing - outerInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(height: MainSidebar.height)

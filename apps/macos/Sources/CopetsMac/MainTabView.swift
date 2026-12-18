@@ -15,7 +15,7 @@ enum TwoPaneLayoutMetrics {
 enum MainWindowLayoutMetrics {
     static let titlebarHeight: CGFloat = 32
     static let taskSurfaceWidth: CGFloat = 220
-    static let titlebarTrailingInset: CGFloat = 12
+    static let titlebarTrailingInset: CGFloat = 16
 
 }
 
@@ -26,9 +26,7 @@ enum MainWindowPageLayoutMetrics {
     static let headerPrimaryRowHeight: CGFloat = 28
     /// The conversation accessory stays compact; the sidebar sizes its two rows naturally.
     static let headerRowHeight: CGFloat = 52
-    static let sidebarCreationRowHeight: CGFloat = 34
     static let sidebarHeaderRowSpacing: CGFloat = 4
-    static let sidebarHeaderBottomInset: CGFloat = 0
     static let cardCornerRadius: CGFloat = 10
     static let cardShadowOpacity = 0.09
     static let cardShadowRadius: CGFloat = 4
@@ -388,14 +386,10 @@ struct MainWindowContentView: View {
     var body: some View {
         let selection = Binding(get: { selectionState.selectedTab }, set: { router.selectFromNavigationRail($0) })
         ConsoleWindowSplitView(mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared) {
-            VStack(spacing: 0) {
-                Spacer(minLength: 0).frame(height: MainSidebar.height)
-                Divider()
-                MainSidebarSlot(tab: selectionState.selectedTab)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                MainWindowNavigationRail(selection: selection)
-            }
+            MainSidebarSlot(tab: selectionState.selectedTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, selectionState.selectedTab == .console ? 0 : MainWindowLayoutMetrics.titlebarHeight)
+                .overlay(alignment: .bottom) { MainWindowNavigationRail(selection: selection) }
             .background(WorkbenchStyle.sidebarColor)
             .ignoresSafeArea(.container, edges: .top)
         } detail: {
@@ -411,10 +405,6 @@ struct MainWindowContentView: View {
             } else {
                 LocalWallpaperCanvas(fallbackColor: Color(nsColor: .windowBackgroundColor))
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            MainWindowTaskSurfaceView()
-                .padding(.trailing, 40)
         }
         // MainTabPageContainer and MainWindowSurfaceContainer already clip to
         // window bounds. A SwiftUI clip here uses the safe-area layout bounds
@@ -438,36 +428,10 @@ struct MainWindowFixedChromeView: View {
     }
 }
 
-/// The trailing status surface owns the same leaf renderer previously attached
-/// as a root overlay. Its publications cannot invalidate content or tab layout.
+/// Keep notification updates local to the status item, before the trailing actions.
 struct MainWindowTaskSurfaceView: View {
-    @ObservedObject private var sidebar = MainSidebar.shared
-    @State private var presented = false
-
     var body: some View {
-        GeometryReader { proxy in
-            let detailWidth = proxy.size.width + 40 - (sidebar.collapsed ? 0 : sidebar.width + 1)
-            let metrics = MainHeaderMetrics(available: detailWidth, sidebar: sidebar)
-            Group {
-                if metrics.trailing > 72 {
-                    MainWindowBackgroundTaskOverlay()
-                        .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth, alignment: .trailing)
-                } else {
-                    Button { presented.toggle() } label: {
-                        Image(systemName: "clock.arrow.circlepath").frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.corptieInline)
-                    .help(L10n("后台任务"))
-                    .popover(isPresented: $presented) {
-                        MainWindowBackgroundTaskOverlay()
-                            .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth).frame(minHeight: 28)
-                            .padding(8)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-        }
-        .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+        MainWindowBackgroundTaskOverlay()
     }
 }
 
@@ -646,14 +610,13 @@ final class MainWindowSidebarNSButton: NSButton {
 
 /// The main-window notification renderer is intentionally a leaf view.
 ///
-/// Keeping these observable dependencies out of `MainTabView` prevents task and
-/// connection publications from invalidating the tab container. Its parent uses
-/// an overlay, so this view's changing intrinsic content size is also excluded
-/// from the tab header's layout calculation.
+/// Only a visible status item takes space in the header.
 private struct MainWindowBackgroundTaskOverlay: View {
     @StateObject private var backendClient = BackendClient.shared
     @StateObject private var entityClient = EntityAPIClient.shared
     @StateObject private var backgroundTasks = BackgroundTaskCenter.shared
+    @Environment(\.wideTaskStatus) private var wide
+    @State private var presented = false
 
     var body: some View {
         Group {
@@ -668,8 +631,22 @@ private struct MainWindowBackgroundTaskOverlay: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .allowsHitTesting(false)
-            } else {
-                BackgroundTaskStatusBar(center: backgroundTasks)
+            } else if !backgroundTasks.records.isEmpty {
+                if wide {
+                    BackgroundTaskStatusBar(center: backgroundTasks, inHeader: true)
+                        .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth)
+                } else {
+                    Button { presented.toggle() } label: {
+                        Image(systemName: "clock.arrow.circlepath").frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.corptieInline)
+                    .help(L10n("后台任务"))
+                    .accessibilityLabel(L10n("后台任务"))
+                    .popover(isPresented: $presented) {
+                        BackgroundTaskStatusBar(center: backgroundTasks)
+                            .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth).padding(8)
+                    }
+                }
             }
         }
     }

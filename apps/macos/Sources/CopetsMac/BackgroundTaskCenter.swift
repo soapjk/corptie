@@ -196,6 +196,7 @@ struct BackgroundTaskStatusBar: View {
     static let actionHitSize = CGSize(width: 24, height: 22)
 
     @ObservedObject var center: BackgroundTaskCenter
+    var inHeader = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -219,8 +220,8 @@ struct BackgroundTaskStatusBar: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(record.title)
                         .font(.caption.weight(.medium))
-                        .lineLimit(2)
-                    if record.state == .failed {
+                        .lineLimit(inHeader ? 1 : 2)
+                    if record.state == .failed && !inHeader {
                         Text(record.detail)
                             .font(.caption)
                             .foregroundStyle(.red)
@@ -289,11 +290,11 @@ struct BackgroundTaskStatusBar: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, inHeader ? 2 : 8)
         .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: inHeader ? 6 : 10, style: .continuous)
                 .fill(.background)
-                .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                .shadow(color: .black.opacity(inHeader ? 0 : 0.14), radius: 6, y: 2)
         }
         .help("\(record.title)\n\(record.detail)")
         .accessibilityElement(children: .contain)

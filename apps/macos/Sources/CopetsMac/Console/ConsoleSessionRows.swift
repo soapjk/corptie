@@ -59,11 +59,15 @@ enum SessionReadAcknowledgementPolicy {
 }
 
 struct SessionSidebarFunctionBarGlassModifier: ViewModifier {
+    var regular = false
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.clear.interactive(), in: .capsule)
+            if regular {
+                content.glassEffect(.regular, in: .capsule)
+            } else {
+                content.glassEffect(.clear.interactive(), in: .capsule)
+            }
         } else {
             content
                 .background(.ultraThinMaterial, in: Capsule())

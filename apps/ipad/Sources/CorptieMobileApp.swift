@@ -679,6 +679,7 @@ struct WorkspaceView: View {
 
 struct ConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var composerColorScheme
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
@@ -1330,10 +1331,10 @@ struct ConversationView: View {
                         scheduleMessage: { composerSheet = .schedule },
                         canStop: canStopCurrentSession, stop: stopCurrentSession)
         }
-        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
-                .allowsHitTesting(false)
+        .background {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(composerColorScheme == .dark ? Color(white: 0.12) : .white)
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
