@@ -1,7 +1,8 @@
 import { availableShortWorktreePath, createGitWorktree } from "../utils/createGitWorktree.mjs";
 import { stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { inspectGitWorkspace, listGitWorktrees } from "../utils/gitWorktreeInventory.mjs";
+import { inspectGitWorkspace, linkedWorktreeRegistrations, listGitWorktrees } from "../utils/gitWorktreeInventory.mjs";
+import { reservedOperationRefs } from "../utils/gitWorktreeOperationState.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { withGitWriteResources, withWorktreeOperationLock } from "./worktreeOperationLock.mjs";
 import { assertGitBindingCurrent, gitTargetError, maintenanceBinding, sameGitBinding } from "./projectGitTarget.mjs";
@@ -11,6 +12,19 @@ const localPrefix = "refs/heads/";
 const remotePrefix = "refs/remotes/";
 const fields = ["refname", "objectname", "upstream", "upstream:remotename", "upstream:remoteref", "upstream:track,nobracket", "symref"];
 const shortTrackingName = ref => ref.replace(/^refs\/(?:remotes|heads)\//u, "");
+
+async function detachedOperationRefs(root, trees) {
+  const detached = trees.slice(1).filter(tree => tree.isDetached);
+  const reserved = new Set();
+  if (!detached.length) return reserved;
+  const registrations = await linkedWorktreeRegistrations(root);
+  for (const tree of detached) {
+    const registration = registrations.find(row => row.path === tree.path);
+    if (!registration) return null;
+    for (const ref of await reservedOperationRefs(registration.gitDirCanonicalPath)) reserved.add(ref);
+  }
+  return reserved;
+}
 
 export class RepositoryBranches {
   constructor({ store, gitWorkspaces }) {
@@ -26,12 +40,18 @@ export class RepositoryBranches {
     return identity;
   }
 
-  async #command(path, args) {
+  async #command(path, args, input = null) {
     try {
-      const result = await this.git.execFile("git", ["-C", path, ...args], {
+      const command = this.git.execFile("git", ["-C", path, ...args], {
         encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 120000,
         env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" }
       });
+      if (input !== null) {
+        // promisified execFile exposes the ChildProcess on the returned promise.
+        command.child.stdin.on("error", () => {}); // A rejected transaction can close the pipe early.
+        command.child.stdin.end(input);
+      }
+      const result = await command;
       return String(result.stdout ?? "");
     } catch (error) {
       const detail = redactInlineSecrets(String(error.stderr || error.message).trim());
@@ -41,12 +61,13 @@ export class RepositoryBranches {
 
   async projectInventory(anchor) {
     // A picker only needs refs and checkout ownership, not reachability.
-    return this.#inventory(anchor, true);
+    return this.#inventory(anchor, "project");
   }
 
-  async #inventory(root, forProject = false) {
+  async #inventory(root, mode = "action") {
     // Computing upstream:track walks history for each branch. The project picker
     // only needs the upstream ref to detect duplicate maintenance directions.
+    const forProject = mode === "project";
     const format = forProject ? "%(refname)%00%(objectname)%00%(upstream)%00%00%00%00%(symref)"
       : fields.map(field => "%(" + field + ")").join("%00");
     const [rows, trees, remotes, fetchStat] = await Promise.all([
@@ -56,13 +77,16 @@ export class RepositoryBranches {
       stat(resolve(root.gitDirCanonicalPath, "FETCH_HEAD")).catch(error => { if (error.code !== "ENOENT") throw error; })
     ]);
     const main = trees[0];
-    const pending = new Set(!forProject && main?.headOid ? (await this.#command(root.path,
-      ["for-each-ref", "--no-merged=" + main.headOid, "--format=%(refname)", "refs/heads"])).trimEnd().split("\n") : []);
+    const protectedRefs = new Set(["refs/heads/main", "refs/heads/master", main?.branchRef]);
     const paths = new Map(trees.filter(tree => tree.branchRef).map(tree => [tree.branchRef, tree.path]));
     const remoteBranches = [], branches = [], remoteTips = {};
     for (const row of rows.trimEnd().split("\n").filter(Boolean)) {
       const [ref, headOid, upstreamRef, remote, remoteRef, track, symref] = row.split("\0");
       if (ref.startsWith(remotePrefix)) {
+        if (symref && ref.endsWith("/HEAD")) {
+          const prefix = ref.slice(0, ref.lastIndexOf("/") + 1);
+          if (symref.startsWith(prefix)) protectedRefs.add(localPrefix + symref.slice(prefix.length));
+        }
         if (!symref) {
           const name = ref.slice(remotePrefix.length);
           remoteBranches.push(name);
@@ -70,14 +94,46 @@ export class RepositoryBranches {
         }
         continue;
       }
+      if (symref) {
+        protectedRefs.add(ref);
+        protectedRefs.add(symref);
+      }
+      if (upstreamRef.startsWith(localPrefix)) protectedRefs.add(upstreamRef);
       const ahead = upstreamRef && track !== "gone" ? Number(track.match(/ahead (\d+)/u)?.[1] ?? 0) : null;
       const behind = upstreamRef && track !== "gone" ? Number(track.match(/behind (\d+)/u)?.[1] ?? 0) : null;
       const status = !upstreamRef ? "no_upstream" : track === "gone" ? "gone" : ahead && behind ? "diverged"
         : ahead ? "ahead" : behind ? "behind" : "up_to_date";
       branches.push({ name: ref.slice(localPrefix.length), headOid, worktreePath: paths.get(ref) ?? null,
-        pendingIntegration: pending.has(ref), upstream: upstreamRef ? shortTrackingName(upstreamRef) : null,
+        pendingIntegration: false, upstream: upstreamRef ? shortTrackingName(upstreamRef) : null,
         remote: remote || null, upstreamGone: status === "gone", ahead, behind, status,
         upstreamRef: upstreamRef || null, remoteRef: remoteRef || null });
+    }
+    if (mode === "management" && main?.headOid) {
+      // Read all counts in a single walk. Never pair a count with a ref that
+      // moved between reading the upstream information and walking history.
+      const compared = await this.#comparisons(root.path, main.headOid).catch(() => null);
+      if (compared) {
+        const byName = new Map(compared.map(row => [row.name, row]));
+        const namedMain = main.branchRef === localPrefix + main.branchName &&
+          byName.get(main.branchName)?.headOid === main.headOid;
+        const reserved = await detachedOperationRefs(root, trees).catch(() => null);
+        for (const branch of branches) {
+          const row = byName.get(branch.name);
+          const current = row?.headOid === branch.headOid;
+          branch.pendingIntegration = current && row.ahead > 0;
+          if (branch.worktreePath || !current || !namedMain) continue;
+          branch.mainComparison = { target: main.branchName, targetHeadOid: main.headOid,
+            ahead: row.ahead, behind: row.behind };
+          branch.canDeleteMerged = row.ahead === 0 && reserved !== null &&
+            !reserved.has(localPrefix + branch.name) && !protectedRefs.has(localPrefix + branch.name);
+        }
+      } else {
+        // Older Git versions lack %(ahead-behind). Preserve the existing
+        // integration flag without offering cleanup on partial evidence.
+        const pending = new Set((await this.#command(root.path, ["for-each-ref",
+          "--no-merged=" + main.headOid, "--format=%(refname)", "refs/heads"])).trimEnd().split("\n"));
+        for (const branch of branches) branch.pendingIntegration = pending.has(localPrefix + branch.name);
+      }
     }
     return { branches, ...(forProject && {remoteTips}), remotes: remotes.trimEnd().split("\n").filter(Boolean), remoteBranches,
       // This is Git’s FETCH_HEAD timestamp for the repository checkout used
@@ -85,22 +141,31 @@ export class RepositoryBranches {
       lastFetchAt: fetchStat?.mtime.toISOString() ?? null };
   }
 
-  async list(repositoryId) {
+  async list(repositoryId, { readOnly = false } = {}) {
     const root = await this.#root(repositoryId);
-    const inventory = await this.#inventory(root);
+    return this.#managementInventory(root, readOnly);
+  }
+
+  async #managementInventory(root, readOnly = false) {
+    const { repositoryId } = root;
+    const inventory = await this.#inventory(root, "management");
     const bindings = await this.store.listProjectGitBindings?.(repositoryId) ?? [];
-    if (!bindings.length) return inventory;
-    const trees = await this.store.listGitWorktrees(repositoryId);
+    const trees = await this.store.listGitWorktrees?.(repositoryId) ?? [];
+    const byName = new Map(inventory.branches.map(branch => [branch.name, branch]));
+    const maintenanceNames = new Set(bindings.map(binding => binding.branchName));
+    const projectIDs = new Set(bindings.map(binding => binding.projectId));
     const owners = new Map();
     for (const tree of trees) {
-      if (!tree.branchName) continue;
+      const branch = byName.get(tree.branchName);
+      if (!branch || (!bindings.length && !branch.canDeleteMerged)) continue;
       const binding = maintenanceBinding(bindings, tree);
-      owners.set(tree.branchName, binding?.projectId ?? await this.store.getWorktreeProjectId(tree.worktreeId));
+      const owner = binding?.projectId ?? await this.store.getWorktreeProjectId?.(tree.worktreeId);
+      if (owner) owners.set(tree.branchName, owner);
     }
     // One reachability walk per maintenance tip, independent of task count.
     const pendingByProject = new Map();
     for (const binding of bindings) {
-      const target = inventory.branches.find(row => row.name === binding.branchName);
+      const target = byName.get(binding.branchName);
       const tree = trees.find(row => row.worktreeId === binding.worktreeId);
       if (binding.status !== "ready" || !target?.headOid || tree?.branchName !== binding.branchName) continue;
       const refs = await this.#command(root.path, ["for-each-ref", "--no-merged=" + target.headOid, "--format=%(refname)", "refs/heads"]);
@@ -108,8 +173,11 @@ export class RepositoryBranches {
     }
     for (const branch of inventory.branches) {
       const owner = owners.get(branch.name);
-      if (bindings.some(row => row.branchName === branch.name)) branch.pendingIntegration = false;
-      else if (bindings.some(row => row.projectId === owner)) {
+      if (branch.canDeleteMerged && (readOnly || owner || maintenanceNames.has(branch.name))) {
+        branch.canDeleteMerged = false;
+      }
+      if (maintenanceNames.has(branch.name)) branch.pendingIntegration = false;
+      else if (branch.worktreePath && projectIDs.has(owner)) {
         branch.pendingIntegration = pendingByProject.get(owner)?.has(localPrefix + branch.name) ?? true;
       }
     }
@@ -121,16 +189,22 @@ export class RepositoryBranches {
     const refs = await this.#command(root.path, ["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads"]);
     const targetRow = refs.trimEnd().split("\n").map(row => row.split("\0")).find(([ref]) => ref === localPrefix + target);
     if (!targetRow) throw branchError("BRANCH_NOT_FOUND", "The target branch is no longer available.", 404);
-    const rows = await this.#command(root.path, ["for-each-ref",
-      "--format=%(refname)%00%(ahead-behind:" + targetRow[1] + ")", "refs/heads"]);
     // A maintenance ref remains protected even when it has no live checkout.
     const bindings = await this.store.listProjectGitBindings?.(repositoryId) ?? [];
     const maintenance = new Set(bindings.map(binding => binding.branchName));
+    return (await this.#comparisons(root.path, targetRow[1])).map(({ name, ahead, behind }) => ({
+      name, ahead, behind, ...(maintenance.has(name) && { isProjectMaintenance: true })
+    }));
+  }
+
+  async #comparisons(path, targetHeadOid) {
+    const rows = await this.#command(path, ["--no-replace-objects", "for-each-ref",
+      "--format=%(refname)%00%(objectname)%00%(ahead-behind:" + targetHeadOid + ")", "refs/heads"]);
     return rows.trimEnd().split("\n").filter(Boolean).map(row => {
-      const [ref, counts] = row.split("\0");
+      const [ref, headOid, counts] = row.split("\0");
+      if (!/^\d+ \d+$/u.test(counts)) throw branchError("BRANCH_COMPARISON_UNAVAILABLE", "Invalid Git branch comparison.");
       const [ahead, behind] = counts.split(" ").map(Number);
-      const name = ref.slice(localPrefix.length);
-      return { name, ahead, behind, ...(maintenance.has(name) && { isProjectMaintenance: true }) };
+      return { name: ref.slice(localPrefix.length), headOid, ahead, behind };
     });
   }
 
@@ -160,6 +234,7 @@ export class RepositoryBranches {
   }
 
   async perform(repositoryId, input) {
+    if (input?.action === "delete_merged") return this.#deleteMerged(repositoryId, input);
     if (!input || !["fetch", "pull", "push", "set_upstream", "checkout"].includes(input.action) || typeof input.branch !== "string") {
       throw branchError("INVALID_BRANCH_ACTION", "Select a branch and a supported action.", 400);
     }
@@ -248,5 +323,75 @@ export class RepositoryBranches {
         this.git.invalidateInspectionCache(repositoryId, "branch_" + input.action);
       }
     }));
+  }
+
+  async #deleteMerged(repositoryId, { target, branches }) {
+    const validTip = tip => typeof tip?.name === "string" && tip.name.length > 0 &&
+      typeof tip.headOid === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tip.headOid);
+    if (!validTip(target) || !Array.isArray(branches) || !branches.length ||
+        !branches.every(validTip) || new Set(branches.map(row => row.name)).size !== branches.length) {
+      throw branchError("INVALID_BRANCH_ACTION", "Select the local branches to delete and review their commits.", 400);
+    }
+    const root = await this.#root(repositoryId);
+    return withWorktreeOperationLock(root.path, () => withGitWriteResources(repositoryId, root.path, null, async () => {
+      const current = await this.#root(repositoryId);
+      const changed = () => branchError("BRANCH_CHANGED", "The branches changed. Refresh and review the selection again.");
+      if (current.worktreeId !== root.worktreeId || current.path !== root.path) throw changed();
+      const inventory = await this.#managementInventory(current);
+      const byName = new Map(inventory.branches.map(branch => [branch.name, branch]));
+      const selected = branches.map(tip => {
+        const branch = byName.get(tip.name);
+        if (!branch?.canDeleteMerged || branch.headOid !== tip.headOid ||
+            branch.mainComparison.target !== target.name || branch.mainComparison.targetHeadOid !== target.headOid) {
+          throw changed();
+        }
+        return branch;
+      });
+      if (await this.store.getLatestWorktreeIntegrationJob?.(repositoryId)) {
+        throw branchError("WORKTREE_BUSY", "Finish the active integration before deleting local branches.");
+      }
+      const trees = await listGitWorktrees(current.path, { execFile: this.git.execFile });
+      const occupied = new Set(trees.map(row => row.branchName));
+      const reserved = await detachedOperationRefs(current, trees);
+      const bindings = await this.store.listProjectGitBindings?.(repositoryId) ?? [];
+      if (!reserved || trees[0]?.branchName !== target.name || trees[0]?.headOid !== target.headOid ||
+          selected.some(row => occupied.has(row.name) || reserved.has(localPrefix + row.name)
+            || maintenanceBinding(bindings, { branchName: row.name }))) {
+        throw changed();
+      }
+
+      // Compare-and-delete in one Git ref transaction. A moving target or any
+      // changed source rejects the entire batch. Never dereference a symbolic ref.
+      const commands = ["start", "verify " + localPrefix + target.name, target.headOid];
+      for (const branch of selected) commands.push("delete " + localPrefix + branch.name, branch.headOid);
+      commands.push("commit");
+      try {
+        await this.#command(current.path, ["update-ref", "--no-deref", "--stdin", "-z"], commands.join("\0") + "\0");
+        const deleted = selected.map(branch => branch.name);
+        const retainedSettings = await this.#removeBranchSettings(current.path, deleted);
+        return { deleted, retainedSettings };
+      } finally {
+        this.git.invalidateInspectionCache(repositoryId, "branch_delete_merged");
+      }
+    }));
+  }
+
+  // update-ref leaves the old tracking configuration in place. Remove only
+  // matching local sections and report failures separately from ref deletion.
+  async #removeBranchSettings(path, deleted) {
+    try {
+      const keys = await this.#command(path, ["config", "--local", "--name-only", "--list", "-z"]);
+      const configured = new Set(keys.split("\0").filter(key => key.startsWith("branch."))
+        .map(key => key.slice("branch.".length, key.lastIndexOf("."))));
+      const retained = [];
+      for (const name of deleted.filter(name => configured.has(name))) {
+        try {
+          const refs = await this.#command(path, ["for-each-ref", "--format=%(refname)", localPrefix + name]);
+          if (refs.trimEnd().split("\n").includes(localPrefix + name)) retained.push(name);
+          else await this.#command(path, ["config", "--local", "--remove-section", "branch." + name]);
+        } catch { retained.push(name); }
+      }
+      return retained;
+    } catch { return deleted; }
   }
 }

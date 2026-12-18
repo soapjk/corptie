@@ -18,6 +18,7 @@ enum PadWorktreeFailure {
     static func describe(_ error: Error, stage: String, mutation: Bool = false) -> String {
         if let failure = error as? ClientServiceFailure {
             let reasons = ["BRANCH_OPERATION_INVALID": "操作类型不受支持，请更新客户端。",
+                "BRANCH_CHANGED": "分支状态已变化，请重新查看分支列表后再删除。",
                 "INTEGRATION_JOB_ACTIVE": "已有集成任务，请先查看并处理原任务。",
                 "EXPLICIT_CONFIRMATION_REQUIRED": "计划已变更或确认信息不匹配，请重新审查计划。",
                 "SOURCE_WORKTREE_REQUIRED": "至少选择一个不同于目标的来源 Worktree。",
@@ -257,6 +258,27 @@ final class PadWorktreeStore {
             guard scope == operationScope else { return nil }
             errorMessage = PadWorktreeFailure.describe(error, stage: "准备提交与合并")
             return nil
+        }
+    }
+
+    func deleteMergedBranches(_ request: ClientBranchCleanupRequest, repositoryID: String,
+                              owner: String, connection: PadConnection) async {
+        guard !jobBusy, !planning, connection.connected, connection.networkAvailable,
+              activeRepositoryID == repositoryID, connection.automationNotificationScope == owner,
+              visibleJob == nil || visibleJob?.status == "completed" else { return }
+        let scope = operationScope
+        jobBusy = true
+        defer { if operationScope == scope { jobBusy = false } }
+        do {
+            let api = ClientWorktreeAPI(transport: try await connection.transport())
+            guard operationScope == scope, connection.automationNotificationScope == owner else { return }
+            let result = try await api.deleteMergedBranches(request, repository: repositoryID)
+            guard operationScope == scope, connection.automationNotificationScope == owner else { return }
+            notice = "已删除 \(result.deleted.count) 个本地分支，远程分支已保留。"
+                + (result.retainedSettings.isEmpty ? "" : "\n请检查仍保留的分支配置 \(result.retainedSettings.joined(separator: "、"))。")
+        } catch {
+            guard operationScope == scope, connection.automationNotificationScope == owner else { return }
+            errorMessage = PadWorktreeFailure.describe(error, stage: "删除已合并的本地分支", mutation: true)
         }
     }
 

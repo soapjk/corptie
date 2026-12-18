@@ -2550,6 +2550,14 @@
 "Branches and Worktrees" = "Branches and Worktrees";
 "Search branches and Worktrees" = "Search branches and Worktrees";
 "No Worktree checked out" = "No Worktree checked out";
+"Not checked out" = "Not checked out";
+"This local branch has no working directory. Only committed changes can be compared." = "This local branch has no working directory. Only committed changes can be compared.";
+"Delete Merged Local Branches…" = "Delete Merged Local Branches…";
+"Clean Up Worktrees and Branches" = "Clean Up Worktrees and Branches";
+"Branches changed. Review the refreshed list before deleting." = "Branches changed. Review the refreshed list before deleting.";
+"Local branches deleted" = "Local branches deleted";
+"Deleted %d local branches. Remote branches were retained." = "Deleted %d local branches. Remote branches were retained.";
+"Check retained branch settings for %@." = "Check retained branch settings for %@.";
 "No matching branches or Worktrees" = "No matching branches or Worktrees";
 "Remote tracking" = "Remote tracking";
 "No upstream configured" = "No upstream configured";

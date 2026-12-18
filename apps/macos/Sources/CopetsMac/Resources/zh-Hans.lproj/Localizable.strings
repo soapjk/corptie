@@ -2869,6 +2869,14 @@
 "Branches and Worktrees" = "分支与 Worktree";
 "Search branches and Worktrees" = "搜索分支和 Worktree";
 "No Worktree checked out" = "未检出到 Worktree";
+"Not checked out" = "未检出";
+"This local branch has no working directory. Only committed changes can be compared." = "这个本地分支当前没有对应的工作目录，只能比较已提交的内容。";
+"Delete Merged Local Branches…" = "删除已合并的本地分支…";
+"Clean Up Worktrees and Branches" = "清理 Worktree 和分支";
+"Branches changed. Review the refreshed list before deleting." = "分支状态已变化，请核对刷新后的列表再删除。";
+"Local branches deleted" = "已删除本地分支";
+"Deleted %d local branches. Remote branches were retained." = "已删除 %d 个本地分支，远程分支已保留。";
+"Check retained branch settings for %@." = "请检查仍保留的分支配置 %@。";
 "No matching branches or Worktrees" = "没有匹配的分支或 Worktree";
 "Remote tracking" = "上游与同步";
 "No upstream configured" = "未设置上游";

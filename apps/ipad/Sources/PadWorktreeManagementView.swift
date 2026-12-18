@@ -79,6 +79,9 @@ struct PadWorktreeManagementView: View {
     @State private var pendingGitOperation: PadPendingGitOperation?
     @State private var pendingSync: ClientManagedWorktree?
     @State private var pendingCleanup: [ClientManagedWorktree] = []
+    @State private var pendingBranchReview: WorktreeBranchReview?
+    @State private var branchReviewOwner: String?
+    @State private var loadingBranches = false
     @State private var branchNames: [String] = []
     @State private var scannedMainRepository: ClientManagedGitRepository?
     @State private var scanningMainRepository = false
@@ -123,6 +126,17 @@ struct PadWorktreeManagementView: View {
         }
         .toolbar { toolbar }
         .task(id: repository.id) { await manager.load(repository.id, connection: connection) }
+        .onChange(of: connection.automationNotificationScope) { _, _ in pendingBranchReview = nil }
+        .onChange(of: repository.id) { _, _ in pendingBranchReview = nil }
+        .sheet(item: $pendingBranchReview) { review in
+            let owner = branchReviewOwner
+            WorktreeBranchReviewView(review: review, canDelete: connection.connected && connection.networkAvailable
+                && manager.detail?.repository.id == review.repositoryID && connection.automationNotificationScope == owner
+                && !manager.jobBusy && !manager.planning && (manager.visibleJob == nil || manager.visibleJob?.status == "completed")) { request in
+                guard let owner else { return }
+                Task { await manager.deleteMergedBranches(request, repositoryID: review.repositoryID, owner: owner, connection: connection) }
+            }
+        }
         .sheet(item: $processingTarget) { PadConflictProcessingPanel(target: $0, connection: connection) }
         .sheet(item: $operationDraft) { draft in
             PadWorktreeOperationSheet(draft: draft, generateMessage: {
@@ -256,8 +270,31 @@ struct PadWorktreeManagementView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if manager.loading || manager.planning { ProgressView().controlSize(.small) }
+            if manager.loading || manager.planning || loadingBranches { ProgressView().controlSize(.small) }
             Menu {
+                Button("未检出的本地分支…", systemImage: "arrow.triangle.branch") {
+                    let owner = connection.automationNotificationScope
+                    loadingBranches = true
+                    Task {
+                        defer { loadingBranches = false }
+                        do {
+                            let api = ClientWorktreeAPI(transport: try await connection.transport())
+                            guard owner == connection.automationNotificationScope else { return }
+                            let branches = try await api.branches(repository.id)
+                            guard owner == connection.automationNotificationScope,
+                                  manager.detail?.repository.id == repository.id else { return }
+                            branchReviewOwner = owner
+                            pendingBranchReview = WorktreeBranchReview(repositoryID: repository.id,
+                                repositoryName: repository.name, branches: branches)
+                        } catch is CancellationError {}
+                        catch {
+                            if owner == connection.automationNotificationScope, manager.detail?.repository.id == repository.id {
+                                manager.errorMessage = PadWorktreeFailure.describe(error, stage: "读取本地分支")
+                            }
+                        }
+                    }
+                }.disabled(loadingBranches || !connection.connected || !connection.networkAvailable)
+                    .accessibilityIdentifier("worktree.branches.review")
                 Button("其他分支操作…") { planScope = .custom }
                     .disabled(manager.detail == nil || manager.planning || manager.jobBusy)
                 if let targets = manager.detail?.inventory.worktrees.filter({ $0.isStaleRegistration && deletionBlocker($0) == nil }), !targets.isEmpty {

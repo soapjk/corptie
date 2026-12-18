@@ -6,6 +6,27 @@ import CorptieClientSecurity
 
 @Suite(.serialized) @MainActor
 struct PadWorktreeTests {
+    @Test func cleanupIsBoundToTheReviewedHostAndDoesNotReplayOnReconnect() async throws {
+        let (store, connection) = try fixture()
+        let data = Data(#"{"name":"old","headOid":"tip","upstreamGone":false,"pendingIntegration":false,"status":"no_upstream","canDeleteMerged":true,"mainComparison":{"target":"main","targetHeadOid":"base","ahead":0,"behind":1}}"#.utf8)
+        let branch = try JSONDecoder().decode(ClientIntegrationBranch.self, from: data)
+        let request = try #require(ClientBranchCleanupRequest([branch]))
+        WorktreeStateProtocol.serveRepository = true
+        connection.connected = true
+        await store.load("repo:test", connection: connection)
+        let owner = connection.automationNotificationScope
+        WorktreeStateProtocol.calls = []
+        await store.deleteMergedBranches(request, repositoryID: "repo:test", owner: "other", connection: connection)
+        await store.deleteMergedBranches(request, repositoryID: "repo:other", owner: owner, connection: connection)
+        connection.networkAvailable = false
+        await store.deleteMergedBranches(request, repositoryID: "repo:test", owner: owner, connection: connection)
+        connection.networkAvailable = true
+        #expect(WorktreeStateProtocol.calls.isEmpty)
+        await store.deleteMergedBranches(request, repositoryID: "repo:test", owner: owner, connection: connection)
+        #expect(WorktreeStateProtocol.calls == ["POST /client/v1/worktrees/repositories/repo:test/branches"])
+        #expect(store.notice?.contains("已删除 1 个本地分支") == true)
+    }
+
     private func policyJob(version: Int = 1) throws -> ClientWorktreeJob {
         try JSONDecoder().decode(ClientWorktreeJob.self, from: policyData(version: version))
     }
@@ -431,6 +452,7 @@ private final class WorktreeStateProtocol: URLProtocol, @unchecked Sendable {
             : status == 503 ? #"{"code":"READ_UNAVAILABLE","error":"unavailable"}"#
             : isRepository ? #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"inventory":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
             : request.url!.path.hasSuffix("integration-candidates") ? #"{"candidate":{"id":"candidate:test","repositoryId":"repo:test","operationType":"batch_merge","planFingerprint":"fp","sourceWorktreeIds":["source"],"targetWorktreeId":"main","noWorkRequired":false,"plan":{"repositoryId":"repo:test","mainWorktreeId":"main","mainPath":"/repo","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]}}}"#
+            : request.url!.path.hasSuffix("/branches") ? #"{"deleted":["old"],"retainedSettings":[]}"#
             : request.url!.path.hasSuffix("/cancel")
                 ? "{\"job\":\(PadWorktreeTests.job.replacingOccurrences(of: "awaiting_confirmation", with: "canceled"))}"
                 : "{}"

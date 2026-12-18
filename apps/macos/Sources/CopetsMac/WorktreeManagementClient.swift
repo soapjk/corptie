@@ -639,6 +639,30 @@ final class WorktreeManagementClient: ObservableObject {
 
     private struct BranchActionResult: Decodable { let worktreeId: String? }
 
+    func deleteMergedBranches(_ review: ClientBranchCleanupRequest, repositoryID: String) async {
+        guard selection.repositoryId == repositoryID, !isMutating, visibleJob == nil, !isPreparingPlan else { return }
+        operationNotice = nil
+        await mutate(category: .worktree, name: "Worktree cleanup", repositoryID: repositoryID) {
+            let result: ClientBranchCleanupResult
+            do {
+                result = try await request("worktree-management/repositories/\(repositoryID)/branches",
+                    method: "POST", body: JSONEncoder().encode(review))
+            } catch {
+                await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+                if (error as? WorktreeManagementClientError)?.code == "BRANCH_CHANGED" {
+                    throw WorktreeManagementClientError(message: L10n("Branches changed. Review the refreshed list before deleting."), code: "BRANCH_CHANGED")
+                }
+                throw error
+            }
+            await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+            guard selection.repositoryId == repositoryID else { return }
+            operationNoticeTitle = "Local branches deleted"
+            operationNotice = L10nFormat("Deleted %d local branches. Remote branches were retained.", result.deleted.count)
+                + (result.retainedSettings.isEmpty ? "" : "\n" + L10nFormat("Check retained branch settings for %@.",
+                    result.retainedSettings.joined(separator: ", ")))
+        }
+    }
+
     func performBranchAction(repositoryID: String, branch: String, action: String,
                              remote: String? = nil, upstream: String? = nil) async throws {
         guard selection.repositoryId == repositoryID, !isMutating else { throw CancellationError() }

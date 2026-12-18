@@ -639,10 +639,64 @@ public struct ClientWorktreePlanRequest: Encodable, Sendable {
 
 extension ClientWorktreePlanOperation: Encodable {}
 
-public struct ClientIntegrationBranch: Decodable, Sendable {
+public struct ClientIntegrationBranch: Identifiable, Decodable, Equatable, Sendable {
+    public struct MainComparison: Decodable, Equatable, Sendable {
+        public let target: String
+        public let targetHeadOid: String
+        public let ahead: Int
+        public let behind: Int
+    }
+
+    public var id: String { name }
     public let name: String
-    public let worktreeId: String?
+    public let headOid: String
+    public var worktreeId: String?
     public let worktreePath: String?
+    public let upstream: String?
+    public let remote: String?
+    // These two counts refer only to the upstream tracking ref.
+    public let ahead: Int?
+    public let behind: Int?
+    public let status: String
+    public let upstreamGone: Bool
+    public let pendingIntegration: Bool
+    public let mainComparison: MainComparison?
+    private let canDeleteMerged: Bool?
+
+    public var isUnattached: Bool { worktreeId == nil && worktreePath == nil }
+
+    public var isCleanupCandidate: Bool {
+        guard isUnattached, canDeleteMerged == true, let comparison = mainComparison else { return false }
+        return comparison.target != name && comparison.ahead == 0 && comparison.behind >= 0
+            && !comparison.targetHeadOid.isEmpty && !headOid.isEmpty && !pendingIntegration
+    }
+}
+
+/// Freeze the exact refs displayed in a single review, including the local
+/// comparison target. An older server cannot implicitly enable deletion.
+public struct ClientBranchCleanupRequest: Encodable, Sendable {
+    public struct Tip: Encodable, Equatable, Sendable {
+        public let name: String
+        public let headOid: String
+    }
+
+    public let action = "delete_merged"
+    public let target: Tip
+    public let branches: [Tip]
+
+    public init?(_ selection: [ClientIntegrationBranch]) {
+        guard let comparison = selection.first?.mainComparison,
+              Set(selection.map(\.name)).count == selection.count,
+              selection.allSatisfy({ $0.isCleanupCandidate && $0.mainComparison?.target == comparison.target
+                && $0.mainComparison?.targetHeadOid == comparison.targetHeadOid }) else { return nil }
+        target = Tip(name: comparison.target, headOid: comparison.targetHeadOid)
+        branches = selection.map { Tip(name: $0.name, headOid: $0.headOid) }
+    }
+}
+
+public struct ClientBranchCleanupResult: Decodable, Sendable {
+    public let deleted: [String]
+    public let retainedSettings: [String]
 }
 
 public struct ClientBranchComparison: Decodable, Sendable {
@@ -802,6 +856,10 @@ public struct ClientWorktreeAPI: Sendable {
         let result: Checkout = try await post(["client", "v1", "worktrees", "repositories", repository, "branches"],
                                               ["action": "checkout", "branch": branch])
         return result.worktreeId
+    }
+
+    public func deleteMergedBranches(_ request: ClientBranchCleanupRequest, repository: String) async throws -> ClientBranchCleanupResult {
+        try await post(["client", "v1", "worktrees", "repositories", repository, "branches"], request)
     }
 
     public func candidate(repository: String, request: ClientWorktreePlanRequest) async throws -> ClientIntegrationCandidate {

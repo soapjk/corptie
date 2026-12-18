@@ -51,6 +51,17 @@ enum WorktreeStatusFilter: String, CaseIterable {
         case .unavailable: tree.availability != "available"
         }
     }
+
+    func includes(_ branch: ManagedLocalBranch) -> Bool {
+        guard branch.worktreeId == nil else { return false }
+        switch self {
+        case .all: return true
+        case .attention:
+            return branch.upstreamGone || ((branch.ahead ?? 0) > 0 && (branch.behind ?? 0) > 0)
+                || (branch.mainComparison?.ahead ?? 0) > 0 || branch.pendingIntegration
+        case .changed, .unavailable: return false
+        }
+    }
 }
 
 @MainActor

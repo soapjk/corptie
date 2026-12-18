@@ -24,9 +24,13 @@ export function handleRepositoryWorkspaceHttpRequest({
       const service = worktreeIntegrationJobService.repositoryBranches;
       if (request.method === "GET") {
         const target = url.searchParams.get("comparisonTarget");
-        return target === null ? service.list(repositoryId) : service.compareToTarget(repositoryId, target);
+        return target === null ? service.list(repositoryId, { readOnly: developmentPreview }) : service.compareToTarget(repositoryId, target);
       }
       const input = await readJson(request);
+      if (input?.action === "delete_merged" && developmentPreview) {
+        throw Object.assign(new Error("Local branch cleanup is unavailable in read-only mode."),
+          { code: "CAPABILITY_UNAVAILABLE", statusCode: 403 });
+      }
       const result = await service.perform(repositoryId, input);
       emitEvent("WorktreeGitOperationChanged", { repositoryId, branch: input.branch, action: input.action });
       return result;
