@@ -210,6 +210,7 @@ struct SessionMessageComposerSurface: View {
                 } toolbar: {
                     composerToolbar
                 }
+                .environment(\.composerRecordingGrid, voiceDraft.hasRecording)
                 .frame(maxWidth: .infinity)
                 .opacity(ComposerCreationTransition.shared.concealedSessionID == sessionId ? 0 : 1)
                 .background(ComposerTransitionAnchor(sessionID: sessionId))
@@ -337,7 +338,8 @@ struct SessionMessageComposerSurface: View {
                     onPasteImages: importImagesFromPasteboard, onSubmit: send)
                     .frame(minWidth: 0, maxWidth: .infinity)
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 10)
+            .padding(.trailing, voiceDraft.hasRecording ? ComposerShellMetrics.toolbarInset : 10)
         }
         .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier], isTargeted: nil) { providers in
             importDroppedImages(providers)
