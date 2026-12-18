@@ -713,6 +713,83 @@ test("one-click graph commits dirty children to their branches before any merge"
   }
 });
 
+test("one click promotes two successive conflict resolutions to main on Session completion alone", { timeout: 60000 }, async t => {
+  const f = await fixture(t);
+  const sources = [];
+  for (const name of ["one", "two"]) {
+    const tree = await addStandalone(f, name);
+    sources.push({ ...tree, head: await f.commit({ id: name }, "base.txt", name + "\n") });
+  }
+  await writeFile(join(f.mainPath, "base.txt"), "main\n");
+  await git(f.mainPath, ["commit", "-am", "Diverge main"]);
+  const jobs = integrationJobs(f);
+  const manager = new GitWorkspaceManager({ store: jobs.store });
+  jobs.inspectRepository = (id, options) => manager.integrationInspectionForRepository(f.mainPath, id, options);
+  jobs.prepareConflictResolution = input => manager.prepareIntegrationConflictResolutionForRepository({
+    ...input, workingDirectory: input.mainPath
+  });
+  jobs.inspectConflictResolution = input => manager.inspectIntegrationConflictResolutionForRepository(input);
+  jobs.inspectMainIntegrationCompletion = input => manager.inspectMainIntegrationCompletion(input);
+
+  // Stub the Agent turn while exercising the real Git and job persistence paths.
+  const sessionId = "session:resolve";
+  const turns = [];
+  jobs.launchConflictResolution = async ({ workspace, sourceHead }) => {
+    const instructionId = "resolve:" + sourceHead;
+    turns.push({ workspace, sourceHead, instructionId });
+    return { sessionId, taskId: "task:resolve", instructionId };
+  };
+  jobs.store = Object.create(jobs.store, {
+    getSession: { value: id => ({ id, status: "complete" }) },
+    listAgentTasksForSession: { value: (_, options) => options?.statuses ? [] : turns.map(({ instructionId }) => ({
+      taskId: instructionId, status: "completed", targetTurnId: instructionId, source: { deliveryId: instructionId }
+    })) },
+    getMessageDelivery: { value: () => ({ bindingId: "binding:resolve" }) },
+    getSessionTurn: { value: () => ({ execution_status: "completed" }) }
+  });
+  jobs.reclaimConflictTask = async completed => {
+    assert.equal(completed.details.completionEvidence.mainHead, await git(f.mainPath, ["rev-parse", "HEAD"]));
+    return { operationId: "cleanup:resolve" };
+  };
+  const { job } = await startGraph(f, jobs, sources.map(tree => tree.worktreeId));
+  const first = await waitForTerminal(jobs, job.id);
+  assert.equal(first.phase, "conflict", first.error);
+  await jobs.resolveConflictWithAgent(job.id);
+  const resolutions = [];
+  for (let round = 0; round < 2; round++) {
+    // Observe persisted events only. Calling jobs.get here could itself trigger a resume.
+    await t.waitFor(() => {
+      const current = jobs.observed.get(job.id);
+      assert.equal(current.phase, "conflict_resolution_running", current.error);
+      assert.equal(current.dispatchSafety?.verifiedRevision, current.dispatchRevision);
+      assert.equal(current.dispatchSafety.safeWorktrees.find(tree => tree.worktreeId === f.mainWorktreeId)?.statusSummary, "");
+    }, { timeout: 15000 });
+    const { workspace, sourceHead } = turns[round];
+    assert.equal(workspace.path, turns[0].workspace.path);
+    assert.equal(workspace.headOid, await git(f.mainPath, ["rev-parse", "HEAD"]));
+    await assert.rejects(git(workspace.path, ["merge", "--no-ff", "--no-edit", sourceHead]));
+    await writeFile(join(workspace.path, "base.txt"), "resolved " + round + "\n");
+    await git(workspace.path, ["add", "base.txt"]);
+    await git(workspace.path, ["commit", "--no-edit"]);
+    resolutions.push(await git(workspace.path, ["rev-parse", "HEAD"]));
+    const [resumed] = await jobs.reconcileConflictResolutionSession(sessionId);
+    assert.equal(resumed.phase, "conflict_resolution_resume_queued", resumed.error);
+  }
+  const result = await waitForTerminal(jobs, job.id);
+  assert.equal(result.status, "completed", result.error);
+  assert.equal(result.conflictAutomation.status, "completed");
+  assert.deepEqual(result.conflictAutomation.completedWorktreeIds, sources.map(tree => tree.worktreeId).sort());
+  assert.equal(result.conflictAutomation.cleanup?.operationId, "cleanup:resolve");
+  assert.equal(result.audit.filter(entry => entry.event === "conflict_resolution_verified").length, 2);
+  assert.equal(result.audit.some(entry => entry.event === "retry_requested"), false);
+  assert.equal(result.completionEvidence.mainHead, await git(f.mainPath, ["rev-parse", "HEAD"]));
+  for (const head of [...sources.map(source => source.head), ...resolutions]) {
+    assert.ok(result.completionEvidence.verifiedHeads.includes(head));
+    await git(f.mainPath, ["merge-base", "--is-ancestor", head, "HEAD"]);
+  }
+  assert.equal(await git(f.mainPath, ["status", "--porcelain=v1"]), "");
+});
+
 test("graph step changes retain the plan Session and workspace and completion settles automation", async t => {
   const f = await fixture(t);
   await f.commit(f.children[0], "retained-session.js");

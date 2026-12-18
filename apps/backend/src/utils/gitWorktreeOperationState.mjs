@@ -12,6 +12,11 @@ const operationMarkers = [
   ["bisect", "BISECT_START"]
 ];
 
+// All seven unmerged XY pairs from git status --porcelain=v1.
+export function hasUnmergedEntries(statusSummary) {
+  return /^(?:DD|AU|UD|UA|DU|AA|UU) /m.test(statusSummary ?? "");
+}
+
 // Use the per-worktree Git directory. The common directory would make an
 // operation in one linked worktree appear to belong to every branch.
 export async function gitWorktreeOperationState(path, { gitOutput, gitDir, statusSummary }) {

@@ -1,4 +1,5 @@
 import { asyncSome } from "../utils/asyncCollections.mjs";
+import { hasUnmergedEntries } from "../utils/gitWorktreeOperationState.mjs";
 import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { inspectFailedStartupDeletion } from "./failedStartupDeletionInspection.mjs";
 import { readSessionCleanupReason } from "../domain/sessionActivityPolicy.mjs";
@@ -42,7 +43,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
       const {foreign, busy, job} = await store.readTaskWorktreeOccupancy(taskId, delivery.repository_id, worktree.worktreeId);
       const integrationBusy = integrationOccupiesWorktree(job, worktree.worktreeId);
       const operationState = await gitWorkspaces.integrationOperationState?.(worktree.path);
-      const conflicts = String(worktree.statusSummary ?? "").split(/\r?\n/).some(line => /^(DD|AU|UD|UA|DU|AA|UU) /.test(line));
+      const conflicts = hasUnmergedEntries(worktree.statusSummary);
       const blocker = worktree.isMain ? "MAIN_WORKTREE" : foreign ? "SHARED_WITH_ACTIVE_TASK"
         : busy ? "SESSION_BUSY" : integrationBusy ? "ACTIVE_WORKTREE_INTEGRATION_JOB"
         : operationState ? "GIT_OPERATION_IN_PROGRESS"

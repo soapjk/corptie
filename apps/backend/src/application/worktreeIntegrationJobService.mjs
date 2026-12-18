@@ -6,6 +6,7 @@ import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { readWorktreeFileDiff } from "../runtime/worktreeFileDiff.mjs";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
+import { hasUnmergedEntries } from "../utils/gitWorktreeOperationState.mjs";
 import { ensureRepositoryLocalState, inspectRepositoryLocalState, rollbackRepositoryLocalState, verifyRepositoryLocalState } from "../runtime/repositoryLocalStateDirectory.mjs";
 import { deliveryMergeTarget, deliveryOwnsWorktree, TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { WorktreeIntegrationGraph } from "./worktreeIntegrationGraph.mjs";
@@ -2825,28 +2826,7 @@ export class WorktreeIntegrationJobService {
         this.#schedule(jobId);
         return;
       }
-      await this.#completeJob(job, {
-        status: "completed",
-        phase: "completed",
-        completedAt: new Date().toISOString(),
-        error: null,
-        currentWorktreeId: null,
-        details: job.details.conflictAutomation ? {
-          ...job.details,
-          conflictAutomation: {
-            ...job.details.conflictAutomation,
-            status: "completed",
-            completedWorktreeIds: completedMergeWorktreeIds(job.details.plan.items),
-            currentWorktreeId: null,
-            blockedWorktreeId: null,
-            conflictFiles: [],
-            failureCode: null,
-            failureReason: null,
-            completedAt: new Date().toISOString()
-          }
-        } : job.details,
-        auditEvent: "execution_completed"
-      });
+      await this.#completeJob(job);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       const job = (await this.store.getWorktreeIntegrationJob(jobId));
@@ -2882,21 +2862,26 @@ export class WorktreeIntegrationJobService {
     const job = (await this.store.getWorktreeIntegrationJob(jobId));
     if (!job || !["paused", "canceled"].includes(job.status) || this.activeJobs.has(jobId)
       || job.details.commitPolicyBlocker) return;
-    const ids = new Set([job.details.plan.mainWorktreeId,job.details.plan.targetWorktreeId,
-      ...(job.details.plan.reservedWorktreeIds ?? []),
-      ...job.details.plan.items.map(item => item.worktreeId)].filter(Boolean));
+    const plan = job.details.plan;
+    const ids = new Set([plan.mainWorktreeId, plan.targetWorktreeId,
+      ...(plan.reservedWorktreeIds ?? []), ...plan.items.map(item => item.worktreeId)].filter(Boolean));
+    const inspect = () => this.inspectRepository(job.repositoryId, {
+      forceFresh: true, worktreeIds: [...ids], reason: "integration_dispatch_safety"
+    });
     let inspection;
     try {
-      inspection = await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [...ids], reason: "integration_dispatch_safety" });
+      // Delegation aborts the target merge under this same lock. Keep the
+      // porcelain read and the later MERGE_HEAD/index checks on one side of it.
+      inspection = unresolvedMergeTarget(job)
+        ? await withWorktreeOperationLock(plan.executionPath ?? plan.mainPath, inspect)
+        : await inspect();
     } catch { return; }
-    const plan = job.details.plan;
     const item = plan.items.find(candidate => candidate.worktreeId === job.details.currentWorktreeId);
     const target = inspection.worktrees.find(tree => tree.worktreeId === (plan.targetWorktreeId ?? plan.mainWorktreeId));
     let resolved = false;
     if (job.status === "paused" && job.phase === "conflict" && item?.mergeStatus === "conflict"
-      && (!plan.operationType || plan.operationType === "merge") && target?.availability === "available" && target.headOid
+      && (!plan.operationType || plan.operationType === "merge") && isDispatchSafe(target)
       && target.path === plan.mainPath && target.branchName === (plan.targetBranchName ?? plan.items.find(entry => entry.isMain)?.branchName)
-      && !target.operationState && !target.isLocked && !target.conflictFiles?.length
       && job.details.conflictResolution?.status !== "running" && this.containsMergeHeads) {
       const heads = [expectedMainHeadBefore(plan,item.worktreeId), item.commitHead ?? item.sourceHeadBefore];
       if (heads.every(Boolean)) resolved = await this.containsMergeHeads(target,heads);
@@ -2910,8 +2895,7 @@ export class WorktreeIntegrationJobService {
       const tree = inspection.worktrees.find(item => item.worktreeId === id);
       // The plan records history, not the current Git operation. An external
       // resolution may have finished the merge since the Job was paused.
-      if (!tree || tree.availability !== "available" || !tree.headOid || tree.operationState
-        || tree.isLocked || (tree.conflictFiles ?? []).length) {
+      if (!isDispatchSafe(tree)) {
         blockedWorktreeIds.push(id);
       } else {
         safeWorktrees.push({ worktreeId: id, path: tree.path, branchName: tree.branchName,
@@ -2943,18 +2927,25 @@ export class WorktreeIntegrationJobService {
     const {plan,dispatchSafety}=job.details;
     const targetId=plan.targetWorktreeId ?? plan.mainWorktreeId;
     const baseline=dispatchSafety?.safeWorktrees?.find(tree=>tree.worktreeId===targetId);
-    // A merge already verified by the conflict resolver advances the target
-    // itself. Compare against that verified commit when resuming the plan.
-    const resolved=plan.items.findLast(item=>["recovered","already_integrated"].includes(item.mergeStatus) && item.mergeMainHead);
     if (baseline && plan.operationType!=="sync" && !dispatchSafety.blockedWorktreeIds?.includes(targetId)) {
       const inspection=await this.inspectRepository(job.repositoryId,{forceFresh:true,worktreeIds:[targetId],
         reason:"integration_resume_target"});
       const current=inspection.worktrees.find(tree=>tree.worktreeId===targetId);
-      if (!current || current.availability!=="available" || current.path!==baseline.path
-          || current.branchName!==baseline.branchName || current.headOid!==(resolved?.mergeMainHead ?? baseline.headOid)
-          || current.operationState || current.isLocked || current.conflictFiles?.length
-          || (current.statusSummary??"")!==baseline.statusSummary) {
-        throw new WorktreeIntegrationJobError("INTEGRATION_BASELINE_CHANGED","暂停期间目标工作树已变化，请重新核对合并计划。",409);
+      // Only recovery of the current step can advance the released HEAD.
+      const item = plan.items.find(entry => entry.worktreeId === job.details.currentWorktreeId);
+      const recovered = ["recovered", "already_integrated"].includes(item?.mergeStatus);
+      const expectedHead = (recovered && item.mergeMainHead) || baseline.headOid;
+      // Older jobs could save a pre-abort index alongside a post-abort Git
+      // state. Accept only the original clean target at this conflict's HEAD.
+      const resolution = job.details.conflictResolution;
+      const restored = hasUnmergedEntries(baseline.statusSummary) && item?.mergeStatus === "conflict"
+        && resolution?.status === "ready" && resolution.worktreeId === item.worktreeId
+        && item.conflictTargetHead === baseline.headOid && current?.dirty === false
+        && plan.items.some(entry => entry.worktreeId === targetId && !entry.dirty && entry.statusSummary === "");
+      if (!isDispatchSafe(current) || current.path !== baseline.path || current.branchName !== baseline.branchName
+          || current.headOid !== expectedHead || (current.statusSummary ?? "") !== (restored ? "" : baseline.statusSummary)) {
+        throw new WorktreeIntegrationJobError("INTEGRATION_BASELINE_CHANGED","暂停期间目标工作树已变化，请重新核对合并计划。",409,
+          { expectedHead, actualHead: current?.headOid });
       }
     }
     (await this.#update(job,{details:{...job.details,dispatchSafety:null,resumeRequiresReplan:false}}));
@@ -3034,12 +3025,11 @@ export class WorktreeIntegrationJobService {
           conflictResolution: null, commitPolicyBlocker: null },
         auditEvent: "integration_graph_step_started", auditData: { stepId: step.id, kind: step.kind } }));
     }
-    await this.#completeJob(job, { status: "completed", phase: "completed", completedAt: new Date().toISOString(), error: null, currentWorktreeId: null,
-      auditEvent: "execution_completed" });
+    await this.#completeJob(job);
     return null;
   }
 
-  async #completeJob(job, patch) {
+  async #completeJob(job) {
     let completionEvidence;
     const plan = job.details.plan;
     await this.#assertPlanBinding(plan);
@@ -3047,6 +3037,8 @@ export class WorktreeIntegrationJobService {
     const goalId = plan.orchestration?.mainWorktreeId ?? plan.mainWorktreeId;
     const reviewed = graph?.reviewedItems ?? plan.items;
     const target = reviewed.find(item => item.worktreeId === goalId);
+    const sources = graph ? graph.steps.flatMap(step => (step.items ?? []).filter(item => !item.isMain))
+      : reviewed.filter(item => item.worktreeId !== goalId);
     const verifyMergeGoal = Boolean(plan.orchestration) || (plan.projectGitBinding?.worktreeId === goalId
       && (!plan.operationType || plan.operationType === "merge")) || ((!plan.operationType || plan.operationType === "merge")
       && ((target?.actualIsMain ?? target?.isMain) || job.details.conflictAutomation) && !plan.taskScope);
@@ -3059,10 +3051,9 @@ export class WorktreeIntegrationJobService {
       if (steps.some(step => step.status !== "completed" && !(step.kind === "acceptance" && step.status === "skipped"))) {
         throw new WorktreeIntegrationJobError("INTEGRATION_STEPS_PENDING", "Intermediate integration steps remain; the code is not yet confirmed in the target branch.", 409);
       }
-      const sources=graph ? steps.flatMap(step=>(step.items ?? []).filter(item=>!item.isMain))
-        : reviewed.filter(item=>item.worktreeId!==goalId);
-      const requiredHeads=[...sources.map(item=>item.resolutionHead ?? item.commitHead ?? item.sourceHeadBefore),
-        ...plan.items.map(item=>item.resolutionHead)].filter(Boolean);
+      const requiredHeads = [...new Set(sources.flatMap(item => [
+        item.commitHead ?? item.sourceHeadBefore, item.resolutionHead
+      ]).filter(Boolean))];
       const expectedTargetHead = graph?.expectedHeads?.[goalId]
         ?? [...plan.items].reverse().find(item => item.mergeMainHead)?.mergeMainHead
         ?? target?.commitHead ?? plan.mainHeadBefore;
@@ -3082,14 +3073,17 @@ export class WorktreeIntegrationJobService {
     if (!["running", "queued"].includes(latest.status)) {
       throw new WorktreeIntegrationJobError("JOB_STATE_CHANGED", "The task state changed during completion verification. Refresh before continuing.", 409);
     }
-    const details = patch.details ?? latest.details;
-    const completed = await this.#update(latest, { ...patch, details: { ...details,
-      ...(patch.status === "completed" && details.conflictAutomation ? {
-        conflictAutomation: { ...details.conflictAutomation, status: "completed",
-          currentWorktreeId: null, blockedWorktreeId: null, conflictFiles: [],
-          failureCode: null, failureReason: null, completedAt: patch.completedAt }
-      } : {}),
-      ...(completionEvidence ? { completionEvidence } : {}) } });
+    const completedAt = new Date().toISOString();
+    const details = { ...latest.details, ...(completionEvidence ? { completionEvidence } : {}) };
+    if (details.conflictAutomation) {
+      const merged = new Set(completedMergeWorktreeIds(sources));
+      const scope = details.conflictAutomation.scopeWorktreeIds ?? [...merged];
+      details.conflictAutomation = { ...details.conflictAutomation, status: "completed", completedAt,
+        completedWorktreeIds: scope.filter(id => merged.has(id)),
+        currentWorktreeId: null, blockedWorktreeId: null, conflictFiles: [], failureCode: null, failureReason: null };
+    }
+    const completed = await this.#update(latest, { status: "completed", phase: "completed", completedAt,
+      error: null, currentWorktreeId: null, details, auditEvent: "execution_completed" });
     return this.#cleanupConflictSession(completed);
   }
 
@@ -3815,6 +3809,12 @@ export class WorktreeIntegrationJobService {
     if (!job) throw new WorktreeIntegrationJobError("INTEGRATION_JOB_NOT_FOUND", "Integration task not found.", 404);
     return job;
   }
+}
+
+function isDispatchSafe(tree) {
+  // A Git process outside the host can also change the index between probes.
+  return tree?.availability === "available" && Boolean(tree.headOid) && !tree.operationState
+    && !tree.isLocked && !tree.conflictFiles?.length && !hasUnmergedEntries(tree.statusSummary);
 }
 
 async function conflictSessionFailure(store, sessionId) {
