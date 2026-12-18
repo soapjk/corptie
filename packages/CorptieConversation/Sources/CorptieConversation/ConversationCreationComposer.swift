@@ -89,12 +89,16 @@ public struct ConversationModelButton<Picker: View>: View {
     let busy: Bool
     let maxWidth: CGFloat
     let compact: Bool
+    let reasoningLabels: [String]
+    let step: ((Int) -> Void)?
+    @State private var hovered = false
     @ViewBuilder let picker: () -> Picker
     @State private var showsPicker = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(logo: Image?, model: String, reasoning: String, serviceTier: String?, busy: Bool = false,
-                maxWidth: CGFloat, compact: Bool = false, @ViewBuilder picker: @escaping () -> Picker) {
+                maxWidth: CGFloat, compact: Bool = false, reasoningLabels: [String] = [],
+                step: ((Int) -> Void)? = nil, @ViewBuilder picker: @escaping () -> Picker) {
         self.logo = logo
         self.model = model
         self.reasoning = reasoning
@@ -102,11 +106,15 @@ public struct ConversationModelButton<Picker: View>: View {
         self.busy = busy
         self.maxWidth = maxWidth
         self.compact = compact
+        self.reasoningLabels = reasoningLabels
+        self.step = step
         self.picker = picker
     }
 
     public var body: some View {
         trigger(highlighted: showsPicker)
+            .onHover { hovered = $0 }
+            .composerReasoningWheel(enabled: hovered && !showsPicker && step != nil) { step?($0) }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
             .conversationCard(isPresented: $showsPicker, above: true, surface: .solidWhite, content: picker)
     }
@@ -115,17 +123,23 @@ public struct ConversationModelButton<Picker: View>: View {
         Button { showsPicker.toggle() } label: {
             HStack(spacing: 3) {
                 if ComposerServiceTier.isFast(serviceTier) {
-                    Image(systemName: "bolt.fill").accessibilityLabel("Fast")
+                    Image(systemName: "bolt.fill")
+                        .foregroundStyle(ComposerPalette.modelAccent)
+                        .accessibilityLabel("Fast")
                 }
                 Group {
-                    if let logo { logo.resizable().interpolation(.high).scaledToFit() }
+                    if compact && hovered && step != nil && !reasoning.isEmpty {
+                        ComposerReasoningIndicator(value: reasoning, labels: reasoningLabels, height: 14)
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .minimumScaleFactor(0.45)
+                    } else if let logo { logo.resizable().interpolation(.high).scaledToFit() }
                     else { Image(systemName: "cpu") }
                 }
                 .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
                 .accessibilityHidden(true)
                 if !compact {
                     ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy,
-                        maxWidth: maxWidth, showsSurface: false, presentation: .regular)
+                        maxWidth: maxWidth, showsSurface: false, presentation: .regular, reasoningLabels: reasoningLabels)
                         .transition(.opacity)
                 }
             }
@@ -243,18 +257,37 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
         }
     }
 
+    var reasoningControl: (level: String?, labels: [String], step: ((Int) -> Void)?) {
+        let id = selection.effectiveModel(in: catalog)
+        let active = catalog?.models.first { $0.id == id }
+        let levels = provider?.isExecutionEnabled == true && provider?.supports("configuration.reasoning.switch") == true
+            ? active?.reasoningLevels ?? [] : []
+        let preset = (id == catalog?.currentModel ? catalog?.currentReasoningLevel : nil) ?? active?.defaultReasoningLevel
+        let steps = ReasoningSliderSteps(levels: levels, current: selection.reasoningLevel, defaultLevel: preset)
+        let level = steps.current ?? selection.reasoningLevel
+        let step: ((Int) -> Void)? = locked || busy || levels.count < 2 ? nil : { direction in
+            guard let next = steps.stepped(by: direction) else { return }
+            var updated = selection
+            updated.reasoningLevel = next
+            select(updated, catalog)
+        }
+        return (level, levels.map(ComposerModelLabel.reasoningShort), step)
+    }
+
     private var modelButton: some View {
         let model = selection.modelName(in: catalog) ?? String(localized: "默认模型", bundle: .module, locale: locale)
         let title = String(localized: "选择执行引擎和模型", bundle: .module, locale: locale)
-        let reasoning = selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? ""
+        let (level, labels, step) = reasoningControl
+        let reasoning = level.map(ComposerModelLabel.reasoningShort) ?? ""
         return ConversationModelButton(logo: logo(provider?.id ?? ""), model: model, reasoning: reasoning,
-                                serviceTier: selection.serviceTier, maxWidth: 194) {
+                                serviceTier: selection.serviceTier, maxWidth: 194,
+                                reasoningLabels: labels, step: step) {
             DraftModelPicker(providers: providers, selection: selection, active: catalog, logo: logo,
                              load: load, select: select)
         }
         .disabled(providers.isEmpty)
         .help(title)
-        .accessibilityLabel([title, provider?.displayName, model, selection.reasoningLevel].compactMap { $0 }.joined(separator: " · "))
+        .accessibilityLabel([title, provider?.displayName, model, level].compactMap { $0 }.joined(separator: " · "))
         .accessibilityIdentifier("creation-provider-model-menu")
         .accessibilityValue(ComposerServiceTier.isFast(selection.serviceTier) ? "Fast" : "")
     }

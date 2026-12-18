@@ -7,6 +7,83 @@ import XCTest
 
 @MainActor
 final class ComposerConfigurationTests: XCTestCase {
+    func testWheelStartsAtDraftDefaultPreservingModelFastModeAndPermissions() throws {
+        let catalog = ClientProviderModels(currentModel: "m", currentReasoningLevel: "medium", catalog: [
+            .init(id: "m", name: "Model", description: nil, defaultReasoningLevel: "low",
+                  reasoningLevels: ["low", "medium", "high", "max"], serviceTiers: nil)
+        ])
+        var draft = SessionModelSelection(providerId: "engine", serviceTier: "priority")
+        var writes = 0
+        func control(locked: Bool = false, supports: Bool = true, busy: Bool = false)
+            -> ConversationCreationComposer<EmptyView, EmptyView> {
+            let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
+                                                 models: true, reasoning: supports)
+            return ConversationCreationComposer(destinationID: 0, locked: locked, providers: [provider],
+                selection: draft, catalog: catalog, permission: nil, selectPermission: { _ in },
+                load: { _, _ in XCTFail("Unexpected catalog request"); throw CancellationError() },
+                select: { choice, _ in draft = choice; writes += 1 }, addImages: {}, importing: false,
+                canSend: true, busy: busy, submit: {}) { EmptyView() } usage: { EmptyView() }
+        }
+        XCTAssertEqual(control().reasoningControl.level, "medium")
+        XCTAssertEqual(control().reasoningControl.labels, ["L", "M", "H", "MAX"])
+        for direction in [1, 1, 1, -1] {
+            let step = try XCTUnwrap(control().reasoningControl.step)
+            step(direction)
+        }
+        XCTAssertEqual(writes, 3)
+        XCTAssertEqual(draft, .init(providerId: "engine", reasoningLevel: "high", serviceTier: "priority"))
+        XCTAssertNil(control(locked: true).reasoningControl.step)
+        XCTAssertNil(control(supports: false).reasoningControl.step)
+        XCTAssertNil(control(busy: true).reasoningControl.step)
+        XCTAssertNil(ReasoningSliderSteps(levels: ["high"], current: nil).stepped(by: -1))
+        XCTAssertNil(ReasoningSliderSteps(levels: [], current: nil).stepped(by: 1))
+    }
+
+    func testWheelIgnoresHorizontalAndModifiedEventsAndAccumulatesPreciseDeltas() throws {
+        _ = NSApplication.shared
+        let view = ReasoningWheelView()
+        var moves: [Int] = []
+        view.step = { moves.append($0) }
+        func tick(_ y: Int32, x: Int32 = 0, flags: CGEventFlags = []) throws -> Bool {
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+            event.flags = flags
+            return view.handleWheel(try XCTUnwrap(NSEvent(cgEvent: event)))
+        }
+        XCTAssertTrue(try tick(1))
+        XCTAssertTrue(try tick(-3))
+        XCTAssertFalse(try tick(0, x: 1))
+        XCTAssertFalse(try tick(1, flags: .maskCommand))
+        XCTAssertEqual(moves, [1, -1])
+        var delta = ReasoningWheelDelta()
+        XCTAssertNil(delta.step(y: 15, precise: true, time: 0))
+        XCTAssertNil(delta.step(y: -12, precise: true, time: 0.05))
+        XCTAssertEqual(delta.step(y: -12, precise: true, time: 0.06), -1)
+        XCTAssertNil(delta.step(y: 18, precise: true, time: 0.07))
+        XCTAssertNil(delta.step(y: 10, precise: true, time: 1))
+        XCTAssertEqual(delta.step(y: 14, precise: true, time: 1.05), 1)
+    }
+
+    func testReasoningStripHasStableLayoutWhileReversing() {
+        let labels = ["L", "M", "H", "XH"]
+        func indicator(_ i: Int) -> some View {
+            ComposerReasoningIndicator(value: labels[i], labels: labels, height: 18)
+                .font(.system(size: 13.5, weight: .medium, design: .rounded))
+        }
+        let host = NSHostingView(rootView: indicator(0))
+        let size = host.fittingSize
+        XCTAssertEqual(size.height, 18, accuracy: 1)
+        XCTAssertGreaterThan(size.width, 10)
+        let start = ProcessInfo.processInfo.systemUptime
+        for i in 0..<120 {
+            host.rootView = indicator([1, 2, 3, 2, 1, 0][i % 6])
+            XCTAssertEqual(host.fittingSize, size)
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        print("REASONING_STRIP mean_layout_ms=\(elapsed * 1000 / 120)")
+        XCTAssertLessThan(elapsed, 2)
+    }
+
     func testFastIsIndependentFromReasoningAndOnlyUsesAdvertisedTiers() {
         XCTAssertNil(ComposerServiceTier.fastID(nil))
         XCTAssertNil(ComposerServiceTier.fastID([.init(id: "ultrafast", name: "Ultra")]))
@@ -121,6 +198,67 @@ final class ComposerConfigurationTests: XCTestCase {
                 XCTAssertGreaterThan(normal.height, 0)
                 XCTAssertLessThan(normal.height, 55)
             }
+        }
+    }
+
+    func testModelControlsUseVioletOnlyWhenAvailable() async throws {
+        _ = NSApplication.shared
+        for scheme in [ColorScheme.light, .dark] {
+            let fast = try XCTUnwrap(ComposerServiceTier(tiers: [.init(id: "fast", name: "Fast")],
+                                                        current: "fast", available: true))
+            let standard = try XCTUnwrap(ComposerServiceTier(tiers: [.init(id: "fast", name: "Fast")],
+                                                            current: "default", available: true))
+            let options = HStack(alignment: .bottom, spacing: 8) {
+                ConversationFastModeToggle(mode: standard, hint: "Fast") { _ in }
+                ConversationFastModeToggle(mode: fast, hint: "Fast") { _ in }
+                ConversationReasoningSlider("Reasoning", levels: ["low", "medium", "high"],
+                                            current: "medium", label: { $0 }) { _ in }
+            }.frame(width: 260, height: 56)
+            let controls = VStack(spacing: 0) {
+                options
+                options.disabled(true)
+                HStack(spacing: 0) {
+                    ConversationModelButton(logo: nil, model: "Model", reasoning: "H", serviceTier: "fast",
+                                            maxWidth: 130) { EmptyView() }.frame(width: 130)
+                    ComposerModelMenuLabel(modelLabel: "Model", reasoningShortLabel: "H", isBusy: false,
+                                           maxWidth: 130, showsSurface: false, isFast: true).frame(width: 130)
+                }.frame(height: 56)
+            }
+            let host = NSHostingView(rootView: controls.background(scheme == .light ? Color.white : Color.black)
+                .environment(\.colorScheme, scheme).environment(\.appearsActive, true))
+            let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 260, height: 168),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            window.orderBack(nil)
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            let capture = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: capture)
+            let bitmap = try XCTUnwrap(capture.converting(to: .sRGB, renderingIntent: .default))
+            if let path = ProcessInfo.processInfo.environment["CORPTIE_CONTROL_PREVIEW_DIR"] {
+                let bytes = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try bytes.write(to: URL(fileURLWithPath: path).appendingPathComponent("model-\(scheme).png"))
+            }
+            func hasViolet(_ row: Int, _ columns: Range<Int>) -> Bool {
+                let scale = bitmap.pixelsWide / 260
+                for y in (row * 56 * scale)..<((row + 1) * 56 * scale) {
+                    for x in (columns.lowerBound * scale)..<(columns.upperBound * scale) {
+                        guard let pixel = bitmap.colorAt(x: x, y: y) else { continue }
+                        if pixel.blueComponent > pixel.redComponent + 0.15,
+                           pixel.redComponent > pixel.greenComponent + 0.04 { return true }
+                    }
+                }
+                return false
+            }
+            XCTAssertTrue(hasViolet(0, 0..<26), "Fast off")
+            XCTAssertTrue(hasViolet(0, 34..<60), "Fast on")
+            XCTAssertTrue(hasViolet(0, 75..<145), "Filled track")
+            XCTAssertFalse(hasViolet(0, 200..<260), "Unfilled track")
+            XCTAssertFalse(hasViolet(1, 0..<260), "Disabled controls")
+            XCTAssertTrue(hasViolet(2, 0..<130), "Regular model button")
+            XCTAssertTrue(hasViolet(2, 130..<260), "Compact model label")
         }
     }
 
@@ -261,11 +399,13 @@ final class ComposerConfigurationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(60))
         func slider() throws -> AnyObject { try XCTUnwrap(find("composer-reasoning-slider", in: host)) }
-        func settle(until ready: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(2)
+        func settle(line: UInt = #line, until ready: () -> Bool) async throws {
+            let start = ContinuousClock.now
+            let deadline = start + .seconds(2)
             while !ready(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertTrue(ready())
-            host.displayIfNeeded()
+            print("Composer response at line \(line) took \(start.duration(to: .now)), writes \(server.writes)")
+            XCTAssertTrue(ready(), "Observed requests \(server.writes)", line: line)
+            if host.window != nil { host.displayIfNeeded() }
         }
         try dragToHighestLevel(slider(), in: window, host: host)
         try await settle { server.writes == ["high"] }
@@ -287,6 +427,24 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "high")
         XCTAssertEqual(try slider().isAccessibilityEnabled?(), true)
         XCTAssertEqual(server.writes, ["high", "medium"])
+
+        // With the card closed the button uses the same queue and the latest confirmed level.
+        window.contentView = nil
+        client.markBackendConnectedFromSessionStream()
+        client.modelCatalog.acceptModels(.init(currentModel: "m", currentReasoningLevel: "medium", catalog: [model]),
+                                         for: "engine")
+        let button = SessionModelMenuSurface(models: [model], defaultModelID: "m", defaultReasoningLevel: "medium",
+            loadingModels: false, switchingModel: false, switchingReasoning: false, backendClient: client,
+            maxWidth: 190, session: session)
+        button.wheel(-1)
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "medium")
+        button.wheel(-1)
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "low")
+        try await settle { server.writes.last == "low" }
+        server.finish(success: true)
+        try await settle { client.composerReasoningChanges.isEmpty }
+        XCTAssertEqual(client.composerReasoningLevel(session, modelID: "m"), "low")
+        XCTAssertEqual(server.writes, ["high", "medium", "low"])
     }
 
     func testTransitionReleasesSnapshotAndRevealsDestination() async throws {

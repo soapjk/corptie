@@ -196,6 +196,7 @@ public enum ComposerMentionMenuMetrics {
 
 /// Composer tints (the desktop `CorptiePalette` values) so hosts colour their own leaves consistently.
 public enum ComposerPalette {
+    static let modelAccent = adaptive(light: (120/255, 80/255, 231/255), dark: (179/255, 155/255, 1))
     public static let softBlue = adaptive(light: (0.28, 0.45, 0.70), dark: (0.50, 0.64, 0.82))
     public static let primaryText = adaptive(light: (0.10, 0.12, 0.13), dark: (0.94, 0.96, 0.96))
     public static let secondaryText = adaptive(light: (0.24, 0.27, 0.29), dark: (0.78, 0.82, 0.84))
@@ -521,6 +522,7 @@ public struct ComposerModelMenuLabel: View {
     @Environment(\.solidConversationChrome) private var solid
     private let modelLabel: String
     private let reasoningShortLabel: String
+    private let reasoningLabels: [String]
     private let isBusy: Bool
     private let isFast: Bool
     private let maxWidth: CGFloat
@@ -529,11 +531,12 @@ public struct ComposerModelMenuLabel: View {
 
     public init(modelLabel: String, reasoningShortLabel: String, isBusy: Bool, maxWidth: CGFloat,
                 showsSurface: Bool = true, presentation: ComposerModelMenuPresentation = .compact,
-                isFast: Bool = false) {
+                isFast: Bool = false, reasoningLabels: [String] = []) {
         self.presentation = presentation
         self.isFast = isFast
         self.modelLabel = modelLabel
         self.reasoningShortLabel = reasoningShortLabel
+        self.reasoningLabels = reasoningLabels
         self.isBusy = isBusy
         self.maxWidth = maxWidth
         self.showsSurface = showsSurface
@@ -575,13 +578,18 @@ public struct ComposerModelMenuLabel: View {
     private var menuText: some View {
         HStack(spacing: 4) {
             if isBusy && presentation == .compact { activity }
-            if isFast { Image(systemName: "bolt.fill").font(.caption).accessibilityHidden(true) }
+            if isFast {
+                Image(systemName: "bolt.fill").font(.caption)
+                    .foregroundStyle(ComposerPalette.modelAccent)
+                    .accessibilityHidden(true)
+            }
             Text(presentation == .regular ? modelLabel : ComposerModelLabel.compact(modelLabel))
                 .font(.system(size: presentation == .regular ? 13.5 : 10, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if !reasoningShortLabel.isEmpty {
-                Text(reasoningShortLabel)
+                ComposerReasoningIndicator(value: reasoningShortLabel, labels: reasoningLabels,
+                                           height: presentation == .regular ? 18 : 13)
                     .font(presentation == .regular ? .system(size: 13.5, weight: .medium, design: .rounded)
                                                   : .system(size: 9, weight: .bold, design: .rounded))
                     .foregroundStyle(presentation == .regular ? Color.secondary : ComposerPalette.secondaryText)
