@@ -438,14 +438,16 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         router.pendingSessionId = ids[0]
         // The window owns the shared split. Mount the same sidebar slot and
         // detail hierarchy as MainWindowContentView while keeping the test router.
+        let sidebarController = MainSidebarController()
         let sidebar = TabSidebarState(tab: .console)
         let outline = ConsoleOutlineProjectionStore(defaults: .standard)
         let host = NSHostingView(rootView: ConsoleWindowSplitView(
             mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared
         ) {
-            MainSidebarSlot(tab: .console)
+            MainSidebarSlot(controller: sidebarController)
         } detail: {
             UnifiedConsoleView(outlineProjectionStore: outline).environmentObject(router).environmentObject(sidebar)
+                .environment(\.mainSidebarController, SidebarReference(sidebarController))
         })
         host.sizingOptions = []
         window.contentView = host
