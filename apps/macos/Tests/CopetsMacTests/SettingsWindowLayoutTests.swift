@@ -6,44 +6,40 @@ import Testing
 @MainActor
 struct SettingsWindowLayoutTests {
     @Test
-    func categoriesUseCompactResizableColumnInsteadOfAnEightItemHorizontalBar() {
+    func categoriesUseTheSharedResizableColumn() throws {
         #expect(SettingsTab.allCases.count == 10)
-        #expect(SettingsPageLayout.sidebarMinimum == 180)
-        #expect(SettingsPageLayout.sidebarIdeal == 200)
-        #expect(SettingsPageLayout.sidebarMaximum == 240)
-    }
-
-    @Test
-    func columnsFillTheViewportAndSidebarStaysBoundedWhenTheWindowGrows() throws {
-        let host = NSHostingView(rootView: SettingsView(loadsSettings: false))
-        host.sizingOptions = []
-        func split(in view: NSView) -> NSSplitView? {
-            if let view = view as? NSSplitView { return view }
-            return view.subviews.lazy.compactMap { split(in: $0) }.first
+        let suite = "SettingsWindowLayoutTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let previousSlot = MainSidebar.shared.slot
+        let previousTab = AppTabRouter.shared.selectedTab
+        let controller = ConsoleSplitController(mode: .sessionList, sidebar: MainSidebarSlot(tab: .settings),
+            detail: SettingsView(loadsSettings: false), defaults: defaults)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        defer {
+            window.contentViewController = nil
+            window.close()
+            MainSidebar.shared.slot = previousSlot
+            MainSidebar.shared.display(previousTab)
         }
+        let splitView = controller.splitView
+        let sidebar = try #require(splitView.arrangedSubviews.first)
+        let detail = try #require(splitView.arrangedSubviews.last)
         for width: CGFloat in [900, 1280, 1920, 900] {
-            host.frame = NSRect(x: 0, y: 0, width: width, height: 700)
-            host.layoutSubtreeIfNeeded()
-            let splitView = try #require(split(in: host))
+            window.setContentSize(NSSize(width: width, height: 700))
             splitView.layoutSubtreeIfNeeded()
-            let sidebar = try #require(splitView.arrangedSubviews.first)
-            let detail = try #require(splitView.arrangedSubviews.last)
-            #expect(sidebar.frame.width >= SettingsPageLayout.sidebarMinimum - 1)
-            #expect(sidebar.frame.width <= SettingsPageLayout.sidebarMaximum + 1)
+            let slot = try #require(MainSidebar.shared.slot)
+            #expect(slot.isDescendant(of: sidebar))
+            #expect(slot.subviews.count == 1)
+            #expect(slot.subviews.first?.frame == slot.bounds)
+            #expect(abs(slot.bounds.width - sidebar.frame.width) <= 1)
+            #expect(abs(sidebar.frame.width - MainWindowMinimumSizePolicy.projectColumnDefaultWidth) <= 1)
             #expect(detail.frame.width > sidebar.frame.width)
-            // Reserve the shared header once. Both edges must meet the
-            // remaining viewport even when the host flips its Y axis.
-            let headerHeight = MainWindowPageLayoutMetrics.outerPadding
-                + MainWindowPageLayoutMetrics.headerPrimaryRowHeight
-            let content = host.bounds.divided(
-                atDistance: headerHeight, from: host.isFlipped ? .minYEdge : .maxYEdge
-            ).remainder
-            let viewport = splitView.convert(splitView.bounds, to: host)
-            #expect(abs(viewport.minX - content.minX) <= 1)
-            #expect(abs(viewport.minY - content.minY) <= 1)
-            #expect(abs(viewport.maxY - content.maxY) <= 1)
-            #expect(abs(viewport.width - content.width) <= 1)
-            #expect(abs(viewport.height - content.height) <= 1)
+            #expect(abs(splitView.bounds.width - width) <= 1)
+            #expect(abs(splitView.bounds.height - 700) <= 1)
             for pane in [sidebar, detail] {
                 #expect(abs(pane.frame.minY) <= 1)
                 #expect(abs(pane.frame.height - splitView.bounds.height) <= 1)
@@ -113,7 +109,8 @@ struct SettingsWindowLayoutTests {
         #expect(contents.contains("ForEach(SettingsTab.allCases"))
         #expect(contents.contains("selectedTab = tab"))
         #expect(!contents.contains(".tabItem"))
-        #expect(contents.contains("HSplitView {"))
+        #expect(contents.contains(".mainSidebar(.settings)"))
+        #expect(!contents.contains("HSplitView {"))
         #expect(!contents.contains("onClose()"))
         #expect(!contents.contains("SettingsWindowLayout"))
         #expect(!contents.contains("sidebarToggle"))

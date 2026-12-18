@@ -42,9 +42,8 @@ struct MainWindowPageHeader<Actions: View>: View {
         // The trailing task-status surface floats above the top-right corner;
         // keep the action slot clear of it.
         .padding(.leading, 16)
-        .padding(.trailing, MainWindowLayoutMetrics.taskSurfaceWidth + 24)
-        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-        .padding(.top, MainWindowPageLayoutMetrics.outerPadding)
+        .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+        .modifier(MainHeaderInset())
         .platformProjectOutlineToolbarDensity(.titlebar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("main-window.page-header")

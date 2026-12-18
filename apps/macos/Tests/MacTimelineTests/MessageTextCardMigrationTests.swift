@@ -61,8 +61,10 @@ final class MessageTextCardMigrationTests: XCTestCase {
         let plain = row(table)
         var marked = plain
         marked.memoryMarkers = [.init(itemID: marked.id, count: 1)]
+        var scheduled = row(table, id: "scheduled-table")
+        scheduled.scheduledTrigger = .init(text: "Scheduled summary", isExpanded: true, expansionID: "trigger")
         let mixed = row("Summary\n\n" + table, id: "mixed")
-        for (model, canClip) in [(plain, true), (marked, false), (mixed, false)] {
+        for (model, canClip) in [(plain, true), (marked, false), (scheduled, false), (mixed, false)] {
             let intrinsic = cache.intrinsicContent(for: model, columnWidth: 480, skin: .codexFlat)
             let content = try await renderer.prepare(.init(sessionID: "tables", messageID: model.id,
                 text: model.nativeText, style: .agent, typography: intrinsic.typography))

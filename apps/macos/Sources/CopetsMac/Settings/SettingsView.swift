@@ -90,6 +90,7 @@ struct SettingsView: View {
     /// The memory deep link lives in its own observable; observing the router
     /// alone would not redraw the embedded page when the focus target changes.
     @ObservedObject private var memoryNavigation = AppTabRouter.shared.memoryNavigation
+    @State private var categoryQuery = ""
     @State private var selectedTab = SettingsTab.general
     @ObservedObject private var appSelection = AppTabRouter.shared.selectionState
     @State private var providerPage = ProviderSettingsState()
@@ -116,27 +117,35 @@ struct SettingsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width >= 800
-            HSplitView {
-                settingsCategories
-                    .modifier(SettingsColumnSurface(sidebar: true))
-                    .frame(minWidth: wide ? SettingsPageLayout.sidebarMinimum : 0,
-                           idealWidth: wide ? SettingsPageLayout.sidebarIdeal : 0,
-                           maxWidth: wide ? SettingsPageLayout.sidebarMaximum : 0, maxHeight: .infinity)
-                    .clipped()
-                    .accessibilityHidden(!wide)
-                settingsDetail(compact: !wide, inset: geometry.size.width < 480 ? 16 : 20)
-                    .modifier(SettingsColumnSurface())
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            settingsDetail(compact: false, inset: geometry.size.width < 480 ? 16 : 20)
+                .modifier(SettingsColumnSurface())
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .mainWindowPageHeader {
             MainWindowPageHeader(
-                title: L10n("Settings"),
-                systemImage: AppTab.settings.systemImage,
+                title: L10n(selectedTab.titleKey),
                 titleIdentifier: "settings.page.title"
-            )
+            ) {
+                Menu {
+                    ForEach(SettingsTab.allCases, id: \.self) { tab in
+                        Button { selectedTab = tab } label: {
+                            Label(categoryLabel(tab), systemImage: tab.systemImage)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.down").frame(width: 26, height: 26)
+                }
+                .corptieIconMenuStyle()
+                .accessibilityLabel(L10n("Category"))
+                .accessibilityIdentifier("settings.categoryMenu")
+            }
+        }
+        .mainSidebar(.settings) {
+            VStack(spacing: 0) {
+                MainSidebarSearch(placeholder: L10n("搜索设置"), text: $categoryQuery)
+                settingsCategories
+            }
         }
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
@@ -361,19 +370,6 @@ struct SettingsView: View {
 
     private func settingsForm(compact: Bool, inset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if compact {
-                Menu {
-                    ForEach(SettingsTab.allCases, id: \.self) { tab in
-                        Button { selectedTab = tab } label: {
-                            Label(categoryLabel(tab), systemImage: tab.systemImage)
-                        }
-                    }
-                } label: {
-                    Label(L10n("Category") + ": " + L10n(selectedTab.titleKey), systemImage: "line.3.horizontal")
-                }
-                .corptieIconMenuStyle()
-                .accessibilityIdentifier("settings.categoryMenu")
-            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(selectedTab.saveExplanation).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
@@ -507,7 +503,7 @@ struct SettingsView: View {
     private var settingsCategories: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(SettingsTab.allCases, id: \.self) { tab in
+                ForEach(SettingsTab.allCases.filter { categoryQuery.isEmpty || categoryLabel($0).localizedCaseInsensitiveContains(categoryQuery) }, id: \.self) { tab in
                     if tab == .general || tab == .devices || tab == .roles {
                         Text(tab.groupTitle)
                             .font(WorkbenchTypography.font(for: .navigationHeading)).foregroundStyle(.secondary)

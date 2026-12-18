@@ -1,61 +1,226 @@
+import AppKit
 import SwiftUI
 import CorptieConversation
 
-enum MainNavigationRailLayout {
-    static let width: CGFloat = 64
-}
+// Legacy geometry for the detached compact-controls test harness.
+enum MainNavigationRailLayout { static let width: CGFloat = 64 }
 
-/// A lightweight navigation column. Page hosts remain resident beside it.
-struct MainWindowNavigationRail: View {
-    @Binding var selection: AppTab
-    @AppStorage("ui.navigation.showLabels", store: CorptieAppEnvironment.userDefaults) private var showsLabels = false
+@MainActor
+final class MainSidebar: ObservableObject {
+    static let shared = MainSidebar(defaults: CorptieAppEnvironment.userDefaults)
+    static let height = MainWindowPageLayoutMetrics.headerRowHeight
+    static let collapsedKey = "main.sidebar.collapsed"
+    static let tabKey = "main.sidebar.tab"
+    private let defaults: UserDefaults
+    @Published private(set) var collapsed: Bool
+    @Published private(set) var width: CGFloat
+    weak var controller: (any ProjectColumnControlling)?
+    weak var slot: NSView?
+    private let pages = NSMapTable<NSString, NSView>.strongToWeakObjects()
+    private var selected: AppTab = .console
 
-    var body: some View {
-        VStack(spacing: 8) {
-            ForEach(AppTab.allCases) { tab in
-                navigationButton(tab)
-            }
-        }
-        // The top controls have a fixed intrinsic height. Only the empty
-        // navigation background stretches when the window changes height.
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 5)
-        .padding(.top, MainWindowLayoutMetrics.titlebarHeight + 12)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(WorkbenchStyle.navigationColor)
-        .overlay(alignment: .topLeading) {
-            CompactWindowControls()
-                .frame(width: MainNavigationRailLayout.width, height: MainWindowLayoutMetrics.titlebarHeight)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("navigation-rail")
-        .contextMenu {
-            Toggle(L10n("显示导航文字"), isOn: $showsLabels)
-        }
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        collapsed = defaults.bool(forKey: Self.collapsedKey)
+        let stored = defaults.double(forKey: "console.nativeSidebar.listWidth.v2")
+        width = stored > 0 ? min(900, max(189, stored)) : MainWindowMinimumSizePolicy.projectColumnDefaultWidth
     }
 
-    private func navigationButton(_ tab: AppTab) -> some View {
-        Button { selection = tab } label: {
-            HStack(spacing: 8) {
-                Image(systemName: tab == .console ? "house" : tab.systemImage)
-                    .font(.system(size: 16, weight: .regular))
-                    .frame(width: 26, height: 32)
-                if showsLabels {
-                    Text(tab.title).font(.system(size: 12)).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .foregroundStyle(selection == tab ? Color.primary : Color.secondary)
-            .background(selection == tab ? Color.primary.opacity(0.07) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+    func settle(width: CGFloat) {
+        if width >= 189, width != self.width { self.width = width }
+    }
+
+    func synchronize(_ value: Bool) {
+        guard collapsed != value else { return }
+        collapsed = value
+        defaults.set(value, forKey: Self.collapsedKey)
+    }
+
+    func register(_ page: NSView, for tab: AppTab) {
+        pages.setObject(page, forKey: tab.rawValue as NSString)
+        if selected == tab { display(tab) }
+    }
+
+    func display(_ tab: AppTab) {
+        selected = tab
+        guard let slot else { return }
+        let page = pages.object(forKey: tab.rawValue as NSString)
+        if let page, page.superview === slot { return }
+        slot.subviews.forEach { $0.removeFromSuperview() }
+        guard let page else { return }
+        page.frame = slot.bounds
+        page.autoresizingMask = [.width, .height]
+        slot.addSubview(page)
+    }
+}
+
+// The owning page retains its sidebar content and bindings. Only the selected
+// host is attached to the single split pane, even while other tabs are cached.
+private struct SidebarSource<Content: View>: NSViewRepresentable {
+    let tab: AppTab
+    let content: Content
+
+    func makeCoordinator() -> NSHostingView<Content> {
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        return host
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        MainSidebar.shared.register(context.coordinator, for: tab)
+        return NSView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.rootView = content
+    }
+}
+
+extension View {
+    func mainSidebar<Content: View>(_ tab: AppTab, @ViewBuilder content: () -> Content) -> some View {
+        background {
+            SidebarSource(tab: tab, content: content().modifier(ConversationSkinHost()))
+                .frame(width: 0, height: 0)
         }
-        .buttonStyle(.corptieContainer)
-        .help(tab.title)
-        .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(selection == tab ? .isSelected : [])
-        .accessibilityIdentifier(tab.navigationAccessibilityIdentifier)
+    }
+}
+
+struct MainSidebarSlot: NSViewRepresentable {
+    let tab: AppTab
+    func makeNSView(context: Context) -> NSView {
+        let slot = NSView()
+        MainSidebar.shared.slot = slot
+        MainSidebar.shared.display(tab)
+        return slot
+    }
+    func updateNSView(_ slot: NSView, context: Context) {
+        MainSidebar.shared.display(tab)
+    }
+}
+
+struct MainWindowNavigationRail: View {
+    @Binding var selection: AppTab
+    @State private var pressed: AppTab?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(AppTab.allCases) { tab in
+                Button {
+                    if !reduceMotion {
+                        withAnimation(.easeOut(duration: 0.08)) { pressed = tab } completion: {
+                            guard pressed == tab else { return }
+                            withAnimation(.easeOut(duration: 0.13)) { pressed = nil }
+                        }
+                    }
+                    selection = tab
+                } label: {
+                    Image(systemName: tab == .console ? "house" : tab.systemImage)
+                        .font(.system(size: 16, weight: selection == tab ? .semibold : .regular))
+                        .scaleEffect(pressed == tab ? 0.86 : (selection == tab ? 1.09 : 1))
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .foregroundStyle(selection == tab ? Color.primary : Color.secondary)
+                        .background(selection == tab ? Color.primary.opacity(0.08) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieContainer)
+                .help(tab.title)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                .accessibilityIdentifier(tab.navigationAccessibilityIdentifier)
+            }
+        }
+        .frame(maxWidth: 320).padding(.horizontal, 9).frame(height: 48)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation-rail")
+    }
+}
+
+struct MainSidebarHeading: View {
+    @ObservedObject private var sidebar = MainSidebar.shared
+    @Binding var selection: AppTab
+
+    var body: some View {
+        HStack(spacing: 6) {
+            MainWindowSidebarToggleButton(sidebar: sidebar)
+                .frame(width: 26, height: 24)
+            if sidebar.collapsed {
+                Menu {
+                    ForEach(AppTab.allCases) { tab in
+                        Button { selection = tab } label: {
+                            Label(tab.title, systemImage: selection == tab ? "checkmark" : tab.systemImage)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: selection == .console ? "house" : selection.systemImage)
+                        Text(selection.title).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 7).frame(height: 28)
+                    .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .corptieIconMenuStyle()
+                .menuIndicator(.hidden)
+                .accessibilityIdentifier("main-window.tab-menu")
+            } else {
+                Text(selection.title).font(WorkbenchTypography.font(for: .conversationTitle))
+                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+            }
+        }
+        .padding(.leading, 78)
+        .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+    }
+}
+
+private struct CompactMainHeaderKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var compactMainHeader: Bool {
+        get { self[CompactMainHeaderKey.self] }
+        set { self[CompactMainHeaderKey.self] = newValue }
+    }
+}
+
+struct MainHeaderMetrics {
+    let leading: CGFloat
+    let trailing: CGFloat
+    let compact: Bool
+
+    @MainActor init(available: CGFloat, sidebar: MainSidebar) {
+        leading = sidebar.collapsed ? max(228, min(sidebar.width + 1, available - 360)) : 0
+        trailing = available - leading >= 600 ? MainWindowLayoutMetrics.taskSurfaceWidth + 48 : 72
+        compact = available - leading - trailing < 275
+    }
+}
+
+struct MainHeaderInset: ViewModifier {
+    @ObservedObject private var sidebar = MainSidebar.shared
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            let metrics = MainHeaderMetrics(available: proxy.size.width, sidebar: sidebar)
+            content
+                .environment(\.compactMainHeader, metrics.compact)
+                .padding(.leading, metrics.leading)
+                .padding(.trailing, metrics.trailing)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(height: MainSidebar.height)
+    }
+}
+
+struct MainSidebarSearch: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .corptieTextField()
+            .padding(.horizontal, 12)
+            .frame(height: 44)
     }
 }
