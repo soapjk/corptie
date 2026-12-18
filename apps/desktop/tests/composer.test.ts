@@ -1,3 +1,4 @@
+import { reasoningWheel } from '../src/renderer/features/conversation/reasoningWheel'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -113,4 +114,60 @@ test('paired composer loads on demand, serializes writes and never replays an un
   assert.ok(!stream.snapshot().actions.configuring)
   stream.close()
   await assert.rejects(stream.composer('s',null),/OFFLINE/)
+})
+
+test('wheel queues only the final intent, respects revision and ignores horizontal scroll', async () => {
+  const settings = settingsFor('s', catalog)
+  settings.levels = ['low', 'medium', 'high', 'xhigh']
+  settings.current.reasoningLevel = 'medium'
+  const writes: string[] = []
+  const displayed: (string | undefined)[] = []
+  let finish!: () => void
+  const first = new Promise<void>(resolve => { finish = resolve })
+  const control = reasoningWheel(async change => {
+    if (!change) return settings
+    assert.equal(change.field, 'reasoningLevel')
+    assert.equal(change.revision, writes.length ? 'next' : settings.revision)
+    writes.push(change.value)
+    if (writes.length === 1) await first
+    return { ...settings, revision: 'next', current: { ...settings.current, reasoningLevel: change.value } }
+  }, (_, level) => displayed.push(level), error => assert.fail(String(error)))
+  const tick = (deltaY: number, deltaX = 0) => control.wheel({
+    deltaY, deltaX, timeStamp: 20, deltaMode: 0, preventDefault() {}
+  } as WheelEvent)
+  control.prepare()
+  await Promise.resolve()
+  tick(0, 100)
+  tick(-10)
+  assert.deepEqual(writes, [])
+  tick(-15)
+  tick(-100)
+  tick(-100)
+  assert.equal(displayed.at(-1), 'xhigh')
+  tick(100)
+  tick(100)
+  assert.equal(displayed.at(-1), 'medium')
+  assert.deepEqual(writes, ['high'])
+  finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(writes, ['high', 'medium'])
+  assert.equal(displayed.at(-1), 'medium')
+  control.dispose()
+  tick(-100)
+  assert.equal(writes.length, 2)
+})
+
+test('wheel never submits blocked changes or replays input after changing session', async () => {
+  const settings = settingsFor('s', catalog)
+  settings.blocked.reasoningLevel = 'ACCESS_DENIED'
+  for (const dispose of [true, false]) {
+    const control = reasoningWheel(async change => {
+      assert.equal(change, null)
+      return settings
+    }, () => assert.ok(!dispose), error => assert.fail(String(error)))
+    control.wheel({ deltaY: 100, deltaX: 0, deltaMode: 0, timeStamp: 1, preventDefault() {} } as WheelEvent)
+    if (dispose) control.dispose()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(control.busy, false)
+  }
 })

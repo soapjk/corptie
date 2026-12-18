@@ -19,6 +19,29 @@ extension BackendClient {
         }
         return live.external?.currentReasoningLevel
     }
+
+    func selectComposerReasoning(_ value: String, session: TaskSession, modelID: String, catalog: ProviderCatalogStore,
+                                 canAct: @escaping () -> Bool, onFailure: @escaping (String) -> Void) {
+        guard composerReasoningLevel(session, modelID: modelID) != value else { return }
+        let backend = self
+        let target = session.reasoningTarget(defaultModel: modelID)
+        backend.composerReasoningChanges.select(value, for: target) {
+            // A queued choice may outlive the card or the session's original binding.
+            guard canAct(), !backend.isSwitchingModel, !backend.isSwitchingReasoning,
+                  let live = backend.selectedSession, live.canSwitchReasoningNow,
+                  live.external?.providerSwitchInFlight != true,
+                  live.reasoningTarget(defaultModel: catalog.defaultModel(for: live.external?.provider) ?? modelID) == target,
+                  catalog.models(for: live.external?.provider).first(where: { $0.id == modelID })?.reasoningLevels?.contains(value) == true
+            else { throw ClientDetailConfigurationFailure.unavailable }
+            let result = try await backend.configureComposer(session: live, setting: .reasoning(value))
+            guard result.reasoningTarget(defaultModel: modelID) == target, result.external?.currentReasoningLevel == value,
+                  backend.appState.session(session.id)?.external?.currentReasoningLevel == value else {
+                throw BackendError.message(L10n("The reasoning response did not match the current session."))
+            }
+        } onFailure: { error in
+            if backend.selectedSession?.reasoningTarget(defaultModel: modelID) == target { onFailure(error.localizedDescription) }
+        }
+    }
 }
 
 enum ComposerModelPickerContext {
@@ -202,25 +225,10 @@ struct ComposerProviderModelPicker: View {
             binding.wrappedValue = value == defaultLevel ? nil : value
             return
         }
-        guard let session = context.session, backend.composerReasoningLevel(session, modelID: modelID) != value else { return }
-        let target = session.reasoningTarget(defaultModel: modelID)
+        guard let session = context.session else { return }
         note = nil
-        backend.composerReasoningChanges.select(value, for: target) {
-            // A queued choice may outlive the card or the session's original binding.
-            guard canAct(), !backend.isSwitchingModel, !backend.isSwitchingReasoning,
-                  let live = backend.selectedSession, live.canSwitchReasoningNow,
-                  live.external?.providerSwitchInFlight != true,
-                  live.reasoningTarget(defaultModel: catalog.defaultModel(for: live.external?.provider) ?? modelID) == target,
-                  catalog.models(for: live.external?.provider).first(where: { $0.id == modelID })?.reasoningLevels?.contains(value) == true
-            else { throw ClientDetailConfigurationFailure.unavailable }
-            let result = try await backend.configureComposer(session: live, setting: .reasoning(value))
-            guard result.reasoningTarget(defaultModel: modelID) == target, result.external?.currentReasoningLevel == value,
-                  backend.appState.session(session.id)?.external?.currentReasoningLevel == value else {
-                throw BackendError.message(L10n("The reasoning response did not match the current session."))
-            }
-        } onFailure: { error in
-            if backend.selectedSession?.reasoningTarget(defaultModel: modelID) == target { note = error.localizedDescription }
-        }
+        backend.selectComposerReasoning(value, session: session, modelID: modelID, catalog: catalog,
+                                        canAct: canAct) { note = $0 }
     }
 
     private var fastMode: ComposerServiceTier? {

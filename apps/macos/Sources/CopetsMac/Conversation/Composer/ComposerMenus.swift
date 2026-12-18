@@ -34,11 +34,14 @@ struct ComposerModelPickerButton<Picker: View>: View {
     var busy = false
     let maxWidth: CGFloat
     var compact = false
+    var reasoningLabels: [String] = []
+    var step: ((Int) -> Void)? = nil
     @ViewBuilder let picker: () -> Picker
     private var button: ConversationModelButton<Picker> {
         let logo = ProviderBrandIcon.image(for: currentProvider, providers: providers).map { Image(nsImage: $0) }
         return ConversationModelButton(logo: logo, model: currentModelLabel, reasoning: reasoning, serviceTier: serviceTier,
-                                       busy: busy, maxWidth: maxWidth, compact: compact, picker: picker)
+                                       busy: busy, maxWidth: maxWidth, compact: compact,
+                                       reasoningLabels: reasoningLabels, step: step, picker: picker)
     }
 
     var body: some View { button }
@@ -58,6 +61,7 @@ struct SessionModelMenuSurface: View {
     var activity: ConversationDetailPresentationActivity? = nil
     var renderInputs: SessionPageRenderInputs? = nil
     var compact: Bool = false
+    @State private var fetchingLevels = false
     private var canAct: Bool {
         if let renderInputs { return renderInputs.actionSession(generation: renderInputs.activity.generation) != nil }
         return (activity?.allows(generation: activity?.generation ?? 0) ?? true)
@@ -67,17 +71,14 @@ struct SessionModelMenuSurface: View {
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.mark(.modelMenuBody, sessionID: session?.id ?? "")
-        ComposerModelPickerButton(currentProvider: currentProvider, providers: renderInputs?.providers ?? backendClient.modelCatalog.agentProviders,
+        let levels: [String] = currentModel?.reasoningLevels ?? []
+        let labels: [String] = levels.map { reasoningLabel($0) }
+        let providers = renderInputs?.providers ?? backendClient.modelCatalog.agentProviders
+        ComposerModelPickerButton(currentProvider: currentProvider, providers: providers,
             currentModelLabel: currentModelLabel, reasoning: reasoningLabel(currentReasoningLevel),
             serviceTier: session?.external?.currentServiceTier, busy: switchingModel || switchingReasoning || loadingModels,
-            maxWidth: maxWidth, compact: compact) {
-            if let session {
-                ComposerProviderModelPicker(context: .session(session), activeModels: models, activeModelID: currentModelId,
-                    catalog: renderInputs?.catalog ?? backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning })
-                .id(session.id)
-                .disabled(switchingModel || switchingReasoning)
-            }
-        }
+            maxWidth: maxWidth, compact: compact, reasoningLabels: labels,
+            step: wheelAction, picker: { modelPicker })
         .accessibilityLabel(currentModelHelp)
         .accessibilityValue(ComposerServiceTier.isFast(session?.external?.currentServiceTier) ? "Fast" : "")
         .accessibilityIdentifier("composer-provider-model-picker")
@@ -88,6 +89,60 @@ struct SessionModelMenuSurface: View {
             isSwitchingReasoning: switchingReasoning
         ))
         .help(currentModelHelp)
+    }
+
+    @ViewBuilder private var modelPicker: some View {
+        if let session {
+            ComposerProviderModelPicker(context: .session(session), activeModels: models, activeModelID: currentModelId,
+                catalog: renderInputs?.catalog ?? backendClient.modelCatalog, backend: backendClient, canAct: { canAct && !switchingModel && !switchingReasoning })
+            .id(session.id)
+            .disabled(switchingModel || switchingReasoning)
+        }
+    }
+
+    private var wheelAction: ((Int) -> Void)? {
+        guard supportsReasoningSwitch, !switchingModel, !switchingReasoning,
+              (currentModel?.reasoningLevels?.count ?? 0) > 1 || models.isEmpty,
+              session?.external?.providerSwitchInFlight != true else { return nil }
+        return { direction in wheel(direction) }
+    }
+
+    func wheel(_ direction: Int) {
+        guard canAct, backendClient.isOnline, !switchingModel, !switchingReasoning,
+              let session, session.canSwitchReasoningNow, session.external?.providerSwitchInFlight != true,
+              session.archived != true else { return }
+        let catalog = renderInputs?.catalog ?? backendClient.modelCatalog
+        let provider = catalog.agentProviders.canonicalProviderId(for: currentProvider) ?? currentProvider
+        func apply() {
+            let id = session.external?.currentModel ?? catalog.defaultModel(for: provider) ?? ""
+            guard let model = catalog.models(for: provider).first(where: { $0.id == id }) else { return }
+            // Resolve each tick against the pending value, even between two SwiftUI renders.
+            let level = SessionReasoningSelection.currentLevel(
+                sessionLevel: backendClient.composerReasoningLevel(session, modelID: id),
+                providerDefaultLevel: id == catalog.defaultModel(for: provider) ? catalog.defaultReasoning(for: provider) : nil,
+                model: model)
+            let steps = ReasoningSliderSteps(levels: model.reasoningLevels ?? [], current: level)
+            guard let next = steps.stepped(by: direction) else { return }
+            backendClient.selectComposerReasoning(next, session: session, modelID: id, catalog: catalog,
+                canAct: { canAct && backendClient.isOnline }) { backendClient.lastError = $0 }
+        }
+        if !catalog.models(for: provider).isEmpty { apply(); return }
+        // A remote workspace may not have opened the picker yet.
+        guard !fetchingLevels else { return }
+        fetchingLevels = true
+        Task { @MainActor in
+            defer { fetchingLevels = false }
+            do {
+                let response = try await catalog.fetchModels(for: provider, forceRefresh: false)
+                guard canAct, backendClient.isOnline, let live = backendClient.selectedSession,
+                      live.reasoningTarget(defaultModel: currentModelId) == session.reasoningTarget(defaultModel: currentModelId),
+                      live.canSwitchReasoningNow else { return }
+                catalog.acceptModels(response, for: provider)
+                apply()
+            } catch {
+                if canAct { backendClient.lastError = catalog.modelLoadError(error, provider: provider) }
+            }
+        }
     }
 
     private var currentModelId: String {
