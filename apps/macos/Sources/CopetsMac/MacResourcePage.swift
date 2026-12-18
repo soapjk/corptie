@@ -4,11 +4,14 @@ import CorptieClientCore
 import CorptieConversation
 
 struct MacResourcePage: View {
+    @ObservedObject private var sidebar = MainSidebar.shared
     @ObservedObject var router: AppTabRouter
     @ObservedObject private var selection: AppTabSelectionState
     @ObservedObject private var entities = EntityAPIClient.shared
     init(router: AppTabRouter) { self.router = router; selection = router.selectionState }
     var body: some View {
+        GeometryReader { proxy in
+        let metrics = MainHeaderMetrics(available: proxy.size.width, sidebar: sidebar)
         ResourceBrowser(focus: $router.resourceFocus, active: selection.selectedTab == .resources,
             projects: entities.projects.map { ($0.id, $0.displayName) },
             currentProjectId: BackendClient.shared.selectedSession?.projectId,
@@ -47,11 +50,15 @@ struct MacResourcePage: View {
             }, columnLayout: ResourceBrowserColumnLayout(
                 sidebarBackground: WorkbenchStyle.sidebarColor,
                 readingBackground: WorkbenchStyle.canvas,
-                contentTopInset: MainWindowPageLayoutMetrics.outerPadding,
-                titlebarHeight: MainWindowPageLayoutMetrics.headerPrimaryRowHeight,
-                titlebarTrailingInset: MainWindowLayoutMetrics.taskSurfaceWidth + 24))
+            titlebarHeight: MainWindowLayoutMetrics.titlebarHeight,
+            titlebarTrailingInset: metrics.trailing,
+            titlebarLeadingInset: metrics.leading
+        ), desktopColumns: { catalog, reader in
+            AnyView(reader.mainSidebar(.resources) { catalog })
+        })
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
-            .ignoresSafeArea(.container, edges: .top)
+            }
+        .ignoresSafeArea(.container, edges: .top)
     }
 }

@@ -25,7 +25,7 @@ enum MainWindowPageLayoutMetrics {
     /// Shared first-row centre for the sidebar controls and conversation title/actions.
     static let headerPrimaryRowHeight: CGFloat = 28
     /// The conversation accessory stays compact; the sidebar sizes its two rows naturally.
-    static let headerRowHeight: CGFloat = 48
+    static let headerRowHeight: CGFloat = 52
     static let sidebarCreationRowHeight: CGFloat = 34
     static let sidebarHeaderRowSpacing: CGFloat = 4
     static let sidebarHeaderBottomInset: CGFloat = 0
@@ -346,10 +346,7 @@ private struct MainTabPageHost: NSViewRepresentable {
             }
             let hostingView = MainTabHostingView(
                 rootView: root
-                    .ignoresSafeArea(
-                        .container,
-                        edges: tab.extendsUnderTransparentTitlebar ? .top : []
-                    )
+                    .ignoresSafeArea(.container, edges: .top)
                     .environmentObject(router)
                     .environmentObject(resizeState)
                     .environmentObject(router.sidebarState(for: tab))
@@ -384,29 +381,29 @@ final class MemoryNavigationState: ObservableObject {
 // MARK: - 左侧导航与常驻页面
 
 struct MainWindowContentView: View {
-    @AppStorage("ui.navigation.showLabels", store: CorptieAppEnvironment.userDefaults) private var showsNavigationLabels = false
     @StateObject private var router = AppTabRouter.shared
     @StateObject private var selectionState = AppTabRouter.shared.selectionState
     @EnvironmentObject private var resizeState: MainWindowResizeState
 
     var body: some View {
-        let navigationWidth = showsNavigationLabels
-            ? MainWindowMinimumSizePolicy.labelledNavigationRailWidth
-            : MainNavigationRailLayout.width
-        MainTabPageHost(
-            selection: selectionState.selectedTab,
-            router: router,
-            resizeState: resizeState
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.leading, navigationWidth)
-        .overlay(alignment: .leading) {
-            MainWindowNavigationRail(selection: Binding(
-                get: { selectionState.selectedTab },
-                set: { router.selectFromNavigationRail($0) }
-            ))
-            .frame(width: navigationWidth)
+        let selection = Binding(get: { selectionState.selectedTab }, set: { router.selectFromNavigationRail($0) })
+        ConsoleWindowSplitView(mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared) {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0).frame(height: MainSidebar.height)
+                Divider()
+                MainSidebarSlot(tab: selectionState.selectedTab)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                MainWindowNavigationRail(selection: selection)
+            }
+            .background(WorkbenchStyle.sidebarColor)
+            .ignoresSafeArea(.container, edges: .top)
+        } detail: {
+            MainTabPageHost(selection: selectionState.selectedTab, router: router, resizeState: resizeState)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .top)
         }
+        .overlay(alignment: .topLeading) { MainSidebarHeading(selection: selection) }
         .ignoresSafeArea(.container, edges: .top)
         .background {
             if selectionState.selectedTab == .console || selectionState.selectedTab == .worktrees {
@@ -417,8 +414,7 @@ struct MainWindowContentView: View {
         }
         .overlay(alignment: .topTrailing) {
             MainWindowTaskSurfaceView()
-                .padding(.top, 5)
-                .padding(.trailing, MainWindowLayoutMetrics.titlebarTrailingInset)
+                .padding(.trailing, 40)
         }
         // MainTabPageContainer and MainWindowSurfaceContainer already clip to
         // window bounds. A SwiftUI clip here uses the safe-area layout bounds
@@ -445,9 +441,33 @@ struct MainWindowFixedChromeView: View {
 /// The trailing status surface owns the same leaf renderer previously attached
 /// as a root overlay. Its publications cannot invalidate content or tab layout.
 struct MainWindowTaskSurfaceView: View {
+    @ObservedObject private var sidebar = MainSidebar.shared
+    @State private var presented = false
+
     var body: some View {
-        MainWindowBackgroundTaskOverlay()
-            .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth, alignment: .trailing)
+        GeometryReader { proxy in
+            let detailWidth = proxy.size.width + 40 - (sidebar.collapsed ? 0 : sidebar.width + 1)
+            let metrics = MainHeaderMetrics(available: detailWidth, sidebar: sidebar)
+            Group {
+                if metrics.trailing > 72 {
+                    MainWindowBackgroundTaskOverlay()
+                        .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth, alignment: .trailing)
+                } else {
+                    Button { presented.toggle() } label: {
+                        Image(systemName: "clock.arrow.circlepath").frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.corptieInline)
+                    .help(L10n("后台任务"))
+                    .popover(isPresented: $presented) {
+                        MainWindowBackgroundTaskOverlay()
+                            .frame(width: MainWindowLayoutMetrics.taskSurfaceWidth).frame(minHeight: 28)
+                            .padding(8)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        }
+        .frame(height: MainWindowLayoutMetrics.titlebarHeight)
     }
 }
 
@@ -487,21 +507,21 @@ private struct MainWindowChromeControls: View {
     }
 }
 
-/// A persistent AppKit control for the cross-host sidebar binding.
-///
-/// The title-bar chrome and each tab page live in separate hosting trees. An
-/// `NSButton` keeps the toggle's native view identity and hit target intact while
-/// a `NavigationSplitView` removes or restores its sidebar in the page tree.
-/// Rebinding the same control on tab changes preserves the per-tab state model.
+/// The same AppKit hit target stays above the split in either state.
 struct MainWindowSidebarToggleButton: NSViewRepresentable {
-    let sidebarState: TabSidebarState
+    @ObservedObject var sidebar: MainSidebar
 
     func makeNSView(context: Context) -> MainWindowSidebarNSButton {
-        MainWindowSidebarNSButton(sidebarState: sidebarState)
+        MainWindowSidebarNSButton(shared: sidebar)
+    }
+
+    // The intrinsic AppKit button height can extend into the window resize edge.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MainWindowSidebarNSButton, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 26, height: 24))
     }
 
     func updateNSView(_ button: MainWindowSidebarNSButton, context: Context) {
-        button.bind(to: sidebarState)
+        button.refreshAppearance()
     }
 }
 
@@ -549,10 +569,22 @@ enum MainWindowSidebarButtonAppearance {
 
 @MainActor
 final class MainWindowSidebarNSButton: NSButton {
-    private var sidebarState: TabSidebarState
+    private var visible: () -> Bool
+    private var toggle: () -> Void
 
-    init(sidebarState: TabSidebarState) {
-        self.sidebarState = sidebarState
+    convenience init(shared: MainSidebar) {
+        self.init(visible: { !shared.collapsed }, toggle: {
+            shared.controller?.setProjectColumnCollapsed(!shared.collapsed)
+        })
+    }
+
+    convenience init(sidebarState: TabSidebarState) {
+        self.init(visible: { sidebarState.isVisible }, toggle: { sidebarState.toggle() })
+    }
+
+    private init(visible: @escaping () -> Bool, toggle: @escaping () -> Void) {
+        self.visible = visible
+        self.toggle = toggle
         super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
         target = self
         action = #selector(toggleSidebar)
@@ -570,19 +602,20 @@ final class MainWindowSidebarNSButton: NSButton {
     }
 
     func bind(to sidebarState: TabSidebarState) {
-        self.sidebarState = sidebarState
+        visible = { sidebarState.isVisible }
+        toggle = { sidebarState.toggle() }
         refreshAppearance()
     }
 
     @objc private func toggleSidebar() {
-        sidebarState.toggle()
+        toggle()
         // Keep the control truthful in the same event turn. SwiftUI will also
         // call updateNSView after the observable state publication.
         refreshAppearance()
     }
 
-    private func refreshAppearance() {
-        let isVisible = sidebarState.isVisible
+    func refreshAppearance() {
+        let isVisible = visible()
         image = MainWindowSidebarButtonAppearance.image(isVisible: isVisible)
         contentTintColor = .secondaryLabelColor
         toolTip = L10n(isVisible ? "Hide Sidebar" : "Show Sidebar")
@@ -632,7 +665,17 @@ enum SessionNavigationSource: Equatable {
 
 @MainActor
 final class AppTabRouter: ObservableObject {
-    static let shared = AppTabRouter()
+    static let shared = AppTabRouter(defaults: CorptieAppEnvironment.userDefaults)
+    private let preferences: UserDefaults?
+
+    init(defaults: UserDefaults? = nil) {
+        preferences = defaults
+        if let raw = defaults?.string(forKey: MainSidebar.tabKey), let tab = AppTab(rawValue: raw), tab != .console {
+            sidebarState(for: .console).setSelected(false)
+            sidebarState(for: tab).setSelected(true)
+            selectionState.selectedTab = tab
+        }
+    }
 
     let selectionState = AppTabSelectionState()
     let memoryNavigation = MemoryNavigationState()
@@ -709,6 +752,7 @@ final class AppTabRouter: ObservableObject {
         sidebarState(for: tab).setSelected(true)
         PerfStopwatch.event("Tab切换", value: 1)
         selectionState.selectedTab = tab
+        preferences?.set(tab.rawValue, forKey: MainSidebar.tabKey)
     }
 
     func openSession(_ sessionId: String, source: SessionNavigationSource) {

@@ -145,18 +145,12 @@ struct UnifiedConsoleView: View {
     }
 
     var body: some View {
-        ConsoleWindowSplitView(mode: navigationMode, isActive: sidebarState.isSelected) {
+        sessionConversation
+            .mainSidebar(.console) {
             consoleNavigationContent
                 .ignoresSafeArea(.container, edges: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(WorkbenchStyle.projectColumnColor)
-                .environmentObject(router)
-                .environmentObject(sidebarState)
-                .environmentObject(backendClient)
-                .environmentObject(layoutState)
-        } detail: {
-            sessionConversation
-                .ignoresSafeArea(.container, edges: .top)
                 .environmentObject(router)
                 .environmentObject(sidebarState)
                 .environmentObject(backendClient)
@@ -443,8 +437,6 @@ struct UnifiedConsoleView: View {
 
     var consoleSidebarToolbar: some View {
         HStack(spacing: 4) {
-            ProjectColumnCollapseButton()
-                .frame(width: 28, height: 28)
             Spacer(minLength: 0)
             searchToggleButton
             outlineSortMenu

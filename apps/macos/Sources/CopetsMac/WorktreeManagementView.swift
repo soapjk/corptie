@@ -322,7 +322,6 @@ struct WorktreeManagementView: View {
     @State private var unattachedBranches: [ManagedLocalBranch] = []
     @State private var selectedBranchName: String?
     @State private var selectionNotice: String?
-    @AppStorage("worktrees.repositoryHidden", store: CorptieAppEnvironment.userDefaults) private var repositoryHidden = false
     @AppStorage("worktrees.listHidden", store: CorptieAppEnvironment.userDefaults) private var listHidden = false
 
     init(client: WorktreeManagementClient = .shared) {
@@ -341,10 +340,18 @@ struct WorktreeManagementView: View {
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .mainWindowPageHeader {
             MainWindowPageHeader(
-                title: AppTab.worktrees.title,
-                systemImage: AppTab.worktrees.systemImage
-            )
+                title: client.repositories.first(where: { $0.id == client.selection.repositoryId })?.name ?? AppTab.worktrees.title
+            ) {
+                Button(action: openRepositories) { Image(systemName: "chevron.down").frame(width: 26, height: 26) }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel(L10n("Repositories"))
+                    .accessibilityIdentifier("worktree.show-repositories")
+                Button { Task { await client.loadRepositories(forceSelectedReload: true) } } label: {
+                    Image(systemName: "arrow.clockwise")
+                }.buttonStyle(.corptieInline).help(L10n("Refresh"))
+            }
         }
+        .mainSidebar(.worktrees) { repositoryColumn }
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
@@ -602,16 +609,11 @@ struct WorktreeManagementView: View {
                 }
             } else {
                 NavigationSplitView(columnVisibility: Binding(
-                    get: { listHidden ? .detailOnly : (layoutMode == .threeColumns && !repositoryHidden ? .all : .doubleColumn) },
+                    get: { listHidden ? .detailOnly : .all },
                     set: { value in
-                        // Native split controls may request visibility; only explicit changes persist.
-                        if value == .all { repositoryHidden = false; listHidden = false }
+                        if value == .all { listHidden = false }
                     }
                 )) {
-                    repositoryColumn
-                        .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 360)
-                        .modifier(WorktreePanel(sidebar: true))
-                } content: {
                     worktreeColumn
                         .navigationSplitViewColumnWidth(min: 320, ideal: 390, max: 520)
                         .modifier(WorktreePanel())
@@ -625,8 +627,7 @@ struct WorktreeManagementView: View {
     }
 
     private func openRepositories() {
-        if layoutMode == .threeColumns { repositoryHidden = false; listHidden = false }
-        else { showingRepositoryPicker = true }
+        showingRepositoryPicker = true
     }
 
     private func rebuildProjection(trees: [ManagedWorktree]) {
@@ -672,11 +673,7 @@ struct WorktreeManagementView: View {
 
     private var repositoryColumn: some View {
         VStack(spacing: 0) {
-            columnHeader(L10n("Repository Workspaces"), systemImage: "externaldrive.connected.to.line.below") {
-                Task { await client.loadRepositories(forceSelectedReload: true) }
-            }
-            TextField(L10n("Search repositories"), text: $repositoryQuery)
-                .corptieTextField().padding(.horizontal, 12).padding(.vertical, 6)
+            MainSidebarSearch(placeholder: L10n("Search repositories"), text: $repositoryQuery)
                 .accessibilityIdentifier("worktree.repository.search")
             if client.repositories.isEmpty && client.isLoading {
                 ProgressView(L10n("Loading repositories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -723,13 +720,6 @@ struct WorktreeManagementView: View {
 
     private var worktreeColumn: some View {
         VStack(spacing: 0) {
-            if layoutMode != .threeColumns || repositoryHidden {
-                navigationRow {
-                    Button(action: openRepositories) { Label(L10n("Repositories"), systemImage: "sidebar.left") }
-                        .buttonStyle(.corptieAction)
-                        .accessibilityIdentifier("worktree.show-repositories")
-                }
-            }
             columnHeader(L10n("Branches and Worktrees"), systemImage: "arrow.triangle.branch", showsSelection: true) {
                 Task { await client.refreshSelected() }
             }
@@ -1953,10 +1943,6 @@ struct WorktreeManagementView: View {
                 batchSelectionHeader(inventory)
             } else {
                 Spacer()
-            }
-            if !showsSelection && layoutMode == .threeColumns {
-                Button { repositoryHidden = true } label: { Image(systemName: "sidebar.left") }
-                    .buttonStyle(.corptieInline).help(L10n("Hide Repositories")).accessibilityLabel(L10n("Hide Repositories"))
             }
             if client.isLoading { ProgressView().controlSize(.small) }
             Button(action: refresh) { Image(systemName: "arrow.clockwise") }

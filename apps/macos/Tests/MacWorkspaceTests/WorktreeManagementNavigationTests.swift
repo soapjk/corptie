@@ -195,7 +195,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(contents.contains("worktree.list.column"))
         XCTAssertTrue(contents.contains("worktree.detail.column"))
         XCTAssertFalse(contents.contains(".mainWindowPageCard(.lightweight)"))
-        XCTAssertTrue(contents.contains("WorktreePanel(sidebar: true)"))
+        XCTAssertTrue(contents.contains(".mainSidebar(.worktrees) { repositoryColumn }"))
         XCTAssertTrue(contents.contains(".background(WorkbenchStyle.canvas.ignoresSafeArea"))
         XCTAssertFalse(contents.contains(".padding(MainWindowPageLayoutMetrics.outerPadding)"))
         XCTAssertTrue(contents.contains("alignment: .topLeading"))

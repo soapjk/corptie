@@ -57,6 +57,23 @@ struct ConversationMessageRendererTests {
         #expect(content.request.text == source)
     }
 
+    @Test func heldTableWidthOnlyAffectsTablesAndExpiresAtTheSameLaneWidth() async throws {
+        let worker = ConversationMessageRenderer()
+        let paragraph = String(repeating: "正文随窗口宽度自动换行。", count: 12)
+        let content = try await worker.prepare(Self.request(paragraph + "\n\n| 项目 | 说明 |\n| --- | --- |\n| A | 追加 |"))
+        let images = [MessageImageGeometry(pixelWidth: 600, pixelHeight: 400)]
+        let narrow = try await worker.layout(content, width: 240, images: images)
+        let held = try await worker.layout(content, width: 240, images: images, tableWidth: 520)
+        let released = try await worker.layout(content, width: 240, images: images)
+
+        #expect(narrow.fragments.compactMap(\.table).first?.viewportWidth == 240)
+        #expect(held.fragments.compactMap(\.table).first?.viewportWidth == 520)
+        #expect(released.fragments.compactMap(\.table).first?.viewportWidth == 240)
+        #expect(held.fragments.first?.height == narrow.fragments.first?.height)
+        #expect(held.images == narrow.images)
+        #expect(held.width == 240)
+    }
+
     @Test func streamingRetainsOnlyCompatibleRunsAndHandlesFenceClosure() async throws {
         let worker = ConversationMessageRenderer()
         let initial = Self.request("首行 **粗体**\n```swift\nlet value = 42\n")

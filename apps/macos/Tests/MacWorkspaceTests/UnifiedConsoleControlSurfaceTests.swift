@@ -414,9 +414,10 @@ struct UnifiedConsoleControlSurfaceTests {
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(!source.contains("showsCardTaskDetails"))
         #expect(!source.contains("显示或隐藏 Task Info"))
-        #expect(source.contains("SessionDetailPanel(session: session, railWidth: ConversationDetailWidgetMetrics.railWidth,"))
+        let switcher = try self.source(named: "Console/SessionPageHostSwitcher.swift")
+        #expect(switcher.contains("SessionDetailPanel(session: inputs.session, railWidth: ConversationDetailWidgetMetrics.railWidth,"))
         #expect(source.contains("SessionCorptieTaskDetailCard(taskId: task.id)"))
-        #expect(source.contains("ConsoleWindowSplitView(mode: navigationMode"))
+        #expect(source.contains(".mainSidebar(.console)"))
     }
 
     @Test
@@ -500,7 +501,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(MainWindowPageLayoutMetrics.headerPrimaryRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing
             + MainWindowPageLayoutMetrics.sidebarCreationRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderBottomInset == 66)
         #expect(source.contains(".frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)"))
-        #expect(MainWindowPageLayoutMetrics.headerRowHeight == 48)
+        #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
         #expect(source.contains("Picker(\"排序方式\", selection:"))
         #expect(source.contains("setWorkerArchiveVisible(!isShowingWorkerArchive)"))
         #expect(source.contains(".modifier(ConsoleTopEdgeEffectModifier())"))
@@ -525,7 +526,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleToolbarKeepsFiveDirectControlsInOneRow() async throws {
+    func consoleToolbarKeepsFourDirectControlsInOneRowWithoutDuplicatingTheWindowControl() async throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarToolbar
             .environment(\.accessibilityEnabled, true))
@@ -537,7 +538,7 @@ struct UnifiedConsoleControlSurfaceTests {
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
 
-        // AppKit owns the collapse button. SwiftUI exposes the other four controls as AX elements.
+        // The shared window header owns the sidebar control. This row only owns console actions.
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
@@ -565,28 +566,20 @@ struct UnifiedConsoleControlSurfaceTests {
             host.layoutSubtreeIfNeeded()
             _ = host.accessibilityChildrenInNavigationOrder()
             try await Task.sleep(for: .milliseconds(60))
-            let collapse = try #require(descendants(host).compactMap { $0 as? NSButton }.first {
+            #expect(!descendants(host).compactMap { $0 as? NSButton }.contains {
                 $0.accessibilityIdentifier() == "project-outline-collapse"
             })
-            #expect(collapse.isEnabled && !collapse.isHiddenOrHasHiddenAncestor)
-            #expect(collapse.accessibilityLabel()?.isEmpty == false)
             var frames: [String: NSRect] = [:]
             collectSwiftUIFrames(host, into: &frames)
-            frames["project-outline-collapse"] = window.convertToScreen(collapse.convert(collapse.bounds, to: nil))
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             #expect(row.width == width)
             var previousEdge = row.minX
-            for name in ["collapse", "search", "sort", "view", "archive"] {
+            for name in ["search", "sort", "view", "archive"] {
                 let identifier = "project-outline-\(name)"
                 let frame = try #require(frames[identifier], "Missing \(identifier) at \(width) pt: \(frames)")
                 #expect(frame.minX >= previousEdge && frame.maxX <= row.maxX)
                 #expect(abs(frame.midY - row.midY) < 1)
-                if name == "collapse" {
-                    #expect(frame.width > 0 && frame.height > 0)
-                    #expect(frame.midX - row.minX < height)
-                } else {
-                    #expect(frame.size == NSSize(width: height, height: height))
-                }
+                #expect(frame.size == NSSize(width: height, height: height))
                 previousEdge = frame.maxX
             }
         }

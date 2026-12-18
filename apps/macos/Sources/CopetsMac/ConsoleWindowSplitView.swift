@@ -229,6 +229,7 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
             .clipped()
         } accessory: {
             header().environment(\.detailColumnVisibility, visibility)
+                .modifier(MainHeaderInset())
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .overlay(alignment: .bottom) {
                     if Header.self != EmptyView.self {
@@ -516,11 +517,13 @@ struct ConsoleDetailColumnBackground: ViewModifier {
 struct ConsoleWindowSplitView<Sidebar: View, Detail: View>: NSViewControllerRepresentable {
     let mode: ConsoleNavigationMode
     let isActive: Bool
+    let sharedSidebar: MainSidebar?
     let sidebar: () -> Sidebar
     let detail: () -> Detail
 
-    init(mode: ConsoleNavigationMode, isActive: Bool,
+    init(mode: ConsoleNavigationMode, isActive: Bool, sharedSidebar: MainSidebar? = nil,
          @ViewBuilder sidebar: @escaping () -> Sidebar, @ViewBuilder detail: @escaping () -> Detail) {
+        self.sharedSidebar = sharedSidebar
         self.mode = mode
         self.isActive = isActive
         self.sidebar = sidebar
@@ -528,7 +531,10 @@ struct ConsoleWindowSplitView<Sidebar: View, Detail: View>: NSViewControllerRepr
     }
 
     func makeNSViewController(context: Context) -> ConsoleSplitController<ConsolePaneContent<Sidebar>, ConsolePaneContent<Detail>> {
-        ConsoleSplitController(mode: mode, sidebar: ConsolePaneContent(content: sidebar, columnRole: .sidebar), detail: ConsolePaneContent(content: detail))
+        let controller = ConsoleSplitController(mode: mode, sidebar: ConsolePaneContent(content: sidebar, columnRole: .sidebar), detail: ConsolePaneContent(content: detail))
+        controller.sharedSidebar = sharedSidebar
+        sharedSidebar?.controller = controller
+        return controller
     }
 
     func updateNSViewController(_ controller: ConsoleSplitController<ConsolePaneContent<Sidebar>, ConsolePaneContent<Detail>>, context: Context) {
@@ -630,6 +636,7 @@ protocol ConsoleSplitContentUpdating: AnyObject {
 final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewController, ConsoleSplitContentUpdating, ProjectColumnControlling {
     private let sidebarController: ConsolePaneController<Sidebar>
     private let detailController: ConsolePaneController<Detail>
+    weak var sharedSidebar: MainSidebar?
     private var mode: ConsoleNavigationMode
     private var isActive = true
     private(set) var contentUpdateCount = 0
@@ -704,9 +711,15 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             projectRestoreHandle.widthAnchor.constraint(equalToConstant: 32),
             projectRestoreHandle.heightAnchor.constraint(equalToConstant: 36)
         ])
+        if let sharedSidebar {
+            projectRestoreHandle.removeFromSuperview()
+            heldProjectWidth = sharedSidebar.width
+            sidebar.isCollapsed = sharedSidebar.collapsed
+        }
         collapseObservation = sidebar.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, change in
             let collapsed = change.newValue ?? false
             MainActor.assumeIsolated {
+                self?.sharedSidebar?.synchronize(collapsed)
                 self?.projectRestoreHandle.isHidden = !collapsed
                 self?.projectRestoreHandle.resetHover()
                 self?.updateWindowMinimumSize()
@@ -734,11 +747,10 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     /// would feed transient layout widths back into the native window constraint.
     private func updateWindowMinimumSize() {
         guard let window = view.window else { return }
-        let showsLabels = widthDefaults.bool(forKey: "ui.navigation.showLabels")
         let collapsed = splitViewItems.first?.isCollapsed ?? false
         let minimum = MainWindowMinimumSizePolicy.contentMinSize(
             projectColumnCollapsed: collapsed,
-            navigationShowsLabels: showsLabels, projectWidth: heldProjectWidth,
+            navigationShowsLabels: false, projectWidth: heldProjectWidth,
             dividerThickness: splitView.dividerThickness
         )
         guard window.contentMinSize != minimum else { return }
@@ -753,7 +765,9 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        if !restoredWidth, splitView.bounds.width > 0 {
+        if !restoredWidth, splitView.bounds.width > 0,
+           sharedSidebar == nil || splitView.bounds.width >= MainWindowMinimumSizePolicy.transcriptMinimumWidth
+                + MainWindowMinimumSizePolicy.projectColumnMinimumWidth {
             restoredWidth = true
             restoreWidth()
         }
@@ -856,11 +870,14 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         // AppKit can leave an ordered window visible while its display is
         // asleep. There may be no frames to finish an animated split change.
         let screen = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        guard !reduceMotion, view.window?.isVisible == true,
+        guard sharedSidebar == nil, !reduceMotion, view.window?.isVisible == true,
               !view.isHiddenOrHasHiddenAncestor, !ConsoleNativeSplitView.isResizing(view),
               CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0 else {
             projectColumnAnimationTarget = nil
+            // Commit both the split geometry and header state in one layout pass.
+            // A separate AppKit animation would leave the old pane under the menu.
             item.isCollapsed = collapsed
+            splitView.layoutSubtreeIfNeeded()
             if !collapsed { restoreWidth() }
             return
         }
@@ -894,6 +911,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         heldProjectWidth = min(max(minimum, preferred), min(maximum, splitViewItems[0].maximumThickness))
         splitView.setPosition(heldProjectWidth, ofDividerAt: 0)
         splitViewItems[0].holdingPriority = .defaultHigh
+        sharedSidebar?.settle(width: heldProjectWidth)
         isRestoring = false
         if isActive { updateWindowMinimumSize() }
     }
@@ -912,6 +930,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         saveWidth()
         if !splitViewItems[0].isCollapsed {
             heldProjectWidth = sidebarController.view.frame.width
+            sharedSidebar?.settle(width: heldProjectWidth)
         }
         updateWindowMinimumSize()
         splitViewItems[0].holdingPriority = .defaultHigh

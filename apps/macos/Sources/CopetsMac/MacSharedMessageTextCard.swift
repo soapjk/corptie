@@ -1040,6 +1040,15 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         return true
     }
 
+    private var liveTableWidth: CGFloat? {
+        guard let layout = measuredLayout, !layout.richBlocks.isEmpty,
+              ConsoleNativeSplitView.isResizing(self) else { return nil }
+        for case let .table(_, table, _) in layout.richBlocks where !table.exceedsDisplayBudget {
+            return layout.tableViewportWidth
+        }
+        return nil
+    }
+
     /// A replacement can arrive while a previous revision or width is being
     /// laid out. Keep the committed body only for the same conversation item.
     @discardableResult
@@ -1085,9 +1094,13 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
                 let card = cache.cardWidth(for: row, columnWidth: lane, skin: appearance, typography: typography,
                                            metrics: natural, imageGeometries: geometry)
                 let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
-                guard let snapshot = try? await worker.layout(content, width: textWidth, images: geometry),
+                let tableWidth = self?.liveTableWidth
+                guard let snapshot = try? await worker.layout(content, width: textWidth, images: geometry,
+                                                               tableWidth: tableWidth),
                       !Task.isCancelled, let self, self.renderGeneration == generation else { return }
-                guard self.measuredWidth == lane, self.skin == appearance else { continue }
+                // Mouse-up can release a held table without changing the lane.
+                guard self.measuredWidth == lane, self.skin == appearance,
+                      self.liveTableWidth == tableWidth else { continue }
                 self.invalidateResizeSources()
                 self.measuredLayout = cache.preparedBody(for: row, skin: appearance, typography: typography,
                                                          width: card, metrics: natural, snapshot: snapshot)
