@@ -110,7 +110,6 @@ struct UnifiedConsoleView: View {
     /// 搜索交互状态。
     @State var searchText = ""
     @State var searchSubmitRevision = 0
-    @FocusState var isSearchFieldFocused: Bool
     // Recent-Session writes notify the whole defaults domain. Publish only
     // actual changes to these existing preferences into the window split.
     @State private var navigationModeValue = CorptieAppEnvironment.userDefaults.string(
@@ -149,11 +148,9 @@ struct UnifiedConsoleView: View {
 
     var body: some View {
         sessionConversation
-            .mainSidebar(.console) {
+            .mainSidebar(.console, configuration: sidebarConfiguration) {
             consoleNavigationContent
-                .ignoresSafeArea(.container, edges: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(WorkbenchStyle.projectColumnColor)
                 .environmentObject(router)
                 .environmentObject(sidebarState)
                 .environmentObject(backendClient)
@@ -389,8 +386,6 @@ struct UnifiedConsoleView: View {
             }
             ConflictDecisionInboxView()
         }
-        .safeAreaInset(edge: .top, spacing: 0) { consoleSidebarHeader }
-
     }
 
     var normalConsoleNavigationContent: some View {
@@ -414,30 +409,18 @@ struct UnifiedConsoleView: View {
         .modifier(ConsoleTopEdgeEffectModifier())
     }
 
-    var consoleSidebarHeader: some View {
-        VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
-            outlineCreationMenu
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, 155)
-                .padding(.trailing, 6)
-                .frame(height: MainWindowLayoutMetrics.titlebarHeight)
-            consoleSidebarToolbar
-        }
-        .padding(.bottom, 6)
-    }
-
-    var consoleSidebarToolbar: some View {
-        HStack(spacing: 4) {
-            sessionSearchBar
-                .frame(minWidth: 0, maxWidth: .infinity)
-                .clipped()
-            outlineSortMenu
-            navigationModeToggle
-            taskArchiveToggle
-        }
-        .platformProjectOutlineToolbarDensity(.titlebar)
-        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-        .padding(.horizontal, 10)
+    var sidebarConfiguration: MainSidebarConfiguration {
+        MainSidebarConfiguration(
+            placeholder: L10n("Search"), identifier: "project-outline-search", text: $searchText,
+            submit: { searchSubmitRevision &+= 1 },
+            primary: AnyView(outlineCreationMenu),
+            tools: AnyView(HStack(spacing: 4) {
+                outlineSortMenu
+                navigationModeToggle
+                taskArchiveToggle
+            }),
+            searchLabel: L10n("Search Project, Task and chat history")
+        )
     }
 
     var navigationMode: ConsoleNavigationMode {
@@ -849,38 +832,6 @@ struct UnifiedConsoleView: View {
         backendClient.select(session: session, focusComposer: focusComposer)
     }
 
-    var sessionSearchBar: some View {
-        HStack(spacing: 4) {
-            ConsoleToolbarGlyph.search
-                .onTapGesture { isSearchFieldFocused = true }
-                .accessibilityHidden(true)
-            TextField(L10n("Search"), text: $searchText)
-                .textFieldStyle(.plain)
-                .focused($isSearchFieldFocused)
-                .accessibilityLabel(L10n("Search Project, Task and chat history"))
-                .accessibilityIdentifier("project-outline-search")
-                .onSubmit { searchSubmitRevision &+= 1 }
-                .onKeyPress(.escape) { searchText = ""; isSearchFieldFocused = false; return .handled }
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                    isSearchFieldFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                }
-                .buttonStyle(.corptieShaped)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(L10n("Clear search"))
-            }
-        }
-        .padding(.trailing, 7)
-        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-        .background {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.4))
-        }
-    }
-
     var sessionCategoryPicker: some View {
         let unreadCounts = unreadSessionCounts(in: sessionIndexStore.rows.map(\.session))
         return HStack(spacing: 2) {
@@ -1159,7 +1110,6 @@ struct UnifiedConsoleView: View {
         guard isShowingWorkerArchive != isVisible else { return }
         isShowingWorkerArchive = isVisible
         searchText = ""
-        isSearchFieldFocused = false
         if isVisible {
             if archivedSessionIndexStore.rows.isEmpty {
                 backendClient.closeDetail()
@@ -1318,6 +1268,7 @@ private struct ConflictDecisionInboxView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.corptieInline)
+            .padding(.bottom, MainWindowNavigationRail.clearance)
             .accessibilityLabel(Text("合并冲突待处理（\(inbox.pending.count)）"))
             .conversationCard(isPresented: $showing) {
                 ScrollView {

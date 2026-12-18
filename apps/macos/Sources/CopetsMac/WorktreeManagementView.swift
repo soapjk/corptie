@@ -328,6 +328,14 @@ struct WorktreeManagementView: View {
         _client = StateObject(wrappedValue: client)
     }
 
+    @ObservedObject private var sharedSidebar = MainSidebar.shared
+
+    private var refreshRepositoriesButton: some View {
+        Button { Task { await client.loadRepositories(forceSelectedReload: true) } } label: {
+            Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
+        }.buttonStyle(.corptieInline).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
+    }
+
     var body: some View {
         GeometryReader { geometry in
             pageColumns
@@ -346,12 +354,13 @@ struct WorktreeManagementView: View {
                     .buttonStyle(.corptieInline)
                     .accessibilityLabel(L10n("Repositories"))
                     .accessibilityIdentifier("worktree.show-repositories")
-                Button { Task { await client.loadRepositories(forceSelectedReload: true) } } label: {
-                    Image(systemName: "arrow.clockwise")
-                }.buttonStyle(.corptieInline).help(L10n("Refresh"))
+                if sharedSidebar.collapsed { refreshRepositoriesButton }
             }
         }
-        .mainSidebar(.worktrees) { repositoryColumn }
+        .mainSidebar(.worktrees, configuration: MainSidebarConfiguration(
+            placeholder: L10n("Search repositories"), identifier: "worktree.repository.search",
+            text: $repositoryQuery, tools: AnyView(refreshRepositoriesButton)
+        )) { repositoryColumn }
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
@@ -363,7 +372,13 @@ struct WorktreeManagementView: View {
                     Button(L10n("Done")) { showingRepositoryPicker = false }.buttonStyle(.corptieAction)
                         .keyboardShortcut(.cancelAction)
                 }.padding(12)
+                TextField(L10n("Search repositories"), text: $repositoryQuery)
+                    .corptieTextField().padding(.horizontal, 12).frame(height: 44)
+                    .accessibilityIdentifier("worktree.repository.search")
                 repositoryColumn
+                if !repositoryQuery.isEmpty {
+                    Button(L10n("Clear Search")) { repositoryQuery = "" }.buttonStyle(.corptieAction).padding(6)
+                }
             }.frame(width: 360, height: 500).background(WorkbenchStyle.sidebarColor)
         }
         .onChange(of: client.detail?.inventory.worktrees, initial: true) { _, trees in
@@ -673,8 +688,6 @@ struct WorktreeManagementView: View {
 
     private var repositoryColumn: some View {
         VStack(spacing: 0) {
-            MainSidebarSearch(placeholder: L10n("Search repositories"), text: $repositoryQuery)
-                .accessibilityIdentifier("worktree.repository.search")
             if client.repositories.isEmpty && client.isLoading {
                 ProgressView(L10n("Loading repositories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if client.repositories.isEmpty && client.errorMessage != nil {
@@ -703,9 +716,6 @@ struct WorktreeManagementView: View {
                     if !client.repositories.contains(where: { WorktreePresentationPolicy.matches(repositoryQuery, values: [$0.name, $0.mainPath ?? $0.path]) }) {
                         ContentUnavailableView(L10n("No Matching Repositories"), systemImage: "magnifyingglass")
                     }
-                }
-                if !repositoryQuery.isEmpty {
-                    Button(L10n("Clear Search")) { repositoryQuery = "" }.buttonStyle(.corptieAction).controlSize(.small).padding(6)
                 }
             }
         }

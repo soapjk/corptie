@@ -420,7 +420,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let switcher = try self.source(named: "Console/SessionPageHostSwitcher.swift")
         #expect(switcher.contains("SessionDetailPanel(session: inputs.session, railWidth: ConversationDetailWidgetMetrics.railWidth,"))
         #expect(source.contains("SessionCorptieTaskDetailCard(taskId: task.id)"))
-        #expect(source.contains(".mainSidebar(.console)"))
+        #expect(source.contains(".mainSidebar(.console, configuration: sidebarConfiguration)"))
     }
 
     @Test
@@ -485,16 +485,17 @@ struct UnifiedConsoleControlSurfaceTests {
     func navigationControlsUseTopRowWithoutTrafficLightClearance() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(AppTab.console.extendsUnderTransparentTitlebar)
-        let controlsStart = try #require(source.range(of: ".safeAreaInset(edge: .top, spacing: 0) {"))
-        let controlsEnd = try #require(source.range(of: "var navigationMode:", range: controlsStart.upperBound..<source.endIndex))
-        let controls = source[controlsStart.lowerBound..<controlsEnd.lowerBound]
-
-        let toolbarPosition = try #require(controls.range(of: "consoleSidebarToolbar"))
-        let creationPosition = try #require(controls.range(of: "outlineCreationMenu"))
+        let controls = try self.source(named: "MainSidebarController.swift")
+        #expect(!source.contains("WorkbenchStyle.projectColumnColor"))
+        #expect(!source.contains("consoleSidebarHeader"))
+        #expect(source.contains("primary: AnyView(outlineCreationMenu)"))
+        #expect(controls.contains("SidebarEditor(field: search"))
+        #expect(!controls.contains("searchToggleButton"))
+        let creationPosition = try #require(controls.range(of: "configuration?.primary"))
+        let toolbarPosition = try #require(controls.range(of: "            toolbar\n"))
         #expect(creationPosition.lowerBound < toolbarPosition.lowerBound)
-        #expect(controls.contains("sessionSearchBar"))
-        #expect(!source.contains("searchToggleButton"))
-        #expect(source.contains("ConsoleToolbarGlyph.search"))
+        #expect(controls.contains("ConsoleToolbarGlyph.search"))
+        #expect(controls.contains(".onTapGesture { search.window?.makeFirstResponder(search) }"))
         #expect(controls.contains(".frame(height: MainWindowLayoutMetrics.titlebarHeight)"))
         #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)"))
         #expect(!controls.contains("isSearching"))
@@ -551,7 +552,8 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test @MainActor
     func consoleToolbarFitsSearchAndThreeActionsInOneRow() async throws {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarToolbar
+        let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
+            configuration: UnifiedConsoleView().sidebarConfiguration, search: NSTextField()).toolbar
             .environment(\.accessibilityEnabled, true))
         let height = MainWindowPageLayoutMetrics.headerPrimaryRowHeight
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: height),

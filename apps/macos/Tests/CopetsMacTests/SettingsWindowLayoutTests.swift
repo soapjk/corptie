@@ -11,10 +11,11 @@ struct SettingsWindowLayoutTests {
         let suite = "SettingsWindowLayoutTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let previousSlot = MainSidebar.shared.slot
-        let previousTab = AppTabRouter.shared.selectedTab
-        let controller = ConsoleSplitController(mode: .sessionList, sidebar: MainSidebarSlot(tab: .settings),
-            detail: SettingsView(loadsSettings: false), defaults: defaults)
+        let sidebarController = MainSidebarController()
+        sidebarController.select(.settings)
+        let controller = ConsoleSplitController(mode: .sessionList, sidebar: MainSidebarSlot(controller: sidebarController),
+            detail: SettingsView(loadsSettings: false)
+                .environment(\.mainSidebarController, SidebarReference(sidebarController)), defaults: defaults)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
             styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -22,8 +23,6 @@ struct SettingsWindowLayoutTests {
         defer {
             window.contentViewController = nil
             window.close()
-            MainSidebar.shared.slot = previousSlot
-            MainSidebar.shared.display(previousTab)
         }
         let splitView = controller.splitView
         let sidebar = try #require(splitView.arrangedSubviews.first)
@@ -31,7 +30,7 @@ struct SettingsWindowLayoutTests {
         for width: CGFloat in [900, 1280, 1920, 900] {
             window.setContentSize(NSSize(width: width, height: 700))
             splitView.layoutSubtreeIfNeeded()
-            let slot = try #require(MainSidebar.shared.slot)
+            let slot = sidebarController.slot
             #expect(slot.isDescendant(of: sidebar))
             #expect(slot.subviews.count == 1)
             #expect(slot.subviews.first?.frame == slot.bounds)
@@ -109,7 +108,7 @@ struct SettingsWindowLayoutTests {
         #expect(contents.contains("ForEach(SettingsTab.allCases"))
         #expect(contents.contains("selectedTab = tab"))
         #expect(!contents.contains(".tabItem"))
-        #expect(contents.contains(".mainSidebar(.settings)"))
+        #expect(contents.contains(".mainSidebar(.settings, configuration:"))
         #expect(!contents.contains("HSplitView {"))
         #expect(!contents.contains("onClose()"))
         #expect(!contents.contains("SettingsWindowLayout"))
