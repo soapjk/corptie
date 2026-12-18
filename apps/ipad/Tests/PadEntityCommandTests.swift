@@ -187,7 +187,7 @@ struct PadEntityCommandTests {
         #expect(receipt?.status == "rejected")
         #expect(state.pending == nil)
         #expect(state.outcome?.errorCode == "TASK_ARCHIVE_BUSY")
-        #expect(state.notice == "请先停止 Task 执行，再归档。")
+        #expect(state.notice == "请等待会话执行和排队消息处理完毕，再归档。")
     }
 
     @Test func transportFailureKeepsThePendingRequestAndReconcileNeverReposts() async throws {

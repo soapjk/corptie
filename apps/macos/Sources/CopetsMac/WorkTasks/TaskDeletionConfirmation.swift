@@ -92,7 +92,7 @@ struct CorptieTaskDeletionConfirmationView: View {
 
             Text(task.title).font(.headline)
             if plan.parentTaskId != nil {
-                Text(L10n("删除此任务及其子任务；已合入父分支的代码不受影响。"))
+                Text(L10n("删除此会话及其子会话；已合入父分支的代码不受影响。"))
                     .font(.callout).foregroundStyle(.secondary)
             }
 

@@ -34,7 +34,7 @@ struct CorptieTaskDeletionInteractionTests {
         let mobile = try String(contentsOf: package.appendingPathComponent("../ipad/Sources/PadEntityMenus.swift"), encoding: .utf8)
         for source in [desktop, mobile] {
             #expect(source.contains("TaskDeletionConfirmationPolicy.isTaskLevelBlocker"))
-            #expect(source.contains("删除此任务及其子任务；已合入父分支的代码不受影响。"))
+            #expect(source.contains("删除此会话及其子会话；已合入父分支的代码不受影响。"))
         }
         #expect(!desktop.contains("TextField("))
         #expect(desktop.contains("onDelete(true, deleteWorktree, artifactDisposition, options)"))

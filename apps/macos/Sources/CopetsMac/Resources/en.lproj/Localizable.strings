@@ -2695,6 +2695,7 @@
 "重启会话" = "Restart Session";
 "重命名会话" = "Rename Session";
 "删除会话" = "Delete Session";
+"删除此会话及其子会话；已合入父分支的代码不受影响。" = "Deletes this session and its child sessions. Code already merged into the parent branch is unaffected.";
 "会话暂不可用" = "Session Unavailable";
 "删除会话失败。" = "Unable to delete the Session.";
 "恢复会话工作树失败。" = "Unable to restore the Session Worktree.";
