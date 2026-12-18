@@ -5,6 +5,7 @@ import { stageDispatchAudits } from "./dispatchMemoryAudit.mjs";
 import { withSubmittedUserInputAnswers } from "../application/interactionInput.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
+import { sessionSyncRequestId } from "../contracts/sessionSyncWire.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isUserConversation } from "../application/conversationMessage.mjs";
@@ -131,7 +132,7 @@ export const messageDomainHandlers = Object.freeze({
       [status, errorCode, new Date().toISOString(), result == null ? null : JSON.stringify(result), principal, requestId, status]);
     return { changed: store.db.getRowsModified() > 0 };
   },
-  readReliableMessageIntent(store, deviceId, requestId, syncTarget = false) {
+  readReliableMessageIntent(store, deviceId, requestId, syncTarget = false, { reconcileCompleted = false } = {}) {
     const messageId = `client:${createHash("sha256").update(`${deviceId}:${requestId}`).digest("hex")}`;
     const record = syncTarget ? store.selectOne(`SELECT r.*, json_extract(op.source_json,'$.syncSessionId') AS syncSessionId,
         CASE WHEN op.status='failed' AND op.target_turn_id IS NULL
@@ -144,6 +145,24 @@ export const messageDomainHandlers = Object.freeze({
       : store.selectOne("SELECT * FROM client_message_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]);
     const deleted = Boolean(record && store.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [record.session_id, messageId]));
     const commandConflict = Boolean(store.selectOne("SELECT request_id FROM client_command_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]));
+    // The receipt journal expires after seven days. A read-only sync lookup can
+    // still prove acceptance from the exact device's completed delivery. Never
+    // recreate a receipt row or extend the admission / manual retry window.
+    if (syncTarget && reconcileCompleted && !record && !commandConflict) {
+      const completed = store.selectOne(`SELECT op.created_at, json_extract(op.source_json,'$.syncSessionId') AS owner,
+          json_extract(op.source_json,'$.syncCommandId') AS commandId
+        FROM agent_operations op JOIN message_deliveries d ON d.message_id=op.task_id AND d.session_id=op.session_id
+        JOIN sessions s ON s.id=op.session_id AND s.deleted_at IS NULL AND s.status!='deleted'
+        WHERE op.task_id=? AND op.kind='user' AND op.status='completed' AND d.status='completed'
+          AND d.provider_turn_id=op.target_turn_id AND json_extract(op.source_json,'$.messageId')=op.task_id
+          AND NOT COALESCE(json_extract(op.source_json,'$.deleted'),0)
+          AND NOT EXISTS (SELECT 1 FROM deleted_user_messages x WHERE x.session_id=op.session_id AND x.message_id=op.task_id)`,
+        [messageId]);
+      if (completed?.owner && completed.commandId && sessionSyncRequestId(completed.commandId) === requestId) {
+        return { record, deleted, commandConflict, receipt: { schemaVersion: 1, requestId, sessionId: completed.owner,
+          kind: "send", status: "accepted", errorCode: null, updatedAt: completed.created_at, messageId } };
+      }
+    }
     return { record, deleted, commandConflict, receipt: record ? {
       schemaVersion: 1, requestId, sessionId: record.syncSessionId ?? record.session_id, kind: "send", status: record.rejectedAt ? "rejected" : "accepted",
       errorCode: record.rejectedAt ? "SESSION_BINDING_CHANGED" : null, updatedAt: record.rejectedAt ?? record.accepted_at, messageId

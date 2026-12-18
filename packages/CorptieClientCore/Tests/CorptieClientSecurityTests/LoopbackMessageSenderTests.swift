@@ -34,6 +34,113 @@ private actor LostAcknowledgementServer {
     }
 }
 final class LoopbackMessageSenderTests: XCTestCase {
+    func testOutboxFailureBeforePersistenceHasAReadableCauseAndRequestID() {
+        let id = UUID().uuidString
+        let failure = MessageDeliveryFailure(ReliableOutboxError.full, stage: "保存本机发件箱", requestID: "message:" + id)
+        XCTAssertTrue(failure.detail.contains("容量上限") && failure.detail.contains("\nID " + id))
+        XCTAssertTrue(failure.detail.contains("LoopbackMessageSenderTests.swift:"))
+    }
+
+    func testHTTPRejectionPreservesOnlyTypedDetailsAcrossRestart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256), id = "message:" + UUID().uuidString
+        let base = URL(string: "http://localhost")!
+        let outbox = ReliableMessageOutbox(directory: directory, key: key)
+        let sender = LoopbackMessageSender(outbox: outbox, transport: { request in
+            let body = #"{"code":"SESSION_BUSY","message":"Busy https://host/?token=secret","data":"private-response"}"#
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+        })
+        _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "d",
+            text: "private-input", managedImages: [], images: [])
+        let restored = LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: key))
+        let failure = try await restored.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
+        let detail = try XCTUnwrap(failure?.failureReason)
+        XCTAssertTrue(detail.contains("SESSION_BUSY") && detail.contains("409") && detail.contains("Busy"))
+        XCTAssertFalse(detail.contains("secret") || detail.contains("private-"))
+    }
+
+    func testDiagnosticsSurviveBothOutboxWritePathsAndAreReplacedOnRetry() async throws {
+        let base = URL(string: "http://localhost")!
+        for fast in [true, false] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let key = SymmetricKey(size: .bits256), request = UUID().uuidString, id = "message:" + request
+            let outbox = ReliableMessageOutbox(directory: directory, key: key)
+            let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { record, _, _ in
+                let transport = URLError(.timedOut, userInfo: [NSLocalizedDescriptionKey: "private-payload"])
+                throw MessageDeliveryFailure(transport, stage: "desktop.send.authenticate", requestID: record.id)
+            })
+            do {
+                _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "d",
+                    text: "private-input", managedImages: [], images: [], freshlyAllocated: fast)
+                XCTFail("Expected timeout")
+            } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+            let live = try await sender.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
+            let reason = try XCTUnwrap(live?.failureReason)
+            XCTAssertTrue(reason.contains("-1001") && reason.contains("desktop.send.authenticate"))
+            XCTAssertTrue(reason.contains("LoopbackMessageSenderTests.swift:") && reason.contains(request))
+            XCTAssertFalse(reason.contains("private-"))
+            for _ in 0..<100 {
+                if try await outbox.record(id: request) != nil { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let reopened = ReliableMessageOutbox(directory: directory, key: key)
+            let retry = LoopbackMessageSender(outbox: reopened, synchronizedSend: { _, _, _ in
+                throw ClientServiceFailure(statusCode: 409, code: "SESSION_BUSY", message: "Busy")
+            }, synchronizedReceipt: { _ in throw ClientServiceFailure(statusCode: 404, code: "COMMAND_NOT_FOUND") })
+            let old = try await retry.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
+            XCTAssertEqual(old?.failureReason, reason)
+            do {
+                _ = try await retry.resend(baseURL: base, sessionID: "s", messageID: id)
+                XCTFail("Expected rejection")
+            } catch let error as ClientServiceFailure { XCTAssertEqual(error.code, "SESSION_BUSY") }
+            let saved = try await ReliableMessageOutbox(directory: directory, key: key).record(id: request)
+            let newer = try XCTUnwrap(saved?.failureDetail)
+            XCTAssertTrue(newer.contains("SESSION_BUSY") && newer.contains("409") && newer.contains("Busy"))
+            XCTAssertFalse(newer.contains("-1001"))
+            let encrypted = try Data(contentsOf: directory.appendingPathComponent(request + ".state"))
+            XCTAssertNil(encrypted.range(of: Data("SESSION_BUSY".utf8)))
+        }
+    }
+
+    func testLegacyRejectionOnlyRetiresOnMatchingAcceptedReceiptWithoutSending() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = SymmetricKey(size: .bits256), request = UUID().uuidString, id = "message:" + request
+        let base = URL(string: "http://localhost")!
+        let outbox = ReliableMessageOutbox(directory: directory, key: key)
+        let sender = LoopbackMessageSender(outbox: outbox, synchronizedSend: { _, _, _ in throw URLError(.timedOut) })
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: "s", messageID: id, deliveryID: "d",
+                text: "private", managedImages: [], images: [])
+        } catch is URLError {}
+        let old = try await outbox.record(id: request)
+        var legacy = try XCTUnwrap(old)
+        legacy.failureDetail = nil
+        legacy.errorCode = nil
+        try await outbox.save(legacy)
+        for session in ["wrong", "s"] {
+            let reopened = ReliableMessageOutbox(directory: directory, key: key)
+            let recovery = LoopbackMessageSender(outbox: reopened, synchronizedSend: { _, _, _ in
+                XCTFail("Restore must never resubmit"); throw CancellationError()
+            }, synchronizedReceipt: { _ in
+                let values: [String: Any] = ["schemaVersion": 1, "requestId": request, "sessionId": session,
+                    "kind": "send", "status": "accepted", "messageId": "client:canonical", "updatedAt": "now"]
+                return try JSONDecoder().decode(ClientCommandReceipt.self, from: JSONSerialization.data(withJSONObject: values))
+            })
+            let failure = try await recovery.failedSubmission(baseURL: base, sessionID: "s", messageID: id)
+            XCTAssertEqual(failure?.outcomeUnknown, true)
+            XCTAssertTrue(failure?.failureReason.contains(request) == true)
+            do {
+                let accepted = try await recovery.confirmedAfterRestart(baseURL: base, sessionID: "s", messageID: id)
+                XCTAssertTrue(accepted && session == "s")
+            } catch ClientConnectionError.invalidResponse { XCTAssertEqual(session, "wrong") }
+            let remaining = try await reopened.all()
+            XCTAssertEqual(remaining.count, session == "s" ? 0 : 1)
+        }
+    }
+
     func testScopedSessionCannotUseLocalFallbackOrAnotherOwner() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

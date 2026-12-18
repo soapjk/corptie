@@ -209,7 +209,8 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         options = try? container.decodeIfPresent([ClientApprovalOption].self, forKey: .options)
     }
 
-    public init(id: String, text: String, submissionState: ConversationProcessState? = nil, createdAt: String? = nil) {
+    public init(id: String, text: String, submissionState: ConversationProcessState? = nil, createdAt: String? = nil,
+                processingError: String? = nil) {
         self.id = id; self.text = text; type = "userMessage"
         turnId = submissionState == nil ? nil : "delivery:local:" + id
         status = nil; self.createdAt = createdAt; queuePosition = nil
@@ -227,7 +228,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         }
         queuedMessageTaskId = nil; deletionAvailable = nil
         turnStatus = nil; title = nil; presentationRole = nil; presentationText = nil
-        sourceType = submissionState == .sending ? "local_submission" : nil; localVisibility = nil; processingError = nil
+        sourceType = submissionState == .sending ? "local_submission" : nil; localVisibility = nil; self.processingError = processingError
         collaborationDirection = nil; collaborationSenderAgentId = nil; collaborationSenderName = nil
         collaborationRecipientAgentId = nil; collaborationRecipientName = nil
         collaborationInitiatorSessionId = nil; collaborationInitiatorSessionTitle = nil; collaborationInitiatorSessionKind = nil
@@ -1077,17 +1078,23 @@ public struct ClientSessionAPI: Sendable {
             let error = receipt.error
             throw ClientServiceFailure(statusCode: error?.retryable == true ? 503 : 409,
                 code: error?.code ?? "COMMAND_REJECTED", message: error?.message)
-        } catch is SessionSyncClient.SubmittedWithoutReceipt {
+        } catch let lost as SessionSyncClient.SubmittedWithoutReceipt {
+            let receipt: ClientCommandReceipt
             do {
-                let receipt = try await synchronizedReceipt(commandID: commandID)
-                guard receipt.matchesSend(requestID: commandID, sessionID: sessionID),
-                      receipt.status == "accepted", receipt.messageId?.isEmpty == false else {
-                    throw ClientConnectionError.invalidResponse
-                }
-                return receipt
+                receipt = try await synchronizedReceipt(commandID: commandID)
             } catch {
-                throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN", message: "投递结果待确认，已保留原消息。")
+                throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN",
+                    message: "未收到发送回执（\(lost.cause.errorCode)），查询回执失败。\(MessageDeliveryFailure.reason(error))")
             }
+            if receipt.matchesSend(requestID: commandID, sessionID: sessionID) {
+                if receipt.status == "accepted", receipt.messageId?.isEmpty == false { return receipt }
+                if receipt.status == "rejected" {
+                    throw ClientServiceFailure(statusCode: 409, code: receipt.errorCode ?? "COMMAND_REJECTED",
+                        message: "已查到后端拒绝发送的回执。")
+                }
+            }
+            throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN",
+                message: "未收到发送回执（\(lost.cause.errorCode)），查询结果无法确认这条消息是否送达。")
         }
     }
 

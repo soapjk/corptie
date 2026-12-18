@@ -631,7 +631,9 @@ public struct CoordinationFailureCard<Item: ConversationTimelineItem>: View {
 
     private func reason(_ record: Item) -> some View {
         let value = record.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (value.isEmpty ? Text("未提供详细原因", bundle: .module) : Text(verbatim: value))
+        let fallback = record.timelineFailureDetail ?? ConversationErrorRecord.missingReason(
+            id: record.id, turnID: record.timelineTurnID, code: record.timelineDispatchBlockCode)
+        return Text(verbatim: value.isEmpty ? fallback : value)
             .font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -659,15 +661,19 @@ public struct CoordinationSummaryCard: View {
     public init(event: ConversationCoordinationEvent, text: String, api: (() async throws -> ClientDetailAPI)? = nil,
                 expanded: Bool? = nil, toggle: (() -> Void)? = nil, occurredAt: Date? = nil,
                 dismiss: (() -> Void)? = nil) {
-        self.event = event; self.text = text; self.api = api
-        content = CoordinationSummaryContent(kind: event.kind, text: text)
+        self.event = event; self.api = api
+        let detail = event.kind == "failure" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ConversationErrorRecord.missingReason(event: event) : text
+        self.text = detail
+        content = CoordinationSummaryContent(kind: event.kind, text: detail)
         externalExpanded = expanded; toggleExpansion = toggle; self.occurredAt = occurredAt
         self.dismiss = dismiss
     }
     init(error: ConversationErrorRecord, api: (() async throws -> ClientDetailAPI)?, dismiss: @escaping () -> Void) {
         self.init(event: error.event, text: error.text, api: api,
                   occurredAt: error.createdAt.flatMap(ConversationTimestampText.date), dismiss: dismiss)
-        if error.id.hasPrefix("checklist-notice:") { failureTitle = "清单执行未完成" }
+        if error.outcomeUnknown { failureTitle = "送达状态未确认" }
+        else if error.id.hasPrefix("checklist-notice:") { failureTitle = "清单执行未完成" }
         else if error.id.hasPrefix("coordination:"), error.id.hasSuffix(":failure") { failureTitle = "后台协调异常" }
     }
 
@@ -714,7 +720,8 @@ public struct CoordinationSummaryCard: View {
 
     @ViewBuilder private var timestamp: some View {
         if let occurredAt {
-            Text(occurredAt, style: .time).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+            Text(occurredAt, format: .dateTime.month().day().hour().minute().second())
+                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
         }
     }
 
@@ -768,8 +775,7 @@ public struct CoordinationSummaryCard: View {
                     }
                 }
             } else { header }
-            (event.kind == "failure" && bodyText.isEmpty
-                ? Text("未提供详细原因", bundle: .module) : Text(content.attributed))
+            Text(content.attributed)
                 .font(.system(size: 13)).lineSpacing(2)
                 .lineLimit(content.canExpand && !expanded ? CoordinationSummaryContent.previewLines : nil)
                 .truncationMode(.tail).textSelection(.enabled)

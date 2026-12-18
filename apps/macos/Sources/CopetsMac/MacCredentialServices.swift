@@ -42,7 +42,14 @@ enum MacCredentialServices {
                 return id
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "desktop.send.\(stage) request=\(record.id)", sessionID: record.sessionID)
-                throw error
+                let label = switch stage {
+                case "decodeDraft": "读取待发消息"
+                case "authenticate": "验证后端连接"
+                case "resolveManagedImages": "读取图片附件"
+                case "validateReceipt": "验证发送回执"
+                default: "提交消息"
+                }
+                throw MessageDeliveryFailure(error, stage: label, requestID: record.id)
             }
         }, synchronizedReceipt: { record in
             let transport = try await DesktopSessionSync.transport(for: record.displaySessionID)

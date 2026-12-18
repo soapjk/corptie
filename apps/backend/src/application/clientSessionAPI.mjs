@@ -851,7 +851,8 @@ export class ClientSessionAPI {
     }
     await this.schemaReady;
     const principalKey = clientCommandPrincipalKey(identity);
-    const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId, syncTarget);
+    const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId,
+      syncTarget, { reconcileCompleted: syncTarget });
     if (reliable) return reliable;
     const row = await this.messageStore.readClientCommandReceipt(principalKey, requestId);
     if (!row) throw deviceError("COMMAND_NOT_FOUND", 404);

@@ -484,6 +484,10 @@ struct PadMessageDeliveryTests {
         let workspace = PadWorkspace(messageOutbox: outbox)
         await workspace.runMessageDelivery(connection)
         #expect(try await outbox.all().first?.state == .rejected)
+        let restored = try #require(workspace.outgoingMessages["session"]?.first)
+        let recordText = try #require(ConversationErrorProjection(items: [restored]).records.first?.text)
+        #expect(recordText.contains("LOCAL_BACKEND_UNAVAILABLE") && recordText.contains(record.id))
+        #expect(!recordText.contains("hello"))
         #expect(await harness.requestIDs.isEmpty)
     }
 

@@ -9,20 +9,50 @@ public struct ConversationErrorRecord: Identifiable, Equatable, Sendable {
     public let createdAt: String?
     public let event: ConversationCoordinationEvent
     public let dismissalID: String
+    public let outcomeUnknown: Bool
 
     public init(localMessage: String) {
         self.init(id: UUID().uuidString, text: localMessage,
                   createdAt: Date.now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
     }
 
-    init(id: String, text: String, createdAt: String?, event: ConversationCoordinationEvent? = nil) {
+    init(id: String, text: String, createdAt: String?, event: ConversationCoordinationEvent? = nil,
+         turnID: String? = nil, code: String? = nil, outcomeUnknown: Bool = false) {
         self.id = id
-        self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.text = reason.isEmpty ? Self.missingReason(id: id, turnID: turnID, code: code, event: event) : reason
         self.createdAt = createdAt
         self.event = event ?? ConversationCoordinationEvent()
+        self.outcomeUnknown = outcomeUnknown
         // The same message can fail again. Persist only a fingerprint of this
         // occurrence, never the diagnostic or the original user message.
-        dismissalID = Self.fingerprint([id, createdAt ?? "", self.text, event?.errorCode ?? ""])
+        dismissalID = Self.fingerprint([id, createdAt ?? "", reason, event?.errorCode ?? ""])
+    }
+
+    /// Older histories can contain only a terminal state. Report the last
+    /// known boundary and identifiers without guessing a cause or quoting input.
+    public static func missingReason(id: String? = nil, turnID: String? = nil, code: String? = nil,
+                                     event: ConversationCoordinationEvent? = nil) -> String {
+        let chinese = Locale.current.language.languageCode?.identifier == "zh"
+        let reason: String
+        if id?.hasPrefix("provider-response-timeout:") == true {
+            reason = chinese ? "等待模型响应超时。" : "Timed out waiting for the model response."
+        } else if turnID?.hasPrefix("delivery:") == true {
+            reason = chinese ? "消息在发送阶段被标记为失败，发送记录缺少原始异常。" : "Delivery was marked as failed without a recorded exception."
+        } else if event != nil || turnID?.hasPrefix("coordination:") == true {
+            reason = chinese ? "后台任务报告失败，事件中缺少错误正文。" : "The background task reported failure without an error message."
+        } else if turnID?.isEmpty == false {
+            reason = chinese ? "本轮处理被标记为失败，执行记录缺少错误正文。" : "The turn was marked as failed without an error message."
+        } else {
+            reason = chinese ? "会话收到一条空的错误记录。" : "The conversation received an empty error record."
+        }
+        var fields = [reason]
+        for value in [event?.phase, event?.errorCode, code, event?.requestId, turnID, id] {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
+                  !fields.contains(value) else { continue }
+            fields.append(value)
+        }
+        return fields.joined(separator: "\n")
     }
 
     private static func fingerprint(_ parts: [String]) -> String {
@@ -59,6 +89,7 @@ public struct ConversationErrorProjection: Equatable, Sendable {
         var explainedMessages: Set<String> = []
         var explainedTurns: Set<String> = []
         var inputs: [(Item, String)] = []
+        var diagnostics: [(Item, ConversationCoordinationEvent?)] = []
         var checklists: [String: ConversationExecutionPlan] = [:]
         var seen: Set<String> = []
         seen.reserveCapacity(items.count)
@@ -109,12 +140,29 @@ public struct ConversationErrorProjection: Equatable, Sendable {
             if let owner = item.timelineReplyToMessageID { explainedMessages.insert(owner) }
             if !item.timelineTurnID.isEmpty { explainedTurns.insert(item.timelineTurnID) }
             if event == nil, ["complete", "completed"].contains(item.timelineTurnStatus.lowercased()) { continue }
-            records.append(ConversationErrorRecord(id: item.id, text: item.text, createdAt: item.createdAt, event: event))
+            diagnostics.append((item, event))
+        }
+        for (item, event) in diagnostics {
+            var reason = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var code = item.timelineDispatchBlockCode
+            if reason.isEmpty {
+                // A blank linked error must not hide the failed input's actual
+                // processing error. Never use the user's message body here.
+                let linked = inputs.first { input, _ in
+                    if let owner = item.timelineReplyToMessageID { return owner == input.id }
+                    return !item.timelineTurnID.isEmpty && input.timelineTurnID == item.timelineTurnID
+                }
+                reason = item.timelineFailureDetail ?? linked?.1 ?? ""
+                code = code ?? linked?.0.timelineDispatchBlockCode
+            }
+            records.append(ConversationErrorRecord(id: item.id, text: reason, createdAt: item.createdAt, event: event,
+                turnID: item.timelineTurnID, code: code, outcomeUnknown: item.status == "unknown"))
         }
         // A failed input is a fallback, not a second copy of its request error.
         for (input, reason) in inputs where !explainedMessages.contains(input.id)
             && !explainedTurns.contains(input.timelineTurnID) {
-            records.append(ConversationErrorRecord(id: input.id, text: reason, createdAt: input.createdAt))
+            records.append(ConversationErrorRecord(id: input.id, text: reason, createdAt: input.createdAt,
+                turnID: input.timelineTurnID, code: input.timelineDispatchBlockCode))
         }
         if !checklists.isEmpty {
             records.removeAll { record in record.resolved(by: record.event.batchId.flatMap { checklists[$0] }) }

@@ -15,6 +15,15 @@ struct CoordinationSummaryCardTests {
         try JSONDecoder().decode(ConversationCoordinationEvent.self, from: Data(#"{"kind":"decision"}"#.utf8))
     }
 
+    @Test func emptyFailureHasCopyableDetailsAndFitsANarrowCard() throws {
+        let json = #"{"kind":"failure","phase":"dispatch","requestId":"request-1","errorCode":"STORE_UNAVAILABLE"}"#
+        let failure = try JSONDecoder().decode(ConversationCoordinationEvent.self, from: Data(json.utf8))
+        let card = CoordinationSummaryCard(event: failure, text: " \n", occurredAt: .distantPast)
+        #expect(card.text.contains("STORE_UNAVAILABLE") && card.text.contains("request-1"))
+        let view = NSHostingView(rootView: card.frame(width: 260))
+        #expect(view.fittingSize.height > 50)
+    }
+
     @Test func previewIsBoundedButExpandedReportUsesItsFullNaturalHeight() throws {
         for width: CGFloat in [240, 780] {
             let folded = NSHostingView(rootView: CoordinationSummaryCard(event: try event(), text: report, expanded: false)

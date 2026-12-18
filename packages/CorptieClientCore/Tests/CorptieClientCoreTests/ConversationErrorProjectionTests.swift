@@ -51,9 +51,38 @@ struct ConversationErrorProjectionTests {
         #expect(entries.map(\.id) == ["process:t", "message:done"])
         let local = ClientMessage(id: "outgoing", text: "private input", submissionState: .failed)
         let failed = ConversationErrorProjection(items: [local])
-        #expect(failed.records.first?.text == "")
+        let detail = try #require(failed.records.first?.text)
+        #expect(detail.contains("delivery:local:outgoing"))
+        #expect(!detail.contains("private input"))
         #expect(ConversationTimeline.makeEntries(from: [local]).filter { !failed.isErrorOnly($0) }.map(\.id) == ["message:outgoing"])
         #expect(ConversationErrorProjection(items: [ClientMessage(id: "outgoing", text: "private input", submissionState: .completed)]).records.isEmpty)
+    }
+
+    @Test func blankDiagnosticsPreferTheirOwnOrLinkedReasonAndPreserveTraceFields() throws {
+        let items = try decode(#"""
+        [
+          {"id":"linked","type":"error","text":"  ","replyAssociation":{"replyToMessageId":"input"}},
+          {"id":"input","type":"userMessage","status":"failed","text":"private content","processingError":"upload failed"},
+          {"id":"other","type":"userMessage","turnId":"t","status":"failed","text":"private content","processingError":"route lost"},
+          {"id":"empty","type":"system","turnId":"t","turnStatus":"failed","text":""},
+          {"id":"own","type":"error","text":"","processingError":"read timed out"},
+          {"id":"notice","type":"agentMessage","text":"\n","coordinationEvent":{"kind":"failure","errorCode":"BUSY","phase":"dispatch","requestId":"r-123"}},
+          {"id":"failed","type":"userMessage","status":"failed","text":"private content","executionBlock":{"kind":"settled","code":"BLOCKED","message":" "}},
+          {"id":"unknown","type":"error","status":"unknown","text":"unconfirmed"}
+        ]
+        """#)
+        let records = ConversationErrorProjection(items: items).records
+        let reasons = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.text) })
+        #expect(records.count == 6)
+        #expect(reasons["linked"] == "upload failed")
+        #expect(reasons["empty"] == "route lost")
+        #expect(reasons["own"] == "read timed out")
+        #expect(reasons["failed"]?.contains("BLOCKED") == true)
+        let notice = try #require(reasons["notice"])
+        #expect(notice.contains("BUSY") && notice.contains("dispatch") && notice.contains("r-123"))
+        #expect(records.first { $0.id == "unknown" }?.outcomeUnknown == true)
+        #expect(records.allSatisfy { !$0.text.isEmpty && !$0.text.contains("private content") })
+        #expect(!ConversationErrorRecord(localMessage: "  \n").text.isEmpty)
     }
 
     @Test func newerVersionsSupersedeStaleDiagnosticsAndEmptyFailureRowsKeepTheirReason() throws {

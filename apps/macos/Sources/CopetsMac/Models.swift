@@ -1681,6 +1681,8 @@ struct CodexApprovalOption: Identifiable, Codable, Equatable, Sendable {
 
 struct SendMessageResponse: Decodable {
     var messageId: String? = nil
+    let code: String?
+    let message: String?
     let mode: String?
     let cleared: Bool?
     let sessionId: String?

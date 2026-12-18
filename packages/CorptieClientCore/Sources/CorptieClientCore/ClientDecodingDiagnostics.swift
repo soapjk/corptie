@@ -71,7 +71,8 @@ public enum ClientFailureDiagnostics {
         logger.error("operation=detail.validateCard card=\(String(cardID.prefix(128)), privacy: .private)")
     }
 
-    public static func log(_ error: any Error, operation: String, sessionID: String? = nil) {
+    public static func log(_ error: any Error, operation: String, sessionID: String? = nil,
+                           file: StaticString = #fileID, line: UInt = #line) {
         guard !Task.isCancelled, !(error is CancellationError) else { return }
         let root = error as NSError
         guard !(root.domain == NSURLErrorDomain && root.code == NSURLErrorCancelled) else { return }
@@ -81,7 +82,7 @@ public enum ClientFailureDiagnostics {
            sessionID.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 58, 95].contains($0) }) {
             safeSession = sessionID
         } else { safeSession = "absent" }
-        logger.error("operation=\(operation, privacy: .public) session=\(safeSession, privacy: .public) causes=\(detail, privacy: .public)")
+        logger.error("operation=\(operation, privacy: .public) session=\(safeSession, privacy: .public) caught=\(String(describing: file), privacy: .public):\(line) causes=\(detail, privacy: .public)")
         let category: String
         let path: [any CodingKey]
         switch error {

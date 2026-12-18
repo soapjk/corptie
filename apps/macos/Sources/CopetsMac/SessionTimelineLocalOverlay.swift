@@ -13,11 +13,11 @@ final class SessionTimelineLocalOverlay {
     private var failuresBySession: [String: [CodexThreadItem]] = [:]
 
     func recordFailure(_ reason: String, for session: TaskSession, detail: SessionTimelineSnapshot?,
-                       messageID: String? = nil) -> SessionTimelineSnapshot {
-        let now = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .omitted))
+                       messageID: String? = nil, createdAt: String? = nil, outcomeUnknown: Bool = false) -> SessionTimelineSnapshot {
+        let now = createdAt ?? Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .omitted))
         let id = "turn-failure:local:" + (messageID ?? UUID().uuidString)
         let item = CodexThreadItem(id: id, turnId: id, turnStatus: "failed", type: "error",
-            title: "", text: reason, options: nil, status: "failed", createdAt: now,
+            title: "", text: reason, options: nil, status: outcomeUnknown ? "unknown" : "failed", createdAt: now,
             clientMessageId: messageID, sourceType: "local_session_error")
         failuresBySession[session.id, default: []].removeAll { $0.id == id }
         failuresBySession[session.id, default: []].append(item)
@@ -35,7 +35,9 @@ final class SessionTimelineLocalOverlay {
             }) {
                 let input = result.items[index]
                 if (input.userMessageStatus ?? input.status) == "failed" {
-                    result.items[index].processingError = input.processingError ?? failure.text
+                    if input.sourceType == "local_delivery_failed" || input.timelineFailureDetail == nil {
+                        result.items[index].processingError = failure.text
+                    }
                     continue
                 }
                 if input.sourceType != "local_submission", ["processing", "consumed"].contains(input.userMessageStatus) {
@@ -95,9 +97,11 @@ final class SessionTimelineLocalOverlay {
 
     func removeSubmission(messageID: String, sessionID: String, from detail: SessionTimelineSnapshot?) -> SessionTimelineSnapshot? {
         pendingUserMessagesBySessionID[sessionID]?.removeAll { $0.id == messageID }
+        failuresBySession[sessionID]?.removeAll { $0.clientMessageId == messageID }
         guard let detail else { return nil }
         return Self.detailWithItems(detail, items: detail.items.filter {
             !($0.id == messageID && ($0.sourceType == "local_submission" || $0.sourceType == "local_delivery_failed"))
+                && !($0.sourceType == "local_session_error" && $0.clientMessageId == messageID)
         }.map { item in
             var value = item
             if value.localRetryMessageID == messageID { value.localRetryMessageID = nil }
@@ -207,6 +211,9 @@ final class SessionTimelineLocalOverlay {
         for pendingItem in pendingItems {
             if let index = firstMatchingServerUserIndex(for: pendingItem, in: items, excluding: []) {
                 items[index].localRetryMessageID = ownsFailedEcho(pendingItem, items[index]) ? pendingItem.id : nil
+                if items[index].localRetryMessageID != nil, items[index].timelineFailureDetail == nil {
+                    items[index].processingError = pendingItem.processingError
+                }
             } else {
                 unmatched.append(pendingItem)
             }

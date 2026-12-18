@@ -383,7 +383,7 @@
 "协调中" = "Coordinating";
 "协调等待中" = "Coordination waiting";
 "协调失败" = "Coordination failed";
-"未提供详细原因" = "No details provided";
+"送达状态未确认" = "Delivery unconfirmed";
 "录制语音" = "Record a voice message";
 "录音中" = "Recording";
 "录音已暂停" = "Recording paused";

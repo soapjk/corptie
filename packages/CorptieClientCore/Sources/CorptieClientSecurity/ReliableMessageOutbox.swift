@@ -38,6 +38,19 @@ public struct ReliableOutgoingMessage: Codable, Sendable, Identifiable {
     public var submissionStartedAt: Date?
     public var nextAttemptAt: Date = .distantPast
     public var errorCode: String?
+    public var failureDetail: String?
+    public var deliveryFailureReason: String {
+        if let detail = failureDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty { return detail }
+        let code = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reason = switch code {
+        case "QUEUE_PAUSE_UNCONFIRMED": "未确认队列暂停，消息已留在本机。"
+        case "COMMAND_OUTCOME_UNCERTAIN": "发送后未能确认回执，消息已留在本机。"
+        case "SESSION_BINDING_CHANGED": "发送前会话绑定已变化。"
+        case "": "本机发件箱保留了未完成的发送记录，原始异常未保存。"
+        default: "消息发送受阻。"
+        }
+        return reason + (code.isEmpty ? "" : " " + code) + "\nID " + id
+    }
     /// Nil on pre-fix records: their remote ownership may be ambiguous.
     public let messageIdentityVersion: Int?
     /// Absent on records persisted before the Session Sync cutover.
@@ -89,7 +102,18 @@ public struct ReliableMessageAcknowledgement: Codable, Sendable {
     }
 }
 
-public enum ReliableOutboxError: Error { case full, corrupt, keychain(OSStatus), invalidIdentity }
+public enum ReliableOutboxError: LocalizedError, SafeDeliveryError {
+    case full, corrupt, keychain(OSStatus), invalidIdentity
+
+    public var errorDescription: String? {
+        switch self {
+        case .full: "本机发件箱已达容量上限。"
+        case .corrupt: "本机发件箱中的记录损坏，无法读取。"
+        case .keychain(let status): "无法访问发件箱的钥匙串密钥（OSStatus \(status)）。"
+        case .invalidIdentity: "发送记录的标识或附件引用无效。"
+        }
+    }
+}
 
 /// Bounded, encrypted, crash-safe local ownership. UI and network work never run
 /// on this actor. Each atomic file is one message; unrelated retries cannot
@@ -100,12 +124,14 @@ public actor ReliableMessageOutbox {
         let submissionStartedAt: Date?
         let nextAttemptAt: Date
         let errorCode: String?
+        let failureDetail: String?
         let authoritativeMessageID: String?
         let retryRejectedAt: String?
         init(_ message: ReliableOutgoingMessage) {
             state = message.state
             submissionStartedAt = message.submissionStartedAt
             nextAttemptAt = message.nextAttemptAt; errorCode = message.errorCode
+            failureDetail = message.failureDetail
             authoritativeMessageID = message.authoritativeMessageID
             retryRejectedAt = message.retryRejectedAt
         }
@@ -177,6 +203,7 @@ public actor ReliableMessageOutbox {
         }), message.state == .rejected || message.state == .blocked else { return nil }
         message.state = .waiting
         message.errorCode = nil
+        message.failureDetail = nil
         message.manuallyResumed = true
         try save(message)
         return message
@@ -206,7 +233,7 @@ public actor ReliableMessageOutbox {
             let status = try AES.GCM.seal(JSONEncoder().encode(Status(message)), using: key!,
                 authenticating: Data((message.id + ":state").utf8)).combined!
             let delta = status.count - (statusSizes[message.id] ?? 0)
-            guard sizes.values.reduce(0, +) + delta <= Self.maximumBytes else { throw ReliableOutboxError.full }
+            guard status.count <= 4096, sizes.values.reduce(0, +) + delta <= Self.maximumBytes else { throw ReliableOutboxError.full }
             try write(status, to: directory.appendingPathComponent(message.id + ".state"))
             sizes[message.id, default: 0] += delta; statusSizes[message.id] = status.count
             records[message.id] = message
@@ -362,6 +389,7 @@ public actor ReliableMessageOutbox {
                 record.state = status.state
                 record.submissionStartedAt = status.submissionStartedAt ?? record.submissionStartedAt
                 record.nextAttemptAt = status.nextAttemptAt; record.errorCode = status.errorCode
+                record.failureDetail = status.failureDetail
                 record.authoritativeMessageID = status.authoritativeMessageID
                 record.retryRejectedAt = status.retryRejectedAt ?? record.retryRejectedAt
             }

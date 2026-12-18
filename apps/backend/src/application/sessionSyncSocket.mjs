@@ -1,6 +1,6 @@
 import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
-import { supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
+import { sessionSyncRequestId, supportsBatchParts } from "../contracts/sessionSyncWire.mjs";
 import { publicClientMessage } from "./publicClientMessage.mjs";
 import { compactSyncChanges, turnOperation } from "../store/sessionSyncRead.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -40,7 +40,7 @@ function publicError(error) {
   return { code, message: messages[code] ?? `操作未完成（${code}）。`, retryable: ["SYNC_UNAVAILABLE","RATE_LIMITED"].includes(code) };
 }
 
-export const sessionSyncRequestId = commandId => createHash("sha256").update(JSON.stringify(["session-sync-v1", commandId])).digest("hex");
+export { sessionSyncRequestId };
 
 async function runCommand(gateway, identity, frame, authenticate, stopping) {
   const {commandId, sessionId, operation, params} = frame;
@@ -417,7 +417,12 @@ export class SessionSyncSocketServer {
         }
         await pump(sub);
       } catch (error) {
-        logError("session-sync.frame", error, { operationId: connectionId });
+        logError("session-sync.frame", error, { operationId: connectionId,
+          ...(frame?.type === "command" && isId(frame.commandId) && {
+            requestId: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(frame.commandId)
+              ? frame.commandId : sessionSyncRequestId(frame.commandId),
+            stage: frame.operation === "send" ? "send" : "command"
+          }) });
         send(frame?.type === "command" && isId(frame.commandId)
           ? {type: "receipt", commandId: frame.commandId, sessionId: frame.sessionId, status: "rejected", error: publicError(error),
               ...(frame.operation === "interrupt" && error.messageQueue && {messageQueue: error.messageQueue})}

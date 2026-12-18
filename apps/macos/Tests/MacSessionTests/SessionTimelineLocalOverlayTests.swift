@@ -25,6 +25,101 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         }
     }
 
+    func testUnconfirmedReceiptUsesOriginalTimestampAndRecoveryRemovesOnlyItsOwnError() throws {
+        let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+        let overlay = SessionTimelineLocalOverlay()
+        let date = "2026-12-07T06:10:59Z"
+        let original = overlay.acknowledge("private", messageID: "message:1", deliveryID: "d",
+            to: fixture.session, residentDetail: nil, now: date, failed: true, outcomeUnknown: true)
+        let unknown = overlay.recordFailure("lost ACK", for: fixture.session, detail: original, messageID: "message:1",
+            createdAt: date, outcomeUnknown: true)
+        let records = ConversationErrorProjection(items: unknown.items).records
+        XCTAssertEqual(records.map(\.text), ["lost ACK"])
+        XCTAssertEqual(records.first?.createdAt, date)
+        XCTAssertEqual(records.first?.outcomeUnknown, true)
+        let both = overlay.recordFailure("other", for: fixture.session, detail: unknown, messageID: "message:2")
+        let clean = try XCTUnwrap(overlay.removeSubmission(messageID: "message:1", sessionID: fixture.session.id, from: both))
+        let refreshed = overlay.applyingFailures(to: clean, sessionID: fixture.session.id)
+        XCTAssertEqual(ConversationErrorProjection(items: refreshed.items).records.map(\.text), ["other"])
+    }
+
+    func testAttachmentFailureBeforeOutboxCreationStillHasLocationAndTrace() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = URL(string: "http://127.0.0.1")!
+        let session = ChatPerformanceFixture.make(configuration: .init(
+            turnCount: 1, rawItemCount: 3, longMessageCharacters: 32)).session
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        let sender = LoopbackMessageSender(outbox: outbox, transport: { _ in
+            XCTFail("No request should be sent when local attachment access fails")
+            throw CancellationError()
+        })
+        var current: SessionTimelineSnapshot?
+        let controller = SessionMessageController(baseURL: base, commands: SessionCommandController(),
+            timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { nil },
+            currentDetail: { current }, activeSessions: { [session] }, cachedDetail: { _ in current },
+            storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
+            loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender)
+        let url = directory.appendingPathComponent("private-name.png")
+        let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: url, thumbnailURL: url, byteLength: 1))
+        var failed = false
+        XCTAssertTrue(controller.sendText("private-input", images: [], localImages: [image], to: session,
+            reloadDetail: false, isChoiceSelection: false, onSuccess: { XCTFail() }, onFailure: { failed = true }))
+        for _ in 0..<100 where !failed { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(failed)
+        let rows = ConversationErrorProjection(items: try XCTUnwrap(current).items).records
+        let error = try XCTUnwrap(rows.first?.text)
+        XCTAssertTrue(error.contains("读取本机附件") && error.contains("SessionMessageController.swift:"))
+        XCTAssertTrue(error.contains("NSCocoaErrorDomain") && error.contains("\nID "))
+        XCTAssertFalse(error.contains("private-"))
+        let saved = try await outbox.all()
+        XCTAssertTrue(saved.isEmpty)
+    }
+
+    func testRestoreKeepsMissingReceiptVisibleUntilTheMatchingConfirmationArrives() async throws {
+        actor Receipts {
+            var attempts = 0
+            func get(_ message: ReliableOutgoingMessage) throws -> ClientCommandReceipt {
+                attempts += 1
+                if attempts == 1 { throw ClientServiceFailure(statusCode: 404, code: "COMMAND_NOT_FOUND") }
+                let receipt: [String: Any] = ["schemaVersion": 1, "sessionId": message.sessionID, "requestId": message.id,
+                    "kind": "send", "status": "accepted", "updatedAt": "now", "messageId": "client:confirmed"]
+                return try JSONDecoder().decode(ClientCommandReceipt.self, from: JSONSerialization.data(withJSONObject: receipt))
+            }
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = URL(string: "http://127.0.0.1")!
+        let key = SymmetricKey(size: .bits256)
+        let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+        let session = fixture.session
+        let sender = LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: key),
+            synchronizedSend: { _, _, _ in throw ClientServiceFailure(statusCode: 503, code: "COMMAND_OUTCOME_UNCERTAIN") })
+        let id = UUID().uuidString
+        do {
+            _ = try await sender.submitMessage(baseURL: base, sessionID: session.id, messageID: "message:" + id,
+                deliveryID: "d", text: "private", managedImages: [], images: [])
+            XCTFail("Expected a lost receipt")
+        } catch is ClientServiceFailure {}
+        let receipts = Receipts()
+        let recovery = LoopbackMessageSender(outbox: ReliableMessageOutbox(directory: directory, key: key),
+            synchronizedReceipt: { try await receipts.get($0) })
+        var current: SessionTimelineSnapshot?
+        let controller = SessionMessageController(baseURL: base, commands: SessionCommandController(),
+            timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { session },
+            currentDetail: { current }, activeSessions: { [session] }, cachedDetail: { _ in current },
+            storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
+            loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: recovery)
+        await controller.restoreFailedMessages(for: session)
+        let records = ConversationErrorProjection(items: try XCTUnwrap(current).items).records
+        XCTAssertEqual(records.count, 1)
+        let error = try XCTUnwrap(records.first)
+        XCTAssertTrue(error.outcomeUnknown && error.text.contains(id) && error.text.contains("COMMAND_NOT_FOUND"))
+        XCTAssertFalse(error.text.contains("private"))
+        await controller.restoreFailedMessages(for: session)
+        XCTAssertTrue(try XCTUnwrap(current).items.isEmpty)
+    }
+
     func testRestoredFailurePrecedesNewerMessagesAndRetainsRetryOnServerEcho() throws {
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         let overlay = SessionTimelineLocalOverlay()
@@ -37,7 +132,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         snapshot.items = [message("earlier", at: "2026-12-07T09:00:00Z"), message("undated", at: nil),
                           message("later", at: "2026-12-07T10:00:00.100Z")]
         let first = overlay.acknowledge("same", messageID: "original", deliveryID: "delivery",
-            to: fixture.session, residentDetail: snapshot, now: sentAt, failed: true)
+            to: fixture.session, residentDetail: snapshot, now: sentAt, failed: true, failureReason: "specific reason")
         XCTAssertEqual(first.items.map(\.id), ["earlier", "undated", "original", "later"])
         var echo = message("server", at: sentAt)
         echo.clientMessageId = "original"
@@ -46,6 +141,7 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
             let result = overlay.reconcile(snapshot, for: fixture.session.id)
             XCTAssertEqual(result.items.map(\.id), ["earlier", "undated", "server", "later"])
             XCTAssertEqual(result.items[2].localRetryMessageID, "original")
+            XCTAssertEqual(result.items[2].processingError, "specific reason")
         }
         snapshot.items[2].userMessageStatus = "consumed"
         XCTAssertNil(overlay.reconcile(snapshot, for: fixture.session.id).items[2].localRetryMessageID)
