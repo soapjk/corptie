@@ -54,34 +54,87 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertTrue(try tick(-3))
         XCTAssertFalse(try tick(0, x: 1))
         XCTAssertFalse(try tick(1, flags: .maskCommand))
-        XCTAssertEqual(moves, [1, -1])
+        XCTAssertEqual(moves, [-1, 1])
         var delta = ReasoningWheelDelta()
         XCTAssertNil(delta.step(y: 15, precise: true, time: 0))
         XCTAssertNil(delta.step(y: -12, precise: true, time: 0.05))
-        XCTAssertEqual(delta.step(y: -12, precise: true, time: 0.06), -1)
+        XCTAssertEqual(delta.step(y: -12, precise: true, time: 0.06), 1)
         XCTAssertNil(delta.step(y: 18, precise: true, time: 0.07))
         XCTAssertNil(delta.step(y: 10, precise: true, time: 1))
-        XCTAssertEqual(delta.step(y: 14, precise: true, time: 1.05), 1)
+        XCTAssertEqual(delta.step(y: 14, precise: true, time: 1.05), -1)
     }
 
-    func testReasoningStripHasStableLayoutWhileReversing() {
-        let labels = ["L", "M", "H", "XH"]
+    func testReasoningStripReservesOnlyTwoCharactersAndExpandsForCurrentLabel() {
+        let labels = ["低", "中", "高", "极高", "Extra High"]
         func indicator(_ i: Int) -> some View {
-            ComposerReasoningIndicator(value: labels[i], labels: labels, height: 18)
+            ComposerReasoningIndicator(value: labels[i], labels: labels, height: 18, fontSize: 13.5)
                 .font(.system(size: 13.5, weight: .medium, design: .rounded))
         }
         let host = NSHostingView(rootView: indicator(0))
         let size = host.fittingSize
         XCTAssertEqual(size.height, 18, accuracy: 1)
-        XCTAssertGreaterThan(size.width, 10)
+        XCTAssertEqual(size.width, 27, accuracy: 1)
+        host.rootView = indicator(4)
+        let expanded = host.fittingSize
+        XCTAssertGreaterThan(expanded.width, size.width + 15)
+        XCTAssertEqual(expanded.height, size.height)
+        XCTAssertNil(ReasoningMotion.animation(reduceMotion: true))
+        XCTAssertNotNil(ReasoningMotion.animation(reduceMotion: false))
         let start = ProcessInfo.processInfo.systemUptime
         for i in 0..<120 {
-            host.rootView = indicator([1, 2, 3, 2, 1, 0][i % 6])
-            XCTAssertEqual(host.fittingSize, size)
+            let index = [1, 2, 3, 4, 2, 0][i % 6]
+            host.rootView = indicator(index)
+            XCTAssertEqual(host.fittingSize, index == 4 ? expanded : size)
         }
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         print("REASONING_STRIP mean_layout_ms=\(elapsed * 1000 / 120)")
         XCTAssertLessThan(elapsed, 2)
+    }
+
+    private struct ToolbarAnchor: NSViewRepresentable {
+        let view: NSView
+        func makeNSView(context: Context) -> NSView { view }
+        func updateNSView(_ nsView: NSView, context: Context) {}
+    }
+
+    func testLongReasoningMovesLeadingControlsAndKeepsVoiceAnchored() throws {
+        _ = NSApplication.shared
+        let mode = NSView(), permission = NSView(), voice = NSView()
+        func toolbar(_ value: String) -> some View {
+            SessionComposerToolbar {
+                ToolbarAnchor(view: mode).frame(width: 24, height: 24)
+                ToolbarAnchor(view: permission).frame(width: 24, height: 24)
+                ConversationModelButton(logo: nil, model: "6.3 Astra", reasoning: value, serviceTier: nil,
+                    maxWidth: 220, reasoningLabels: ["高", "极高", "Extra High"]) { EmptyView() }
+            } usage: { EmptyView() } voice: {
+                ToolbarAnchor(view: voice).frame(width: 24, height: 24)
+            } action: { Text("Send") }
+            .frame(width: 600, height: 48)
+            .transaction { $0.disablesAnimations = true }
+        }
+        let host = NSHostingView(rootView: toolbar("高"))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 600, height: 48),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func positions(_ label: String) throws -> [CGFloat] {
+            host.rootView = toolbar(label)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return try [mode, permission, voice].map { anchor in
+                _ = try XCTUnwrap(anchor.window)
+                return anchor.convert(anchor.bounds, to: host).midX
+            }
+        }
+        let initial = try positions("高")
+        XCTAssertEqual(try positions("极高"), initial)
+        let wide = try positions("Extra High")
+        XCTAssertLessThan(wide[0], initial[0] - 15)
+        XCTAssertEqual(initial[0] - wide[0], initial[1] - wide[1], accuracy: 1)
+        XCTAssertEqual(wide[2], initial[2], accuracy: 1)
+        XCTAssertEqual(try positions("高"), initial)
     }
 
     func testFastIsIndependentFromReasoningAndOnlyUsesAdvertisedTiers() {

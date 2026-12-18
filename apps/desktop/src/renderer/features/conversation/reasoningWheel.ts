@@ -63,7 +63,8 @@ export function reasoningWheel(
       last = event.timeStamp
       distance += event.deltaY
       if (event.deltaMode === 0 && Math.abs(distance) < 24) return
-      const by = Math.sign(-distance)
+      // DOM deltaY is positive when the content moves up to the next row.
+      const by = Math.sign(distance)
       distance = 0
       if (settings) {
         const previous = target
