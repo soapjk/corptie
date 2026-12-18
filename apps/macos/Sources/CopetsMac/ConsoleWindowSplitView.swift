@@ -229,7 +229,7 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
             .clipped()
         } accessory: {
             header().environment(\.detailColumnVisibility, visibility)
-                .modifier(MainHeaderInset())
+                .modifier(MainHeaderInset(outerInset: MainWindowPageLayoutMetrics.outerPadding))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .overlay(alignment: .bottom) {
                     if Header.self != EmptyView.self {

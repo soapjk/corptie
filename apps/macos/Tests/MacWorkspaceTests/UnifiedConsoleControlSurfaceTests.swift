@@ -488,19 +488,12 @@ struct UnifiedConsoleControlSurfaceTests {
 
         let toolbarPosition = try #require(controls.range(of: "consoleSidebarToolbar"))
         let creationPosition = try #require(controls.range(of: "outlineCreationMenu"))
-        #expect(toolbarPosition.lowerBound < creationPosition.lowerBound)
-        #expect(!controls.contains("Menu {"))
-        #expect(!controls.contains("ellipsis"))
-        #expect(controls.contains("VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)"))
+        #expect(creationPosition.lowerBound < toolbarPosition.lowerBound)
+        #expect(controls.contains("sessionSearchBar"))
+        #expect(!controls.contains("searchToggleButton"))
+        #expect(controls.contains(".frame(height: MainWindowLayoutMetrics.titlebarHeight)"))
         #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)"))
-        #expect(controls.contains(".padding(.leading, 13)"))
-        #expect(!source.contains("consoleSidebarCreationRow"))
-        #expect(!controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerRowHeight, alignment: .top)"))
-        #expect(controls.contains(".padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)"))
-        #expect(MainWindowPageLayoutMetrics.sidebarCreationRowHeight == 34)
-        #expect(MainWindowPageLayoutMetrics.headerPrimaryRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing
-            + MainWindowPageLayoutMetrics.sidebarCreationRowHeight + MainWindowPageLayoutMetrics.sidebarHeaderBottomInset == 66)
-        #expect(source.contains(".frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)"))
+        #expect(!controls.contains("isSearching"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
         #expect(source.contains("Picker(\"排序方式\", selection:"))
         #expect(source.contains("setWorkerArchiveVisible(!isShowingWorkerArchive)"))
@@ -526,7 +519,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleToolbarKeepsFiveDirectControlsInOneRow() async throws {
+    func consoleToolbarFitsSearchAndThreeActionsInOneRow() async throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarToolbar
             .environment(\.accessibilityEnabled, true))
@@ -538,8 +531,6 @@ struct UnifiedConsoleControlSurfaceTests {
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
 
-        // AppKit owns the collapse button. SwiftUI exposes the other four controls as AX elements.
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
                let id = node.value(forKey: "accessibilityIdentifier") as? String,
@@ -553,7 +544,6 @@ struct UnifiedConsoleControlSurfaceTests {
             }
         }
 
-        #expect(host.fittingSize.width <= MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
         #expect(host.fittingSize.height == height)
         let cases: [(CGFloat, NSAppearance.Name)] = [
             (MainWindowMinimumSizePolicy.projectColumnMinimumWidth, .aqua),
@@ -566,25 +556,29 @@ struct UnifiedConsoleControlSurfaceTests {
             host.layoutSubtreeIfNeeded()
             _ = host.accessibilityChildrenInNavigationOrder()
             try await Task.sleep(for: .milliseconds(60))
-            let collapse = try #require(descendants(host).compactMap { $0 as? NSButton }.first {
-                $0.accessibilityIdentifier() == "project-outline-collapse"
-            })
-            #expect(collapse.isEnabled && !collapse.isHiddenOrHasHiddenAncestor)
-            #expect(collapse.accessibilityLabel()?.isEmpty == false)
             var frames: [String: NSRect] = [:]
             collectSwiftUIFrames(host, into: &frames)
-            frames["project-outline-collapse"] = window.convertToScreen(collapse.convert(collapse.bounds, to: nil))
+            // A plain TextField can be a native field rather than a SwiftUI AX proxy.
+            func searchField(in view: NSView) -> NSTextField? {
+                if let field = view as? NSTextField, field.isEditable { return field }
+                for child in view.subviews {
+                    if let field = searchField(in: child) { return field }
+                }
+                return nil
+            }
+            if let field = searchField(in: host) {
+                frames["project-outline-search"] = window.convertToScreen(field.convert(field.bounds, to: nil))
+            }
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             #expect(row.width == width)
             var previousEdge = row.minX
-            for name in ["collapse", "search", "sort", "view", "archive"] {
+            for name in ["search", "sort", "view", "archive"] {
                 let identifier = "project-outline-\(name)"
                 let frame = try #require(frames[identifier], "Missing \(identifier) at \(width) pt: \(frames)")
                 #expect(frame.minX >= previousEdge && frame.maxX <= row.maxX)
                 #expect(abs(frame.midY - row.midY) < 1)
-                if name == "collapse" {
+                if name == "search" {
                     #expect(frame.width > 0 && frame.height > 0)
-                    #expect(frame.midX - row.minX < height)
                 } else {
                     #expect(frame.size == NSSize(width: height, height: height))
                 }

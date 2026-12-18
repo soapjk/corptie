@@ -354,6 +354,9 @@ struct UnifiedConversationCreateView: View {
         .frame(maxWidth: submissionStarted ? .infinity : 760, maxHeight: submissionStarted ? .infinity : nil)
         .padding(submissionStarted ? 0 : 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .overlay(alignment: .topTrailing) {
+            if !submissionStarted { MainWindowTaskSurfaceView().padding(.trailing, 12) }
+        }
         .task(id: draftState.optionsRevision) { await loadProjectOptions() }
         .onAppear { draftState.isPresented = true; completeVisibleCreation() }
         .onDisappear {

@@ -50,9 +50,10 @@ struct MacResourcePage: View {
             }, columnLayout: ResourceBrowserColumnLayout(
                 sidebarBackground: WorkbenchStyle.sidebarColor,
                 readingBackground: WorkbenchStyle.canvas,
-            titlebarHeight: MainWindowLayoutMetrics.titlebarHeight,
-            titlebarTrailingInset: metrics.trailing,
-            titlebarLeadingInset: metrics.leading
+                titlebarHeight: MainWindowLayoutMetrics.titlebarHeight,
+                titlebarLeadingInset: metrics.leading,
+                titlebarStatus: AnyView(MainWindowTaskSurfaceView()
+                    .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600))
         ), desktopColumns: { catalog, reader in
             AnyView(reader.mainSidebar(.resources) { catalog })
         })

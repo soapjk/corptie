@@ -103,8 +103,6 @@ struct UnifiedConsoleView: View {
     @State var collapsedGroupKeys: Set<String> = []
     @State var entityGroupingRevision: UInt64 = 0
     /// 搜索交互状态。
-    @Environment(\.accessibilityReduceMotion) private var reduceSearchMotion
-    @State var isSearching = false
     @State var searchText = ""
     @State var searchSubmitRevision = 0
     @FocusState var isSearchFieldFocused: Bool
@@ -376,7 +374,7 @@ struct UnifiedConsoleView: View {
 
     var consoleNavigationContent: some View {
         VStack(spacing: 0) {
-            if isSearching, !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 UnifiedSearchResultsView(query: searchText, currentProjectID: selectedProjectId,
                                          submitRevision: searchSubmitRevision, open: openSearchHit)
                     .frame(maxHeight: .infinity)
@@ -410,43 +408,30 @@ struct UnifiedConsoleView: View {
         .modifier(ConsoleTopEdgeEffectModifier())
     }
 
-    /// Keep the first row aligned across panes; the sidebar alone grows for Create.
-    private var consoleSidebarHeader: some View {
+    var consoleSidebarHeader: some View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
+            outlineCreationMenu
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, 155)
+                .padding(.trailing, 6)
+                .frame(height: MainWindowLayoutMetrics.titlebarHeight)
             consoleSidebarToolbar
-            VStack(spacing: 0) {
-                sessionSearchBar
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .opacity(isSearching ? 1 : 0)
-                    .frame(height: isSearching ? 30 + MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing : 0, alignment: .bottom)
-                    .clipped()
-                    .disabled(!isSearching)
-                    .accessibilityHidden(!isSearching)
-                outlineCreationMenu
-                    .padding(.leading, 13)
-                    .padding(.trailing, 16)
-            }
-            .animation(reduceSearchMotion ? nil : .easeInOut(duration: 0.2), value: isSearching)
         }
-        // Keep native control hit targets inside the resizable window edge.
-        .padding(.top, 6)
-        .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)
+        .padding(.bottom, 6)
     }
 
     var consoleSidebarToolbar: some View {
         HStack(spacing: 4) {
-            Spacer(minLength: 0)
-            searchToggleButton
+            sessionSearchBar
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .clipped()
             outlineSortMenu
             navigationModeToggle
             taskArchiveToggle
         }
         .platformProjectOutlineToolbarDensity(.titlebar)
         .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-        .padding(.leading, 8)
-        .padding(.trailing, 16)
+        .padding(.horizontal, 10)
     }
 
     var navigationMode: ConsoleNavigationMode {
@@ -869,42 +854,32 @@ struct UnifiedConsoleView: View {
         backendClient.select(session: session, focusComposer: focusComposer)
     }
 
-    var searchToggleButton: some View {
-        Button {
-            isSearching = true
-            isSearchFieldFocused = true
-        } label: {
-            PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass")
-                .contentShape(Rectangle())
-        }
-        .platformProjectOutlineToolbarControl()
-        .help(L10n("Search sessions"))
-        .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
-    }
-
     var sessionSearchBar: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 4) {
             Image(systemName: "magnifyingglass")
                 .font(WorkbenchTypography.font(for: .navigationHeading))
                 .foregroundStyle(.secondary)
-            TextField(L10n("Search Project, Task and chat history"), text: $searchText)
+            TextField(L10n("Search"), text: $searchText)
                 .textFieldStyle(.plain)
                 .focused($isSearchFieldFocused)
+                .accessibilityLabel(L10n("Search Project, Task and chat history"))
+                .accessibilityIdentifier("project-outline-search")
                 .onSubmit { searchSubmitRevision &+= 1 }
-                .onKeyPress(.escape) { searchText = ""; isSearching = false; return .handled }
-            Button {
-                searchText = ""
-                isSearching = false
-                isSearchFieldFocused = false
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(WorkbenchTypography.font(for: .navigationHeading))
+                .onKeyPress(.escape) { searchText = ""; isSearchFieldFocused = false; return .handled }
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                    isSearchFieldFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.corptieShaped)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L10n("Clear search"))
             }
-            .buttonStyle(.corptieShaped)
-            .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
+        .padding(.horizontal, 7)
+        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
         .background {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.4))
@@ -999,14 +974,18 @@ struct UnifiedConsoleView: View {
             selectedTaskId = nil
             backendClient.closeDetail()
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "square.and.pencil").font(.system(size: 13))
-                Text(L10n("Create")).font(WorkbenchTypography.font(for: .navigation))
-                Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.pencil")
+                    Text(L10n("Create")).lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                Image(systemName: "square.and.pencil").frame(width: 26)
             }
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(minHeight: MainWindowPageLayoutMetrics.sidebarCreationRowHeight)
+            .frame(height: 24)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
@@ -1189,7 +1168,6 @@ struct UnifiedConsoleView: View {
         guard isShowingWorkerArchive != isVisible else { return }
         isShowingWorkerArchive = isVisible
         searchText = ""
-        isSearching = false
         isSearchFieldFocused = false
         if isVisible {
             if archivedSessionIndexStore.rows.isEmpty {
@@ -1259,6 +1237,7 @@ struct UnifiedConsoleView: View {
                 viewport: viewportController, detailPresentation: detailPresentation, layout: layoutState) {
                 unselectedConversation.environmentObject(router).environmentObject(sidebarState)
                     .environmentObject(backendClient).environmentObject(layoutState)
+                    .overlay(alignment: .topTrailing) { MainWindowTaskSurfaceView().padding(.trailing, 12) }
             }
         }
     }

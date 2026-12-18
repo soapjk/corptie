@@ -22,6 +22,93 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
+    func sidebarHeaderFitsMinimumAndDefaultWidths() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 284, height: 96),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarHeader
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .overlay(alignment: .topLeading) { MainSidebarHeading(selection: .constant(.console)) }
+            .background(WorkbenchStyle.sidebarColor)
+            .ignoresSafeArea(.container, edges: .top))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        for width in [MainWindowMinimumSizePolicy.projectColumnMinimumWidth, MainWindowMinimumSizePolicy.projectColumnDefaultWidth] {
+            window.setContentSize(NSSize(width: width, height: 96))
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            #expect(abs(host.bounds.width - width) < 1)
+            guard ProcessInfo.processInfo.environment["CORPTIE_HEADER_PREVIEW"] == "1",
+                  let frame = host.superview,
+                  let bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { continue }
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            if let bytes = bitmap.representation(using: .png, properties: [:]) {
+                print("WINDOW_PREVIEW_\(Int(width))=" + bytes.base64EncodedString())
+            }
+        }
+    }
+
+    @Test
+    func conversationActionsReachWindowEdge() throws {
+        _ = NSApplication.shared
+        let session = TaskSession(id: "preview", title: "Corptie_Chat", agent: "Agent", roleId: "agent:one",
+            sessionKind: .worker, projectId: "project", taskId: "task", status: .complete, progress: 1,
+            summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
+            updatedAt: "2026-09-04T00:00:00Z", accent: .cyan, archived: false, pinned: false,
+            sortOrder: nil, capabilities: nil, external: nil, actions: nil)
+        let header = SessionConversationHeaderSurface(session: session, backendClient: .shared,
+            repositoryStatus: nil, showsHistoricalThread: false, hasPendingScheduledWake: false)
+            .modifier(MainHeaderInset(outerInset: MainWindowPageLayoutMetrics.outerPadding))
+            .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
+            .padding(.top, 2)
+            .environment(\.detailColumnVisibility, .constant(false))
+            .environment(\.sessionMailboxVisibility, .constant(false))
+            .environment(\.isLiquidGlass, false)
+            .environment(\.accessibilityEnabled, true)
+            .background(WorkbenchStyle.canvas)
+        let host = NSHostingView(rootView: header)
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 54),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        if ProcessInfo.processInfo.environment["CORPTIE_HEADER_PREVIEW"] == "1",
+           let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            if let bytes = bitmap.representation(using: .png, properties: [:]) {
+                print("WINDOW_PREVIEW_actions=" + bytes.base64EncodedString())
+            }
+        }
+        func actionFrame(_ node: NSObject) -> NSRect? {
+            if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+               node.value(forKey: "accessibilityIdentifier") as? String == "session.detail.actions" {
+                return (node as AnyObject).accessibilityFrame?()
+            }
+            guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
+            for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+                if let rect = actionFrame(child) { return rect }
+            }
+            return nil
+        }
+        let action = try #require(actionFrame(host))
+        let gap = window.frame.maxX - action.maxX
+        // Accessibility exposes the ellipsis glyph, centered inside the 28 pt menu.
+        let buttonGap = window.frame.maxX - action.midX - 14
+        #expect(abs(buttonGap - MainWindowLayoutMetrics.titlebarTrailingInset) <= 1)
+        #expect(gap >= 0 && gap <= 24)
+    }
+
+    @Test
     func embeddedConsoleUsesTitlebarSpaceAndReceivesClicks() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
@@ -75,7 +162,8 @@ struct ConsoleWindowSplitViewTests {
                   let bitmap = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) else { return }
             frameView.cacheDisplay(in: frameView.bounds, to: bitmap)
             let scale = CGFloat(bitmap.pixelsWide) / frameView.bounds.width
-            let region = CGRect(x: 0, y: 0, width: 420 * scale, height: 96 * scale)
+            let region = CGRect(x: 0, y: 0, width: (state == "closed" ? 280 : sidebar.frame.width) * scale,
+                                height: (state == "closed" ? 58 : 132) * scale)
             if let close = window.standardWindowButton(.closeButton) {
                 let delta = button.convert(button.bounds, to: surface).midY - close.convert(close.bounds, to: surface).midY
                 print("HEADER_CENTER_DELTA", state, delta)
@@ -83,6 +171,12 @@ struct ConsoleWindowSplitViewTests {
             if let header = bitmap.cgImage?.cropping(to: region),
                let bytes = NSBitmapImageRep(cgImage: header).representation(using: .png, properties: [:]) {
                 print("WINDOW_PREVIEW_" + state + "=" + bytes.base64EncodedString())
+            }
+            if state == "open",
+               let footer = bitmap.cgImage?.cropping(to: CGRect(x: 0, y: CGFloat(bitmap.pixelsHigh) - 86 * scale,
+                                                                width: sidebar.frame.width * scale, height: 86 * scale)),
+               let bytes = NSBitmapImageRep(cgImage: footer).representation(using: .png, properties: [:]) {
+                print("WINDOW_PREVIEW_tabs=" + bytes.base64EncodedString())
             }
         }
         capture(original ? "closed" : "open")

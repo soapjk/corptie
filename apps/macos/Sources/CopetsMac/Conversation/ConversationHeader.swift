@@ -144,7 +144,7 @@ struct SessionConversationHeaderSurface: View {
 
     @ViewBuilder
     private var headerControls: some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), isLiquidGlass {
             GlassEffectContainer(spacing: 6) { headerControlRow }
         } else {
             headerControlRow
@@ -175,7 +175,12 @@ struct SessionConversationHeaderSurface: View {
             .frame(width: isLiquidGlass ? 28 : 0, alignment: .leading)
 
             headerIdentityCapsule
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            if isPresentationActive, !isLiquidGlass {
+                MainWindowTaskSurfaceView()
+                    .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+            }
 
             HStack(spacing: 6) {
                 if !compactMainHeader, let action = primaryHeaderAction { headerActionButton(action) }
