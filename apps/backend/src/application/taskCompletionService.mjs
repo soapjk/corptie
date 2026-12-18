@@ -8,10 +8,10 @@ export class TaskCompletionError extends Error {
 }
 
 export class TaskCompletionService {
- constructor({store,onCompleted=null,now=()=>new Date(),uiTtlMs=5*60000,sessionTtlMs=30*60000}={}) {Object.assign(this,{store,onCompleted,now,uiTtlMs,sessionTtlMs});}
+ constructor({store,onCompleted=null,now=()=>new Date(),uiTtlMs=5*60000}={}) {Object.assign(this,{store,onCompleted,now,uiTtlMs});}
  async #command(method,args,{taskId,prepare=false,revalidate=()=>{}}={}) {
    await revalidate();
-   const context={now:this.now().toISOString(),uiTtlMs:this.uiTtlMs,sessionTtlMs:this.sessionTtlMs,childConfigured:Boolean(this.childDelivery)};
+   const context={now:this.now().toISOString(),uiTtlMs:this.uiTtlMs,childConfigured:Boolean(this.childDelivery)};
    const preparation=prepare?await this.store.authorizeTaskCompletionPreparation(context,method,args):null;
    if(preparation?.refusal)throw Object.assign(new TaskCompletionError(preparation.refusal.code,preparation.refusal.message,preparation.refusal.statusCode),preparation.refusal);
    if(preparation?.value?.terminalResult)return preparation.value.terminalResult;
@@ -19,7 +19,7 @@ export class TaskCompletionService {
    const task=preparation?.value?.task;
    const childSnapshot=prepare&&task?.parent_task_id&&this.childDelivery?await this.childDelivery.prepareVersion(taskId,{revalidate}):null;
    await revalidate();
-   const result=await this.store[method]({now:this.now().toISOString(),uiTtlMs:this.uiTtlMs,sessionTtlMs:this.sessionTtlMs,preparedParentId:task?.parent_task_id??null,childSnapshot,childConfigured:Boolean(this.childDelivery)},...args);
+   const result=await this.store[method]({...context,now:this.now().toISOString(),preparedParentId:task?.parent_task_id??null,childSnapshot},...args);
    if(result?.refusal)throw Object.assign(new TaskCompletionError(result.refusal.code,result.refusal.message,result.refusal.statusCode),result.refusal);
    return result?.value??result;
  }

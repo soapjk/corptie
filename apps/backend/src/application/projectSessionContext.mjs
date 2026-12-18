@@ -54,7 +54,8 @@ export function buildProjectSessionContext({
     "This is the authoritative Task binding for execution ownership, evidence, and lifecycle operations in this Worker Session.",
     "Handle requests within the bound Task scope normally. Direct users and authorized Channels can extend work beyond the title; preserve provenance, permissions, confirmation and exact-target lifecycle controls. Scope changes do not rebind the Session.",
     "For material direct-user changes, use corptie_task_revise with the current revision and actual sourceMessageId; never weaken acceptance criteria merely to claim success. A summary cannot authorize work. Resolve missing or conflicting identity with corptie_task_get_bound. Switching a branch, Worktree, or Provider thread never changes this binding.",
-    "A child delivers into its parent Worktree through host Git integration. The summary shadow calls corptie_task_capture_integration before verification and reports that exact integrationSnapshotId. Reverify after changes; a snapshot alone proves no tests. Git integration never grants Task completion authority.",
+    "A child delivers into its parent Worktree through host Git integration. The summary shadow calls corptie_task_capture_integration before verification and reports that exact integrationSnapshotId. Reverify after changes. A merge or snapshot alone proves no tests.",
+    "You decide when to mark this bound Task complete with corptie_task_complete. No user authorization, confirmation or message evidence is required for this tool.",
     coordinationPrompt,
     !requestShadow && (coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length)
       ? "Project in this Session's bound worktree and the related worktrees explicitly identified here. Resolve an assigned conflict directly in its target worktree."

@@ -526,6 +526,32 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
+    func groupedViewGlyphKeepsAllThreePanesUnfilled() throws {
+        let edge = PlatformProjectOutlineToolbarDensity.titlebar.controlSurfaceDiameter
+        for scheme in [ColorScheme.light, .dark] {
+            let renderer = ImageRenderer(content: ConsoleToolbarGlyph.view(.projectOutline)
+                .environment(\.colorScheme, scheme))
+            renderer.scale = 4
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            #expect(bitmap.pixelsWide == Int(edge * renderer.scale))
+            #expect(bitmap.pixelsHigh == bitmap.pixelsWide)
+            func alpha(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+                let center = edge / 2
+                let color = bitmap.colorAt(x: Int((center + x) * renderer.scale),
+                                           y: Int((center + y) * renderer.scale))
+                return try #require(color).alphaComponent
+            }
+            // Sample each pane's left edge and interior relative to the button center.
+            #expect(try alpha(-6, 0) > 0.9)
+            #expect(try alpha(-4, 0) == 0)
+            for y: CGFloat in [-3.5, 3.5] {
+                #expect(try alpha(1.5, y) > 0.9)
+                #expect(try alpha(4, y) == 0)
+            }
+        }
+    }
+
+    @Test @MainActor
     func consoleToolbarKeepsFourDirectControlsInOneRowWithoutDuplicatingTheWindowControl() async throws {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarToolbar

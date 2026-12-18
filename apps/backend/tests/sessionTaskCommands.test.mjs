@@ -12,7 +12,9 @@ function fixture() {
         if (!scope.sessionId) throw Object.assign(new Error('scope'), { code: 'SESSION_SCOPE_REQUIRED' });
         if (agentId !== 'agent') throw Object.assign(new Error('actor'), { code: 'SESSION_ACTOR_MISMATCH' });
         if (scope.taskId && scope.taskId !== 'task') throw Object.assign(new Error('task'), { code: 'TASK_SESSION_MISMATCH' });
-        return { sessionId: session.id, task, expectedExecution: { sessionId: session.id, bindingId: 'current' } };
+        return { sessionId: session.id, task, expectedExecution: {
+          sessionId: session.id, logicalSessionId: "logical", bindingId: "current", routingVersion: 1, agentId
+        } };
       },
       reviseBoundTaskForActor: async (agentId, input, scope) => {
         if (!input.sourceMessageId) throw Object.assign(new Error('source'), { code: 'TASK_REVISION_SOURCE_REQUIRED' });
@@ -51,7 +53,9 @@ test("acceptance records the resolved session, never a caller-supplied source id
   const f = fixture();
   const results = [{ verdict: "passed" }];
   await f.commands.reportTaskAcceptanceForAgent("agent", { results, sourceSessionId: "other" }, { sessionId: "logical" });
-  assert.deepEqual(f.calls, [["acceptance", "task", { sourceSessionId: "session", expectedExecution: { sessionId: "session", bindingId: "current" }, results }]]);
+  assert.deepEqual(f.calls, [["acceptance", "task", { sourceSessionId: "session", expectedExecution: {
+    sessionId: "session", logicalSessionId: "logical", bindingId: "current", routingVersion: 1, agentId: "agent"
+  }, results }]]);
 });
 
 test("revision requires direct user provenance and binds its creator to the session", async () => {
@@ -73,9 +77,12 @@ test("completion requires logical scope and preserves operation receipts and rep
   await assert.rejects(() => f.commands.completeTaskForSession("agent", {}, { sessionId: "session" }), {
     code: "SESSION_SCOPE_REQUIRED"
   });
-  const result = await f.commands.completeTaskForSession("agent", { evidence: [] }, {
-    sessionId: " session ", logicalSessionId: " logical ", taskId: "task"
+  const result = await f.commands.completeTaskForSession("agent", { targetTaskId: "task" }, {
+    sessionId: " logical ", logicalSessionId: " logical ", taskId: "task", turnId: "turn", agentId: "forged"
   });
-  assert.deepEqual(f.calls[0][2], { sessionId: "session", logicalSessionId: "logical", taskId: "task" });
+  assert.deepEqual(f.calls[0][2], {
+    sessionId: "session", logicalSessionId: "logical", taskId: "task", agentId: "agent",
+    bindingId: "current", routingVersion: 1, turnId: "turn"
+  });
   assert.deepEqual(result, { task: { id: "task", presented: true }, operation: { id: "operation" }, idempotentReplay: true });
 });

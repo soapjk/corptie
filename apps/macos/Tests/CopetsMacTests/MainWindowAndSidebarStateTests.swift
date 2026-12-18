@@ -46,6 +46,7 @@ struct MainWindowAndSidebarStateTests {
 
     @Test
     func sessionSidebarNativeButtonRemainsOperableAcrossRepeatedCloseOpenCycles() {
+        _ = NSApplication.shared
         let state = TabSidebarState(tab: .console)
         state.visibility = .all
         let button = MainWindowSidebarNSButton(sidebarState: state)
@@ -53,7 +54,7 @@ struct MainWindowAndSidebarStateTests {
         #expect(!button.isHidden)
         #expect(button.isEnabled)
         #expect(!button.isBordered)
-        #expect(button.contentTintColor == .secondaryLabelColor)
+        #expect(button.contentTintColor == WorkbenchStyle.sidebarControlTint)
         #expect(button.accessibilityIdentifier() == "main-window.sidebar")
         #expect(button.accessibilityValue() as? String == L10n("Expanded"))
 
@@ -63,7 +64,7 @@ struct MainWindowAndSidebarStateTests {
             #expect(!button.isHidden)
             #expect(button.isEnabled)
             #expect(!button.isBordered)
-            #expect(button.contentTintColor == .secondaryLabelColor)
+            #expect(button.contentTintColor == WorkbenchStyle.sidebarControlTint)
             #expect(button.accessibilityValue() as? String == L10n("Collapsed"))
 
             button.performClick(nil)
@@ -71,8 +72,29 @@ struct MainWindowAndSidebarStateTests {
             #expect(!button.isHidden)
             #expect(button.isEnabled)
             #expect(!button.isBordered)
-            #expect(button.contentTintColor == .secondaryLabelColor)
+            #expect(button.contentTintColor == WorkbenchStyle.sidebarControlTint)
             #expect(button.accessibilityValue() as? String == L10n("Expanded"))
+        }
+    }
+
+    @Test
+    func sidebarControlTintAdaptsToTheWindowAppearance() throws {
+        // High-contrast names are match keys, not independently constructible appearances.
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let cases: [(NSAppearance.Name, CGFloat)] = [
+            (.aqua, highContrast ? 0 : 73 / 255),
+            (.darkAqua, highContrast ? 1 : 215 / 255)
+        ]
+        for (name, white) in cases {
+            let appearance = try #require(NSAppearance(named: name))
+            var color: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                color = WorkbenchStyle.sidebarControlTint.usingColorSpace(.sRGB)
+            }
+            let rgb = try #require(color)
+            #expect(abs(rgb.redComponent - white) < 0.001)
+            #expect(rgb.redComponent == rgb.greenComponent && rgb.greenComponent == rgb.blueComponent)
+            #expect(rgb.alphaComponent == 1)
         }
     }
 
@@ -92,6 +114,7 @@ struct MainWindowAndSidebarStateTests {
 
     @Test
     func nativeSidebarButtonRebindsWithoutOverwritingAnotherTabsState() {
+        _ = NSApplication.shared
         let sessions = TabSidebarState(tab: .automations)
         let console = TabSidebarState(tab: .console)
         sessions.visibility = .all

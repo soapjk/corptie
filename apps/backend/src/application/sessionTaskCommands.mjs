@@ -45,11 +45,13 @@ export function createSessionTaskCommands({
       error.code = "SESSION_SCOPE_REQUIRED";
       throw error;
     }
-    await resolveBoundTaskForAgent(agentId, { ...metadata, sessionId: requestedSessionId, logicalSessionId });
+    const { task, expectedExecution } = await resolveBoundTaskForAgent(agentId, {
+      ...metadata, sessionId: requestedSessionId, logicalSessionId
+    });
     const result = await taskCompletionService.completeFromSession(input, {
-      ...metadata,
-      sessionId: requestedSessionId,
-      logicalSessionId
+      ...expectedExecution,
+      taskId: task.id,
+      turnId: metadata.turnId ?? null
     });
     return {
       task: await presentTaskForClient(result.task),

@@ -144,8 +144,8 @@ test("Worker hierarchy context retains the child parent id and exact snapshot ve
   assert.match(context.prompt, /A child delivers into its parent Worktree through host Git/);
   assert.match(context.prompt, /corptie_task_capture_integration before verification/);
   assert.match(context.prompt, /that exact integrationSnapshotId/);
-  assert.match(context.prompt, /a snapshot alone proves no tests/);
-  assert.match(context.prompt, /Git integration never grants Task completion authority/);
+  assert.match(context.prompt, /snapshot alone proves no tests/);
+  assert.match(context.prompt, /corptie_task_complete\. No user authorization, confirmation or message evidence is required/);
   assert.doesNotMatch(workerContext().prompt, /"parentTaskId":/);
 });
 

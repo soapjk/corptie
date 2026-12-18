@@ -466,8 +466,7 @@ struct UnifiedConsoleView: View {
             }
             .pickerStyle(.inline)
         } label: {
-            PlatformProjectOutlineToolbarGlyph(symbol: "arrow.up.arrow.down")
-                .contentShape(Rectangle())
+            ConsoleToolbarGlyph.sort
         }
         .platformProjectOutlineToolbarControl()
         .menuIndicator(.hidden)
@@ -482,8 +481,7 @@ struct UnifiedConsoleView: View {
             navigationModeOption(.sessionList, title: "列表")
             navigationModeOption(.taskCards, title: "卡片 · 实验")
         } label: {
-            PlatformProjectOutlineToolbarGlyph(symbol: navigationModeSymbol)
-                .contentShape(Rectangle())
+            ConsoleToolbarGlyph.view(navigationMode)
         }
         .platformProjectOutlineToolbarControl()
         .menuIndicator(.hidden)
@@ -491,14 +489,6 @@ struct UnifiedConsoleView: View {
         .accessibilityValue(navigationMode.accessibilityValue)
         .accessibilityIdentifier("project-outline-view")
         .help(L10n("视图"))
-    }
-
-    private var navigationModeSymbol: String {
-        switch navigationMode {
-        case .projectOutline: "rectangle.3.group"
-        case .sessionList: "list.bullet"
-        case .taskCards: "square.grid.2x2"
-        }
     }
 
     private func navigationModeOption(_ mode: ConsoleNavigationMode, title: String) -> some View {
@@ -874,8 +864,7 @@ struct UnifiedConsoleView: View {
             isSearching = true
             isSearchFieldFocused = true
         } label: {
-            PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass")
-                .contentShape(Rectangle())
+            ConsoleToolbarGlyph.search
         }
         .platformProjectOutlineToolbarControl()
         .help(L10n("Search sessions"))
@@ -1025,11 +1014,7 @@ struct UnifiedConsoleView: View {
         Button {
             setWorkerArchiveVisible(!isShowingWorkerArchive)
         } label: {
-            PlatformProjectOutlineToolbarGlyph(
-                symbol: isShowingWorkerArchive ? "archivebox.fill" : "archivebox",
-                color: isShowingWorkerArchive ? .accentColor : .primary
-            )
-            .contentShape(Rectangle())
+            ConsoleToolbarGlyph.archive(active: isShowingWorkerArchive)
         }
         .platformProjectOutlineToolbarControl()
         .help(isShowingWorkerArchive ? L10n("返回活动 Task") : L10n("查看归档 Task"))

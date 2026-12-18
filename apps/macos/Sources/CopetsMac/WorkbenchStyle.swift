@@ -11,6 +11,16 @@ enum WorkbenchStyle {
     static let sidebarColor = adaptive(light: 0.985, dark: 0.115)
     static let projectColumnColor = adaptive(light: 0.980, dark: 0.15)
     static let navigationColor = adaptive(light: 0.965, dark: 0.095)
+    static let sidebarControlTint = NSColor(name: nil) { appearance in
+        let white: CGFloat
+        switch appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua]) {
+        case .accessibilityHighContrastDarkAqua: white = 1
+        case .accessibilityHighContrastAqua: white = 0
+        case .darkAqua: white = 215 / 255
+        default: white = 73 / 255
+        }
+        return NSColor(srgbRed: white, green: white, blue: white, alpha: 1)
+    }
 
     static func lane(viewportWidth: CGFloat) -> CGRect {
         let viewport = max(0, viewportWidth.isFinite ? viewportWidth : 0)

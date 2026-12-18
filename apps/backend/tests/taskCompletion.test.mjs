@@ -4,6 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createHostToolCatalog } from "../src/application/hostToolCatalogComposition.mjs";
+import { createSessionTaskCommands } from "../src/application/sessionTaskCommands.mjs";
+import { createAsyncSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
+import { ToolHostService } from "../src/application/toolHostService.mjs";
+import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { presentTaskAcceptance } from "../src/application/taskAcceptance.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
@@ -26,7 +31,7 @@ async function fixture() {
     id: "task:completion", projectId: project.id,
     title: "Ship_completion_authorization", lifecycleState: "in_progress"
   }));
-  return { directory, dbPath, configPath, store, entities, project, task };
+  return { directory, dbPath, configPath, store, entities, agent, project, task };
 }
 
 function uiIntentInput(task, suffix = "one") {
@@ -249,114 +254,116 @@ test("completion audit is queryable and completion metadata is omitted without a
   }
 });
 
-async function sessionFixture(source = { type: "desktop" }, text = "请将 Task task:completion 标记完成") {
+async function sessionFixture(t) {
   const f = await fixture();
-  f.store.createAgent({ id: "agent:completion", name: "Completion Agent", role: "independentContributor" });
-  f.store.upsertSession({
-    id: "provider-session:completion", title: "Worker", agent: "Completion Agent",
-    agentId: "agent:completion", provider: "provider:test", status: "running", sessionKind: "worker",
-    projectId: f.project.id, taskId: f.task.id
+  t.after(async () => {
+    await f.store.close();
+    await rm(f.directory, { recursive: true, force: true });
+  });
+  const sessionId = "provider-session:completion";
+  const logicalSessionId = "session:logical-completion";
+  const agentId = f.agent.agentId;
+  f.store.createSession({
+    id: sessionId, title: "Worker", agentId, provider: "provider:test",
+    sessionKind: "worker", projectId: f.project.id, taskId: f.task.id
   });
   const logical = f.store.createLogicalSessionRoute({
-    logicalSessionId: "session:logical-completion", legacySessionId: "provider-session:completion",
+    logicalSessionId, legacySessionId: sessionId,
     providerThreadId: "thread:completion", providerSessionId: "provider-native:completion",
     providerId: "provider:test", boundCwd: f.directory, sessionName: "Completion worker"
   });
-  const message = f.store.createUserMessageDelivery({
-    deliveryId: "delivery:completion", messageId: "message:completion",
-    sessionId: "provider-session:completion", binding: logical.activeBinding,
-    agentId: "agent:completion", text, source
-  });
-  f.store.updateMessageDelivery(message.delivery.deliveryId, {
-    status: "accepted", providerTurnId: "turn:completion", providerAcknowledgedAt: new Date().toISOString()
-  });
-  const event = f.store.getSessionEvent("user-message:message:completion");
-  return { ...f, logical, event };
-}
-
-function sessionCompletionInput(f, overrides = {}) {
-  return {
-    targetTaskId: f.task.id,
-    projectId: f.project.id,
-    logicalSessionId: f.logical.logicalSessionId,
-    userMessageEventId: f.event.eventId,
-    userMessageSequence: f.event.sequence,
-    turnId: "turn:completion",
-    requestId: "session-request:one",
-    idempotencyKey: "session-completion:one",
-    ...overrides
+  new CollaborationCore(f.store).bindSession({ agentId, sessionId });
+  const store = projectWorkspaceTestStore(f.store);
+  const service = new TaskCompletionService({ store });
+  const input = {
+    targetTaskId: f.task.id, projectId: f.project.id,
+    requestId: "session-request:one", idempotencyKey: "session-completion:one"
   };
+  return { ...f, logical, service, input, metadata: { sessionId, logicalSessionId, agentId } };
 }
 
-test("provider-neutral Session completion accepts only the authoritative direct user event and current turn", async () => {
-  const f = await sessionFixture();
-  try {
-    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
-    const result = await service.completeFromSession(sessionCompletionInput(f), {
-      sessionId: "provider-session:completion", logicalSessionId: "session:logical-completion"
-    });
-    assert.equal(result.task.lifecycle_state, "done");
-    assert.equal(result.operation.logicalSessionId, "session:logical-completion");
-    assert.equal(result.operation.userMessageEventId, f.event.eventId);
-    assert.equal(result.operation.turnId, "turn:completion");
-  } finally {
-    await f.store.close();
-    await rm(f.directory, { recursive: true, force: true });
-  }
+test("the Tool Host completes without a user message or turn and the service preserves the receipt", async t => {
+  const f = await sessionFixture(t);
+  const store = projectWorkspaceTestStore(f.store);
+  const commands = createSessionTaskCommands({
+    store, taskCompletionService: f.service, presentTaskForClient: presentTaskAcceptance
+  });
+  const host = new ToolHostService({
+    registry: {}, catalog: createHostToolCatalog({ ...commands, getProjectCodeApplicationService: () => null }),
+    resolveInvocation: createAsyncSessionToolContextResolver(store)
+  });
+  const invoke = () => host.execute({
+    evidence: { kind: "provider-binding", providerBindingId: f.logical.activeBinding.bindingId },
+    tool: "corptie_tool_call", arguments: { tool: "corptie_task_complete", arguments: f.input }
+  });
+  const first = await invoke();
+  assert.equal(first.task.lifecycleState, "done");
+  assert.equal(first.task.completionSource.sourceType, "session_tool");
+  assert.equal(first.operation.logicalSessionId, f.metadata.logicalSessionId);
+  assert.deepEqual(first.operation.details.actor, {
+    type: "session", id: f.metadata.logicalSessionId, agentId: f.agent.agentId
+  });
+  assert.equal(first.operation.userMessageEventId, null);
+  assert.equal(first.operation.userMessageSequence, null);
+  assert.equal(first.operation.turnId, null);
+  assert.equal(first.operation.uiReceiptId, null);
+  // Completion archives the worker and closes its gateway. Already admitted retries
+  // must still resolve to the original operation in the completion service.
+  assert.equal(f.store.getSession(f.metadata.sessionId).archived, true);
+  await assert.rejects(invoke(), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+  const replay = await f.service.completeFromSession(f.input, f.metadata);
+  assert.equal(replay.idempotentReplay, true);
+  assert.equal(replay.operation.operationId, first.operation.operationId);
+  assert.equal(f.store.listTaskCompletionOperations(f.task.id).length, 1);
+  await assert.rejects(f.service.completeFromSession(f.input, {
+    ...f.metadata, sessionId: "provider-session:other"
+  }), { code: "LOGICAL_SESSION_MISMATCH" });
+  await assert.rejects(f.service.completeFromSession({
+    ...f.input, requestId: "new-request"
+  }, f.metadata), { code: "COMPLETION_IDEMPOTENCY_CONFLICT" });
 });
 
-for (const [label, source, expected, category] of [
-  ["collaboration", { type: "collaboration", taskId: "task:one" }, "COLLABORATION_MESSAGE_NOT_AUTHORIZED", "collaboration_message"],
-  ["Automation", { type: "scheduled_session_task", automationId: "automation:one" }, "AUTOMATION_MESSAGE_NOT_AUTHORIZED", "system_or_automation"]
+for (const source of [
+  { type: "desktop" },
+  { type: "collaboration", taskId: "task:one" },
+  { type: "scheduled_session_task", automationId: "automation:one" }
 ]) {
-  test(`${label} messages cannot authorize completion`, async () => {
-    const f = await sessionFixture(source);
-    try {
-      const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
-      await assert.rejects(
-        () => service.completeFromSession(sessionCompletionInput(f), {
-          sessionId: "provider-session:completion", logicalSessionId: "session:logical-completion"
-        }),
-        (error) => error.code === expected
-      );
-      assert.equal(f.store.getTask(f.task.id).lifecycle_state, "in_progress");
-      const audit = f.store.listTaskCompletionOperations(f.task.id)[0];
-      assert.equal(audit.result, "rejected");
-      assert.equal(audit.details.category, category);
-    } finally {
-      await f.store.close();
-      await rm(f.directory, { recursive: true, force: true });
-    }
+  test(`Session completion is independent of the ${source.type} message and its wording`, async t => {
+    const f = await sessionFixture(t);
+    f.store.createUserMessageDelivery({
+      deliveryId: "delivery:completion", messageId: "message:completion",
+      sessionId: f.metadata.sessionId, binding: f.logical.activeBinding,
+      agentId: f.agent.agentId, text: "现在进展如何？", source
+    });
+    const result = await f.service.completeFromSession(f.input, { ...f.metadata, turnId: "turn:current" });
+    assert.equal(result.task.lifecycle_state, "done");
+    assert.equal(result.operation.sourceType, "session_tool");
+    assert.equal(result.operation.userMessageEventId, null);
+    assert.equal(result.operation.turnId, "turn:current");
   });
 }
 
-test("assistant judgment, wrong turn, missing intent, ambiguous target, Provider id, and cross Project all reject", async () => {
+test("Session completion still checks the authenticated binding, exact Task and Project", async t => {
+  const f = await sessionFixture(t);
+  const other = await f.entities.createTask({
+    id: "task:other", projectId: f.project.id, title: "Other_target", lifecycleState: "in_progress"
+  });
   const cases = [
-    { text: "I think the task is done", overrides: {}, code: "USER_MESSAGE_COMPLETION_INTENT_MISSING" },
-    { text: "请不要将 Task task:completion 标记完成", overrides: {}, code: "USER_MESSAGE_COMPLETION_INTENT_MISSING" },
-    { text: "请查看 task:completion", overrides: {}, code: "USER_MESSAGE_COMPLETION_INTENT_MISSING" },
-    { text: "请完成另一个 Task", overrides: {}, code: "USER_MESSAGE_TARGET_AMBIGUOUS" },
-    { overrides: { turnId: "turn:wrong" }, code: "USER_MESSAGE_TURN_MISMATCH" },
-    { overrides: { logicalSessionId: "provider-session:completion" }, code: "LOGICAL_SESSION_MISMATCH" },
-    { overrides: { projectId: "work:other" }, code: "TASK_PROJECT_MISMATCH" }
+    { scope: { logicalSessionId: null }, code: "LOGICAL_SESSION_MISMATCH" },
+    { scope: { logicalSessionId: f.metadata.sessionId }, code: "LOGICAL_SESSION_MISMATCH" },
+    { scope: { bindingId: "binding:stale" }, code: "SESSION_BINDING_CHANGED" },
+    { scope: { routingVersion: f.logical.routingVersion + 1 }, code: "SESSION_BINDING_CHANGED" },
+    { scope: { agentId: "agent:other" }, code: "SESSION_ACTOR_MISMATCH" },
+    { args: { targetTaskId: other.id }, code: "TASK_SESSION_UNAUTHORIZED" },
+    { args: { projectId: "work:other" }, code: "TASK_PROJECT_MISMATCH" }
   ];
-  for (const [index, item] of cases.entries()) {
-    const f = await sessionFixture({ type: "desktop" }, item.text);
-    try {
-      const input = sessionCompletionInput(f, {
-        requestId: `session-request:${index}`, idempotencyKey: `session-completion:${index}`,
-        ...item.overrides
-      });
-      await assert.rejects(
-        () => new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) }).completeFromSession(input, {
-          sessionId: "provider-session:completion", logicalSessionId: "session:logical-completion"
-        }),
-        (error) => error.code === item.code
-      );
-      assert.equal(f.store.getTask(f.task.id).lifecycle_state, "in_progress");
-    } finally {
-      await f.store.close();
-      await rm(f.directory, { recursive: true, force: true });
-    }
+  for (const [index, { args, scope, code }] of cases.entries()) {
+    const input = { ...f.input, idempotencyKey: `attempt:${index}`, ...args };
+    await assert.rejects(f.service.completeFromSession(input, { ...f.metadata, ...scope }), { code });
+    const audit = f.store.getTaskCompletionOperationByIdempotency("session_tool", input.idempotencyKey);
+    assert.equal(audit.result, "rejected");
+    assert.equal(audit.errorCode, code);
   }
+  assert.equal(f.store.getTask(f.task.id).lifecycle_state, "in_progress");
+  assert.equal(f.store.getTask(other.id).lifecycle_state, "in_progress");
 });

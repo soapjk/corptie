@@ -52,6 +52,22 @@ function fixture(providerId, capabilities, registeredCatalog = null) {
 }
 
 for (const [id, capabilities] of Object.entries(providers)) {
+  test(id + " lets a bound worker invoke task completion without user evidence", async () => {
+    const catalog = createHostToolCatalog({
+      getProjectCodeApplicationService: () => null,
+      completeTaskForSession: (actorId, args, metadata) => ({ actorId, args, taskId: metadata.taskId })
+    });
+    const f = fixture(id, capabilities, catalog);
+    f.activate("worker");
+    f.activate("chat", "assistantChat");
+    const args = { targetTaskId: "task:worker", projectId: "project", requestId: "finish", idempotencyKey: "finish:worker" };
+    const call = route => f.host.execute(f.request(route, "corptie_tool_call", {
+      tool: "corptie_task_complete", arguments: args
+    }));
+    assert.deepEqual(await call("worker"), { actorId: "same-role", taskId: "task:worker", args });
+    await assert.rejects(call("chat"), { code: "SESSION_TOOL_FORBIDDEN" });
+  });
+
   test(id + " uses one fixed interface across 100 concurrent routes with live authorization", async () => {
     const f = fixture(id, capabilities);
     const ids = Array.from({ length: 100 }, (_, i) => "binding:" + i);

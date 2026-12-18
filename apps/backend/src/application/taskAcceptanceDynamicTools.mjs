@@ -39,7 +39,7 @@ const result = {
 };
 
 export const taskAcceptanceDynamicTools = Object.freeze([
-  tool("corptie_task_capture_integration", "Capture the exact committed integration version of the parent Task bound to this Session before running verification. This is not a passed test or completion authorization.", {
+  tool("corptie_task_capture_integration", "Capture the exact committed integration version of the parent Task bound to this Session before running verification. Capturing a version alone proves no tests and leaves the Task status unchanged.", {
     requestId:{type:"string",minLength:8,maxLength:200},expectedHierarchyRevision:{type:"integer",minimum:1},expectedBindingRevision:{type:"integer",minimum:1}
   },["requestId","expectedHierarchyRevision","expectedBindingRevision"]),
   tool(
@@ -63,19 +63,14 @@ export const taskAcceptanceDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_task_complete",
-    "Complete one exact Task only when the current direct user message explicitly requests it. Supply the authoritative logical Session, user-message event, sequence, and current turn evidence shown in Corptie turn context. Assistant/system/collaboration/Automation evidence is rejected.",
+    "Mark the Task bound to this Session complete at your discretion, without user authorization or message evidence. Completing a child Task starts delivery and reclamation. Reuse requestId and idempotencyKey when retrying the same operation.",
     {
       targetTaskId: { type: "string", minLength: 1 },
       projectId: { type: "string", minLength: 1 },
-      logicalSessionId: { type: "string", minLength: 1 },
-      userMessageEventId: { type: "string", minLength: 1 },
-      userMessageSequence: { type: "integer", minimum: 1 },
-      turnId: { type: "string", minLength: 1 },
       requestId: { type: "string", minLength: 1 },
       idempotencyKey: { type: "string", minLength: 1 }
     },
-    ["targetTaskId", "projectId", "logicalSessionId", "userMessageEventId",
-      "userMessageSequence", "turnId", "requestId", "idempotencyKey"]
+    ["targetTaskId", "projectId", "requestId", "idempotencyKey"]
   ),
   tool(
     "corptie_task_revise",

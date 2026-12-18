@@ -256,6 +256,35 @@ test("empty child can be retired without a Git Job or Artifact",async t=>{
   assert.equal((await settled(f,result.childDelivery.operationId)).state,"completed");
 });
 
+test("a child Session can complete its Task and deliver its result after the turn ends without a user receipt", async t => {
+  const f = await fixture(t);
+  const sessionId = "session:child", logicalSessionId = "logical:child";
+  const file = await workingFile(f, "Result");
+  reply(f, fileLink(f, file));
+  f.store.createLogicalSessionRoute({
+    logicalSessionId, legacySessionId: sessionId, providerId: "codex-app-server",
+    providerThreadId: "thread:child", boundCwd: f.directory, sessionName: "Child"
+  });
+  f.store.upsertSession({ ...f.store.getSession(sessionId), status: "running" });
+  const complete = () => f.completion.completeFromSession({
+    targetTaskId: f.child.id, projectId: f.project.id, requestId: "finish", idempotencyKey: "finish:child"
+  }, { sessionId, logicalSessionId });
+  const result = await complete();
+  const id = result.childDelivery.operationId;
+  const waiting = await settled(f, id);
+  assert.equal(waiting.state, "waiting");
+  assert.deepEqual(waiting.actor, { type: "child_session", id: logicalSessionId, agentId: f.agent.agentId });
+  assert.equal(waiting.approvalOperationId, result.operation.operationId);
+  assert.equal((await complete()).childDelivery.operationId, id);
+  f.store.upsertSession({ ...f.store.getSession(sessionId), status: "idle" });
+  await f.service.onRuntimeEvent("AgentTurnCompleted", { sessionId });
+  const final = await settled(f, id);
+  assert.equal(final.state, "completed", final.errorMessage);
+  assert.equal(f.store.getArtifact(file.artifactId).boundTaskId, f.parent.id);
+  assert.equal(f.store.getTask(f.child.id), null);
+  assert.ok(f.store.getTask(f.parent.id));
+});
+
 test("shadow reclamation cleans working files without a user completion approval", async t => {
   const f = await fixture(t);
   const owned = await workingFile(f, "Result", "delivered result");

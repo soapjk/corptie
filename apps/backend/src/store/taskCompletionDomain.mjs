@@ -3,9 +3,7 @@ import {isMainThread} from "node:worker_threads";
 import {ChildTaskDeliveryRepository} from "./repositories/childTaskDeliveryRepository.mjs";
 import {recordChildDeliveryApproval,presentChildDelivery} from "./childTaskDeliveryDomainCommands.mjs";
 
-const COMPLETED = new Set(["done", "complete", "completed"]);
 const UI_SURFACES = new Set(["task_completion_confirmation", "task_edit_status_confirmation"]);
-const DIRECT_MESSAGE_SOURCES = new Set(["desktop", "macos"]);
 
 class TaskCompletionError extends Error {
  constructor(code,message,statusCode=409){super(message);this.name="TaskCompletionError";this.code=code;this.statusCode=statusCode;}
@@ -13,11 +11,11 @@ class TaskCompletionError extends Error {
 class TaskCompletionDatabase {
   constructor(store,context={}) {
     if(isMainThread)throw new Error("Task completion requires the database Worker.");
-    this.store=store;this.now=()=>new Date(context.now);this.uiTtlMs=context.uiTtlMs;this.sessionTtlMs=context.sessionTtlMs;
+    this.store=store;this.now=()=>new Date(context.now);this.uiTtlMs=context.uiTtlMs;
     this.preflight=context.preflight===true;
     this.preparedParentId=context.preparedParentId;
     if(context.childConfigured) this.childDelivery={
-      prepareVersion:()=>context.childSnapshot,captureVersion:()=>context.childSnapshot,
+      prepareVersion:()=>context.childSnapshot,
       recordApproval:(operation,snapshot,actor)=>recordChildDeliveryApproval(store,operation,snapshot,actor),
       present:operation=>presentChildDelivery(store,operation),repository:new ChildTaskDeliveryRepository(store),wake:()=>{}
     };
@@ -116,19 +114,10 @@ class TaskCompletionDatabase {
       let childSnapshot=intent.metadata?.childDelivery;
       if(task.parent_task_id && this.childDelivery) childSnapshot=this.childDelivery.prepareVersion(task.id,{revalidate});
       revalidate();
-      assertChildCompletionSnapshot(this.store,task,childSnapshot);
-      const result = this.store.runInTransaction(()=>{
-        const completed=this.store.completeTaskWithAuthorization(this.#operationInput({
-        task, sourceType, idempotencyKey, requestId, nonce: intent.nonce,
-        receiptId: intent.receiptId, interactionId: intent.interactionId,
-        callSurface: intent.uiSurface, details: { purpose: "task_completion",actor,...(childSnapshot ? {childDelivery:childSnapshot} : {}) }
-        }));
-        const delivery=childSnapshot && this.childDelivery.recordApproval(completed.operation,childSnapshot,actor);
-        return {...completed,...(delivery ? {childDelivery:this.childDelivery.present(delivery)} : {})};
+      return this.#commitCompletion(task, actor, childSnapshot, {
+        sourceType, idempotencyKey, requestId, nonce: intent.nonce,
+        receiptId: intent.receiptId, interactionId: intent.interactionId, callSurface: intent.uiSurface
       });
-
-      if(result.childDelivery) void this.childDelivery.wake(result.childDelivery.operationId);
-      return result;
     } catch (error) {
       this.#auditRejection({ error, task, sourceType, idempotencyKey, requestId,
         nonce: intent?.nonce, receiptId: intent?.receiptId, interactionId: intent?.interactionId,
@@ -138,9 +127,12 @@ class TaskCompletionDatabase {
   }
 
   completeFromSession(input = {}, metadata = {}) {
-    const sourceType = "direct_session_user_instruction";
+    const sourceType = "session_tool";
+    const callSurface = "provider_neutral_tool_host";
     const taskId = required(input.targetTaskId, "TASK_ID_REQUIRED", "targetTaskId is required.");
     const task = this.#task(taskId, true);
+    const logicalSessionId = optionalText(metadata.logicalSessionId);
+    const turnId = optionalText(metadata.turnId);
     const fallbackAttemptId = `invalid-completion-attempt:${randomUUID()}`;
     let idempotencyKey = optionalText(input.idempotencyKey) ?? fallbackAttemptId;
     let requestId = optionalText(input.requestId) ?? fallbackAttemptId;
@@ -148,64 +140,55 @@ class TaskCompletionDatabase {
       const projectId = required(input.projectId, "PROJECT_ID_REQUIRED", "projectId is required.");
       idempotencyKey = required(input.idempotencyKey, "COMPLETION_IDEMPOTENCY_KEY_REQUIRED", "idempotencyKey is required.");
       requestId = required(input.requestId, "COMPLETION_REQUEST_ID_REQUIRED", "requestId is required.");
-      const existing = this.store.getTaskCompletionOperationByIdempotency(sourceType, idempotencyKey);
-      if (existing) return this.#replay(existing, taskId, requestId);
       if (task.project_id !== projectId) throw completionError("TASK_PROJECT_MISMATCH", "Task does not belong to the supplied Project.", 403);
-      const logicalSessionId = required(input.logicalSessionId, "LOGICAL_SESSION_ID_REQUIRED", "logicalSessionId is required.");
-      if (!metadata.logicalSessionId || metadata.logicalSessionId !== logicalSessionId) {
-        throw completionError("LOGICAL_SESSION_MISMATCH", "The authenticated logical Session does not match the completion evidence.", 403);
-      }
-      const logical = this.store.getLogicalSession(logicalSessionId);
+
+      // Check the host's Session binding again on the writer after child delivery preparation.
+      const logical = logicalSessionId && this.store.getLogicalSession(logicalSessionId);
       if (!logical || logical.legacySessionId !== metadata.sessionId) {
-        throw completionError("LOGICAL_SESSION_MISMATCH", "A Provider Session ID cannot substitute for the logical Session ID.", 403);
+        throw completionError("LOGICAL_SESSION_MISMATCH", "The authenticated Session route does not match.", 403);
+      }
+      const binding = logical.activeBinding;
+      if (!binding || (metadata.bindingId && binding.bindingId !== metadata.bindingId)
+          || (metadata.routingVersion != null && binding.routingVersion !== metadata.routingVersion)) {
+        throw completionError("SESSION_BINDING_CHANGED", "The authenticated Session binding changed.", 403);
       }
       const session = this.store.getSession(logical.legacySessionId);
-      if (!sessionCanOperate(session, task)) throw completionError("TASK_SESSION_UNAUTHORIZED", "The logical Session cannot complete this Task.", 403);
-      const eventId = required(input.userMessageEventId, "USER_MESSAGE_EVENT_REQUIRED", "userMessageEventId is required.");
-      const sequence = positiveInteger(input.userMessageSequence, "USER_MESSAGE_SEQUENCE_REQUIRED");
-      const event = this.store.getSessionEventByIdentity(session.id, eventId, sequence);
-      const sourceRejection = directUserEventRejection(event);
-      if (sourceRejection) throw completionError(sourceRejection.code, sourceRejection.message, 403);
-      const eventAge = this.now().getTime() - Date.parse(event.createdAt);
-      if (!Number.isFinite(eventAge) || eventAge < -5_000 || eventAge > this.sessionTtlMs) {
-        throw completionError("COMPLETION_INTENT_EXPIRED", "The direct user message is outside the allowed completion window.", 410);
+      if (!sessionCanOperate(session, task) || (metadata.taskId && metadata.taskId !== task.id)) {
+        throw completionError("TASK_SESSION_UNAUTHORIZED", "The logical Session cannot complete this Task.", 403);
       }
-      const turnId = required(input.turnId, "TURN_ID_REQUIRED", "turnId is required.");
-      const delivery = this.store.getMessageDelivery(event.payload?.deliveryId);
-      const authoritativeTurnIds = new Set([delivery?.providerTurnId, event.payload?.deliveryId].filter(Boolean));
-      if (!delivery || !authoritativeTurnIds.has(turnId)) {
-        throw completionError("USER_MESSAGE_TURN_MISMATCH", "The user message does not belong to the supplied current turn.", 403);
+      if (metadata.agentId && !this.store.records.collaborationRole.activeBinding(metadata.agentId, session.id)) {
+        throw completionError("SESSION_ACTOR_MISMATCH", "The Session's Agent binding changed.", 403);
       }
-      const message = String(event.payload?.message?.text ?? "");
-      if (!containsCompletionIntent(message)) throw completionError("USER_MESSAGE_COMPLETION_INTENT_MISSING", "The direct user message does not explicitly request completion.", 403);
-      if (!mentionsTarget(message, task)) throw completionError("USER_MESSAGE_TARGET_AMBIGUOUS", "The direct user message does not unambiguously identify this Task.", 403);
-      if(this.preflight)return {task};
-      const nonce = `session:${logicalSessionId}:${event.eventId}:${event.sequence}:${turnId}`;
-        const childSnapshot=task.parent_task_id && this.childDelivery ? this.childDelivery.captureVersion(task.id) : null;
-      if (!sessionCanOperate(this.store.getSession(logical.legacySessionId), task)) {
-        throw completionError("TASK_SESSION_UNAUTHORIZED", "The Session binding changed during validation.", 403);
-      }
-      assertChildCompletionSnapshot(this.store,task,childSnapshot);
-      const result = this.store.runInTransaction(()=>{
-        const actor={type:"user",id:`user:session:${logicalSessionId}`,sourceMessageId:event.eventId};
-        const completed=this.store.completeTaskWithAuthorization(this.#operationInput({
-        task, sourceType, idempotencyKey, requestId, nonce, logicalSessionId,
-        userMessageEventId: event.eventId, userMessageSequence: event.sequence, turnId,
-        callSurface: "provider_neutral_tool_host", details: { purpose: "task_completion",actor,...(childSnapshot ? {childDelivery:childSnapshot} : {}) }
-        }));
-        const delivery=childSnapshot && this.childDelivery.recordApproval(completed.operation,childSnapshot,actor);
-        return {...completed,...(delivery ? {childDelivery:this.childDelivery.present(delivery)} : {})};
-      });
+      const existing = this.store.getTaskCompletionOperationByIdempotency(sourceType, idempotencyKey);
+      if (existing) return this.#replay(existing, taskId, requestId, logicalSessionId);
+      if (this.preflight) return { task };
 
-      if(result.childDelivery) void this.childDelivery.wake(result.childDelivery.operationId);
-      return result;
+      const actor = {
+        type: task.parent_task_id ? "child_session" : "session",
+        id: logicalSessionId,
+        agentId: metadata.agentId ?? session.agentId
+      };
+      const childSnapshot = task.parent_task_id && this.childDelivery ? this.childDelivery.prepareVersion(task.id) : null;
+      return this.#commitCompletion(task, actor, childSnapshot, {
+        sourceType, idempotencyKey, requestId, nonce: randomUUID(), logicalSessionId, turnId, callSurface
+      });
     } catch (error) {
-      this.#auditRejection({ error, task, sourceType, idempotencyKey, requestId,
-        logicalSessionId: input.logicalSessionId, userMessageEventId: input.userMessageEventId,
-        userMessageSequence: input.userMessageSequence, turnId: input.turnId,
-        callSurface: "provider_neutral_tool_host" });
+      this.#auditRejection({ task, sourceType, idempotencyKey, requestId, logicalSessionId, turnId, callSurface });
       throw error;
     }
+  }
+
+  #commitCompletion(task, actor, childSnapshot, operation) {
+    assertChildCompletionSnapshot(this.store, task, childSnapshot);
+    return this.store.runInTransaction(() => {
+      const completed = this.store.completeTaskWithAuthorization(this.#operationInput({
+        task, ...operation,
+        details: { purpose: "task_completion", actor, ...(childSnapshot ? { childDelivery: childSnapshot } : {}) }
+      }));
+      if (!childSnapshot) return completed;
+      const delivery = this.childDelivery.recordApproval(completed.operation, childSnapshot, actor);
+      return { ...completed, childDelivery: this.childDelivery.present(delivery) };
+    });
   }
 
   listAudit(taskId, limit) {
@@ -233,8 +216,8 @@ class TaskCompletionDatabase {
     return task;
   }
 
-  #replay(operation, taskId, requestId) {
-    if (operation.taskId !== taskId || operation.requestId !== requestId) {
+  #replay(operation, taskId, requestId, logicalSessionId = null) {
+    if (operation.taskId !== taskId || operation.requestId !== requestId || operation.logicalSessionId !== logicalSessionId) {
       throw completionError("COMPLETION_IDEMPOTENCY_CONFLICT", "Idempotency key is bound to another completion request.");
     }
     if (operation.result === "rejected") throw completionError(operation.errorCode ?? "COMPLETION_REJECTED", "The original completion attempt was rejected.", 403);
@@ -263,9 +246,8 @@ class TaskCompletionDatabase {
     this.store.recordRejectedTaskCompletion(this.#operationInput({
       taskId:input.task.id,projectId:input.task.project_id,sourceType:input.sourceType,idempotencyKey:input.idempotencyKey,
       requestId:input.requestId,nonce:input.nonce??null,logicalSessionId:input.logicalSessionId??null,
-      userMessageEventId:input.userMessageEventId??null,userMessageSequence:input.userMessageSequence??null,
       turnId:input.turnId??null,receiptId:input.receiptId??null,interactionId:input.interactionId??null,
-      callSurface:input.callSurface,errorCode:error.code??"COMPLETION_REJECTED",details:{category:rejectionCategory(error.code)}
+      callSurface:input.callSurface,errorCode:error.code??"COMPLETION_REJECTED",details:{category:"rejected_request"}
     }));
   }
 
@@ -286,65 +268,14 @@ function presentReceipt(intent) {
   };
 }
 
-function isDirectUserEvent(event) {
-  return event?.type === "SessionUserMessageCreated"
-    && event.producer === "user"
-    && event.surface === true
-    && DIRECT_MESSAGE_SOURCES.has(String(event.source?.type ?? ""))
-    && !event.source?.taskId
-    && !event.source?.automationId
-    && !event.source?.scheduledTaskId;
-}
-
-function directUserEventRejection(event) {
-  if (isDirectUserEvent(event)) return null;
-  const sourceType = String(event?.source?.type ?? "");
-  if (event?.source?.taskId || sourceType === "collaboration") {
-    return { code: "COLLABORATION_MESSAGE_NOT_AUTHORIZED", message: "Collaboration messages cannot authorize Task completion." };
-  }
-  if (event?.source?.automationId || event?.source?.scheduledTaskId
-    || ["automation", "scheduled_session_task", "scheduled_task"].includes(sourceType)) {
-    return { code: "AUTOMATION_MESSAGE_NOT_AUTHORIZED", message: "Automation and scheduled messages cannot authorize Task completion." };
-  }
-  if (event && (event.producer !== "user" || event.surface !== true)) {
-    return { code: "NON_USER_MESSAGE_NOT_AUTHORIZED", message: "Assistant, system, Provider, and Tool events cannot authorize Task completion." };
-  }
-  return { code: "DIRECT_USER_MESSAGE_REQUIRED", message: "Completion evidence is not a direct user message." };
-}
-
 function sessionCanOperate(session, task) {
   if (!session || session.deletedAt) return false;
   if (session.sessionKind === "worker") return session.taskId === task.id && session.projectId === task.project_id;
   return session.sessionKind === "projectChat" && session.projectId === task.project_id;
 }
 
-function containsCompletionIntent(text) {
-  if (/(?:不要|别|禁止|无需|不许|不能|不可|不应|暂不|先不).{0,40}(?:完成|done|complete)|(?:do\s+not|don't|must\s+not|should\s+not|not\s+yet).{0,40}(?:complete|done)/i.test(text)) {
-    return false;
-  }
-  return /(?:标记|设为|改为|确认)(?:为|成)?\s*(?:已)?完成|(?:请|将|把|现在|立即).{0,200}(?:标记|设为|改为|确认)?\s*(?:已)?完成|(?:^|[。！？.!?\s])完成\s+(?:这个|该|此|work.?item|任务)|(?:mark|set|confirm|complete).{0,200}(?:complete|completed|done|work.?item)/i.test(text);
-}
-
-function mentionsTarget(text, task) {
-  return text.includes(task.id) || (task.title.trim().length >= 4 && text.includes(task.title.trim()));
-}
-
-function rejectionCategory(code = "") {
-  if (String(code).includes("COLLABORATION")) return "collaboration_message";
-  if (String(code).includes("USER_MESSAGE") || String(code).includes("DIRECT_USER")) return "non_user_or_ambiguous_intent";
-  if (String(code).includes("AUTOMATION") || String(code).includes("SCHEDULED")) return "system_or_automation";
-  if (String(code).includes("NON_USER")) return "assistant_system_provider_or_tool";
-  return "rejected_request";
-}
-
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
-}
-
-function positiveInteger(value, code) {
-  const number = Number(value);
-  if (!Number.isSafeInteger(number) || number <= 0) throw completionError(code, "A positive event sequence is required.");
-  return number;
 }
 
 function required(value, code, message) {

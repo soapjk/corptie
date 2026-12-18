@@ -61,6 +61,8 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
   assert.deepEqual(presented, {
     id: "task:canonical",
     projectId: "work:1",
+    sessionPurpose: "ordinary",
+    processingSource: null,
     parentTaskId: null,
     title: "Canonical Task",
 
@@ -240,20 +242,18 @@ test("provider-neutral bound Task recovery tool accepts no target id and returns
   }]);
 });
 
-test("provider-neutral completion tool carries exact direct-user Session evidence", async () => {
+test("provider-neutral completion takes only the target and retry identifiers", async () => {
   const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_task_complete");
   assert.ok(definition);
   assert.equal(definition.inputSchema.additionalProperties, false);
-  assert.deepEqual(new Set(definition.inputSchema.required), new Set([
-    "targetTaskId", "projectId", "logicalSessionId", "userMessageEventId",
-    "userMessageSequence", "turnId", "requestId", "idempotencyKey"
-  ]));
+  const fields = new Set(["targetTaskId", "projectId", "requestId", "idempotencyKey"]);
+  assert.deepEqual(new Set(definition.inputSchema.required), fields);
+  assert.deepEqual(new Set(Object.keys(definition.inputSchema.properties)), fields);
+  assert.match(definition.description, /without user authorization or message evidence/);
   const calls = [];
   const argumentsValue = {
     targetTaskId: "task:one", projectId: "work:one",
-    logicalSessionId: "session:logical", userMessageEventId: "user-message:one",
-    userMessageSequence: 7, turnId: "turn:one", requestId: "request:one",
-    idempotencyKey: "completion:one"
+    requestId: "request:one", idempotencyKey: "completion:one"
   };
   const result = await callTaskAcceptanceDynamicTool({
     reportAcceptance() { throw new Error("wrong handler"); },

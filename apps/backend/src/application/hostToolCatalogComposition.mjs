@@ -105,6 +105,7 @@ export function createHostToolCatalog({
     },
     {
       id: "task-acceptance",
+      domainRevision: "2",
       tools: taskAcceptanceDynamicTools,
       authorizeDiscover: hasBoundTask, authorize: hasBoundTask,
       execute: (input) => callTaskAcceptanceDynamicTool({

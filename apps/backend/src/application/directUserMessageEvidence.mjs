@@ -25,7 +25,7 @@ export function directUserMessageEvidenceForEvent(reference, source, event, deli
     turn_id: delivery.deliveryId
   };
   return {
-    prompt: `<corptie_direct_user_message_evidence ${Object.entries(attributes).map(([key, value]) => `${key}="${escapeAttribute(value)}"`).join(" ")}>\nThis evidence identifies only this direct user turn; it is not authorization by itself. Use it for Task lifecycle tools only as explicitly requested by the user. Supply this evidence when creating an independent root Task. Child Task decomposition is autonomous through the scoped collaboration tools: no explicit user creation request or message evidence is needed. This exception does not authorize acceptance, deletion, or other lifecycle operations.\n</corptie_direct_user_message_evidence>`
+    prompt: `<corptie_direct_user_message_evidence ${Object.entries(attributes).map(([key, value]) => `${key}="${escapeAttribute(value)}"`).join(" ")}>\nThis evidence identifies only this direct user turn. Supply it when the user explicitly requests creation of an independent root Task. Child Task decomposition is autonomous through the scoped collaboration tools. Neither child creation nor completing the bound Task with corptie_task_complete requires user authorization or message evidence.\n</corptie_direct_user_message_evidence>`
   };
 }
 

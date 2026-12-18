@@ -594,7 +594,7 @@ const taskCompletionService = new TaskCompletionService({
   store: domainStore,
   onCompleted: (task, operation) => {
     emitEvent("TaskChanged", {
-      action: "user-intent-completion",
+      action: operation.logicalSessionId ? "session-completion" : "user-intent-completion",
       entity: task,
       completionOperationId: operation.operationId
     });

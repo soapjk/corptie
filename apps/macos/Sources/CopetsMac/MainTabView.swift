@@ -607,6 +607,27 @@ final class MainWindowSidebarNSButton: NSButton {
         refreshAppearance()
     }
 
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        needsDisplay = true
+        return true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Match the inline toolbar buttons without an external AppKit focus ring.
+        if isEnabled, window?.firstResponder === self {
+            NSColor.labelColor.withAlphaComponent(0.12).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+        }
+        super.draw(dirtyRect)
+    }
+
     @objc private func toggleSidebar() {
         toggle()
         // Keep the control truthful in the same event turn. SwiftUI will also
@@ -617,7 +638,7 @@ final class MainWindowSidebarNSButton: NSButton {
     func refreshAppearance() {
         let isVisible = visible()
         image = MainWindowSidebarButtonAppearance.image(isVisible: isVisible)
-        contentTintColor = .secondaryLabelColor
+        contentTintColor = WorkbenchStyle.sidebarControlTint
         toolTip = L10n(isVisible ? "Hide Sidebar" : "Show Sidebar")
         setAccessibilityValue(L10n(isVisible ? "Expanded" : "Collapsed"))
     }
