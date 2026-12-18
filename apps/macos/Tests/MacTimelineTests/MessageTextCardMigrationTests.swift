@@ -69,8 +69,13 @@ final class MessageTextCardMigrationTests: XCTestCase {
             let content = try await renderer.prepare(.init(sessionID: "tables", messageID: model.id,
                 text: model.nativeText, style: .agent, typography: intrinsic.typography))
             let snapshot = try await renderer.layout(content, width: intrinsic.cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
+            // Scheduled cards fill the lane and skip intrinsic width measurement.
+            // Prepared layouts get their width metrics from the renderer.
+            let metrics = ChatBubbleWidthPolicy.NaturalWidthMetrics(fullWidth: content.fullWidth,
+                bodyWidth: content.naturalWidth, title: "", metadata: "")
+            XCTAssertEqual(intrinsic.naturalWidthMetrics == nil, model.scheduledTrigger != nil)
             let prepared = cache.preparedBody(for: model, skin: .codexFlat, typography: intrinsic.typography,
-                width: intrinsic.cardWidth, metrics: try XCTUnwrap(intrinsic.naturalWidthMetrics), snapshot: snapshot)
+                width: intrinsic.cardWidth, metrics: metrics, snapshot: snapshot)
             XCTAssertEqual(intrinsic.canClipTableToLane, canClip)
             XCTAssertEqual(prepared.canClipTableToLane, canClip)
         }
