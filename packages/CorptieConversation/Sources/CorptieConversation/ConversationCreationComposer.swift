@@ -1,8 +1,9 @@
 import SwiftUI
 import CorptieClientCore
 
+private let creationTouchTarget: CGFloat = 44
 #if os(iOS)
-private let creationControlHeight: CGFloat = 44
+private let creationControlHeight = creationTouchTarget
 #else
 private let creationControlHeight: CGFloat = 28
 #endif
@@ -25,6 +26,7 @@ public struct ConversationProviderIcon {
 
 public struct ComposerPermissionMenu: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.compactCreationControls) private var compactCreation
     private let selection: ComposerPermissionChoice?
     private let disabled: Bool
     private let compact: Bool
@@ -49,6 +51,14 @@ public struct ComposerPermissionMenu: View {
         }
     }
 
+    private var minimumHitSize: CGFloat? {
+        #if os(iOS)
+        creationTouchTarget
+        #else
+        compactCreation ? creationTouchTarget : nil
+        #endif
+    }
+
     public var body: some View {
         let label = title(selection)
         let description = unavailableReason.map { Text(verbatim: $0) } ?? label
@@ -65,13 +75,12 @@ public struct ComposerPermissionMenu: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: unavailableReason == nil ? "shield" : "lock.shield")
-                if !compact { label.lineLimit(1).transition(.opacity) }
+                if !compact && !compactCreation { label.lineLimit(1).transition(.opacity) }
             }
-            .font(.system(size: 12))
+            .font(.system(size: compactCreation ? 14 : 12))
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
-            #if os(iOS)
-            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            #endif
+            .frame(minWidth: minimumHitSize, minHeight: minimumHitSize)
+            .contentShape(Rectangle())
         }
         .corptieIconMenuStyle().menuIndicator(.hidden)
         .fixedSize().disabled(disabled)
@@ -92,6 +101,7 @@ public struct ConversationModelButton<Picker: View>: View {
     @ViewBuilder let picker: () -> Picker
     @State private var showsPicker = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.compactCreationControls) private var compactCreation
 
     public init(logo: Image?, model: String, reasoning: String, serviceTier: String?, busy: Bool = false,
                 maxWidth: CGFloat, compact: Bool = false, @ViewBuilder picker: @escaping () -> Picker) {
@@ -112,26 +122,29 @@ public struct ConversationModelButton<Picker: View>: View {
     }
 
     public func trigger(highlighted: Bool) -> some View {
-        Button { showsPicker.toggle() } label: {
+        let logoSize: CGFloat = compact || compactCreation ? 14 : 18
+        let minimumWidth = compact ? ComposerShellMetrics.actionGlyphEdge : nil
+        return Button { showsPicker.toggle() } label: {
             HStack(spacing: 3) {
                 if ComposerServiceTier.isFast(serviceTier) {
                     Image(systemName: "bolt.fill").accessibilityLabel("Fast")
+                        .imageScale(compactCreation ? .small : .medium)
                 }
                 Group {
                     if let logo { logo.resizable().interpolation(.high).scaledToFit() }
                     else { Image(systemName: "cpu") }
                 }
-                .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
+                .frame(width: logoSize, height: logoSize)
                 .accessibilityHidden(true)
                 if !compact {
                     ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy,
-                        maxWidth: maxWidth, showsSurface: false, presentation: .regular)
+                        maxWidth: maxWidth, showsSurface: false, presentation: compactCreation ? .compact : .regular)
                         .transition(.opacity)
                 }
             }
-            .padding(.horizontal, compact ? 0 : 3)
-            .frame(minWidth: compact ? ComposerShellMetrics.actionGlyphEdge : nil, maxWidth: maxWidth)
-            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, compact || compactCreation ? 0 : 3)
+            .frame(minWidth: compactCreation ? 84 : minimumWidth, maxWidth: maxWidth)
+            .fixedSize(horizontal: !compactCreation, vertical: false)
             .frame(height: max(ComposerShellMetrics.modelMenuHeight, creationControlHeight))
             .contentShape(Rectangle())
         }
@@ -181,6 +194,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
     let destinationID: Int
     let locked: Bool
     @Environment(\.locale) private var locale
+    @Environment(\.compactCreationControls) private var compact
 
     public init(destinationID: Int, locked: Bool = false, providers: [ClientCatalogProvider], selection: SessionModelSelection, catalog: ClientProviderModels?,
                 permission: ComposerPermissionChoice?, selectPermission: @escaping (ComposerPermissionChoice) -> Void,
@@ -214,7 +228,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
     private var provider: ClientCatalogProvider? { providers.first { $0.id == selection.providerId } }
 
     private var addIcon: some View {
-        Image(systemName: "plus").font(.system(size: 16))
+        Image(systemName: "plus").font(.system(size: compact ? 14 : 16))
             .frame(width: creationControlHeight, height: creationControlHeight)
             .contentShape(Rectangle())
     }
@@ -239,13 +253,13 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
             content
         } toolbar: {
             // Move the whole model and send group down when space runs out.
-            ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true) {
-                HStack(spacing: 8) {
+            ComposerEditorRowLayout(minimumEditorWidth: 0, preservesLeadingContentWidth: true, compact: compact) {
+                HStack(spacing: compact ? 2 : 8) {
                     attachmentButton
                         .disabled(importing)
                         .accessibilityLabel(Text("添加图片", bundle: .module))
                         .help(Text("添加图片", bundle: .module))
-                    usage
+                    usage.fixedSize(horizontal: compact, vertical: false)
                     Spacer(minLength: 0)
                     let editable = provider?.supports("configuration.permissions.update") == true
                     ComposerPermissionMenu(selection: editable ? permission : nil, disabled: provider == nil,
@@ -253,7 +267,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
                         select: selectPermission)
                         .accessibilityIdentifier("creation-permission-menu")
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: compact ? 2 : 8) {
                     modelButton
                     ComposerSendControl(disabled: !canSend, busy: busy, action: submit)
                         .keyboardShortcut(.return, modifiers: .command)
@@ -270,7 +284,7 @@ public struct ConversationCreationComposer<Content: View, Usage: View>: View {
         let title = String(localized: "选择执行引擎和模型", bundle: .module, locale: locale)
         let reasoning = selection.reasoningLevel.map(ComposerModelLabel.reasoningShort) ?? ""
         return ConversationModelButton(logo: logo(provider?.id ?? ""), model: model, reasoning: reasoning,
-                                serviceTier: selection.serviceTier, maxWidth: 194) {
+                                serviceTier: selection.serviceTier, maxWidth: compact ? 136 : 194) {
             DraftModelPicker(providers: providers, selection: selection, active: catalog, logo: logo,
                              load: load, select: select)
         }
@@ -419,6 +433,7 @@ struct DraftModelPicker: View {
 public struct CreationProjectButton: View {
     let label: String
     @Binding var presented: Bool
+    @Environment(\.compactCreationControls) private var compact
 
     public init(_ label: String, presented: Binding<Bool>) {
         self.label = label
@@ -429,7 +444,10 @@ public struct CreationProjectButton: View {
         Button { presented.toggle() } label: {
             Label(label, systemImage: "folder")
                 .lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, 9).frame(height: creationControlHeight).contentShape(Rectangle())
+                .padding(.horizontal, compact ? 6 : 9)
+                .frame(minWidth: compact ? creationTouchTarget : nil,
+                       minHeight: compact ? creationTouchTarget : creationControlHeight)
+                .contentShape(Rectangle())
         }
         .buttonStyle(ProjectPickerButtonStyle(active: presented))
         .help(label)
@@ -446,6 +464,8 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
     let avatar: (Role, CGFloat) -> Avatar
     let project: Project
     @State private var choosingRole = false
+    @Environment(\.compactCreationControls) private var compact
+    @Environment(\.controlSize) private var controlSize
 
     public init(roles: [Role], id: KeyPath<Role, String>, name: KeyPath<Role, String>, selected: String?,
                 select: @escaping (String) -> Void, @ViewBuilder avatar: @escaping (Role, CGFloat) -> Avatar,
@@ -460,22 +480,25 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
     }
 
     public var body: some View {
-        HStack(spacing: 12) {
+        let role = roles.first(where: { $0[keyPath: id] == selected })
+        HStack(spacing: compact ? 6 : 12) {
             project
             Button { choosingRole = true } label: {
-                HStack(spacing: 6) {
-                    if let role = roles.first(where: { $0[keyPath: id] == selected }) {
-                        avatar(role, 20)
+                HStack(spacing: compact ? 4 : 6) {
+                    if let role {
+                        avatar(role, compact ? 16 : 20)
                         Text(role[keyPath: name]).lineLimit(1).truncationMode(.tail)
                     } else {
                         Image(systemName: "person.crop.circle")
-                        Text("角色", bundle: .module)
+                        Text("角色", bundle: .module).lineLimit(1)
                     }
                 }
-                .frame(minHeight: creationControlHeight).contentShape(Rectangle())
+                .frame(minHeight: compact ? 24 : creationControlHeight).contentShape(Rectangle())
             }
-            .buttonStyle(.corptieAttribute)
+            .buttonStyle(.corptieAttribute(minimumHitSize: compact ? creationTouchTarget : nil))
+            .controlSize(compact ? .small : controlSize)
             .accessibilityLabel(Text("角色", bundle: .module))
+            .accessibilityValue(role?[keyPath: name] ?? "")
             .disabled(roles.isEmpty)
             .conversationCard(isPresented: $choosingRole) {
                 ScrollView {
@@ -503,7 +526,7 @@ public struct ConversationCreationDestination<Role, Avatar: View, Project: View>
         }
         .frame(maxWidth: 412, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .font(.system(size: 12)).foregroundStyle(.secondary)
+        .font(.system(size: compact ? 11 : 12)).foregroundStyle(.secondary)
         .accessibilityIdentifier("creation-destination")
     }
 }

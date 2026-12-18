@@ -306,8 +306,14 @@ public struct ConversationCreationTitle<Logo: View>: View {
 
 private let creationTitleSize: CGFloat = 26
 
+public extension EnvironmentValues {
+    /// The mobile host already knows the available width, including in Split View.
+    @Entry var compactCreationControls = false
+}
+
 /// Shared welcome layout for a new chat or project task.
 public struct ConversationCreationSurface<Title: View, Composer: View, Destination: View, Notice: View>: View {
+    @Environment(\.compactCreationControls) private var compact
     @ViewBuilder public let title: () -> Title
     @ViewBuilder public let composer: () -> Composer
     @ViewBuilder public let destination: () -> Destination
@@ -322,11 +328,11 @@ public struct ConversationCreationSurface<Title: View, Composer: View, Destinati
     }
 
     public var body: some View {
-        VStack(spacing: 28) {
+        VStack(spacing: compact ? 20 : 28) {
             title().font(.system(size: creationTitleSize, weight: .semibold))
             VStack(spacing: 0) {
                 composer()
-                destination().padding(.horizontal, 16).padding(.vertical, 10)
+                destination().padding(.horizontal, compact ? 10 : 16).padding(.vertical, compact ? 2 : 10)
             }
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 20))
             notice()
@@ -437,23 +443,31 @@ public struct ConversationComposerEditorRow<Attachments: View, Editor: View, Sen
 /// Repositions the same editor and model views; unlike switching two view
 /// trees, crossing the breakpoint cannot recreate NSTextView or lose its focus.
 public struct ComposerEditorRowLayout: Layout {
-    private let spacing: CGFloat = 8
+    private var spacing: CGFloat { compact ? 4 : 8 }
     private let minimumEditorWidth: CGFloat
     private let preservesLeadingContentWidth: Bool
+    private let compact: Bool
 
-    public init(minimumEditorWidth: CGFloat = 176, preservesLeadingContentWidth: Bool = false) {
+    public init(minimumEditorWidth: CGFloat = 176, preservesLeadingContentWidth: Bool = false, compact: Bool = false) {
         self.minimumEditorWidth = minimumEditorWidth
         self.preservesLeadingContentWidth = preservesLeadingContentWidth
+        self.compact = compact
     }
 
     private func measure(width: CGFloat, subviews: Subviews)
         -> (editor: CGSize, model: CGSize, stacked: Bool, total: CGSize) {
         guard !subviews.isEmpty else { return (.zero, .zero, false, .zero) }
-        let model = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified) : .zero
-        let modelWidth = min(width, model.width)
         let leadingWidth = preservesLeadingContentWidth
             ? max(minimumEditorWidth, subviews[0].sizeThatFits(.unspecified).width) : minimumEditorWidth
-        let stacked = subviews.count > 1 && width < leadingWidth + spacing + modelWidth
+        var model = subviews.count > 1 ? subviews[1].sizeThatFits(.unspecified) : .zero
+        let available = width - leadingWidth - spacing
+        if compact, subviews.count > 1, available > 0, model.width > available {
+            // Keep the full model group on the next row if its minimum width cannot fit.
+            let fitted = subviews[1].sizeThatFits(.init(width: available, height: nil))
+            if fitted.width <= available { model = fitted }
+        }
+        let modelWidth = min(width, model.width)
+        let stacked = subviews.count > 1 && available < modelWidth
         let editorWidth = subviews.count < 2 || stacked ? width : max(0, width - modelWidth - spacing)
         let editor = subviews[0].sizeThatFits(.init(width: editorWidth, height: nil))
         let height = stacked ? editor.height + spacing + model.height : max(editor.height, model.height)

@@ -7,6 +7,24 @@ import Testing
 
 @MainActor
 struct CorptieControlStyleTests {
+    @Test func smallAttributeKeepsItsFillInsideTheLargerTouchTarget() throws {
+        let button = Button {} label: { Color.clear.frame(width: 60, height: 24) }
+            .buttonStyle(.corptieAttribute(minimumHitSize: 44))
+            .controlSize(.small)
+        let renderer = ImageRenderer(content: button)
+        renderer.scale = 1
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        #expect(bitmap.pixelsHigh == 44)
+        for y in [2, 41] {
+            let edge = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y))
+            #expect(edge.alphaComponent < 0.05)
+        }
+        for y in [9, 34] {
+            let fill = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y))
+            #expect(fill.alphaComponent > 0.99)
+        }
+    }
+
     @Test func embeddedAndInlineStylesKeepExistingHitFrames() throws {
         for side: CGFloat in [22, 28, 44] {
             let button = Button {} label: {

@@ -396,6 +396,7 @@ struct WorkspaceView: View {
                         creatingConversation = false
                         openCompactSession(id)
                     })
+                    .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
             } else if PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
                 isRegularWidth: horizontalSizeClass == .regular,
                 width: geometry.size.width
