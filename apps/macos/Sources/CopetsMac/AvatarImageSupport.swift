@@ -34,37 +34,63 @@ enum AvatarImageSupport {
         return cache
     }()
 
-    /// Cached, display-sized image for `AnimatedAvatarImage`.
-    @MainActor static func displayImage(at path: String) -> NSImage? {
+    private enum DisplaySource: Sendable {
+        case thumbnail(CGImage)
+        case original(Data)
+    }
+
+    @MainActor private static var loading: [String: Task<DisplaySource?, Never>] = [:]
+
+    /// Built-ins are already cached. Metadata and downsampling for custom files
+    /// must not run on the table's cell binding or layout path.
+    @MainActor static func displayImage(at path: String) async -> NSImage? {
         if BuiltinRoleAvatarCatalog.id(from: path) != nil { return BuiltinRoleAvatarImage.image(for: path) }
-        let key = cacheKey(for: path)
-        if let cached = displayCache.object(forKey: key) { return cached }
-        guard let image = decodeDisplayImage(at: path) else { return nil }
-        displayCache.setObject(image, forKey: key, cost: imageCost(image))
+        let key = await Task.detached(priority: .utility) { cacheKey(for: path) }.value
+        guard !Task.isCancelled else { return nil }
+        if let cached = displayCache.object(forKey: key as NSString) { return cached }
+        let work: Task<DisplaySource?, Never>
+        if let existing = loading[key] {
+            work = existing
+        } else {
+            work = Task.detached(priority: .utility) { decodeDisplayImage(at: path) }
+            loading[key] = work
+        }
+        let source = await work.value
+        // Several rows may await the same decode. A cancelled row may finish
+        // populating the cache, but its caller must never install the image.
+        if loading[key] == work { loading[key] = nil }
+        if let cached = displayCache.object(forKey: key as NSString) { return cached }
+        guard let source else { return nil }
+        let image: NSImage
+        let cost: Int
+        switch source {
+        case .thumbnail(let bitmap):
+            image = NSImage(cgImage: bitmap, size: NSSize(width: CGFloat(bitmap.width) / 2,
+                                                         height: CGFloat(bitmap.height) / 2))
+            cost = bitmap.bytesPerRow * bitmap.height
+        case .original(let data):
+            guard let original = NSImage(data: data) else { return nil }
+            image = original
+            let rep = original.representations.first
+            cost = max(data.count, (rep?.pixelsWide ?? 0) * (rep?.pixelsHigh ?? 0) * 4)
+        }
+        displayCache.setObject(image, forKey: key as NSString, cost: cost)
         return image
     }
 
-    /// Replacing an avatar file must not keep serving the old decoded bitmap.
-    @MainActor private static func cacheKey(for path: String) -> NSString {
+    private static func cacheKey(for path: String) -> String {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
               let size = attributes[.size] as? NSNumber,
-              let modified = attributes[.modificationDate] as? Date else {
-            return path as NSString
-        }
-        return "\(path)|\(size.uint64Value)|\(modified.timeIntervalSince1970)" as NSString
+              let modified = attributes[.modificationDate] as? Date else { return path }
+        return "\(path)|\(size.uint64Value)|\(modified.timeIntervalSince1970)"
     }
 
-    @MainActor private static func decodeDisplayImage(at path: String) -> NSImage? {
+    private static func decodeDisplayImage(at path: String) -> DisplaySource? {
         let url = URL(fileURLWithPath: path)
+        // Preserve all frames for animated formats and the SVG representation.
+        func original() -> DisplaySource? { (try? Data(contentsOf: url)).map(DisplaySource.original) }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              CGImageSourceGetCount(source) > 0 else {
-            return NSImage(contentsOfFile: path)
-        }
-        // A multi-frame avatar (GIF / APNG) must keep every frame or the
-        // animation silently degrades to a still first frame.
-        guard CGImageSourceGetCount(source) == 1 else {
-            return NSImage(contentsOfFile: path)
-        }
+              CGImageSourceGetCount(source) == 1 else { return original() }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -72,19 +98,8 @@ enum AvatarImageSupport {
             kCGImageSourceShouldCacheImmediately: true
         ]
         guard let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return NSImage(contentsOfFile: path)
+            return original()
         }
-        return NSImage(
-            cgImage: bitmap,
-            size: NSSize(width: CGFloat(bitmap.width) / 2, height: CGFloat(bitmap.height) / 2)
-        )
-    }
-
-    @MainActor private static func imageCost(_ image: NSImage) -> Int {
-        if let rep = image.representations.first as? NSBitmapImageRep {
-            return rep.pixelsWide * rep.pixelsHigh * 4
-        }
-        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            .map { $0.bytesPerRow * $0.height } ?? 0
+        return .thumbnail(bitmap)
     }
 }

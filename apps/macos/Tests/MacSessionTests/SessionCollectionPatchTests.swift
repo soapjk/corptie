@@ -5,6 +5,105 @@ import Testing
 
 @MainActor
 struct SessionCollectionPatchTests {
+    @Test func sidebarPreparesStableHierarchyAndRejectsSupersededSearch() async throws {
+        let index = SessionIndexStore()
+        let store = ConsoleOutlineProjectionStore()
+        let task = makeCorptieTask(id: "p", lifecycleState: "in_progress")
+        let parent = makeSession(id: "root", title: "Zebra", sessionKind: .worker, taskId: task.id)
+        var child = makeSession(id: "child", title: "Needle", sessionKind: .worker, taskId: "c", projectId: task.projectId)
+        child.parentLogicalSessionId = parent.logicalSessionId
+        var shadow = makeSession(id: "shadow", sessionKind: .worker, taskId: "s", projectId: task.projectId)
+        shadow.shadowOwnerSessionId = parent.logicalSessionId
+        let other = makeSession(id: "second", title: "Alpha", sessionKind: .worker, taskId: "other",
+                                projectId: task.projectId, lastMessageAt: "2026-12-15")
+        let chat = makeSession(id: "chat", sessionKind: .assistantChat, updatedAt: "2026-11-01")
+        let newer = makeSession(id: "newer", sessionKind: .assistantChat, lastMessageAt: "2026-12-10")
+        let discussion = makeSession(id: "talk", sessionKind: .projectChat, projectId: task.projectId)
+        let sessions = [parent, child, shadow, other, chat, newer, discussion]
+        index.replaceAll(with: sessions)
+        let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
+            deviceRevision: 0, sort: .name, archive: false, flat: true, discussionTitle: "Discussion")
+        await store.prepareSidebar(request, index: index, tasks: [task])
+        let snapshot = try #require(store.sidebar)
+        #expect(!snapshot.usedMainThread)
+        #expect(snapshot.projects[task.projectId]?.roots == ["second", "root"])
+        #expect(snapshot.projects[task.projectId]?.children[parent.id] == ["child", "shadow"])
+        #expect(snapshot.assistantIDs == ["newer", "chat"])
+        #expect(snapshot.flatIDs == ["session:second", "project-chat:project:1", "session:root"])
+        let version = store.sidebarVersion
+        await store.prepareSidebar(request, index: index, tasks: [task])
+        #expect(store.sidebarVersion == version)
+        var search = request
+        search.search = "needle"
+        await store.prepareSidebar(search, index: index, tasks: [task], isCurrent: { false })
+        #expect(store.sidebarVersion == version)
+        await store.prepareSidebar(search, index: index, tasks: [task])
+        #expect(store.sidebar?.projects[task.projectId]?.roots == ["child"])
+        #expect(store.sidebar?.assistantIDs.isEmpty == true)
+        let archive = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
+            deviceRevision: 0, sort: .updated, archive: true, flat: false, discussionTitle: "")
+        await store.prepareSidebar(archive, index: index, tasks: [task])
+        #expect(store.sidebar?.projects[task.projectId]?.roots == ["second", "child", "root"])
+        #expect(store.sidebar?.projects[task.projectId]?.children.isEmpty == true)
+    }
+
+    @Test func sidebarRefreshesOnRenameAndReparentButSkipsStreamingText() async {
+        let index = SessionIndexStore()
+        var row = makeSession(id: "one", sessionKind: .worker, taskId: "t", projectId: "p", status: .running,
+                              lastMessageAt: "2026-12-18", timelineRevision: 1)
+        index.replaceAll(with: [row])
+        let revision = index.sidebarRevision
+        let filter = index.filterRevision
+        let model = index.row(id: row.id)
+        row = makeSession(id: "one", summary: "stream", sessionKind: .worker, taskId: "t", projectId: "p",
+                          status: .running, lastMessageAt: "2026-12-18", timelineRevision: 2)
+        index.replaceAll(with: [row])
+        #expect(index.sidebarRevision == revision)
+        #expect(index.filterRevision > filter)
+        #expect(index.row(id: row.id) === model)
+        row.title = "new"
+        index.replaceAll(with: [row])
+        #expect(index.sidebarRevision > revision)
+        let renamed = index.sidebarRevision
+        row.parentLogicalSessionId = "logical:parent"
+        index.replaceAll(with: [row])
+        #expect(index.sidebarRevision > renamed)
+        let planner = ConsoleSidebarPlanner()
+        let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
+            deviceRevision: 0, sort: .standard, archive: false, flat: false, discussionTitle: "", search: "stream")
+        let next = await planner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup, tasks: [])
+        #expect(next?.projects["p"]?.roots == ["one"])
+    }
+
+    @Test func cardPlannerKeepsAttentionAndHierarchyOffTheUIActor() async throws {
+        let project = makeProject(id: "project:1", name: "Work")
+        let parent = makeCorptieTask(id: "p", lifecycleState: "in_progress")
+        var child = makeCorptieTask(id: "c", lifecycleState: "in_progress")
+        child.parentTaskId = parent.id
+        let worker = makeSession(id: "w", sessionKind: .worker, taskId: child.id, projectId: project.id, status: .running)
+        let talk = makeSession(id: "talk", sessionKind: .projectChat, projectId: project.id, status: .running)
+        let chat = makeSession(id: "ask", sessionKind: .assistantChat)
+        let rows = [worker, talk, chat]
+        let request = ProjectCanvasRequest(entities: 1, devices: 0, sessions: 1, selectedTaskID: nil, query: "",
+            sort: .standard, archive: false, expanded: [parent.id], fixed: [], deferralRevision: 0)
+        let planner = ProjectCanvasPlanner()
+        let result = await planner.prepare(request, projects: [project], tasks: [parent, child],
+            orderedIDs: rows.map(\.id), lookup: TaskSessionLookup(sessions: rows), previous: .init(), deferred: [:])
+        let canvas = try #require(result)
+        #expect(!canvas.usedMainThread)
+        #expect(canvas.chats.map(\.id) == [chat.id])
+        #expect(canvas.runningDiscussions == [project.id])
+        #expect(canvas.discussionIDs[project.id] == talk.id)
+        #expect(canvas.hierarchy[project.id]?.rowsByRoot[parent.id]?.map(\.id) == [parent.id, child.id])
+        #expect(canvas.attentionCount == 1)
+        let deferred = [parent.id: ConsoleAttentionPolicy.receipt(parent, session: nil)]
+        let updated = await planner.prepare(request, projects: [project], tasks: [parent, child],
+            orderedIDs: rows.map(\.id), lookup: TaskSessionLookup(sessions: rows), previous: canvas, deferred: deferred)
+        #expect(updated?.members[project.id] == [child.id])
+        #expect(updated?.attentionCount == 0)
+        #expect(updated?.hierarchy[project.id]?.roots == [parent.id])
+    }
+
     @Test func scheduleCountChangesStayOnTheOwningSessionWithoutRegrouping() throws {
         let store = SessionIndexStore()
         let first = makeSession(id: "one", sessionKind: .assistantChat)
@@ -56,7 +155,7 @@ struct SessionCollectionPatchTests {
             }
         }
         #expect(state.apply(snapshot: snapshot) == .applied)
-        index.updateProjectTasks(state.tasks)
+        await index.updateProjectTasks(state.tasks)
         await afterCommit()
         let current = try #require(state.tasks.first)
         #expect(current.logicalSessionId == nil)
@@ -81,13 +180,27 @@ struct SessionCollectionPatchTests {
             #expect(index.row(id: original.id) === original)
             #expect(index.groupingRevision == grouping)
         }
-        index.updateProjectTasks(state.tasks) // Work re-entry
+        await index.updateProjectTasks(state.tasks) // Work re-entry
         #expect(index.processingProjectIDs == ["work:a"])
         index.replaceAll(with: [])
         #expect(index.processingProjectIDs.isEmpty)
     }
 
-    @Test func workTitlePublishesOnlyChangesToProcessingProjects() {
+    @Test func projectFocusExcludesOtherProjectsAndInactiveTasks() async {
+        var tasks = ["first", "second", "third", "fourth", "done", "hidden", "other"].map {
+            makeCorptieTask(id: $0, lifecycleState: "in_progress")
+        }
+        for index in tasks.indices { tasks[index].updatedAt = "2026-12-1\(index)" }
+        tasks[4].lifecycleState = "done"
+        tasks[5].archived = true
+        tasks[6].projectId = "project:2"
+        let entries = await SessionDetailPanel.projectFocus(tasks, projectID: "project:1")
+        #expect(entries.map(\.id) == ["fourth", "third", "second"])
+        let empty = await SessionDetailPanel.projectFocus(tasks, projectID: "no-matches")
+        #expect(empty.isEmpty)
+    }
+
+    @Test func workTitlePublishesOnlyChangesToProcessingProjects() async {
         let index = SessionIndexStore()
         var tasks = ["a", "b", "c"].map { makeCorptieTask(id: $0, lifecycleState: "in_progress") }
         tasks[0].logicalSessionId = nil
@@ -102,7 +215,7 @@ struct SessionCollectionPatchTests {
         var publications: [Set<String>] = []
         let subscription = index.$processingProjectIDs.dropFirst().sink { publications.append($0) }
         defer { subscription.cancel() }
-        index.updateProjectTasks(tasks)
+        await index.updateProjectTasks(tasks)
         #expect(index.processingProjectIDs == ["project:1", "project:2"])
         rows[0].executionStatus = "completed"
         index.replaceAll(with: rows)
@@ -211,12 +324,12 @@ struct SessionCollectionPatchTests {
         #expect(!store.hasProcessingAssistantSessions)
     }
 
-    @Test func outlineSummariesAndLookupsStayEquivalentAcrossContentStatusAndMembershipPatches() {
+    @Test func outlineSummariesAndLookupsStayEquivalentAcrossContentStatusAndMembershipPatches() async {
         let store = SessionIndexStore()
         var task = makeCorptieTask(id: "task:one", lifecycleState: "in_progress")
         task.currentSessionId = "worker"
         task.executionStatus = "idle"
-        store.updateProjectTasks([task])
+        await store.updateProjectTasks([task])
         var sessions = [
             makeSession(id: "worker", sessionKind: .worker, taskId: task.id, projectId: task.projectId,
                 status: .running, lastAgentMessageSequence: 4, lastReadMessageSequence: 1),
@@ -394,6 +507,24 @@ struct SessionCollectionPatchTests {
         #expect(patch.moved.contains { $0.sessionID == "two" && $0.fromIndex == 1 && $0.toIndex == 0 })
         #expect(patch.orderedIDs == ["two", "three"])
         #expect(patch.hasStructuralChanges)
+    }
+
+    @Test func singleContentChangeAndReorderPreserveTheCompletePatch() {
+        let rows = (0..<512).map { makeSession(id: "s-\($0)", summary: "before") }
+        var next = rows
+        next[318] = makeSession(id: "s-318", summary: "after")
+        let delta = SessionCollectionDiffer.patch(from: rows, to: next, revision: 21)
+        #expect(!delta.hasStructuralChanges)
+        #expect(delta.orderedIDs == rows.map(\.id))
+        #expect(delta.updated.map(\.sessionID) == ["s-318"])
+        #expect(delta.updated.first?.changedFields.contains(.summary) == true)
+
+        next.swapAt(0, 318)
+        let moved = SessionCollectionDiffer.patch(from: rows, to: next, revision: 22)
+        #expect(moved.removedIDs.isEmpty && moved.inserted.isEmpty)
+        #expect(moved.updated == delta.updated)
+        #expect(moved.moved.map(\.sessionID) == ["s-318", "s-0"])
+        #expect(moved.orderedIDs == next.map(\.id))
     }
 
     @Test

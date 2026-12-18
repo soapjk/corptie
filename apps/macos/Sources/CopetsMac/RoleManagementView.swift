@@ -775,8 +775,10 @@ struct RoleCardAvatar: View {
         }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
             .task(id: role.resolvedAvatarPath) {
                 // Static thumbnails; loading is tied to the path, never body evaluation.
+                image = nil
                 guard BuiltinRoleAvatarCatalog.id(from: role.resolvedAvatarPath) == nil else { return }
-                image = AvatarImageSupport.displayImage(at: role.resolvedAvatarPath)
+                let loaded = await AvatarImageSupport.displayImage(at: role.resolvedAvatarPath)
+                if !Task.isCancelled { image = loaded }
             }
     }
 }

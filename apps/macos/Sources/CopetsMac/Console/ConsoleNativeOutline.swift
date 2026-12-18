@@ -150,9 +150,18 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var showsAllChats = false
     var flatLayout = false
     var childPresentationRevision: UInt64 = 0
+    var sidebarVersion: UInt64 = 0
+    var processingProjectIDs: Set<String> = []
+    var expandedProjects: Set<String> = []
+    var expandedDevices: Set<String> = []
 }
 
-struct ConsoleNativeOutline<Row: Identifiable, Content: View>: View where Row.ID == String {
+struct ConsoleNativeOutline<Row: Identifiable, Content: View>: View, Equatable where Row.ID == String {
+    // Bail out before constructing headers, cells and their closures on geometry-only updates.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.presentation != nil && lhs.presentation == rhs.presentation
+    }
+
     let groups: () -> [ConsoleNativeOutlineGroup<Row>]
     @ViewBuilder let rowContent: (Row) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

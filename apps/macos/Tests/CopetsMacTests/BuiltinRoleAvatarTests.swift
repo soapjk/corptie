@@ -21,16 +21,19 @@ struct BuiltinRoleAvatarTests {
         #expect(role.resolvedAvatarPath == BuiltinRoleAvatarCatalog.prefix + "robot-16")
     }
 
-    @Test func allIllustrationsRenderAndShareTheStaticCache() throws {
+    @Test func allIllustrationsRenderAndShareTheStaticCache() async throws {
         _ = NSApplication.shared
         let icon = BuiltinRoleAvatarCatalog.reference(for: BuiltinRoleAvatarCatalog.corptieIconID)
         let appIcon = try #require(CorptieBrandAssets.appIcon)
-        #expect(AvatarImageSupport.displayImage(at: icon) === appIcon)
+        let loadedIcon = await AvatarImageSupport.displayImage(at: icon)
+        #expect(loadedIcon === appIcon)
         var pixels = Set<Data>()
         for id in BuiltinRoleAvatarCatalog.ids {
             let reference = BuiltinRoleAvatarCatalog.reference(for: id)
-            let first = try #require(AvatarImageSupport.displayImage(at: reference))
-            let second = try #require(AvatarImageSupport.displayImage(at: reference))
+            let firstLoad = await AvatarImageSupport.displayImage(at: reference)
+            let secondLoad = await AvatarImageSupport.displayImage(at: reference)
+            let first = try #require(firstLoad)
+            let second = try #require(secondLoad)
             #expect(first === second)
             #expect(first.size == CGSize(width: 128, height: 128))
             let rep = try #require(first.representations.first as? NSBitmapImageRep)
@@ -42,9 +45,39 @@ struct BuiltinRoleAvatarTests {
             let legacy = BuiltinRoleAvatarCatalog.prefix + String(format: "robot-%02d", index)
             let canonicalID = try #require(BuiltinRoleAvatarCatalog.id(from: legacy))
             let canonical = BuiltinRoleAvatarCatalog.reference(for: canonicalID)
-            #expect(AvatarImageSupport.displayImage(at: legacy) === AvatarImageSupport.displayImage(at: canonical))
+            let legacyImage = await AvatarImageSupport.displayImage(at: legacy)
+            let canonicalImage = await AvatarImageSupport.displayImage(at: canonical)
+            #expect(legacyImage === canonicalImage)
         }
         #expect(BuiltinRoleAvatarCatalog.id(from: BuiltinRoleAvatarCatalog.prefix + "robot-17") == nil)
+    }
+
+    @Test func customAvatarSharesPixelsAndRefreshesOnReplacement() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        func write(_ width: Int) throws {
+            let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 32,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let data = try #require(image.representation(using: .png, properties: [:]))
+            try data.write(to: url, options: .atomic)
+        }
+        try write(512)
+        let first = await AvatarImageSupport.displayImage(at: url.path)
+        let second = await AvatarImageSupport.displayImage(at: url.path)
+        let original = try #require(first)
+        #expect(original === second)
+        #expect(original.size.width == 128)
+        try write(32)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)],
+                                              ofItemAtPath: url.path)
+        let replacement = await AvatarImageSupport.displayImage(at: url.path)
+        let changed = try #require(replacement)
+        #expect(changed !== original)
+        #expect(changed.size.width == changed.size.height)
+        try FileManager.default.removeItem(at: url)
+        let removed = await AvatarImageSupport.displayImage(at: url.path)
+        #expect(removed == nil)
     }
 
     @Test func nativePickerFitsACompactPopover() {

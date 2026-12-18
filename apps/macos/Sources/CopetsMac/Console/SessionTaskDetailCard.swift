@@ -49,7 +49,7 @@ struct SessionCorptieTaskDetailCard: View {
             if entityClient.repositories.isEmpty {
                 await entityClient.refreshRepositories()
             }
-            if let cached = entityClient.tasks.first(where: { $0.id == taskId }) {
+            if let cached = entityClient.task(taskId) {
                 task = cached
             } else {
                 task = await entityClient.task(id: taskId)
@@ -57,14 +57,14 @@ struct SessionCorptieTaskDetailCard: View {
             isLoading = false
         }
         .onChange(of: entityClient.tasksRevision) { _, _ in
-            if let refreshed = entityClient.tasks.first(where: { $0.id == taskId }) {
+            if let refreshed = entityClient.task(taskId) {
                 task = refreshed
             }
         }
     }
 
     private func taskDetail(_ task: CorptieTask, embedsInParentScroll: Bool) -> some View {
-        let project = entityClient.projects.first { $0.id == task.projectId }
+        let project = BackendClient.shared.appState.project(task.projectId)
         return CorptieTaskDetailView(
             task: task,
             contributorRoleIds: project?.contributorRoleIds ?? [],

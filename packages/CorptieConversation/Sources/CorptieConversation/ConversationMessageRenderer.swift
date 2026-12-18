@@ -45,6 +45,9 @@ public actor ConversationMessageRenderer {
         public let block: ConversationLocatedContentBlock
         public let boundary: MessageTextBoundary
         public let text: Text?
+        #if os(macOS)
+        public fileprivate(set) var resizeSource: ConversationTextMeasurement.Source?
+        #endif
         public fileprivate(set) var height: CGFloat = 0
         public fileprivate(set) var table: ConversationMarkdownTableLayout?
         public fileprivate(set) var plot: ConversationChartPlot?
@@ -152,7 +155,11 @@ public actor ConversationMessageRenderer {
                                                    typography: request.typography, renderer: renderer)
                 rendered = Text(value)
             }
-            result.append(Fragment(block: block, boundary: boundary, text: rendered))
+            var fragment = Fragment(block: block, boundary: boundary, text: rendered)
+            #if os(macOS)
+            if let rendered { fragment.resizeSource = ConversationTextMeasurement.Source(rendered: rendered) }
+            #endif
+            result.append(fragment)
         }
         try Task.checkCancellation()
         let fullWidth = MessageBubbleWidthPolicy.requiresFullWidthLayout(text) ||

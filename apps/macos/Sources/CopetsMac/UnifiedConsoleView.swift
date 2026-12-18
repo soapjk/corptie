@@ -38,7 +38,12 @@ struct UnifiedConsoleView: View {
     @ObservedObject var viewportController = SessionViewportController.shared
     let selectionController = BackendClient.shared.sessionSelectionController
     @StateObject var sessionGroupProjectionStore = SessionGroupProjectionStore()
-    @StateObject var outlineProjectionStore = ConsoleOutlineProjectionStore(defaults: .standard)
+    @StateObject var outlineProjectionStore: ConsoleOutlineProjectionStore
+
+    init(outlineProjectionStore: ConsoleOutlineProjectionStore? = nil) {
+        _outlineProjectionStore = StateObject(wrappedValue: outlineProjectionStore ?? ConsoleOutlineProjectionStore(defaults: .standard))
+    }
+
     @State var composerDraftRepository = ComposerDraftRepository.shared
     @State var detailRenderTask: Task<Void, Never>?
     @State var pendingSelectionTask: Task<Void, Never>?
@@ -164,12 +169,14 @@ struct UnifiedConsoleView: View {
             if sidebarState.isSelected && backendClient.isOnline { await deviceProjects.discover() }
         }
         .task(id: outlinePreparationKey) { await prepareOutline() }
+        .task(id: entityGroupingRevision) {
+            await sessionIndexStore.updateProjectTasks(entityClient.tasks)
+        }
         .onReceive(NotificationCenter.default.publisher(for: FailedCreationCleanup.didDelete)) { note in
             guard let receipt = note.object as? ClientDesktopCreation else { return }
             creationDraft.restoreAfterDiscard(receipt)
         }
         .onAppear {
-            sessionIndexStore.updateProjectTasks(entityClient.tasks)
             PerfStopwatch.event("UnifiedConsoleView·onAppear", value: 1)
             restoreInitialSessionIfAvailable(backendClient.sessions)
             restoreConsoleSpaceIfNeeded()
@@ -201,7 +208,7 @@ struct UnifiedConsoleView: View {
             restoreInitialSessionIfAvailable(sessions)
             restoreConsoleContentIfNeeded()
             if let selectedSessionID = backendClient.selectedSession?.id {
-                markOpenedSessionRead(sessions.first(where: { $0.id == selectedSessionID }))
+                markOpenedSessionRead(sessionIndexStore.row(id: selectedSessionID)?.session)
             }
         }
         .onReceive(archivedSessionState.$sessions) { sessions in
@@ -240,7 +247,6 @@ struct UnifiedConsoleView: View {
             }
         }
         .onReceive(entityClient.sessionGroupingDidChange) { _ in
-            sessionIndexStore.updateProjectTasks(entityClient.tasks)
             entityGroupingRevision &+= 1
             guard sidebarState.isSelected, router.pendingSessionId == nil else { return }
             restoreConsoleSpaceIfNeeded()
@@ -502,11 +508,10 @@ struct UnifiedConsoleView: View {
                 }
             }
             ConsoleCardWorkspace(isActive: navigationMode == .taskCards,
-                projects: entityClient.projects + visibleDeviceProjects,
-                tasks: entityClient.tasks + (visibleDeviceProjects.isEmpty ? [] : Array(deviceProjects.tasks.values)),
-                // The clipped, hit-test-disabled card column must not rebuild
-                // the full session projection on every window geometry frame.
-                sessions: navigationMode == .taskCards ? sessionIndexStore.rows.map(\.session) : [],
+                projects: navigationMode == .taskCards ? entityClient.projects + visibleDeviceProjects : [],
+                tasks: navigationMode == .taskCards ? entityClient.tasks + (visibleDeviceProjects.isEmpty ? [] : Array(deviceProjects.tasks.values)) : [],
+                sessionIndex: sessionIndexStore, entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision,
+                sessionRevision: navigationMode == .taskCards ? sessionIndexStore.contentRevision : 0,
                 selectedTaskID: selectedTaskId,
                 selectedSessionID: selectionController.presentationSessionID, query: searchText,
                 sortMode: outlineSort, showsArchive: isShowingWorkerArchive,

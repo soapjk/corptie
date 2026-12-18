@@ -134,6 +134,23 @@ struct ConversationMessageRendererTests {
         #expect(pie.positions == [0.5, 1])
     }
 
+    #if os(macOS)
+    @Test func preparedResizeRunsMatchVisibleTextAtAnotherWidth() async throws {
+        let worker = ConversationMessageRenderer()
+        let request = Self.request(String(repeating: "**流式** 中英混排 Swift 🧭 [链接](https://example.com)\n\n", count: 18))
+        let content = try await worker.prepare(request)
+        let initial = try await worker.layout(content, width: 430)
+        let source = try #require(initial.fragments.first?.resizeSource)
+        let narrow = try await worker.layout(content, width: 190)
+        #expect(narrow.fragments.first?.resizeSource === source)
+        let heights = await ConversationTextMeasurement().heights(for: [.init(source, width: 190)])
+        let expectedHeight = try #require(narrow.fragments.first?.height)
+        #expect(heights == [expectedHeight])
+        let replacement = try await worker.prepare(Self.request("替换后的内容"))
+        #expect(replacement.fragments.first?.resizeSource !== source)
+    }
+    #endif
+
     @Test func listChangesUseNewIndicesAndOnlyPrefetchNeighbors() async throws {
         let planner = ConversationTimelinePlanner()
         let old = (0..<5000).map { (String($0), 0) }
@@ -153,6 +170,11 @@ struct ConversationMessageRendererTests {
         #expect(ConversationTimelinePlanner.neighbors(of: 1..<8, count: 10) == [0, 8, 9])
         #expect(ConversationTimelinePlanner.neighbors(of: 0..<0, count: 10).isEmpty)
         #expect(ConversationTimelinePlanner.neighbors(of: 30..<40, count: 5000).count == 6)
+        #expect(ConversationTimelinePlanner.neighbors(of: 30..<40, count: 5000, previousStart: 29)
+                == [40, 41, 42, 29, 28, 27])
+        #expect(ConversationTimelinePlanner.neighbors(of: 30..<40, count: 5000, previousStart: 35)
+                == [29, 28, 27, 40, 41, 42])
+        #expect(ConversationTimelinePlanner.neighbors(of: 0..<5, count: 6, previousStart: 1) == [5])
     }
 }
 

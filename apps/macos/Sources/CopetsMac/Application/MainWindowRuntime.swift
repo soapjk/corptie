@@ -340,16 +340,21 @@ class MainWindow: NSWindow {
                 FocusBridgeKeyViewLoopGate.shared.extendSuppression()
             }
         }
-        // Activation is the moment a user is most likely to start Tab
-        // navigation, and the hierarchy may have changed while we were
-        // unfocused. Rebuild once here instead of on every idle preference
-        // change.
+        // Mouse activation can immediately turn into a window drag. The first
+        // Tab already rebuilds the loop before dispatch, so avoid walking every
+        // hosting view synchronously on this mouse-down.
         keyViewLoopActivationObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification,
             object: self,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.recalculateKeyViewLoop() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let event = NSApp.currentEvent, event.window === self, event.type == .leftMouseDown {
+                    return
+                }
+                self.recalculateKeyViewLoop()
+            }
         }
         keyViewLoopResizeStartObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willStartLiveResizeNotification, object: self, queue: .main
@@ -401,6 +406,8 @@ class MainWindow: NSWindow {
         if event.type == .keyDown, event.keyCode == 48 { // kVK_Tab
             recalculateKeyViewLoop()
         }
+        let mouseDownStart = event.type == .leftMouseDown ? CACurrentMediaTime() : 0
+        let needsActivation = event.type == .leftMouseDown && (!isKeyWindow || !NSApp.isActive)
         if event.type == .leftMouseDown, !isOverStandardWindowButton(event),
            compactWindowControls?.button(at: event.locationInWindow) == nil {
             MainWindowMouseActivation.prepare(event, window: self,
@@ -434,6 +441,9 @@ class MainWindow: NSWindow {
                at: event.locationInWindow,
                in: contentView
            ) {
+            FocusBridgeKeyViewLoopGate.shared.extendSuppression()
+            ChatPerformanceTrace.event(needsActivation ? "MainWindowDragActivationUS" : "MainWindowDragHandoffUS",
+                value: Int((CACurrentMediaTime() - mouseDownStart) * 1_000_000))
             performDrag(with: event)
             return
         }

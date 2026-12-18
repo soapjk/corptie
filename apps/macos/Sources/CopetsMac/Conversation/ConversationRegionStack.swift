@@ -131,7 +131,7 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
     /// `NSWindow.inLiveResize` is not settable outside AppKit; tests drive the
     /// same branch through this seam.
     var liveResizeOverride: Bool?
-    private var holdsRootUpdates: Bool { liveResizeOverride ?? (window?.inLiveResize == true) }
+    private var holdsRootUpdates: Bool { liveResizeOverride ?? ConsoleNativeSplitView.isResizing(self) }
     private var pendingContent: (() -> Content)?
     private var pendingAccessory: (() -> Accessory)?
     private var observesLiveResizeEnd = false
@@ -208,8 +208,10 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
         pendingFloating = floating
         pendingFloatingClearanceInset = floatingClearanceInset
         guard !observesLiveResizeEnd, let window else { return }
-        NotificationCenter.default.addObserver(self, selector: #selector(liveResizeDidEnd),
-            name: NSWindow.didEndLiveResizeNotification, object: window)
+        for name in [NSWindow.didEndLiveResizeNotification, ConsoleNativeSplitView.didEndDividerTracking] {
+            NotificationCenter.default.addObserver(self, selector: #selector(liveResizeDidEnd),
+                name: name, object: window)
+        }
         observesLiveResizeEnd = true
     }
 
@@ -230,7 +232,9 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
 
     func discardPendingRoots() {
         if observesLiveResizeEnd {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didEndLiveResizeNotification, object: window)
+            for name in [NSWindow.didEndLiveResizeNotification, ConsoleNativeSplitView.didEndDividerTracking] {
+                NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            }
             observesLiveResizeEnd = false
         }
         pendingContent = nil
