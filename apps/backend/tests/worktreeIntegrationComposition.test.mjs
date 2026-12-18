@@ -163,6 +163,51 @@ test("a new plan Session atomically starts with exactly one conflict prompt", as
   assert.equal(calls.filter(([kind]) => ["send", "admit"].includes(kind)).length, 0);
 });
 
+function unownedConflict() {
+  const setup = fixture();
+  const { store } = setup;
+  const input = conflictInput();
+  delete input.job.conflictAutomation;
+  const binding = { projectId: "project", repositoryId: "repo", worktreeId: "main",
+    branchName: "main", revision: 1, status: "ready" };
+  input.job.plan = { projectGitBinding: binding, targetBranchName: "main", mainPath: "/main",
+    orchestration: { mainWorktreeId: "main", requestedWorktreeIds: [input.item.worktreeId] }, items: [input.item] };
+  store.getProjectGitBinding = () => binding;
+  store.getWorktreeProjectId = () => null;
+  store.getProject = id => ({ id, name: "Workspace", primaryAgentId: "primary", contributorAgentIds: ["primary"] });
+  store.getAgent = id => ({ agentId: id, name: "Primary", status: "available" });
+  return { ...setup, input };
+}
+
+test("one-click conflict handling can use the target project's primary Agent without a source Task", async () => {
+  const { worktreeIntegrationJobService: jobs, calls, input } = unownedConflict();
+  const result = await jobs.launchConflictResolution(input);
+  assert.equal(result.agentId, "primary");
+  assert.deepEqual(calls.map(([action]) => action), ["create", "start"]);
+  assert.equal(calls[0][1].projectId, "project");
+  assert.equal(calls[0][1].mainAgentId, "primary");
+  assert.equal(calls[1][1].sourceSessionId, "logical:project-chat");
+  assert.equal(calls[1][1].providerId, "test-provider");
+  assert.match(calls[1][1].initialPrompt, /目标项目「Workspace」/);
+});
+
+test("primary Agent fallback requires an unowned selection and an available project contributor", async () => {
+  for (const change of ["implicit", "other project", "unavailable", "not a contributor", "no project chat"]) {
+    const { worktreeIntegrationJobService: jobs, calls, input, store } = unownedConflict();
+    if (change === "implicit") input.job.plan.orchestration.requestedWorktreeIds = [];
+    if (change === "other project") store.getWorktreeProjectId = () => "other";
+    if (change === "unavailable") store.getAgent = () => ({ agentId: "primary", status: "disabled" });
+    if (change === "not a contributor") store.getProject = id => ({ id, primaryAgentId: "primary", contributorAgentIds: [] });
+    if (change === "no project chat") store.readIntegrationProjectChatAuthority = () => {
+      throw Object.assign(new Error(), { code: "INTEGRATION_PROJECT_CHAT_REQUIRED" });
+    };
+    await assert.rejects(jobs.launchConflictResolution(input), {
+      code: change === "no project chat" ? "INTEGRATION_PROJECT_CHAT_REQUIRED" : "CONFLICT_AGENT_UNAVAILABLE"
+    });
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("a plan can open its Session before a merge instruction is ready", async () => {
   const { worktreeIntegrationJobService: jobs, calls } = fixture();
   const item = { ...conflictInput().item, associations: [{ taskId: "task" }] };

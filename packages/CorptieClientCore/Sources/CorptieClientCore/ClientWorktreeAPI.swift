@@ -68,7 +68,7 @@ public struct ClientManagedGitRepository: Decodable, Equatable, Sendable {
 }
 
 /// The repository inventory also contains checkouts outside any Corptie project.
-/// A nil binding can participate in repository operations with other unbound checkouts.
+/// A one-click integration may also bring unowned branches into the selected project's maintenance branch.
 public struct ClientWorktreeProjectBinding: Decodable, Equatable, Sendable {
     public let projectId: String
     public let worktreeId: String?
@@ -80,9 +80,12 @@ public struct ClientWorktreeProjectBinding: Decodable, Equatable, Sendable {
         status == "ready" && revision != nil && worktreeId?.isEmpty == false && branchName?.isEmpty == false
     }
 
-    public static func allows(source: Self?, target: Self?, targetID: String?, converging: Bool = false) -> Bool {
-        guard let source else { return target == nil }
-        return source.isReady && source == target && (converging || source.worktreeId == targetID)
+    public static func allows(source: Self?, sourceProjectID: String? = nil, target: Self?, targetID: String?,
+                              operation: ClientWorktreePlanOperation = .merge) -> Bool {
+        guard let target else { return source == nil }
+        guard target.isReady, operation == .converge || target.worktreeId == targetID else { return false }
+        if let source { return source == target }
+        return operation == .integrate && sourceProjectID == nil
     }
 }
 
@@ -93,6 +96,7 @@ public struct ClientManagedWorktree: Identifiable, Decodable, Equatable, Sendabl
     public let path: String
     public let isMain: Bool
     public var isProjectMaintenance: Bool? = nil
+    public var projectId: String? = nil
     public var projectGitBinding: ClientWorktreeProjectBinding? = nil
     public var isMaintenanceRoot: Bool { isMain || isProjectMaintenance == true }
     public let availability: String
@@ -642,19 +646,21 @@ public struct ClientIntegrationBranch: Decodable, Sendable {
 }
 
 public struct ClientBranchComparison: Decodable, Sendable {
-    public init(name: String, ahead: Int, behind: Int) {
+    public init(name: String, ahead: Int, behind: Int, isProjectMaintenance: Bool = false) {
         self.name = name
         self.ahead = ahead
         self.behind = behind
+        self.isProjectMaintenance = isProjectMaintenance
     }
 
     public func isMergeSource(for target: String, dirty: Bool, isProjectMaintenance: Bool) -> Bool {
-        !isProjectMaintenance && name != target && (ahead > 0 || dirty)
+        self.isProjectMaintenance != true && !isProjectMaintenance && name != target && (ahead > 0 || dirty)
     }
 
     public let name: String
     public let ahead: Int
     public let behind: Int
+    public let isProjectMaintenance: Bool?
 }
 
 public struct ClientWorktreeDeliveryDiagnosis: Decodable, Equatable, Sendable {

@@ -2823,6 +2823,14 @@ test("integration distinguishes a selected external checkout from a missing one 
       { projectId: binding.projectId, projectGitBinding: binding, worktreeIds });
     await assert.rejects(inspect([main.worktreeId, task.worktreeId, external.worktreeId]),
       { code: "PROJECT_GIT_SCOPE_MISMATCH", statusCode: 409 });
+    const selected = await manager.integrationInspectionForRepository(f.repository, f.repositoryId, {
+      projectId: binding.projectId, projectGitBinding: binding, integrationSourceIds: [external.worktreeId],
+      worktreeIds: [main.worktreeId, task.worktreeId, external.worktreeId]
+    });
+    const unowned = selected.worktrees.find(tree => tree.worktreeId === external.worktreeId);
+    assert.equal(unowned.branchName, "external");
+    assert.equal(unowned.projectGitBinding, undefined);
+    assert.equal(unowned.projectId, undefined);
     const project = await inspect([main.worktreeId, task.worktreeId, "worktree:gone"]);
     assert.deepEqual(new Set(project.worktrees.map(tree => tree.worktreeId)), new Set([main.worktreeId, task.worktreeId]));
     const unbound = await manager.integrationInspectionForRepository(f.repository, f.repositoryId,

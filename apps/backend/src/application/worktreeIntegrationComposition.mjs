@@ -19,6 +19,22 @@ async function providerIdForSourceTask(store, registry, task) {
   return (identity && registry.resolveId?.(identity)) ?? registry.defaultProviderId;
 }
 
+async function conflictAgentContext(store, plan, item) {
+  const context = await store.readConflictResolutionAgentContext([
+    item, ...(plan.items ?? []).filter(candidate => candidate.worktreeId !== item.worktreeId)
+  ]);
+  if (context) return context;
+  // An explicitly selected local branch need not have a Task or Session.
+  // Use only the reviewed destination project's own available primary Agent.
+  const binding = plan.projectGitBinding;
+  if (!binding || !plan.orchestration?.requestedWorktreeIds?.includes(item.worktreeId)
+    || await store.getWorktreeProjectId(item.worktreeId) !== null) return null;
+  const project = await store.getProject(binding.projectId);
+  if (!project?.primaryAgentId || !project.contributorAgentIds?.includes(project.primaryAgentId)) return null;
+  const agent = await store.getAgent(project.primaryAgentId);
+  return agent?.status === "available" ? { project, agent } : null;
+}
+
 function isDeletedTask(task) {
   return task?.deletion_status === "deleted" || task?.deletionStatus === "deleted";
 }
@@ -279,10 +295,10 @@ export function createWorktreeIntegrationServices({
       }
       const context = hasExistingPlanSession
         ? null
-        : await store.readConflictResolutionAgentContext([item, ...(job.plan?.items ?? []).filter((candidate) => candidate.worktreeId !== item.worktreeId)]);
+        : await conflictAgentContext(store, job.plan, item);
       if (!hasExistingPlanSession && !recoverableStartup && !context) {
         const error = new Error(
-          "No Independent Contributor Agent could be recovered from any Worktree in this integration plan. Bind one Agent-backed Task to the plan, then retry."
+          "No Agent is available for conflict resolution. Check the plan's assigned Tasks and the target project's primary Agent."
         );
         error.code = "CONFLICT_AGENT_UNAVAILABLE";
         throw error;
@@ -308,7 +324,7 @@ export function createWorktreeIntegrationServices({
       const conflictFiles = item.conflictFiles.length > 0 ? item.conflictFiles.join(", ") : "请通过 Git 状态确认";
       const description = [
         `持续处理 Worktree Integration Job ${job.id} 计划内的全部合并冲突。`,
-        `Agent 上下文来源 Task：${sourceTask.title}`,
+        sourceTask ? `Agent 上下文来源 Task：${sourceTask.title}` : `使用目标项目「${project.name}」的主 Agent。`,
         `计划级专用 Integration Worktree：${workspace.path}`
       ].join("\n");
       const acceptanceCriteria = [

@@ -123,10 +123,14 @@ export class RepositoryBranches {
     if (!targetRow) throw branchError("BRANCH_NOT_FOUND", "The target branch is no longer available.", 404);
     const rows = await this.#command(root.path, ["for-each-ref",
       "--format=%(refname)%00%(ahead-behind:" + targetRow[1] + ")", "refs/heads"]);
+    // A maintenance ref remains protected even when it has no live checkout.
+    const bindings = await this.store.listProjectGitBindings?.(repositoryId) ?? [];
+    const maintenance = new Set(bindings.map(binding => binding.branchName));
     return rows.trimEnd().split("\n").filter(Boolean).map(row => {
       const [ref, counts] = row.split("\0");
       const [ahead, behind] = counts.split(" ").map(Number);
-      return { name: ref.slice(localPrefix.length), ahead, behind };
+      const name = ref.slice(localPrefix.length);
+      return { name, ahead, behind, ...(maintenance.has(name) && { isProjectMaintenance: true }) };
     });
   }
 

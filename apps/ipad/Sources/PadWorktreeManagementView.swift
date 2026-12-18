@@ -913,8 +913,9 @@ enum PadWorktreePlanScope: String, Identifiable {
         guard let target = inventory.worktrees.first(where: { $0.worktreeId == (targetID ?? inventory.mainWorktreeId) }) else { return [] }
         return inventory.worktrees.filter { tree in
             guard tree.worktreeId != target.worktreeId,
-                  ClientWorktreeProjectBinding.allows(source: tree.projectGitBinding,
-                    target: target.projectGitBinding, targetID: target.worktreeId, converging: converging) else { return false }
+                  ClientWorktreeProjectBinding.allows(source: tree.projectGitBinding, sourceProjectID: tree.projectId,
+                    target: target.projectGitBinding, targetID: target.worktreeId,
+                    operation: self == .main ? .integrate : (converging ? .converge : .merge)) else { return false }
             return self == .main ? !tree.isMaintenanceRoot && tree.availability == "available" && !tree.isDetached && tree.branchName != nil
                 : PadWorktreePlanDefaults.eligible(tree)
         }
@@ -1289,7 +1290,8 @@ private struct PadBranchIntegrationFlow: View {
             rows = comparisons.filter {
                 available.contains($0.name)
                     && ClientWorktreeProjectBinding.allows(source: byName[$0.name]?.first?.projectGitBinding,
-                        target: destination?.projectGitBinding, targetID: destination?.worktreeId)
+                        sourceProjectID: byName[$0.name]?.first?.projectId, target: destination?.projectGitBinding,
+                        targetID: destination?.worktreeId, operation: .integrate)
                     && $0.isMergeSource(for: branch, dirty: dirty.contains($0.name),
                                                                 isProjectMaintenance: maintenance.contains($0.name))
             }

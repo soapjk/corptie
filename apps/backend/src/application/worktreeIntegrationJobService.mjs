@@ -446,7 +446,10 @@ export class WorktreeIntegrationJobService {
     const root = options.taskScope?.rootTaskId && await this.store.getTask?.(options.taskScope.rootTaskId);
     const projectId = root?.project_id ?? options.projectId;
     if (options.projectId && projectId !== options.projectId) throw gitTargetError("PROJECT_GIT_SCOPE_MISMATCH");
-    const binding = await sourceGitBinding(this.store, repository.id, sourceIds, projectId, options.projectGitBinding);
+    // A one-click selection can consist entirely of unowned local branches.
+    // The explicit target then supplies the project and its reviewed revision.
+    const participants = options.operationType === "integrate" ? [options.targetWorktreeId, ...sourceIds] : sourceIds;
+    const binding = await sourceGitBinding(this.store, repository.id, participants, projectId, options.projectGitBinding);
     const child = ["merge_children", "sync_children"].includes(options.taskScope?.action);
     if (binding) {
       if (options.operationType && !child && options.operationType !== "converge") {
@@ -480,8 +483,10 @@ export class WorktreeIntegrationJobService {
       const protectedBy = maintenanceBinding(bindings, tree);
       const owner = protectedBy?.projectId ?? tree.projectId ?? await this.store.getWorktreeProjectId?.(tree.worktreeId);
       const ownTarget = binding && tree.worktreeId === binding.worktreeId;
-      const foreign = binding ? owner !== binding.projectId : bindings.some(row => row.projectId === owner);
-      if (!ownTarget && (protectedBy || foreign || binding && tree.isMain)) {
+      const unboundSource = owner === null && options.integrationSourceIds?.includes(tree.worktreeId);
+      const foreign = binding ? !unboundSource && (owner !== binding.projectId || tree.isMain)
+        : bindings.some(row => row.projectId === owner);
+      if (!ownTarget && (protectedBy || foreign)) {
         if (selected) throw gitTargetError(protectedBy ? "PROJECT_MAINTENANCE_WORKTREE" : "PROJECT_GIT_SCOPE_MISMATCH");
         continue;
       }
@@ -491,7 +496,7 @@ export class WorktreeIntegrationJobService {
       mainWorktreeId: main.worktreeId, mainHeadOid: main.headOid, mainBranch: main.branchName, mainPath: main.path } : {}) });
   }
 
-  async #assertPlanBinding(plan, { checkOwners = false } = {}) {
+  async #assertPlanBinding(plan, { checkOwners = false, sourceId } = {}) {
     const binding = plan.projectGitBinding;
     await assertGitBindingCurrent(this.store, binding);
     const bindings = await this.store.listProjectGitBindings?.(plan.repositoryId) ?? [];
@@ -502,8 +507,10 @@ export class WorktreeIntegrationJobService {
       if (protection && (item.worktreeId !== targetId || item.worktreeId !== binding?.worktreeId
         || item.branchName !== binding.branchName || !sameGitBinding(protection, binding)
         || plan.operationType === "converge")) throw gitTargetError();
-      if ((!binding || checkOwners) && this.store.getWorktreeProjectId && item.worktreeId !== binding?.worktreeId) {
+      if ((!binding || checkOwners || item.worktreeId === sourceId) && this.store.getWorktreeProjectId
+        && item.worktreeId !== binding?.worktreeId) {
         const owner = await this.store.getWorktreeProjectId(item.worktreeId);
+        if (owner === null && plan.orchestration?.requestedWorktreeIds?.includes(item.worktreeId)) continue;
         if (binding ? owner !== binding.projectId : owner && bindings.some(row => row.projectId === owner)) throw gitTargetError();
       }
     }
@@ -605,7 +612,8 @@ export class WorktreeIntegrationJobService {
     if (!options.targetWorktreeId) throw new WorktreeIntegrationJobError("TARGET_WORKTREE_REQUIRED", "Choose an integration target.");
     const ancestors = requested.length ? await this.store.readWorktreeIntegrationAncestors(requested) : [];
     const worktreeIds = [...requested, options.targetWorktreeId, ...ancestors.map(row => row.worktree_id)].filter(Boolean);
-    const inspection = await this.#planInspection(repository, { ...inspectionOptions, worktreeIds }, new Set(worktreeIds));
+    const inspection = await this.#planInspection(repository, { ...inspectionOptions, worktreeIds,
+      integrationSourceIds: requested }, new Set(worktreeIds));
     inspection.repositoryId = repository.id;
     const notices=[];
     const graph = await this.integrationGraph.build(inspection, options.sourceWorktreeIds, {targetWorktreeId: options.targetWorktreeId, onNotice:notice=>notices.push(notice)});
@@ -1921,7 +1929,7 @@ export class WorktreeIntegrationJobService {
     let retryCount = 0;
     try {
       let job = (await this.#requireJob(key));
-      await this.#assertPlanBinding(job.details.plan);
+      await this.#assertPlanBinding(job.details.plan, { sourceId: job.details.currentWorktreeId });
       const item = job.details.plan.items.find((candidate) => candidate.worktreeId === job.details.currentWorktreeId);
       if (job.status !== "paused"
         || !["conflict", "conflict_resolution_preparing"].includes(job.phase)
@@ -2493,7 +2501,7 @@ export class WorktreeIntegrationJobService {
         let commitInputItem = item;
         for (let attempt = 0; attempt < this.maxConflictFallbackAttempts; attempt += 1) {
           await this.#assertCommitProtectionBinding(job, commitInputItem);
-          await this.#assertPlanBinding(job.details.plan);
+          await this.#assertPlanBinding(job.details.plan, { sourceId: item.worktreeId });
           try {
             result = await this.commitChanges({
               path: commitInputItem.path,
@@ -2679,7 +2687,7 @@ export class WorktreeIntegrationJobService {
               if(!target || target.availability!=="available") throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND","Integration target is unavailable.",404);
               if (job.details.plan.projectGitBinding && (target.path !== job.details.plan.mainPath
                 || target.branchName !== (job.details.plan.targetBranchName ?? job.details.plan.projectGitBinding.branchName))) throw gitTargetError();
-              await this.#assertPlanBinding(job.details.plan);
+              await this.#assertPlanBinding(job.details.plan, { sourceId: item.worktreeId });
               const recovered = job.details.interruptedMerge;
               const recoveringStep = recovered?.worktreeId === item.worktreeId && recovered.sourceHead === sourceHead;
               if (recovered?.worktreeId === item.worktreeId && !recoveringStep && !item.resolutionHead) {
@@ -3297,7 +3305,7 @@ export class WorktreeIntegrationJobService {
       throw new WorktreeIntegrationJobError("WORKTREE_STATE_CHANGED", "The source changed after this interrupted merge was reviewed.", 409);
     }
     if (commitPendingSourceChanges && current.dirty === true) {
-      await this.#assertPlanBinding(job.details.plan);
+      await this.#assertPlanBinding(job.details.plan, { sourceId: worktreeId });
       const prepared=await this.commitChanges({path:current.path,expectedHead:current.headOid,
         expectedStatusSummary:current.statusSummary,commitMessage:recorded.commitMessage ?? "Corptie integration snapshot",jobId:job.id});
       job=(await this.#item(job,worktreeId,{commitHead:prepared.headOid,commitStatus:"completed",error:null},"preparing_source","source_prepared"));

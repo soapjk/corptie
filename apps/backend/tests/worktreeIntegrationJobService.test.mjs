@@ -452,11 +452,68 @@ test("repository operations reject mixed projects, stale targets and unavailable
   assert.deepEqual(removalInputs, []);
 });
 
-test("merge and sync distinguish a registered checkout outside the project from a vanished selection", async () => {
-  const { service, binding, worktrees, store, calls } = releaseProjectFixture();
+function projectWithExternalCheckout() {
+  const fixture = releaseProjectFixture();
+  const { worktrees, store } = fixture;
   const owner = store.getWorktreeProjectId;
   store.getWorktreeProjectId = id => id === "wt:external" ? null : owner(id);
   worktrees.push({ ...worktrees[1], worktreeId: "wt:external", path: "/external", branchName: "external" });
+  return fixture;
+}
+
+test("one-click merge accepts only selected unowned branches alongside project sources", async () => {
+  const { service, binding, calls } = projectWithExternalCheckout();
+  const preview = (...sourceWorktreeIds) => service.createCandidate(binding.repositoryId, {
+    operationType: "integrate", sourceWorktreeIds, targetWorktreeId: binding.worktreeId
+  });
+  const single = await preview("wt:external");
+  assert.deepEqual(single.plan.projectGitBinding, binding);
+  assert.deepEqual(single.plan.orchestration.includedWorktreeIds, ["wt:external"]);
+  const mixed = await preview("wt:feature", "wt:external");
+  assert.deepEqual(mixed.plan.orchestration.includedWorktreeIds, ["wt:external", "wt:feature"]);
+  assert.deepEqual(mixed.plan.orchestration.steps.map(step => step.targetWorktreeId), [binding.worktreeId]);
+  await assert.rejects(preview("wt:external", "wt:other"), { code: "PROJECT_GIT_SCOPE_MISMATCH" });
+  await assert.rejects(preview("wt:main"), { code: "PROJECT_GIT_SCOPE_MISMATCH" });
+  assert.deepEqual(calls, []);
+});
+
+test("a reviewed external integration source cannot follow a transfer to another project", async () => {
+  const { service, binding, store, calls } = projectWithExternalCheckout();
+  const options = { operationType: "integrate", sourceWorktreeIds: ["wt:external"], targetWorktreeId: binding.worktreeId };
+  const candidate = await service.createCandidate(binding.repositoryId, options);
+  const owner = store.getWorktreeProjectId;
+  store.getWorktreeProjectId = id => id === "wt:external" ? "work:main" : owner(id);
+  await assert.rejects(service.startCandidate(binding.repositoryId, { ...options,
+    candidateId: candidate.id, candidateFingerprint: candidate.planFingerprint, idempotencyKey: "changed-owner"
+  }), { code: "PROJECT_GIT_SCOPE_MISMATCH" });
+  assert.deepEqual(calls, []);
+});
+
+for (const event of ["commit_started", "merge_started"]) {
+  test(`one-click integration rechecks unowned sources before writing (${event})`, async () => {
+    const { service, binding, store, worktrees, calls } = projectWithExternalCheckout();
+    if (event === "commit_started") {
+      Object.assign(worktrees.find(tree => tree.worktreeId === "wt:external"),
+        { dirty: true, statusSummary: " M local.txt", changedFiles: ["local.txt"] });
+    }
+    const owner = store.getWorktreeProjectId;
+    service.onEvent = (_, { job }) => {
+      if (job?.audit.at(-1)?.event === event) {
+        store.getWorktreeProjectId = id => id === "wt:external" ? "work:main" : owner(id);
+      }
+    };
+    const options = { operationType: "integrate", sourceWorktreeIds: ["wt:external"], targetWorktreeId: binding.worktreeId };
+    const candidate = await service.createCandidate(binding.repositoryId, options);
+    const started = await service.startCandidate(binding.repositoryId, { ...options, candidateId: candidate.id,
+      candidateFingerprint: candidate.planFingerprint, idempotencyKey: event });
+    const canceled = await waitForJob(service, started.id, "canceled");
+    assert.ok(canceled.audit.some(entry => entry.event === "project_binding_changed" && entry.code === "PROJECT_GIT_BINDING_CHANGED"));
+    assert.deepEqual(calls, []);
+  });
+}
+
+test("merge and sync distinguish a registered checkout outside the project from a vanished selection", async () => {
+  const { service, binding, calls } = projectWithExternalCheckout();
   for (const operationType of ["batch_merge", "one_way_sync"]) {
     const candidate = id => service.createCandidate(binding.repositoryId, {
       operationType, sourceWorktreeIds: ["wt:feature", id], targetWorktreeId: binding.worktreeId

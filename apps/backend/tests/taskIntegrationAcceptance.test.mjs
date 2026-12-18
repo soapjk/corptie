@@ -713,6 +713,42 @@ test("one-click graph commits dirty children to their branches before any merge"
   }
 });
 
+async function projectIntegrationJobs(f) {
+  const jobs = integrationJobs(f);
+  const manager = new GitWorkspaceManager({ store: jobs.store });
+  const binding = await jobs.store.registerProjectGitBinding({ projectId: f.parent.project_id, repositoryId: f.repositoryId,
+    worktreeId: f.mainWorktreeId, branchName: "main", workspaceId: "workspace:integration" });
+  jobs.inspectRepository = (id, options) => manager.integrationInspectionForRepository(f.mainPath, id, options);
+  jobs.inspectMainIntegrationCompletion = input => manager.inspectMainIntegrationCompletion(input);
+  return { jobs, manager, binding };
+}
+
+test("one click merges selected unbound checkouts into project main without adopting them", async t => {
+  const f = await fixture(t);
+  const external = await addStandalone(f, "external");
+  const dirty = await addStandalone(f, "dirty");
+  const excluded = await addStandalone(f, "excluded");
+  await writeFile(join(dirty.path, "draft.txt"), "pending\n");
+  const { jobs, manager, binding } = await projectIntegrationJobs(f);
+  jobs.inspectCommitProtection = async () => ({ privateFiles: [], localSymlinkPaths: [] });
+  jobs.commitChanges = input => manager.commitIntegrationChanges(input);
+  const sources = [external, dirty];
+  const { candidate, job } = await startGraph(f, jobs, sources.map(tree => tree.worktreeId));
+  assert.deepEqual(candidate.plan.projectGitBinding, binding);
+  assert.equal(candidate.plan.items.find(item => item.worktreeId === dirty.worktreeId).commitStatus, "pending");
+  const result = await waitForTerminal(jobs, job.id);
+  assert.equal(result.status, "completed", result.error);
+  assert.equal(result.completionEvidence.mainWorktreeId, f.mainWorktreeId);
+  for (const tree of sources) {
+    const head = await git(tree.path, ["rev-parse", "HEAD"]);
+    await git(f.mainPath, ["merge-base", "--is-ancestor", head, "HEAD"]);
+    assert.equal(await jobs.store.getWorktreeProjectId(tree.worktreeId), null);
+  }
+  assert.equal(await git(f.mainPath, ["show", "HEAD:draft.txt"]), "pending");
+  const skipped = await git(excluded.path, ["rev-parse", "HEAD"]);
+  await assert.rejects(git(f.mainPath, ["merge-base", "--is-ancestor", skipped, "HEAD"]));
+});
+
 test("one click promotes two successive conflict resolutions to main on Session completion alone", { timeout: 60000 }, async t => {
   const f = await fixture(t);
   const sources = [];
@@ -722,14 +758,11 @@ test("one click promotes two successive conflict resolutions to main on Session 
   }
   await writeFile(join(f.mainPath, "base.txt"), "main\n");
   await git(f.mainPath, ["commit", "-am", "Diverge main"]);
-  const jobs = integrationJobs(f);
-  const manager = new GitWorkspaceManager({ store: jobs.store });
-  jobs.inspectRepository = (id, options) => manager.integrationInspectionForRepository(f.mainPath, id, options);
+  const { jobs, manager } = await projectIntegrationJobs(f);
   jobs.prepareConflictResolution = input => manager.prepareIntegrationConflictResolutionForRepository({
     ...input, workingDirectory: input.mainPath
   });
   jobs.inspectConflictResolution = input => manager.inspectIntegrationConflictResolutionForRepository(input);
-  jobs.inspectMainIntegrationCompletion = input => manager.inspectMainIntegrationCompletion(input);
 
   // Stub the Agent turn while exercising the real Git and job persistence paths.
   const sessionId = "session:resolve";

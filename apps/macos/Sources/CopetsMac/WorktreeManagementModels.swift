@@ -156,6 +156,7 @@ struct ManagedWorktree: Identifiable, Decodable, Equatable, Sendable {
     let path: String
     let isMain: Bool
     var isProjectMaintenance: Bool? = nil
+    var projectId: String? = nil
     var projectGitBinding: ClientWorktreeProjectBinding? = nil
     var isMaintenanceRoot: Bool { isMain || isProjectMaintenance == true }
     let availability: String

@@ -3,6 +3,26 @@ import Testing
 @testable import CorptieClientCore
 
 @Suite(.serialized) struct ClientWorktreeAPITests {
+    @Test func onlyOneClickIntegrationAllowsUnownedSourcesIntoAReadyMaintenanceTarget() throws {
+        typealias Binding = ClientWorktreeProjectBinding
+        let target = Binding(projectId: "p", worktreeId: "main", branchName: "main", revision: 2, status: "ready")
+        let other = Binding(projectId: "q", worktreeId: "alt", branchName: "alt", revision: 1, status: "ready")
+        let stale = Binding(projectId: "p", worktreeId: "main", branchName: "main", revision: 2, status: "unavailable")
+        for operation in ClientWorktreePlanOperation.allCases {
+            let allowed = Binding.allows(source: nil, target: target, targetID: "main", operation: operation)
+            #expect(allowed == (operation == .integrate))
+            #expect(!Binding.allows(source: other, target: target, targetID: "main", operation: operation))
+        }
+        #expect(!Binding.allows(source: nil, sourceProjectID: "q", target: target, targetID: "main", operation: .integrate))
+        #expect(!Binding.allows(source: nil, target: target, targetID: "task", operation: .integrate))
+        #expect(!Binding.allows(source: nil, target: stale, targetID: "main", operation: .integrate))
+        #expect(!Binding.allows(source: target, target: nil, targetID: "local", operation: .integrate))
+        #expect(Binding.allows(source: nil, target: nil, targetID: "local", operation: .integrate))
+        let unchecked = try JSONDecoder().decode(ClientBranchComparison.self,
+            from: Data(#"{"name":"alt","ahead":1,"behind":0,"isProjectMaintenance":true}"#.utf8))
+        #expect(!unchecked.isMergeSource(for: "main", dirty: false, isProjectMaintenance: false))
+    }
+
     @Test func maintenanceBranchesCannotBeMergeSourcesEvenWithPendingChanges() {
         let ahead = ClientBranchComparison(name: "release", ahead: 1, behind: 0)
         #expect(!ahead.isMergeSource(for: "main", dirty: true, isProjectMaintenance: true))

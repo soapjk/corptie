@@ -88,11 +88,28 @@ struct WorktreeIntegrationGraphTests {
         let dirtyProject = try JSONDecoder().decode(ManagedGitRepository.self, from: Data(dirtyJSON.utf8))
         let main = try #require(IntegrationBranchChoice.choices(in: dirtyProject).first)
         let behind = IntegrationBranchComparison(name: "main", ahead: 0, behind: 3)
-        #expect(main.shouldOffer(asSourceFor: "release", comparison: behind))
-        #expect(!main.shouldOffer(asSourceFor: "main", comparison: behind))
-        #expect(!choices[0].shouldOffer(asSourceFor: "release", comparison: behind))
-        #expect(choices[1].shouldOffer(asSourceFor: "main", comparison: .init(name: "release", ahead: 2, behind: 1)))
-        #expect(!choices[1].shouldOffer(asSourceFor: "main", comparison: nil))
+        #expect(main.shouldOffer(asSourceFor: choices[1], comparison: behind))
+        #expect(!main.shouldOffer(asSourceFor: main, comparison: behind))
+        #expect(!choices[0].shouldOffer(asSourceFor: choices[1], comparison: behind))
+        #expect(choices[1].shouldOffer(asSourceFor: choices[0], comparison: .init(name: "release", ahead: 2, behind: 1)))
+        #expect(!choices[1].shouldOffer(asSourceFor: choices[0], comparison: nil))
+    }
+
+    @Test func projectMergeOffersScannedUnboundBranchesWithAndWithoutCheckouts() throws {
+        let binding = #"{"projectId":"p","worktreeId":"main","branchName":"main","revision":1,"status":"ready"}"#
+        func tree(_ name: String, owner: String = "null", dirty: Bool = false) -> String {
+            #"{"worktreeId":"\#(name)","path":"/repo/\#(name)","isMain":\#(name == "main"),"projectGitBinding":\#(owner),"availability":"available","branchName":"\#(name)","dirty":\#(dirty),"isDetached":false,"isLocked":false,"state":"clean","changedFiles":[],"conflictFiles":[],"pendingIntegration":true,"associations":[]}"#
+        }
+        let rows = [tree("main", owner: binding), tree("task", owner: binding), tree("external"),
+                    tree("dirty", dirty: true), tree("other", owner: binding.replacingOccurrences(of: #""p""#, with: #""q""#))]
+        let json = #"{"repositoryId":"repo","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":4,"worktrees":[\#(rows.joined(separator: ","))],"branches":[{"name":"local","headOid":"c","pendingIntegration":true,"upstreamGone":false,"status":"no_upstream"}]}"#
+        let project = try JSONDecoder().decode(ManagedGitRepository.self, from: Data(json.utf8))
+        let choices = IntegrationBranchChoice.choices(in: project)
+        let main = try #require(choices.first)
+        let offered = choices.filter {
+            $0.shouldOffer(asSourceFor: main, comparison: .init(name: $0.name, ahead: $0.name == "dirty" ? 0 : 1, behind: 13))
+        }
+        #expect(offered.map(\.name) == ["task", "external", "dirty", "local"])
     }
 
     @Test func mainMergeEntryDoesNotDisableTheWholeRepositoryForHierarchicalMembers() throws {

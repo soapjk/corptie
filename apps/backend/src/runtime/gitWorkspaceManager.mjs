@@ -360,7 +360,7 @@ export class GitWorkspaceManager {
     const bindings = options.bindings ?? (expectedRepositoryId && await this.store.listProjectGitBindings?.(expectedRepositoryId)) ?? [];
     const inspectionLevel = normalizedInspectionLevel(options.inspectionLevel, options.activeWorkspaceId);
     const repositoryKey = expectedRepositoryId || `path:${absolutePath(workingDirectory)}`;
-    const cacheKey = `${repositoryKey}\0${options.readOnly ? "preview" : "live"}\0${inspectionLevel}\0${(options.worktreeIds ?? []).join(",")}\0${JSON.stringify([binding,bindings])}`;
+    const cacheKey = `${repositoryKey}\0${options.readOnly ? "preview" : "live"}\0${inspectionLevel}\0${(options.worktreeIds ?? []).join(",")}\0${JSON.stringify([binding,bindings,options.integrationSourceIds])}`;
     const reason = String(options.reason || "unspecified");
     this.inspectionMetrics.requests += 1;
     this.inspectionMetrics.reasons.set(reason, (this.inspectionMetrics.reasons.get(reason) ?? 0) + 1);
@@ -419,7 +419,13 @@ export class GitWorkspaceManager {
     const scoped = selectWorktreesForInspection(snapshot.worktrees, options, main.worktreeId);
     const selectedWorktrees = binding && !String(options.inspectionLevel).startsWith("session:")
       ? await asyncFilter(scoped, async row => {
-        if (row.worktreeId === binding.worktreeId || await ownerOf(row.worktreeId) === binding.projectId) return true;
+        if (row.worktreeId === binding.worktreeId) return true;
+        const owner = await ownerOf(row.worktreeId);
+        if (owner === binding.projectId) return true;
+        // Only explicitly selected integration sources may lack an owner.
+        // Other operations and implicit Task dependencies keep their own scope.
+        if (options.inspectionLevel === "integration" && owner === null
+          && options.integrationSourceIds?.includes(row.worktreeId) && !maintenanceBinding(bindings, row)) return true;
         // The scoped snapshot can also contain the physical main checkout.
         // Reject only explicitly requested, existing participants outside the project.
         if (options.inspectionLevel === "integration" && participants.has(row.worktreeId) && row.availability === "available") {
@@ -447,7 +453,7 @@ export class GitWorkspaceManager {
         const baseline = comparison ? targets.get(comparison.worktreeId) : main;
         worktree = { ...worktree, ...(projectId ? { projectId } : {}),
           ...(protectedBy ? { isProjectMaintenance: true } : {}),
-          ...(comparison ? { projectGitBinding: comparison } : {}) };
+          ...(comparison && projectId ? { projectGitBinding: comparison } : {}) };
         const sessions = managementSessions ? (managementSessions.get(worktree.worktreeId) ?? [])
           : (await asyncFilter(await this.store.listLogicalSessionsByWorkspaceId(worktree.worktreeId),async (session) => Boolean((await this.store.getSession(session.legacySessionId)))))
           .map((session) => ({
@@ -596,6 +602,7 @@ export class GitWorkspaceManager {
     const status = await this.repositoryStatusForPath(workingDirectory, expectedRepositoryId, {
       ...(options.projectId !== undefined && {projectId:options.projectId}),
       ...(options.projectGitBinding !== undefined && {projectGitBinding:options.projectGitBinding}),
+      ...(options.integrationSourceIds && { integrationSourceIds: options.integrationSourceIds }),
       includeDiffStat: false,
       inspectionLevel: "integration",
       reason: options.reason ?? "integration_preflight",

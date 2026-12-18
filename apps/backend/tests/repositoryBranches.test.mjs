@@ -118,7 +118,7 @@ test("branch inventory and remote operations preserve a checkout-free branch thr
 });
 
 test("source comparison follows the selected local target, including checkout-free branches", async t => {
-  const {root, compare} = await setup(t);
+  const {root, compare, store} = await setup(t);
   await git(root, "branch", "release/old");
   await git(root, "commit", "--allow-empty", "-m", "advance");
   assert.deepEqual(await compare("main"), [
@@ -127,5 +127,7 @@ test("source comparison follows the selected local target, including checkout-fr
   assert.deepEqual(await compare("release/old"), [
     {name:"main", ahead:1, behind:0}, {name:"release/old", ahead:0, behind:0}
   ]);
+  store.listProjectGitBindings = () => [{ branchName: "release/old", status: "unavailable" }];
+  assert.equal((await compare("main")).find(branch => branch.name === "release/old").isProjectMaintenance, true);
   await assert.rejects(compare("HEAD"), {code:"BRANCH_NOT_FOUND"});
 });

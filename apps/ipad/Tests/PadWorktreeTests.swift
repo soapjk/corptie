@@ -351,6 +351,7 @@ struct PadWorktreeTests {
         let json = #"{"repositoryId":"repo","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":3,"worktrees":["#
             + rows.joined(separator: ",") + "]}"
         let inventory = try JSONDecoder().decode(ClientManagedGitRepository.self, from: Data(json.utf8))
+        #expect(PadWorktreePlanScope.main.candidates(in: inventory).map(\.worktreeId) == ["task", "external", "peer"])
         #expect(PadWorktreePlanDefaults.sources(in: inventory) == ["task"])
         #expect(PadWorktreePlanDefaults.targets(in: inventory, operation: .synchronize).map(\.worktreeId) == ["main", "external", "peer"])
         #expect(PadWorktreePlanScope.custom.candidates(in: inventory, targetID: "external").map(\.worktreeId) == ["peer"])

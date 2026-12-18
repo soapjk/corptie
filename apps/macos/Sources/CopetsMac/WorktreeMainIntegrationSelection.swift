@@ -8,9 +8,12 @@ struct IntegrationBranchChoice: Identifiable {
     let worktree: ManagedWorktree?
     let pendingIntegration: Bool
 
-    func shouldOffer(asSourceFor target: String, comparison: IntegrationBranchComparison?) -> Bool {
-        guard let comparison, comparison.name == name else { return false }
-        return comparison.isMergeSource(for: target, dirty: worktree?.dirty == true,
+    func shouldOffer(asSourceFor target: Self, comparison: IntegrationBranchComparison?) -> Bool {
+        guard let comparison, comparison.name == name,
+              ClientWorktreeProjectBinding.allows(source: worktree?.projectGitBinding, sourceProjectID: worktree?.projectId,
+                target: target.worktree?.projectGitBinding, targetID: target.worktree?.worktreeId, operation: .integrate)
+        else { return false }
+        return comparison.isMergeSource(for: target.name, dirty: worktree?.dirty == true,
                                         isProjectMaintenance: worktree?.isProjectMaintenance == true)
     }
 
@@ -56,11 +59,7 @@ struct WorktreeMainIntegrationSelection: View {
 
     private var sources: [IntegrationBranchChoice] {
         guard comparedTarget == targetID, let target = choices.first(where: { $0.id == targetID }) else { return [] }
-        return choices.filter { branch in
-            ClientWorktreeProjectBinding.allows(source: branch.worktree?.projectGitBinding,
-                target: target.worktree?.projectGitBinding, targetID: target.worktree?.worktreeId)
-                && branch.shouldOffer(asSourceFor: targetID, comparison: comparisons[branch.name])
-        }
+        return choices.filter { $0.shouldOffer(asSourceFor: target, comparison: comparisons[$0.name]) }
     }
 
     private func refresh(_ target: String) async {

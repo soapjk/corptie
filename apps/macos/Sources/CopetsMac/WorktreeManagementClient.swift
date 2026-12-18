@@ -727,8 +727,8 @@ final class WorktreeManagementClient: ObservableObject {
         let main = inventory.worktrees.first { $0.worktreeId == inventory.mainWorktreeId }
         let sources = inventory.worktrees.filter {
             !$0.isMaintenanceRoot && $0.availability == "available" && ($0.pendingIntegration || $0.hierarchy != nil)
-                && ClientWorktreeProjectBinding.allows(source: $0.projectGitBinding,
-                    target: main?.projectGitBinding, targetID: inventory.mainWorktreeId)
+                && ClientWorktreeProjectBinding.allows(source: $0.projectGitBinding, sourceProjectID: $0.projectId,
+                    target: main?.projectGitBinding, targetID: inventory.mainWorktreeId, operation: .integrate)
         }.map(\.worktreeId)
         guard !sources.isEmpty else { await prepareCandidate(body: .automatic); return }
         await prepareMainIntegration(sourceWorktreeIds: sources)
