@@ -202,7 +202,9 @@ struct SessionSyncTests {
     }
 
     @Test func voiceCommandCarriesOnlyAnUploadReferenceAndChecksTheModel() async throws {
-        let clip = try #require(ClientVoiceClip(pcm16: Data(repeating: 17, count: 48_000), model: "voice"))
+        // One full chunk including the WAV header. PCM16 samples of -1 maximize "/" in Base64.
+        let pcm = Data(repeating: 0xff, count: 512 * 1024 - 44)
+        let clip = try #require(ClientVoiceClip(pcm16: pcm, model: "voice"))
         let sha = SHA256.hash(data: clip.data).map { String(format: "%02x", $0) }.joined()
         let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { request in
@@ -228,6 +230,7 @@ struct SessionSyncTests {
                         #expect(body["fileName"] as? String == (uploadID == "request_voice-0" ? "test.png" : "voice.wav"))
                     } else {
                         #expect(request.httpMethod == "PUT")
+                        #expect(data.count <= 720 * 1024)
                         #expect(body["dataBase64"] as? String == clip.data.base64EncodedString())
                     }
                     #expect(body["sha256"] as? String == sha)
