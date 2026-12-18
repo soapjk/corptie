@@ -357,6 +357,19 @@ final class NativeTimelineLayoutCache {
         }
     }
 
+    // A lone table has no width-dependent text outside its document.
+    // Mixed replies still measure their prose on every sampled width.
+    private func canClipTableToLane(_ blocks: [Layout.RichBlock], for row: AppKitChatTimelineRow,
+                                    skin: ConversationSkin) -> Bool {
+        guard blocks.count == 1, case let .table(_, table, _) = blocks[0], !table.exceedsDisplayBudget else {
+            return false
+        }
+        return row.nativeStyle == .agent && row.contentSurfaceRole == .assistant && skin.surface(for: .assistant) != .legacy
+            && row.images.isEmpty && row.actions.isEmpty && row.memoryMarkers.isEmpty
+            && row.scheduledTrigger == nil && row.executionPlan == nil && row.userInput == nil
+            && row.coordinationProgress == nil && row.messageHandlers?.isEmpty != false
+    }
+
     /// Attach an exact-width body to the existing host. AppKit still sizes
     /// the variable header, actions and status chrome using its constraints.
     func preparedBody(for row: AppKitChatTimelineRow, skin: ConversationSkin,
@@ -398,10 +411,7 @@ final class NativeTimelineLayoutCache {
         layout.sourceSessionID = row.sessionID
         layout.naturalWidthMetrics = metrics
         layout.timeSeparatorHeight = skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0
-        if rich.count == 1, case .table(_, let table, _) = rich[0], !table.exceedsDisplayBudget,
-           row.nativeStyle == .agent, row.contentSurfaceRole == .assistant, skin.surface(for: .assistant) != .legacy,
-           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty, row.attachedFailures.isEmpty,
-           row.messageHandlers?.isEmpty != false { layout.canClipTableToLane = true }
+        layout.canClipTableToLane = canClipTableToLane(rich, for: row, skin: skin)
         return layout
     }
 
@@ -522,15 +532,7 @@ final class NativeTimelineLayoutCache {
             rawStatusHeight: 0, rowHeight: 0)
         content.heldTableWidth = heldTableWidth
         content.chartPlots = reusable?.chartPlots ?? [:]
-        // A lone table has no width-dependent text outside its document.
-        // Mixed replies still measure their prose on every sampled width.
-        if rich.count == 1, case let .table(_, table, _) = rich[0], !table.exceedsDisplayBudget,
-           row.nativeStyle == .agent, row.contentSurfaceRole == .assistant, skin.surface(for: .assistant) != .legacy,
-           row.images.isEmpty, row.actions.isEmpty, row.memoryMarkers.isEmpty,
-           row.scheduledTrigger == nil, row.executionPlan == nil, row.userInput == nil,
-           row.coordinationProgress == nil, row.messageHandlers?.isEmpty != false {
-            content.canClipTableToLane = true
-        }
+        content.canClipTableToLane = canClipTableToLane(rich, for: row, skin: skin)
         content.naturalWidthMetrics = naturalWidthMetrics
         content.sourceIdentity = identity
         content.sourceSessionID = row.sessionID

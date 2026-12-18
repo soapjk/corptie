@@ -379,6 +379,12 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             window.layoutIfNeeded()
             await settleMainQueue()
             host.layoutSubtreeIfNeeded()
+            // The message renderer prepares the table off the main queue.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while markdownViewport(in: host) == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+                host.layoutSubtreeIfNeeded()
+            }
             let table = try XCTUnwrap(markdownViewport(in: host))
             let visible = table.convert(table.bounds, to: host)
             XCTAssertEqual(host.bounds.width, width, accuracy: 1)

@@ -54,6 +54,26 @@ final class MessageTextCardMigrationTests: XCTestCase {
             showsHeader: header, contextTimestamp: "12:34")
     }
 
+    func testPreparedAndIntrinsicLayoutsOnlyClipStandaloneTables() async throws {
+        let cache = NativeTimelineLayoutCache.shared
+        let renderer = ConversationMessageRenderer()
+        let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+        let plain = row(table)
+        var marked = plain
+        marked.memoryMarkers = [.init(itemID: marked.id, count: 1)]
+        let mixed = row("Summary\n\n" + table, id: "mixed")
+        for (model, canClip) in [(plain, true), (marked, false), (mixed, false)] {
+            let intrinsic = cache.intrinsicContent(for: model, columnWidth: 480, skin: .codexFlat)
+            let content = try await renderer.prepare(.init(sessionID: "tables", messageID: model.id,
+                text: model.nativeText, style: .agent, typography: intrinsic.typography))
+            let snapshot = try await renderer.layout(content, width: intrinsic.cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
+            let prepared = cache.preparedBody(for: model, skin: .codexFlat, typography: intrinsic.typography,
+                width: intrinsic.cardWidth, metrics: try XCTUnwrap(intrinsic.naturalWidthMetrics), snapshot: snapshot)
+            XCTAssertEqual(intrinsic.canClipTableToLane, canClip)
+            XCTAssertEqual(prepared.canClipTableToLane, canClip)
+        }
+    }
+
     func testWorkerRejectsReusedCellAndAppliesLatestWidthWithSelectableLinks() async throws {
         _ = NSApplication.shared
         let cell = AppKitSharedMessageTextCell(identifier: .init("async-message"))
