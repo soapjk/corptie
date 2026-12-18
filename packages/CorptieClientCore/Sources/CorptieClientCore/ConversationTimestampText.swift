@@ -17,6 +17,14 @@ public enum ConversationTimestampText {
 
     public static func date(from createdAt: String) -> Date? { parser.date(from: createdAt) }
 
+    // Timeline projections parse many timestamps at once. Use the value
+    // parsers on the hot path, keeping the formatter for legacy inputs.
+    private static let standardDate = Date.ISO8601FormatStyle()
+    private static let fractionalDate = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    static func projectionDate(from value: String) -> Date? {
+        (try? standardDate.parse(value)) ?? (try? fractionalDate.parse(value)) ?? date(from: value)
+    }
+
     private static let parser = TimestampParser()
 }
 

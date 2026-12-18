@@ -8,6 +8,62 @@ import CorptieConversation
 
 @MainActor
 final class ConversationNativeRowBuilderTests: XCTestCase {
+    func testAutomationGroupPreservesScrollAnchorsAndProjectsOnlyDisclosedReceipts() throws {
+        let messages: [CodexThreadItem] = try (0..<6).map { n in
+            var receipt: [String: Any] = ["schemaVersion": 1, "revision": "e\(n)",
+                "plan": ["original": "private", "message": "read results \(n)"]]
+            if n % 2 == 1 { receipt["execution"] = ["status": "running", "original": "private"] }
+            let fields: [String: Any] = ["id": "a\(n)", "turnId": "a\(n)", "text": "", "type": "automationEvent",
+                "automationId": "job\(n / 2)", "automationName": "验证结束", "automationReceipt": receipt]
+            let mobile = try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+            return CodexThreadItem(syncMessage: mobile)
+        }
+        XCTAssertEqual(messages.map(\.automationId), ["job0", "job0", "job1", "job1", "job2", "job2"])
+        let body = try item(["id": "answer", "turnId": "real"])
+        var snapshot = SessionTimelineSnapshot(id: "thread", title: "Session", source: nil, cwd: nil,
+            createdAt: "now", updatedAt: "now", turnCount: 7, items: [body] + messages)
+        let cache = makeDetailDisplayCache(for: snapshot, sessionId: "s", visibleMessageLimit: 2)
+        XCTAssertEqual(cache.displayEntries.map(\.id), ["message:answer", "message:a0"])
+        let entry = try XCTUnwrap(cache.displayEntries.last)
+        let group = try XCTUnwrap(entry.automationGroup)
+        XCTAssertEqual(group.items, messages)
+        let restored = makeDetailDisplayCache(for: snapshot, sessionId: "s", visibleMessageLimit: 1,
+                                              restorationAnchorRowID: "message:a5")
+        XCTAssertEqual(restored.restorationAnchorRowID, entry.id)
+        let collapsed = builder().nativeAppKitRow(entry, expandedTurnIds: [])
+        XCTAssertTrue(MacSharedMessageTextCard.supports(collapsed))
+        XCTAssertNil(collapsed.scheduledTrigger)
+        XCTAssertEqual(collapsed.automationDisclosure?.children.count, 0)
+        XCTAssertEqual(collapsed.nativeText, "")
+        var expanded = Set<String>()
+        group.toggle(group.key, in: &expanded)
+        let open = builder().nativeAppKitRow(entry, expandedTurnIds: expanded)
+        XCTAssertEqual(open.automationDisclosure?.children.count, 3)
+        XCTAssertNotEqual(collapsed.contentRevision, open.contentRevision)
+        let target = try XCTUnwrap(group.reveal("a5", in: &expanded))
+        let focused = builder().nativeAppKitRow(entry, expandedTurnIds: expanded)
+        XCTAssertNotEqual(focused.contentRevision, open.contentRevision)
+        XCTAssertEqual(focused.contentRevision, builder().appKitContentRevision(entry,
+            expandedTurnIds: expanded.union(["another-turn", "scheduled-trigger:other", "automation-group:other"])))
+        let children = try XCTUnwrap(focused.automationDisclosure?.children)
+        XCTAssertEqual(children.count, 5)
+        let detail = try XCTUnwrap(children.first { $0.id == target })
+        XCTAssertEqual(detail.scheduledTrigger?.isExpanded, true)
+        XCTAssertEqual(detail.processParentID, entry.id)
+        XCTAssertTrue(detail.copyText.contains("read results 5"))
+        XCTAssertFalse(detail.copyText.contains("private"))
+
+        snapshot.items.append(try item(["id": "reply", "turnId": "ending"]))
+        let before = makeDetailDisplayCache(for: snapshot, sessionId: "s", visibleMessageLimit: 3)
+        snapshot.items[2].automationRunError = "failed"
+        XCTAssertNil(DetailIncrementalProjection(cache: before).project(for: snapshot,
+            sessionId: "s", visibleMessageLimit: 3), "An earlier receipt change must not leave a stale summary")
+        let after = makeDetailDisplayCache(for: snapshot, sessionId: "s", visibleMessageLimit: 3)
+        let changed = builder().nativeAppKitRow(after.displayEntries[1], expandedTurnIds: [])
+        XCTAssertNotEqual(changed.contentRevision, collapsed.contentRevision)
+        XCTAssertEqual(changed.automationDisclosure?.control.alerts.count, 1)
+    }
+
     func testVoiceRowPreservesMessageIdentityAndCannotReplayWithdrawnAudio() throws {
         let json = #"{"id":"clip:1","turnId":"t","type":"userMessage","text":"compare","audio":[{"sampleCount":24001},{"sampleCount":6000}]}"#
         let message = try JSONDecoder().decode(ClientMessage.self, from: Data(json.utf8))

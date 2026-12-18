@@ -973,6 +973,17 @@ struct ConversationView: View {
         ]
         let currentTurn = workspace.syncTurn
         for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
+            if let group = entry.automationGroup {
+                for id in workspace.automationRows.ids[entry.id] ?? [] {
+                    guard let row = workspace.automationRows.byID[id]?.row else { continue }
+                    if case .record(let index) = row.content {
+                        result[id] = .init(messages: [group.items[index]], expanded: row.expanded)
+                    } else {
+                        result[id] = .init(decoration: "automation-\(row.hashValue)", expanded: row.expanded)
+                    }
+                }
+                continue
+            }
             let messages: [ClientMessage]
             let canFork: Bool
             switch entry.kind {
@@ -989,7 +1000,9 @@ struct ConversationView: View {
                     + ($0.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] } ?? "")
             }.joined(separator: "|") + ":\(connection.connected):\(connection.busy):\(scenePhase == .active)"
             result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
-                expanded: expandedProcessEntryIDs.contains(entry.id),
+                expanded: expandedProcessEntryIDs.contains(entry.id) || (messages.first.map {
+                    $0.type == "automationEvent" && workspace.automationDisclosures.contains(ConversationAutomationRow.detailKey($0.id))
+                } ?? false),
                 canRespond: workspace.capabilities?.collaborationConfirmation?.available == true, canFork: canFork,
                 executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), failureDetail: entry.processFailureDetail, replyState: entry.processReplyState,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
@@ -999,8 +1012,15 @@ struct ConversationView: View {
     }
 
     private var visibleTimelineEntryIDs: [String] {
-        if dismissedDeliveryNoticeIDs.isEmpty { return workspace.displayEntries.map(\.id) }
-        return workspace.displayEntries.compactMap { dismissedDeliveryNoticeIDs.contains($0.id) ? nil : $0.id }
+        if dismissedDeliveryNoticeIDs.isEmpty && workspace.automationRows.ids.isEmpty {
+            return workspace.displayEntries.map(\.id)
+        }
+        var ids: [String] = []
+        for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
+            if let group = workspace.automationRows.ids[entry.id] { ids.append(contentsOf: group) }
+            else { ids.append(entry.id) }
+        }
+        return ids
     }
 
     private func locateReplyAction(_ reply: ConversationMessageReply?) -> (() -> Void)? {
@@ -1030,6 +1050,22 @@ struct ConversationView: View {
                     Color.clear.frame(height: 1)
                 }
             }.frame(width: width)
+        } else if let child = workspace.automationRows.byID[id],
+                  let group = workspace.displayEntryByID[child.parentID]?.automationGroup {
+            Group {
+                if case .record(let index) = child.row.content {
+                    PadSpecialEventCard(message: group.items[index], receiptExpanded: Binding(
+                        get: { child.row.expanded }, set: { _ in workspace.toggleAutomation(id) }))
+                } else {
+                    ConversationAutomationDisclosure(row: child.row, laneWidth: width) {
+                        workspace.toggleAutomation(id)
+                    }
+                }
+            }
+            .id(id)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(id == (workspace.displayEntries.last.flatMap { workspace.automationRows.ids[$0.id]?.last })
+                ? "conversation-latest-entry" : "conversation-entry-\(id)")
         } else if let entry = workspace.displayEntryByID[id] {
             VStack(spacing: 0) {
                         switch entry.kind {
@@ -1055,7 +1091,9 @@ struct ConversationView: View {
                             } else if message.presentationKind == .automationEvent
                                         || message.presentationKind == .systemEvent
                                         || message.presentationKind == .unknown {
-                                PadSpecialEventCard(message: message)
+                                PadSpecialEventCard(message: message, receiptExpanded: message.isAutomationReceipt
+                                    ? Binding(get: { workspace.automationDisclosures.contains(ConversationAutomationRow.detailKey(message.id)) },
+                                              set: { _ in workspace.toggleAutomation(id) }) : nil)
                             } else if message.type == "userInput" {
                                 PadUserInputCard(message: message, connection: connection, sessionID: sessionID,
                                     onSubmitted: {
@@ -1133,7 +1171,7 @@ struct ConversationView: View {
             for _ in 0..<20 {
                 guard !Task.isCancelled, readingScope == scope, workspace.selection == sessionID else { return }
                 if let target = saved.resolvingRowID(workspace.resolveTimelineRowID).entryID,
-                   workspace.displayEntryByID[target] != nil { break }
+                   workspace.displayEntryByID[target] != nil || workspace.automationRows.byID[target] != nil { break }
                 guard !connection.busy, !workspace.isLoadingEarlier,
                       let cursor = workspace.historyRequestCursor else { break }
                 await workspace.loadEarlierMessagesIfNeeded(connection)
@@ -1141,7 +1179,7 @@ struct ConversationView: View {
             }
             guard !Task.isCancelled, readingScope == scope, workspace.selection == sessionID else { return }
             if let target = saved.resolvingRowID(workspace.resolveTimelineRowID).entryID,
-               workspace.displayEntryByID[target] != nil {
+               workspace.displayEntryByID[target] != nil || workspace.automationRows.byID[target] != nil {
                 savedNativePosition = saved.resolvingRowID(workspace.resolveTimelineRowID)
             } else {
                 preserveSavedPosition = workspace.historyRequestCursor != nil
@@ -2142,6 +2180,7 @@ private struct PadCollaborationCard: View {
 
 private struct PadSpecialEventCard: View {
     let message: ClientMessage
+    var receiptExpanded: Binding<Bool>? = nil
     @Environment(\.locale) private var locale
     private var words: ConversationEventText { .init(languageCode: locale.identifier) }
 
@@ -2161,7 +2200,7 @@ private struct PadSpecialEventCard: View {
         if message.presentationKind == .automationEvent, let receipt = message.automationReceipt {
             ConversationAutomationReceiptCard(title: title, receipt: receipt, languageCode: locale.identifier,
                 conditionInterval: message.automationConditionCheckIntervalSeconds,
-                processInterval: message.automationProcessPollIntervalSeconds)
+                processInterval: message.automationProcessPollIntervalSeconds, messageExpanded: receiptExpanded)
                 .frame(maxWidth: ConversationAutomationReceiptCard.maximumWidth, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("conversation-special-event")

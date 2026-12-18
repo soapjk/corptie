@@ -199,15 +199,11 @@ public enum ConversationReplyProgressProjection {
         var startedAt: Date?
         var executionStartedAt: Date?
         var endedAt: Date?
-        // Value-style parsing avoids ISO8601DateFormatter's lock/ICU cost per
-        // event. Cache repeated whole-reply bounds only for this projection.
-        let standardDate = Date.ISO8601FormatStyle()
-        let fractionalDate = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        // Cache repeated whole-reply bounds only for this projection.
         var parsedDates: [String: Date] = [:]
         func parseDate(_ value: String) -> Date? {
             if let cached = parsedDates[value] { return cached }
-            let date = (try? standardDate.parse(value)) ?? (try? fractionalDate.parse(value))
-                ?? ConversationTimestampText.date(from: value)
+            let date = ConversationTimestampText.projectionDate(from: value)
             if let date { parsedDates[value] = date }
             return date
         }

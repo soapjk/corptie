@@ -49,8 +49,37 @@ struct ConversationNativeRowBuilder {
 
     func nativeAppKitRow(
         _ entry: ChatDisplayEntry,
-        expandedTurnIds: Set<String>
+        expandedTurnIds: Set<String>,
+        recordRowID: String? = nil
     ) -> AppKitChatTimelineRow {
+        if let group = entry.automationGroup {
+            let controls = group.rows(expanded: expandedTurnIds)
+            func button(_ control: ConversationAutomationRow, revision: Int) -> AppKitChatTimelineRow {
+                var row = AppKitChatTimelineRow(id: control.id, contentRevision: revision, nativeText: "",
+                    copyText: "", nativeStyle: .agent, title: "", metadata: "",
+                    expandableTurnId: control.key, isExpanded: control.expanded)
+                row.isSystemNotice = true
+                return row
+            }
+            var header = button(controls[0], revision: appKitContentRevision(entry, expandedTurnIds: expandedTurnIds))
+            let children = controls.dropFirst().map { control -> AppKitChatTimelineRow in
+                var child: AppKitChatTimelineRow
+                if case .record(let index) = control.content {
+                    child = nativeAppKitRow(.init(kind: .message(group.items[index])),
+                        expandedTurnIds: expandedTurnIds, recordRowID: control.id)
+                } else {
+                    var hash = Hasher()
+                    hash.combine(AppLanguageController.shared.languageCode)
+                    hash.combine(control)
+                    child = button(control, revision: hash.finalize())
+                    child.automationDisclosure = MacAutomationDisclosure(control)
+                }
+                child.processParentID = entry.id
+                return child
+            }
+            header.automationDisclosure = MacAutomationDisclosure(controls[0], children: children)
+            return header
+        }
         if entry.mediaItems.count > 1 {
             let rows = entry.mediaItems.map { nativeAppKitRow(.init(kind: .message($0)), expandedTurnIds: expandedTurnIds) }
             var row = rows[0]
@@ -300,7 +329,7 @@ struct ConversationNativeRowBuilder {
             showsHeader = false
         }
         var row = AppKitChatTimelineRow(
-            id: entry.id,
+            id: recordRowID ?? entry.id,
             contentRevision: appKitContentRevision(entry, expandedTurnIds: expandedTurnIds),
             nativeText: text,
             rawStatusText: rawStatusText,
@@ -551,6 +580,12 @@ struct ConversationNativeRowBuilder {
         expandedTurnIds: Set<String>
     ) -> Int {
         var hasher = Hasher()
+        if let group = entry.automationGroup {
+            hasher.combine(group.revision)
+            hasher.combine(AppLanguageController.shared.languageCode)
+            hasher.combine(group.disclosureKeys(in: expandedTurnIds))
+            return hasher.finalize()
+        }
         if case .message(let item) = entry.kind,
            let reply = item.renderedReplyAssociation {
             hasher.combine(reply.requestId)
@@ -633,6 +668,7 @@ struct ConversationNativeRowBuilder {
         signatureParts.append(item.withdrawalAvailable == true ? "withdrawable" : "")
         signatureParts.append(item.timelineIsWithdrawn ? "withdrawn" : "")
         signatureParts.append(item.messageOrigin ?? "")
+        signatureParts.append(item.automationId ?? "")
         signatureParts.append(item.automationName ?? "")
         signatureParts.append(item.automationRunStatus ?? "")
         signatureParts.append(item.automationReceipt?.revision ?? "")

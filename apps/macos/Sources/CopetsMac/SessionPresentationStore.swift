@@ -45,6 +45,7 @@ struct PreparedRowsContext: Equatable {
 @MainActor
 final class SessionPresentationState: ObservableObject {
     @Published fileprivate(set) var cache: DetailDisplayCache?
+    var automationDisclosures: Set<String> = []
     init(cache: DetailDisplayCache?) { self.cache = cache }
 }
 

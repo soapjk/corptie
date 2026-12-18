@@ -52,6 +52,60 @@ final class SDKProductionCardTests: XCTestCase {
         return image
     }
 
+    func testAutomationGroupUsesOneCompactRowAndExposesFailuresAtNarrowWidths() async throws {
+        _ = NSApplication.shared
+        let builder = ConversationNativeRowBuilder(sessionTitle: "Test", workingDirectory: nil, allowsFork: false,
+                                                   forkUnavailableReason: nil, imageURL: { _ in nil })
+        func make(_ count: Int, failures: Int = 0) throws -> AppKitChatTimelineRow {
+            let entries: [ChatDisplayEntry] = try (0..<count).map { index in
+                let status = index >= count - failures ? "failed" : "running"
+                let fields: [String: Any] = ["id": "id\(index)", "type": "automationEvent", "text": "",
+                    "automationId": "job\(index)", "automationName": "自动化验证",
+                    "automationRunStatus": status, "automationRunId": "run\(index)",
+                    "automationEventType": "ScheduledSessionRunStarted"]
+                let data = try JSONSerialization.data(withJSONObject: fields)
+                let message = try JSONDecoder().decode(ClientMessage.self, from: data)
+                return ChatDisplayEntry(kind: .message(CodexThreadItem(syncMessage: message)))
+            }
+            let projected = ConversationAutomationGroup.grouping(entries)
+            XCTAssertEqual(projected.count, 1)
+            return builder.nativeAppKitRow(try XCTUnwrap(projected.first), expandedTurnIds: [])
+        }
+        let short = try make(3), large = try make(1_000), failed = try make(3, failures: 1)
+        let widespread = try make(100, failures: 100)
+        let summary = try XCTUnwrap(short.automationDisclosure?.control)
+        let alert = try XCTUnwrap(failed.automationDisclosure?.control)
+        let alerts = try XCTUnwrap(widespread.automationDisclosure?.control)
+        for scheme in [ColorScheme.light, .dark] {
+            let compact = try receiptImage("group-\(scheme)", width: 360, scheme: scheme) {
+                ConversationAutomationDisclosure(row: summary, laneWidth: 360, toggle: {})
+            }
+            XCTAssertGreaterThan(compact.height, 36)
+            XCTAssertLessThanOrEqual(compact.height, 76)
+            let error = try receiptImage("group-alert-\(scheme)", width: 245, scheme: scheme) {
+                ConversationAutomationDisclosure(row: alert, laneWidth: 245, toggle: {})
+                    .environment(\.dynamicTypeSize, .accessibility2)
+            }
+            XCTAssertGreaterThan(error.height, compact.height)
+            let many = try receiptImage("group-many-alerts-\(scheme)", width: 245, scheme: scheme) {
+                ConversationAutomationDisclosure(row: alerts, laneWidth: 245, toggle: {})
+            }
+            XCTAssertGreaterThan(many.height, compact.height)
+            XCTAssertLessThan(many.height, 320)
+        }
+        let harness = ProductionSDKHarness(row: short, skin: .codexFlat)
+        defer { harness.window.contentView = nil }
+        await harness.settle()
+        let height = harness.height
+        XCTAssertGreaterThan(height, 20)
+        XCTAssertLessThan(height, 65)
+        await harness.replace(large)
+        XCTAssertEqual(harness.height, height, accuracy: 2)
+        XCTAssertEqual(large.automationDisclosure?.children.count, 0)
+        await harness.replace(failed)
+        XCTAssertGreaterThan(harness.height, height)
+    }
+
     func testCompactAutomationReceiptsKeepQueueAndPolicyOffTheSummary() throws {
         _ = NSApplication.shared
         let created = "2026-12-15T13:12:04Z"

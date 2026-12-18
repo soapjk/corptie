@@ -588,6 +588,24 @@ struct PadProcessRows {
     let phases: [ExecutionPhase]
 }
 
+/// The history window counts a group once. Its visible children use the same
+/// native scrolling, reuse and measurement paths as independent messages.
+struct PadAutomationRows {
+    struct Child {
+        let parentID: String
+        let row: ConversationAutomationRow
+    }
+    var byID: [String: Child] = [:]
+    var ids: [String: [String]] = [:]
+
+    mutating func set(_ group: ConversationAutomationGroup<ClientMessage>, parent: String, expanded: Set<String>) {
+        for id in ids[parent] ?? [] { byID[id] = nil }
+        let rows = group.rows(expanded: expanded)
+        ids[parent] = rows.map(\.id)
+        for row in rows { byID[row.id] = Child(parentID: parent, row: row) }
+    }
+}
+
 @MainActor @Observable
 final class PadWorkspace {
     var projects: [ClientProject] = []
@@ -761,6 +779,9 @@ final class PadWorkspace {
     private(set) var processReplyBounds: [String: ConversationReplyProgressProjection.ReplyBounds] = [:]
     private(set) var replyQuestions: [String: String] = [:]
     private(set) var timelineRowAliases: [String: String] = [:]
+    private(set) var automationRows = PadAutomationRows()
+    private(set) var automationDisclosures: Set<String> = []
+    @ObservationIgnored private var disclosuresBySession: [String: Set<String>] = [:]
     @ObservationIgnored private var projectedSessionID: String?
     @ObservationIgnored private var projectedChecklistOwnerID: String?
     @ObservationIgnored private var projectedChecklistTaskID: String?
@@ -850,7 +871,37 @@ final class PadWorkspace {
     }
 
     func resolveTimelineRowID(_ rowID: String) -> String? {
-        PadTimelineReadingPosition.resolve(rowID) { timelineRowAliases[$0] }
+        if automationRows.byID[rowID] != nil { return rowID }
+        return PadTimelineReadingPosition.resolve(rowID) { timelineRowAliases[$0] }
+    }
+
+    func toggleAutomation(_ id: String) {
+        if let child = automationRows.byID[id], let group = displayEntryByID[child.parentID]?.automationGroup {
+            group.toggle(child.row.key, in: &automationDisclosures)
+            updateAutomationRows(group, parent: child.parentID)
+        } else if let entry = displayEntryByID[id], case .message(let message) = entry.kind,
+                  message.isAutomationReceipt {
+            let key = ConversationAutomationRow.detailKey(message.id)
+            if automationDisclosures.remove(key) == nil { automationDisclosures.insert(key) }
+        }
+    }
+
+    private func updateAutomationRows(_ group: ConversationAutomationGroup<ClientMessage>, parent: String) {
+        let previous = automationRows.ids[parent] ?? []
+        automationRows.set(group, parent: parent, expanded: automationDisclosures)
+        var aliases = timelineRowAliases
+        for id in previous where automationRows.byID[id] == nil { aliases[id] = parent }
+        for id in automationRows.ids[parent] ?? [] where id != parent {
+            aliases[id] = nil
+        }
+        if aliases != timelineRowAliases { timelineRowAliases = aliases }
+    }
+
+    private func revealAutomation(_ messageID: String, in rowID: String) -> String {
+        guard let group = displayEntryByID[rowID]?.automationGroup,
+              let target = group.reveal(messageID, in: &automationDisclosures) else { return rowID }
+        updateAutomationRows(group, parent: rowID)
+        return target
     }
 
     func saveReadingPosition(_ position: PadTimelineReadingPosition,
@@ -861,7 +912,8 @@ final class PadWorkspace {
         var records = defaults.data(forKey: key)
             .flatMap { try? JSONDecoder().decode([String: PadTimelineReadingPosition].self, from: $0) } ?? [:]
         var record = position
-        if sessionID == selection, let id = record.entryID, let entry = displayEntryByID[id] {
+        if sessionID == selection, let id = record.entryID,
+           let entry = displayEntryByID[automationRows.byID[id]?.parentID ?? id] {
             switch entry.kind {
             case .message(let item): record.sourceMessageID = item.id
             case .process(_, let items): record.sourceMessageID = items.first?.id
@@ -1020,6 +1072,7 @@ final class PadWorkspace {
         case (nil, nil): true
         case (.message(let left)?, .message(let right)?):
             left == right && lhs?.mediaItems == rhs?.mediaItems && lhs?.coordinationFailures == rhs?.coordinationFailures
+                && lhs?.automationGroup?.revision == rhs?.automationGroup?.revision
         case (.process(let leftID, let left)?, .process(let rightID, let right)?):
             leftID == rightID && left == right
         default: false
@@ -1058,7 +1111,7 @@ final class PadWorkspace {
         projectedMessages = source
         projectedMessageLimit = visibleMessageLimit
         let rows = ConversationTimeline.makeEntries(from: source).filter { !errors.isErrorOnly($0) }
-        let projection = ConversationReplyProgressProjection.project(rows)
+        let projection = ConversationReplyProgressProjection.project(ConversationAutomationGroup.grouping(rows))
         let allEntries = projection.entries.filter { entry in
             guard case .message(let message) = entry.kind, let plan = message.executionPlan,
                   plan.matchesChecklistOwner(logicalSessionID: owner, historicalTaskID: session?.taskId) else { return true }
@@ -1103,6 +1156,30 @@ final class PadWorkspace {
                let target = items.lazy.compactMap({ aliases["message:" + $0.id] }).first {
                 aliases[entry.id] = target
             }
+        }
+        let retained = ConversationAutomationGroup.preservingDisclosure(automationDisclosures,
+            from: previousEntries, to: nextEntries)
+        // Streaming text often changes only the last body. Keep existing
+        // disclosure controls and their measured content in that case.
+        let disclosuresChanged = retained != automationDisclosures
+        if disclosuresChanged { automationDisclosures = retained }
+        if disclosuresChanged || automationRows.ids.keys.contains(where: { displayEntryByID[$0]?.automationGroup == nil })
+            || nextEntries.contains(where: { entry in
+                guard let group = entry.automationGroup else { return false }
+                return group.revision != previousEntryByID[entry.id]?.automationGroup?.revision
+            }) {
+            var controls = PadAutomationRows()
+            for entry in nextEntries {
+                if let group = entry.automationGroup {
+                    controls.set(group, parent: entry.id, expanded: retained)
+                }
+            }
+            if !previousEntries.isEmpty {
+                for (id, child) in automationRows.byID where controls.byID[id] == nil {
+                    if let parent = aliases[child.parentID] { aliases[id] = parent }
+                }
+            }
+            automationRows = controls
         }
         if timelineRowAliases != aliases { timelineRowAliases = aliases }
         if processReplyBounds != projection.boundsByRowID { processReplyBounds = projection.boundsByRowID }
@@ -1314,6 +1391,8 @@ final class PadWorkspace {
             hasReceivedRealtimeState = false
             realtimeStateRevision = 0
             timelineRepository = ClientTimelineRepository(capacity: 48)
+            disclosuresBySession.removeAll()
+            automationDisclosures.removeAll()
             navigationEpoch = UUID()
             navigationMessages = nil; navigationBefore = nil
             messages = []; before = nil; lastTimelineRevision = nil; capabilities = nil
@@ -1612,7 +1691,11 @@ final class PadWorkspace {
         if let oldID {
             visibleMessageLimits[oldID] = visibleMessageLimit
             saveResidentState(for: oldID)
+            disclosuresBySession[oldID] = automationDisclosures.isEmpty ? nil : automationDisclosures
+            let resident = Set(timelineRepository.sessionIDs)
+            disclosuresBySession = disclosuresBySession.filter { resident.contains($0.key) }
         }
+        automationDisclosures = newID.flatMap { disclosuresBySession[$0] } ?? []
         timelineRepository.pinSessions(Set([newID].compactMap { $0 }))
         commandConfirmation = nil
         timelineGeneration += 1
@@ -2109,7 +2192,7 @@ final class PadWorkspace {
         navigationEpoch = epoch
         let sourceID = "message:" + messageID
         let residentRow = resolveTimelineRowID(sourceID) ?? sourceID
-        if displayEntryByID[residentRow] != nil { return residentRow }
+        if displayEntryByID[residentRow] != nil { return revealAutomation(messageID, in: residentRow) }
         let scope = authorityScope(connection)
         let generation = timelineGeneration
         do {
@@ -2136,7 +2219,7 @@ final class PadWorkspace {
         refreshDisplayEntries()
         clearConversationReadNotice(.history)
         let sourceID = "message:" + target
-        return resolveTimelineRowID(sourceID) ?? sourceID
+        return revealAutomation(target, in: resolveTimelineRowID(sourceID) ?? sourceID)
     }
 
     func returnToLatestMessages() {

@@ -339,6 +339,15 @@ struct TelegramTimeline: NSViewRepresentable {
         var rows: [AppKitChatTimelineRow] = []
         rows.reserveCapacity(source.count)
         for row in source {
+            if let disclosure = row.automationDisclosure {
+                rows.append(row)
+                for var child in disclosure.children {
+                    child.sessionID = row.sessionID
+                    child.isWorkspaceCard = row.isWorkspaceCard
+                    rows.append(child)
+                }
+                continue
+            }
             guard row.isExpanded, row.images.isEmpty, row.processCount != nil, !row.processPhases.isEmpty else {
                 rows.append(row)
                 continue

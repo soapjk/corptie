@@ -220,6 +220,7 @@ struct SessionConversationSurface: View {
         self.presentation = presentation
         let presentationState = presentationCache.state(for: sessionId)
         self.presentationState = presentationState
+        _expandedProcessTurnIds = State(initialValue: presentationState.automationDisclosures)
         let timelineState = SessionTimelineRepository.shared.state(for: sessionId)
         self.timelineState = timelineState
         let initialCache = renderInputs == nil ? presentationState.cache : renderInputs?.displayCache
@@ -481,7 +482,7 @@ struct SessionConversationSurface: View {
             timelineRestorationIntent.reset(initialPosition: restorationTimelinePosition)
             viewportState.reset()
             visibleMessageLimit = ChatTimelineFeatureFlags.current.initialDisplayWeight
-            expandedProcessTurnIds.removeAll()
+            expandedProcessTurnIds = presentationState.automationDisclosures
             restoreDisplayCacheForCurrentSession()
         }
         .onChange(of: restorationTimelinePosition) { _, position in
@@ -1131,7 +1132,53 @@ struct SessionConversationSurface: View {
     private func toggleNativeProcessExpansion(_ turnId: String) {
         // AppKit owns the row geometry. A SwiftUI transition would put hosted
         // content and the enclosing row on different layout clocks.
+        if turnId.hasPrefix("automation-") || turnId.hasPrefix("scheduled-trigger:"),
+           let index = cachedAppKitRows.firstIndex(where: { row in
+               row.automationDisclosure?.control.key == turnId ||
+                   row.automationDisclosure?.children.contains { $0.expandableTurnId == turnId } == true
+           }), cachedDisplayEntries.indices.contains(index), let group = cachedDisplayEntries[index].automationGroup {
+            var expanded = expandedProcessTurnIds
+            group.toggle(turnId, in: &expanded)
+            applyAutomationDisclosure(expanded, at: index)
+            return
+        }
         setProcessExpansion(!expandedProcessTurnIds.contains(turnId), for: turnId)
+        if turnId.hasPrefix("scheduled-trigger:"), let index = cachedDisclosureRowIndices[turnId],
+           cachedAppKitRows.indices.contains(index), cachedAppKitRows[index].scheduledTrigger != nil {
+            if expandedProcessTurnIds.contains(turnId) { presentationState.automationDisclosures.insert(turnId) }
+            else { presentationState.automationDisclosures.remove(turnId) }
+        }
+    }
+
+    private func applyAutomationDisclosure(_ expanded: Set<String>, at index: Int?) {
+        let added = expanded.subtracting(expandedProcessTurnIds)
+        presentationState.automationDisclosures.subtract(expandedProcessTurnIds.subtracting(expanded))
+        presentationState.automationDisclosures.formUnion(added)
+        expandedProcessTurnIds = expanded
+        guard let index, cachedAppKitRows.indices.contains(index), cachedDisplayEntries.indices.contains(index),
+              cachedDisplayEntries[index].automationGroup != nil else { return }
+        let row = appKitRow(cachedDisplayEntries[index], expansionSnapshot: expanded)
+        updatingDisclosureRow = true
+        cachedAppKitRows[index] = row
+        if let position = cachedChecklistDock.timelineIndexByRowID[row.id] {
+            cachedChecklistDock.timelineRows[position] = row
+        }
+        updatingDisclosureRow = false
+    }
+
+    private func preserveAutomationDisclosure(in entries: [ChatDisplayEntry]) {
+        guard cachedSessionId == sessionId, !presentationState.automationDisclosures.isEmpty else { return }
+        let expanded = ConversationAutomationGroup.preservingDisclosure(expandedProcessTurnIds,
+            from: cachedDisplayEntries, to: entries)
+        if expanded != expandedProcessTurnIds { applyAutomationDisclosure(expanded, at: nil) }
+    }
+
+    private func revealAutomation(_ id: String, in group: ConversationAutomationGroup<CodexThreadItem>) -> String? {
+        var expanded = expandedProcessTurnIds
+        guard let destination = group.reveal(id, in: &expanded) else { return nil }
+        let index = cachedDisplayEntries.firstIndex { $0.automationGroup?.key == group.key }
+        applyAutomationDisclosure(expanded, at: index)
+        return destination
     }
 
     private func performNativeTimelineAction(_ action: AppKitChatTimelineRow.Action) {
@@ -1337,10 +1384,16 @@ struct SessionConversationSurface: View {
                     navigationError = result == .missing ? "这条消息已不存在。" : "暂时无法定位这条消息，请重试。"
                     continue
                 }
+                var destination = rowID
+                if detail.items.contains(where: { $0.id == requested && $0.isAutomationReceipt }),
+                   let group = ConversationAutomationGroup.grouping(makeChatDisplayEntries(from: detail.items))
+                    .first(where: { $0.automationGroup?.contains(rowID: rowID) == true })?.automationGroup {
+                    destination = revealAutomation(requested, in: group) ?? rowID
+                }
                 timelineRestorationIntent.reset(initialPosition: .init(rowID: rowID, offset: 0,
                     absoluteScrollY: 0, followsLatest: false))
                 updateCachedDisplayEntries(for: detail)
-                navigationRowID = rowID
+                navigationRowID = destination
                 navigationRevision &+= 1
             }
         }
@@ -1369,9 +1422,11 @@ struct SessionConversationSurface: View {
             searchNavigation.error = L10n(result == .missing ? "This message no longer exists." : "Could not locate this message. Try again.")
             return
         }
-        let projected = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: detail.items))
+        let projected = ConversationReplyProgressProjection.entries(
+            ConversationAutomationGroup.grouping(makeChatDisplayEntries(from: detail.items)))
         let group = ConversationReplyProgressProjection.containingRow(forRowID: rowID, in: projected)
         let destinationRowID = group?.id ?? rowID
+        let receiptTarget = group?.automationGroup.flatMap { revealAutomation(target.messageID, in: $0) }
         if let group, case .process(let turnID, _) = group.kind {
             expandedProcessTurnIds.insert(turnID)
         } else if let first = group?.coordinationFailures.first {
@@ -1380,7 +1435,7 @@ struct SessionConversationSurface: View {
         let position = AppKitChatTimelinePosition(rowID: destinationRowID, offset: 0, absoluteScrollY: 0, followsLatest: false)
         timelineRestorationIntent.reset(initialPosition: position)
         updateCachedDisplayEntries(for: detail)
-        searchRowID = destinationRowID
+        searchRowID = receiptTarget ?? destinationRowID
         searchRowRevision &+= 1
     }
 
@@ -1539,6 +1594,7 @@ struct SessionConversationSurface: View {
         // Both production projection paths prepare once before submission.
         // Compatibility callers can still normalize an unprepared value here.
         let preparedDisplay = sourceDisplay.projectingReplyProgress()
+        preserveAutomationDisclosure(in: preparedDisplay.displayEntries)
         var transaction = Transaction()
         transaction.disablesAnimations = true
         let nextAppKitRows = PerfStopwatch.measure("会话切换.makeCachedAppKitRows") {
@@ -1693,6 +1749,7 @@ struct SessionConversationSurface: View {
             return
         }
         PerfStopwatch.event("会话切换.restoreCachedProjection", value: cachedDisplayProjection.displayEntries.count)
+        preserveAutomationDisclosure(in: cachedDisplayProjection.displayEntries)
         cachedSessionId = sessionId
         updateCachedSourceTail(from: cachedDisplayProjection)
         cachedDisplayEntries = cachedDisplayProjection.displayEntries
