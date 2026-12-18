@@ -412,11 +412,11 @@ test("recorded conflict steps cannot override a changed, dirty, locked or unmerg
 });
 
 test("conflict cleanup preserves borrowed tasks and only deletes the job's dedicated task", async () => {
-  const job = {id:"worktree_integration:one",details:{conflictAutomation:{taskId:"borrowed"}}};
+  const job = {id:"worktree_integration:one",status:"completed",details:{conflictAutomation:{taskId:"borrowed",sessionId:"session:dedicated",workspaceId:"wt:dedicated"}}};
   for (const id of ["borrowed","task:integration_conflicts:one:replacement-2"]) {
     const f = fixture({task:{id,processing_job_id:job.id}});
     const requested = [];
-    f.service.request = async taskId => { requested.push(taskId); return {operation:{state:"succeeded"}}; };
+    f.service.request = async (taskId, options) => { assert.equal(options.stopRunning,false); requested.push(taskId); return {operation:{state:"succeeded"}}; };
     job.details.conflictAutomation.taskId = id;
     await f.service.requestConflictCleanup(job);
     assert.deepEqual(requested,id === "borrowed" ? [] : [id]);

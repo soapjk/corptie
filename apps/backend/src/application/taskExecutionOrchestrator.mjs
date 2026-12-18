@@ -1,5 +1,3 @@
-const COMPLETED_TASK_STATES = new Set(["done"]);
-
 export class TaskExecutionOrchestratorError extends Error {
   constructor(code, message, statusCode = 400) {
     super(message);
@@ -21,7 +19,6 @@ export class TaskExecutionOrchestrator {
     this.switchWorkspace = options.switchWorkspace;
     this.restoreSessionRoute = options.restoreSessionRoute ?? (() => {});
     this.resumeSession = options.resumeSession;
-    this.updateTask = options.updateTask;
     this.onChanged = options.onChanged ?? (() => {});
     for (const method of [
       "getTask",
@@ -29,8 +26,7 @@ export class TaskExecutionOrchestrator {
       "getSessionRoute",
       "ensureWorkspace",
       "switchWorkspace",
-      "resumeSession",
-      "updateTask"
+      "resumeSession"
     ]) {
       if (typeof this[method] !== "function") {
         throw new TypeError(`TaskExecutionOrchestrator requires ${method}().`);
@@ -51,23 +47,21 @@ export class TaskExecutionOrchestrator {
         404
       );
     }
-    if (!COMPLETED_TASK_STATES.has(String(task.lifecycle_state ?? ""))) {
-      throw new TaskExecutionOrchestratorError(
-        "TASK_NOT_COMPLETED",
-        "Only a completed Task can be restored.",
-        409
-      );
-    }
     const sessionId = requiredOptionalText(task.current_session_id);
     const session = sessionId ? await this.getSession(sessionId) : null;
     if (!session) {
       throw new TaskExecutionOrchestratorError(
         "TASK_SESSION_REQUIRED",
-        "The completed Task has no bound Session to restore.",
+        "The Session is no longer available for workspace recovery.",
         409
       );
     }
 
+    if (!session.rawStatus?.workspaceRetired || session.taskId !== task.id || task.deletion_status || session.deletedAt) {
+      throw new TaskExecutionOrchestratorError(
+        "WORKSPACE_NOT_RETIRED", "Only a Session with a reclaimed Worktree can rebuild its workspace.", 409
+      );
+    }
     const route = await this.getSessionRoute(session.id);
     if (!route?.activeBinding) {
       throw new TaskExecutionOrchestratorError(
@@ -87,7 +81,7 @@ export class TaskExecutionOrchestrator {
       if (transition?.status === "waitingForTurn") {
         throw new TaskExecutionOrchestratorError(
           "TASK_SESSION_BUSY",
-          "The bound Session is still processing. Wait for it to become idle before restoring this Task.",
+          "The bound Session is still processing. Wait for it to become idle before restoring its workspace.",
           409
         );
       }
@@ -95,11 +89,7 @@ export class TaskExecutionOrchestrator {
 
     await this.restoreSessionRoute(session.id);
     const resumedSession = await this.resumeSession(session.id);
-    const updatedTask = await this.updateTask(task.id, {
-      lifecycleState: "in_progress",
-      executionStatus: "idle",
-      acceptanceAssessment: null
-    }, {task,sessionId:session.id});
+    const updatedTask = await this.getTask(task.id);
     this.onChanged("TaskChanged", {
       action: "execution-restored",
       entity: updatedTask

@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -21,6 +22,7 @@ for (const version of [37, 38]) test(`upgrading v${version} permits a null deadl
     store.db.run("DROP TABLE scheduled_session_tasks");
     store.db.run(legacy);
     for (const object of dependencies) store.db.run(object.sql);
+    prepareLegacySchemaFixture(store.db);
     store.db.run(`PRAGMA user_version = ${version}`);
     const input = {
       taskId: "bounded", logicalSessionId: "logical:test", name: "Existing plan",

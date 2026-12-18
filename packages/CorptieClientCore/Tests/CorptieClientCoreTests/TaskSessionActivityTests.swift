@@ -15,7 +15,7 @@ struct TaskSessionActivityTests {
         #expect(legacy.key != logical.key)
         #expect(binding(row: nil) == nil)
         #expect(binding(archived: true) == nil)
-        #expect(binding(state: "done") == nil)
+        #expect(binding(state: "done") != nil)
         #expect(binding(purpose: .coordinationShadow) == nil)
 
         for candidate in [legacy, logical] {
@@ -32,7 +32,7 @@ struct TaskSessionActivityTests {
             #expect(!matches(kind: "assistantChat"))
             #expect(!matches(purpose: .coordinationShadow))
             #expect(!matches(archived: true))
-            #expect(!matches(state: "done"))
+            #expect(matches(state: "done"))
         }
     }
 

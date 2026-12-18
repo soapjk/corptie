@@ -44,14 +44,22 @@ export async function clientSessionOwnershipCommand(api, identity, id, command, 
     return clientTaskCommand(api,identity,owner.taskId,'delete',input,revalidate);
   }
   const { requestId, ...rawFields } = input;
-  const order = command === 'update' ? ['title','titleSessionId','autoTitleEnabled','coordinationEnabled','priority','mainAgentId','lifecycleState'] : ['archived'];
+  const order = command === 'update' ? ['title','titleSessionId','autoTitleEnabled','coordinationEnabled','priority','mainAgentId'] : ['archived'];
   const fields = Object.fromEntries(order.filter(key => Object.hasOwn(rawFields,key)).map(key => [key,rawFields[key]]));
-  const allowed = command === 'update' ? ['title','titleSessionId','priority','lifecycleState','mainAgentId','autoTitleEnabled','coordinationEnabled']
+  const allowed = command === 'update' ? ['title','titleSessionId','priority','mainAgentId','autoTitleEnabled','coordinationEnabled']
     : command === 'archive' ? ['archived'] : ['expectedRoutingVersion'];
   if (!Object.keys(fields).length || Object.keys(rawFields).some(key => !allowed.includes(key))) throw deviceError('INVALID_SESSION_COMMAND',400);
   if (typeof id !== 'string' || !/^(logical|session):.+/.test(id)) throw deviceError('LOGICAL_SESSION_ID_REQUIRED',400);
   return executeClientCommand(api,identity,revalidate,{ kind:`task_${command}`,entityId:owner.id,requestId,fields,uncertainCode:'SESSION_COMMAND_OUTCOME_UNCERTAIN',
     run:async () => {
+      if (command === "archive" && owner.taskId) {
+        if (typeof fields.archived !== "boolean") throw deviceError("INVALID_SESSION_COMMAND",400);
+        if (!api.entityCommands?.setTaskArchived) throw deviceError("CAPABILITY_UNSUPPORTED",409);
+        const { historicalSessionId, logicalSessionId, routingVersion } = owner;
+        const result = await api.entityCommands.setTaskArchived(owner.taskId, fields.archived,
+          { historicalSessionId, logicalSessionId, routingVersion });
+        return { logicalSessionId, sessionId:historicalSessionId, taskId:owner.taskId, archived:Boolean(result.archived) };
+      }
       if (changesMode) {
         if (typeof fields.coordinationEnabled !== 'boolean') throw deviceError('INVALID_SESSION_COMMAND',400);
         if (owner.archived || owner.sessionArchived || owner.sessionDeletedAt || !owner.historicalSessionId

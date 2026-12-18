@@ -20,7 +20,7 @@ final class PadEntityCommandState {
         let requestID: String
         let kind: String
         let target: Target
-        /// Human label for notices, e.g. "归档 Task".
+        /// Human label for notices, e.g. "归档会话".
         let label: String
     }
     struct Outcome: Equatable {
@@ -60,7 +60,7 @@ final class PadEntityCommandState {
                 pending = record
             } else {
                 recoveryBlocked = true
-                notice = "无法读取本地操作记录。为避免重复执行，已停止项目 / Task 管理操作。"
+                notice = "无法读取本地操作记录。为避免重复执行，已停止项目和会话管理操作。"
             }
         }
     }
@@ -161,7 +161,7 @@ final class PadEntityCommandState {
             self.pending = nil
             flush()
             notice = pending.kind == "task_delete"
-                ? "Task 删除请求已提交，后台清理状态会随列表更新。"
+                ? "会话删除请求已提交，后台清理状态会随列表更新。"
                 : "\(pending.label)已完成。"
         case "rejected":
             outcome = Outcome(pending: pending, status: "rejected", errorCode: receipt.errorCode, result: nil)
@@ -187,14 +187,15 @@ final class PadEntityCommandState {
         case "COORDINATION_ISOLATION_UNSUPPORTED": return "当前 Provider 不支持 Super Agent 模式。"
         case "COORDINATION_SESSION_REQUIRED": return "请选择当前可用的任务会话。"
         case "COORDINATION_SWITCH_BUSY": return "请求正在启动，请稍后重试切换模式。"
-        case "TASK_DELETING": return "该 Task 正在删除，无法\(label)。"
-        case "PROJECT_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
-        case "TASK_ARCHIVED": return "Task 已归档。"
-        case "TASK_NOT_ARCHIVED": return "Task 未归档。"
-        case "TASK_COMPLETED": return "已完成的 Task 不需要归档。"
-        case "TASK_ARCHIVE_BUSY": return "请先停止 Task 执行，再归档。"
+        case "TASK_DELETING": return "该会话正在删除，无法\(label)。"
+        case "PROJECT_TASK_DELETING": return "项目内有会话正在删除，请稍后再试。"
+        case "WORKSPACE_RETIRED": return "工作树已回收，请在 Mac 的会话详情中恢复工作树。"
+        case "TASK_ARCHIVED": return "会话已归档。"
+        case "TASK_NOT_ARCHIVED": return "会话未归档。"
+        case "TASK_COMPLETED": return "该会话已归档。"
+        case "TASK_ARCHIVE_BUSY": return "请等待会话执行和排队消息处理完毕，再归档。"
         case "TASK_ARCHIVE_PENDING_WAKE": return "请先取消等待执行的计划任务，再归档。"
-        case "TASK_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE": return "该 Task 没有可重启的会话。"
+        case "TASK_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE": return "该会话暂时无法重启。"
         case "TASK_DELETE_FORBIDDEN": return "Mac 端拒绝了此设备的删除请求。"
         case "IDEMPOTENCY_CONFLICT": return "请求与已有记录冲突，未执行；请刷新后重试。"
         case "INVALID_TASK_COMMAND", "INVALID_PROJECT_COMMAND", "INVALID_WORK_COMMAND": return "输入不符合要求，未执行。"

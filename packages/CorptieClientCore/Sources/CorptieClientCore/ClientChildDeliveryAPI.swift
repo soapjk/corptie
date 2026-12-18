@@ -151,10 +151,10 @@ extension ClientTaskHierarchyAPI {
     }
     public func prepareChildAcceptance(logicalSessionID: String?, taskID: String, title: String, requestID: String) async throws -> ClientChildCompletionIntent {
         struct Body: Encodable {
-            let requestId: String; let interactionId: String; let uiSurface = "task_completion_confirmation"
+            let requestId: String; let interactionId: String; let uiSurface = "child_delivery_confirmation"
             let displayedTaskId: String; let displayedTaskTitle: String
         }
-        let intent: ClientChildCompletionIntent = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"completion-intents", paired:false),body:JSONEncoder().encode(
+        let intent: ClientChildCompletionIntent = try await deliveryRequest(path:ClientSessionOwnershipContract.path(logicalSessionID, operation:"child-acceptance-intents", paired:false),body:JSONEncoder().encode(
             Body(requestId:requestID,interactionId:requestID,displayedTaskId:taskID,displayedTaskTitle:title)))
         guard intent.logicalSessionId == (try ClientSessionOwnershipContract.requireLogicalID(logicalSessionID)), intent.taskId == taskID else {
             throw ClientConnectionError.invalidResponse
@@ -164,7 +164,7 @@ extension ClientTaskHierarchyAPI {
     public func acceptChild(_ intent: ClientChildCompletionIntent) async throws -> ClientChildDelivery {
         struct Body: Encodable { let intentToken: String; let requestId: String; let idempotencyKey: String }
         struct Envelope: Decodable { let childDelivery: ClientChildDelivery }
-        let result: Envelope = try await deliveryRequest(path:ClientSessionOwnershipContract.path(intent.logicalSessionId, operation:"confirm-completion", paired:false),body:JSONEncoder().encode(
+        let result: Envelope = try await deliveryRequest(path:ClientSessionOwnershipContract.path(intent.logicalSessionId, operation:"child-acceptance-confirmations", paired:false),body:JSONEncoder().encode(
             Body(intentToken:intent.intentToken,requestId:intent.requestId,idempotencyKey:"child-acceptance:\(intent.requestId)")))
         return result.childDelivery
     }

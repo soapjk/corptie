@@ -9,7 +9,7 @@ function fixture(overrides = {}) {
   const calls = [];
   const task = {
     id: "task:one",
-    lifecycle_state: "done",
+    lifecycle_state: "in_progress",
     current_session_id: "session:one",
     acceptance_assessment: { status: "passed" }
   };
@@ -19,7 +19,7 @@ function fixture(overrides = {}) {
   };
   const orchestrator = new TaskExecutionOrchestrator({
     getTask: () => task,
-    getSession: () => ({ id: "session:one", status: "complete" }),
+    getSession: () => ({ id: "session:one", taskId: task.id, status: "complete", rawStatus: { workspaceRetired: { worktreeId: "worktree:one" } } }),
     getSessionRoute: () => route,
     ensureWorkspace: async () => ({
       worktreeId: "worktree:one",
@@ -36,34 +36,30 @@ function fixture(overrides = {}) {
       calls.push(["resume", sessionId]);
       return { id: sessionId, status: "complete" };
     },
-    updateTask: (taskId, patch) => {
-      calls.push(["update", taskId, patch]);
-      return { ...task, ...patch };
-    },
     onChanged: (type, payload) => calls.push(["event", type, payload.action]),
     ...overrides
   });
   return { orchestrator, calls, task, route };
 }
 
-test("restoring a completed Task reuses its available Worktree and restores state after the Session", async () => {
+test("recovering a retired Session preserves its verification and reuses a rebuilt Worktree", async () => {
   const { orchestrator, calls } = fixture();
   const result = await orchestrator.restore("task:one");
 
-  assert.equal(result.task.lifecycleState, "in_progress");
-  assert.equal(result.task.executionStatus, "idle");
-  assert.equal(result.task.acceptanceAssessment, null);
+  assert.equal(result.task.acceptance_assessment.status, "passed");
   assert.equal(result.transition, null);
   assert.deepEqual(calls, [
     ["unarchive", "session:one"],
     ["resume", "session:one"],
-    ["update", "task:one", {
-      lifecycleState: "in_progress",
-      executionStatus: "idle",
-      acceptanceAssessment: null
-    }],
     ["event", "TaskChanged", "execution-restored"]
   ]);
+});
+
+test("ordinary Sessions cannot trigger workspace recovery, including historical done flags", async () => {
+  const {orchestrator, calls, task} = fixture({ getSession: () => ({id:"session:one",taskId:"task:one"}) });
+  task.lifecycle_state = "done";
+  await assert.rejects(orchestrator.restore(task.id), {code:"WORKSPACE_NOT_RETIRED"});
+  assert.deepEqual(calls, []);
 });
 
 test("restoring recreates a missing Worktree and switches the Session before resuming", async () => {
@@ -143,7 +139,7 @@ test("a failed Workspace recovery never writes a false in-progress state", async
   assert.equal(updated, false);
 });
 
-test("a completed Task without a bound Session reports a stable recovery error", async () => {
+test("a resource without a bound Session reports a stable recovery error", async () => {
   const { orchestrator } = fixture({ getSession: () => null });
   await assert.rejects(
     () => orchestrator.restore("task:one"),

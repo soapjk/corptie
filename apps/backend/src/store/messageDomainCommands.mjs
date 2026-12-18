@@ -9,23 +9,10 @@ import { parseJson } from "./storedJson.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { isUserConversation } from "../application/conversationMessage.mjs";
 import { voiceLabel } from "../application/voiceClip.mjs";
-import { resolveSessionArchiveState } from "../domain/sessionArchivePolicy.mjs";
-import { inferSessionKind } from "../utils/sessionKinds.mjs";
-import { sessionOwnerLifecycleSQL } from "./storedSessionProjection.mjs";
-
-// Already claimed live dispatches need no turn, delivery or coordination projection.
-// Once ownership has migrated, the historical Task no longer archives the Session.
+// Live dispatch already has a claim. Archive state belongs to this Session.
 function liveDispatchSession(store, sessionId) {
-  const row = store.selectOne(`SELECT s.status, s.archived, s.session_kind AS sessionKind, s.task_id AS taskId,
-      t.lifecycle_state AS taskStatus, t.archived AS taskArchived
-    FROM sessions s
-    LEFT JOIN logical_sessions l ON l.legacy_session_id = s.id AND l.deleted_at IS NULL
-    LEFT JOIN tasks t ON t.id = s.task_id AND ${sessionOwnerLifecycleSQL("l", "s")} IS NULL
-    WHERE s.id = ? AND s.deleted_at IS NULL`, [sessionId]);
-  if (!row || !row.taskId) return row;
-  const { archived } = resolveSessionArchiveState({ sessionKind: inferSessionKind(row), archived: row.archived },
-    { taskStatus: row.taskStatus, taskArchived: row.taskArchived === 1 });
-  return { status: row.status, archived };
+  return store.selectOne(`SELECT s.status, s.archived, t.deletion_status='deleting' AS deleting
+    FROM sessions s LEFT JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.deleted_at IS NULL`, [sessionId]);
 }
 
 export function sessionDispatchBusy(store, session, sessionId, deliveryId) {
@@ -201,7 +188,7 @@ export const messageDomainHandlers = Object.freeze({
     const session = dispatchStartedAt ? liveDispatchSession(store, input.sessionId) : store.getSession(input.sessionId);
     const route = input.binding?.logicalSessionId ? store.getLogicalSession(input.binding.logicalSessionId)
             : store.getLogicalSessionByLegacySessionId(input.sessionId);
-    if (!session || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
+    if (!session || session.deleting || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
     const recoveryAdmission = isUserConversation({ kind: "user", source: input.source });
     if (route?.legacySessionId !== input.sessionId || route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])
@@ -228,7 +215,7 @@ export const messageDomainHandlers = Object.freeze({
   },
   beginMessageDispatch(store, { sessionId, deliveryId, reference, startedAt, auditRecords, rerouteUnsent }) {
     const session = store.getSession(sessionId);
-    if (!session || session.deletedAt || session.archived) return { allowed: false, code: "SESSION_UNAVAILABLE" };
+    if (!session || session.deleting || session.deletedAt || session.archived) return { allowed: false, code: "SESSION_UNAVAILABLE" };
     const route = store.getLogicalSessionByLegacySessionId(sessionId);
     if (!route?.activeBinding || route.archived || (route.activeBinding.state !== "active"
         || reference.bindingId && route.activeBinding.bindingId !== reference.bindingId

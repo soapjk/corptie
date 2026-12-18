@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -51,6 +52,7 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
     candidateEntries: [], selectedEntries: [{ id: "memory:m1", content: "snapshot m1", snapshotAtRecall: true },
       { id: "memory:m2", content: "snapshot m2", snapshotAtRecall: true }] })]);
   store.db.run("DELETE FROM data_migrations WHERE migration_id = 'memory-recall-deltas-v1'");
+  prepareLegacySchemaFixture(store.db);
   store.db.run("PRAGMA user_version = 4");
   await store.close();
 

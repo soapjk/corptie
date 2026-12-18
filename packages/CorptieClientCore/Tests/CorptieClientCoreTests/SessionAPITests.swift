@@ -84,10 +84,9 @@ struct SessionAPITests {
         }
         var task = ClientTaskUpdate()
         task.mainRoleId = "r"
-        task.lifecycleState = "active"
         let local = try fields(task)
         #expect(local["mainAgentId"] as? String == "r")
-        #expect(local["lifecycleState"] as? String == "active")
+        #expect(local["lifecycleState"] == nil)
         #expect(local["requestId"] == nil)
         let project = try fields(ClientProjectUpdate(requestId: "edit", description: ""))
         #expect(project["name"] == nil)

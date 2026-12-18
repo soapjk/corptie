@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -198,6 +199,7 @@ test("legacy global item primary key migrates without losing rows", async () => 
       FROM session_items_composite_test
     `);
     store.db.run("DROP TABLE session_items_composite_test");
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=16");
     store.db.run("COMMIT");
     store.db.run("PRAGMA foreign_keys = ON");

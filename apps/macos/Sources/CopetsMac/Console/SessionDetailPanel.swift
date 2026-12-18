@@ -53,7 +53,7 @@ struct SessionDetailPanel: View {
         value.projects = entityClient.projects
         value.roles = entityClient.roles
         let relevantTasks = value.tasks.filter {
-            $0.projectId == session.projectId && $0.archived != true && $0.deletionStatus == nil && $0.lifecycleState != "done"
+            $0.projectId == session.projectId && $0.archived != true && $0.deletionStatus == nil
         }
         if displayValues != value { displayValues = value }
         if focusTaskSource != relevantTasks || focusProjectID != session.projectId {

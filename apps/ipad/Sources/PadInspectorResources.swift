@@ -248,7 +248,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
             Menu {
                 Button("导入本机文件…") { importAsArtifact = false; importing = true }
                 ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("project", "项目"),
-                         ("task", "Task"), ("agent", "角色"), ("session", "其他会话")], id: \.0) { type, title in
+                         ("task", "当前会话"), ("agent", "角色"), ("session", "其他会话")], id: \.0) { type, title in
                     Button(title) { editor = referenceEditor(type: type, title: title) }
                 }
             } label: { ConversationDetailHeaderIcon(systemName: "plus") }
@@ -414,7 +414,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     }
 
     private var memories: some View {
-        ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "项目记忆" : "Task 记忆",
+        ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "项目记忆" : "会话记忆",
             systemImage: "brain", headerActions: {
             Button {
                 editor = .init(title: "记录记忆", action: "memory.create", inputs: [
@@ -488,11 +488,11 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                    let parentSession=workspace.detailSession(parentID)?.id {
                     Button { workspace.selection=parentSession } label: {
                         ConversationDetailHeaderIcon(systemName:"arrow.up.backward")
-                    }.buttonStyle(.corptieAction).accessibilityLabel("打开父任务").disabled(locked)
+                    }.buttonStyle(.corptieAction).accessibilityLabel("打开父会话").disabled(locked)
                 }
                 if let definition {
                     Button {
-                        editor = .init(title: "编辑 Task", action: "task.update", fields: definition.fields,
+                        editor = .init(title: "编辑会话", action: "task.update", fields: definition.fields,
                             inputs: [.init(key: "title", label: "标题"),
                                      .init(key: "priority", label: "优先级", choices: ["low", "medium", "high", "urgent"].map { ($0, $0) }),
                                      .init(key: "mainAgentId", label: "角色", choices: definition["agents"].items.compactMap {
@@ -506,7 +506,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                         editor?.fields.removeValue(forKey: "hierarchy")
                     } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                         .buttonStyle(.corptieAction)
-                        .accessibilityLabel("编辑 Task")
+                        .accessibilityLabel("编辑会话")
                         .disabled(locked)
                 }
             }

@@ -464,6 +464,7 @@ export function createWorktreeIntegrationServices({
       workingDirectory: mainPath,
       sourceWorktreeId: worktreeId,
       ignoreLogicalSessionIds,
+      requireArchivedSessions: true,
       deleteBranch: true,
       safeOnly: true
     }),

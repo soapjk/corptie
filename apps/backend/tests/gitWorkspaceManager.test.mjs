@@ -18,7 +18,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import {
   createGitWorkspaceSnapshot,
   inspectGitWorkspace
@@ -91,16 +91,16 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         },
         readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),
         artifactService:{childCleanup:{stage:async operation=>assert.deepEqual(operation.snapshot.artifacts,[]),drain:async()=>{}}},deletionService:deletion});
-      const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=delivery;
+      const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=delivery;
       const run=manager.runGit.bind(manager);let interrupted=false;
       manager.runGit=async(path,args,...rest)=>{
         if(interruptBranchCleanup && args[0]==="update-ref" && args[1]==="-d" && !interrupted) {interrupted=true;throw new Error("temporary branch lock");}
         return run(path,args,...rest);
       };
       const mainBefore=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
-      const receipt=await completion.issueMacOSIntent(child.id,{requestId:"automatic:accept",interactionId:"automatic:click",uiSurface:"task_completion_confirmation",
+      const receipt=await completion.issueMacOSIntent(child.id,{requestId:"automatic:accept",interactionId:"automatic:click",uiSurface:"child_delivery_confirmation",
         displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
-      const accepted=await completion.completeFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"automatic:complete"});
+      const accepted=await completion.approveFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"automatic:complete"});
       const id=accepted.childDelivery.operationId;
       await drainChildEffects(delivery);
       if(interruptBranchCleanup) {
@@ -1768,6 +1768,21 @@ test("confirmed permanent deletion also discards uncommitted worktree changes", 
     assert.equal(removed.forced, true);
     assert.equal(removed.discardedCommitCount, 0);
     await assert.rejects(() => inspectGitWorkspace(fixture.activeWorktree));
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("merged-worktree cleanup rechecks a Session reopened after the cleanup preview", async () => {
+  const fixture = await createFixture("cleanup-reopened", { activeFeatureWorktree: true });
+  const manager = new GitWorkspaceManager({store:projectWorkspaceTestStore(fixture.store), transitions:{ switchWorkspace:async () => assert.fail("must not switch") }});
+  try {
+    const sourceWorktreeId = (await inspectGitWorkspace(fixture.activeWorktree)).worktreeId;
+    await assert.rejects(manager.removeMergedWorktree({
+      logicalSessionId: "logical:one", sourceWorktreeId, ignoreLogicalSessionIds: ["logical:one"],
+      requireArchivedSessions: true, deleteBranch: true, safeOnly: true
+    }), {code:"WORKTREE_IN_USE"});
+    assert.equal((await inspectGitWorkspace(fixture.activeWorktree)).worktreeId, sourceWorktreeId);
   } finally {
     await fixture.close();
   }

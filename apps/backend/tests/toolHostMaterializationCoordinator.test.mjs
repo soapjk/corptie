@@ -953,7 +953,7 @@ test("catalog search tokenizes natural-language intent and normalized domain hin
     value.catalog.register({
       id: "task-acceptance",
       tools: [{
-        name: "corptie_task_report_acceptance",
+        name: "corptie_session_report_acceptance",
         description: "Report criterion-by-criterion acceptance evidence for the Task bound to this Session.",
         inputSchema: { type: "object" }
       }],
@@ -984,7 +984,7 @@ test("catalog search tokenizes natural-language intent and normalized domain hin
 
     assert.deepEqual(result.domains.map((domain) => domain.domainId), ["task-acceptance"]);
     assert.deepEqual(result.domains[0].tools.map((tool) => tool.canonicalName), [
-      "corptie_task_report_acceptance"
+      "corptie_session_report_acceptance"
     ]);
   } finally {
     value.store.close();

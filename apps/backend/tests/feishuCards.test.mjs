@@ -170,7 +170,7 @@ test("session list is a Card 2.0 card with direct session callbacks", () => {
   assert.ok(buttons.some((button) => button.behaviors?.[0]?.value?.corptie_action === "detach_session"));
   const content = JSON.stringify(card);
   assert.match(content, /Agent：研究员/);
-  assert.match(content, /Task：调研支付链路/);
+  assert.match(content, /会话标题：调研支付链路/);
   assert.doesNotMatch(content, /\/tmp\/current|\/tmp\/free/);
 });
 
@@ -198,7 +198,7 @@ test("session list resolves Agent and optional Task presentation before renderin
   const content = JSON.stringify(card);
   assert.match(content, /移动端会话/);
   assert.match(content, /Agent：移动端 Agent/);
-  assert.match(content, /Task：处理飞书体验/);
+  assert.match(content, /会话标题：处理飞书体验/);
   assert.doesNotMatch(content, /private-project|Users\/example/);
 });
 
@@ -249,16 +249,20 @@ test("the Feishu /sessions command requests and displays only unarchived session
     cardButtons(card)
       .filter((button) => button.behaviors?.[0]?.value?.corptie_action === "select_session")
       .map((button) => button.behaviors[0].value.session_id),
-    ["session-active-a", "session-active-b", "session-active-c"]
+    ["session-active-a", "session-completed-a", "session-active-b", "session-completed-legacy", "session-active-c"]
   );
   assert.match(cardContent, /Active A/);
   assert.match(cardContent, /Active B/);
   assert.match(cardContent, /Active C/);
-  assert.doesNotMatch(cardContent, /Explicitly Archived|Completed A|Completed Legacy/);
+  assert.doesNotMatch(cardContent, /Explicitly Archived/);
+  assert.match(cardContent, /Completed A/);
+  assert.match(cardContent, /Completed Legacy/);
   assert.match(text, /Active A/);
   assert.match(text, /Active B/);
   assert.match(text, /Active C/);
-  assert.doesNotMatch(text, /Explicitly Archived|Completed A|Completed Legacy/);
+  assert.doesNotMatch(text, /Explicitly Archived/);
+  assert.match(text, /Completed A/);
+  assert.match(text, /Completed Legacy/);
 });
 
 test("Feishu session lists preserve the existing empty state when every session is archived", async () => {
@@ -270,7 +274,7 @@ test("Feishu session lists preserve the existing empty state when every session 
     },
     listSessions: async () => [
       { id: "session-explicitly-archived", title: "Explicitly Archived", status: "complete", archived: true },
-      { id: "session-completed-task", title: "Completed Task", status: "complete", archived: false, sessionKind: "worker", taskId: "task-done" }
+      { id: "session-completed-task", title: "Completed Task", status: "complete", archived: true, sessionKind: "worker", taskId: "task-done" }
     ],
     describeSession: (session) => {
       describedSessionIds.push(session.id);
@@ -288,7 +292,7 @@ test("Feishu session lists preserve the existing empty state when every session 
   assert.match(cardContent, /暂时没有可用会话/);
   assert.doesNotMatch(cardContent, /Explicitly Archived|Completed Task/);
   assert.equal(text, "这台电脑上暂时没有可用会话。");
-  assert.deepEqual(describedSessionIds, ["session-completed-task", "session-completed-task"]);
+  assert.deepEqual(describedSessionIds, []);
 });
 
 test("session card paginates long lists", () => {

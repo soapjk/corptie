@@ -1,6 +1,5 @@
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTestReceipt.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
@@ -431,9 +430,9 @@ for(const state of ['archived','done','deleting','failed']) test(`parent becomin
   const result=await original.apply(this,args);
   if(!changed){changed=true;
    if(state==='done'){
-    const completion=new TaskCompletionService({store:f.namedStore});
-    const intent=await completion.issueMacOSIntent(f.root.id,{requestId:'parent:complete',interactionId:'parent:complete',uiSurface:'task_completion_confirmation',displayedTaskId:f.root.id,displayedTaskTitle:f.root.title,displayedAcceptanceStatus:'passed'},{type:'user',id:'user:local-macos'});
-    await completion.completeFromMacOS(f.root.id,{intentToken:intent.intentToken,requestId:'parent:complete',idempotencyKey:'parent:complete'});
+    // An imported historical row must still be rejected.
+    f.store.db.run("INSERT INTO task_completion_authorizations VALUES(?,?,?,?,?,?)",["legacy",f.root.id,f.root.project_id,"direct_macos_ui_action","legacy",new Date().toISOString()]);
+    f.store.db.run("UPDATE tasks SET lifecycle_state='done',completion_operation_id='legacy' WHERE id=?",[f.root.id]);
    }else{
     const [field,value]=state==='archived'?['archived',1]:state==='deleting'?['deletion_status','deleting']:['creation_state','failed'];
     f.store.db.run(`UPDATE tasks SET ${field}=? WHERE id=?`,[value,f.root.id]);

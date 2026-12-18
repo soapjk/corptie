@@ -24,7 +24,7 @@ final class CorptieTaskCreateFormTests: XCTestCase {
             roleId: nil
         )
 
-        XCTAssertEqual(message, L10n("请选择负责该 CorptieTask 的角色。"))
+        XCTAssertEqual(message, L10n("请选择负责该会话的角色。"))
     }
 
     func testCompleteFormPassesValidation() {
@@ -42,7 +42,7 @@ final class CorptieTaskCreateFormTests: XCTestCase {
                 projectId: "project:one",
                 roleId: "agent:one"
             ),
-            L10n("请输入 Task 标题。")
+            L10n("请输入会话标题。")
         )
     }
 

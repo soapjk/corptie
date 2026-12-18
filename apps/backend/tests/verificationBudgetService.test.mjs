@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
 import test from "node:test";
 import { ExecutionChecklistService as ChecklistDatabaseService } from "../src/application/executionChecklistService.mjs";
@@ -545,6 +546,7 @@ test("migration carries message ledgers into the session and retains uncertain r
     f.store.db.run(`INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at)
       VALUES(?,?,'unknown',?)`, [`old:${i}`, `run:${i}`, `2026-01-0${i}`]);
   }
+  prepareLegacySchemaFixture(f.store.db);
   f.store.db.run("PRAGMA user_version=11");
   await f.store.close();
   const reopened = new CorptieStore({ dbPath: path, configPath: join(dir, "config.json"), manageProcessEnvironment: false });

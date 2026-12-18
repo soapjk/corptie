@@ -398,7 +398,6 @@ enum ConsoleTaskSelectionPolicy {
         selectedProjectID: String?
     ) -> Bool {
         task.projectId == selectedProjectID
-            && task.lifecycleState != "done"
             && task.archived != true
             && task.deletionStatus != "deleting"
     }

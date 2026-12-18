@@ -4,7 +4,8 @@ import { createSessionTaskCommands } from "../src/application/sessionTaskCommand
 
 function fixture() {
   const calls = [];
-  const task = { id: "task" };
+  const task = { id: "task", title: "Current", project_id:"project", revision: 3, resource_version: 4,
+    hierarchy_revision: 5, delivery_revision: 6, lifecycle_state:"in_progress" };
   const session = { id: "session", agentId: "agent", taskId: task.id };
   const commands = createSessionTaskCommands({
     store: {
@@ -16,22 +17,11 @@ function fixture() {
           sessionId: session.id, logicalSessionId: "logical", bindingId: "current", routingVersion: 1, agentId
         } };
       },
-      reviseBoundTaskForActor: async (agentId, input, scope) => {
-        if (!input.sourceMessageId) throw Object.assign(new Error('source'), { code: 'TASK_REVISION_SOURCE_REQUIRED' });
-        calls.push(['revise-command', agentId, input, scope]);
-        return { task, snapshot: { id: 'snapshot' } };
-      }
     },
     projectService: {
       recordAcceptanceAssessment: async (id, input) => { calls.push(['acceptance', id, input]); return task; }
     },
-    taskCompletionService: {
-      completeFromSession: (input, metadata) => {
-        calls.push(["complete", input, metadata]);
-        return { task, operation: { id: "operation" }, idempotentReplay: true };
-      }
-    },
-    presentTaskForClient: (value) => ({ ...value, presented: true })
+    presentTaskForClient: () => assert.fail("must not re-read the client projection")
   });
   return { calls, commands, session };
 }
@@ -45,7 +35,8 @@ test("bound-task reads and acceptance require the authenticated session and matc
   }), { code: "TASK_SESSION_MISMATCH" });
   assert.deepEqual(f.calls, []);
   assert.deepEqual(await f.commands.getBoundTaskForAgent("agent", {}, { sessionId: "logical" }), {
-    id: "task", presented: true
+    resourceId:"task", parentResourceId:null, logicalSessionId:"logical", projectId:"project", title:"Current",
+    revision:3, resourceVersion:4, hierarchyRevision:5, bindingRevision:6, acceptanceAssessment:null
   });
 });
 
@@ -58,31 +49,7 @@ test("acceptance records the resolved session, never a caller-supplied source id
   }, results }]]);
 });
 
-test("revision requires direct user provenance and binds its creator to the session", async () => {
-  const f = fixture();
-  await assert.rejects(() => f.commands.reviseTaskForSession("agent", {}, { sessionId: "session" }), {
-    code: "TASK_REVISION_SOURCE_REQUIRED"
-  });
-  const result = await f.commands.reviseTaskForSession("agent", {
-    sourceMessageId: "user:one", createdBySessionId: "other"
-  }, { sessionId: "logical", taskId: "task" });
-  assert.equal(f.calls[0][0], "revise-command");
-  assert.equal(f.calls[0][3].sessionId, "logical");
-  assert.equal(result.task.presented, true);
-  assert.deepEqual(result.snapshot, { id: "snapshot" });
-});
-
-test("completion requires logical scope and preserves operation receipts and replay status", async () => {
-  const f = fixture();
-  await assert.rejects(() => f.commands.completeTaskForSession("agent", {}, { sessionId: "session" }), {
-    code: "SESSION_SCOPE_REQUIRED"
-  });
-  const result = await f.commands.completeTaskForSession("agent", { targetTaskId: "task" }, {
-    sessionId: " logical ", logicalSessionId: " logical ", taskId: "task", turnId: "turn", agentId: "forged"
-  });
-  assert.deepEqual(f.calls[0][2], {
-    sessionId: "session", logicalSessionId: "logical", taskId: "task", agentId: "agent",
-    bindingId: "current", routingVersion: 1, turnId: "turn"
-  });
-  assert.deepEqual(result, { task: { id: "task", presented: true }, operation: { id: "operation" }, idempotentReplay: true });
+test("the Session gateway has no revision or completion command", () => {
+  assert.deepEqual(Object.keys(fixture().commands).sort(),
+    ["captureTaskIntegrationForAgent", "getBoundTaskForAgent", "reportTaskAcceptanceForAgent"]);
 });

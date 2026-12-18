@@ -26,17 +26,10 @@ test("Task pages are stable, active-first, bounded, and expose continuation", as
     }));
     for (const [index, task] of tasks.slice(0, 3).entries()) {
       const operationId = `completion:${index}`;
-      store.completeTaskWithAuthorization({
-        operationId,
-        taskId: task.id,
-        projectId: project.id,
-        sourceType: "ui_confirmation",
-        nonce: `nonce:${index}`,
-        callSurface: "test",
-        requestId: operationId,
-        idempotencyKey: operationId,
-        createdAt: new Date(Date.now() + index).toISOString()
-      });
+      // Simulate imported v45 history. New Sessions have no "complete" command.
+      store.db.run("INSERT INTO task_completion_authorizations VALUES(?,?,?,?,?,?)",
+        [operationId,task.id,project.id,"ui_confirmation",operationId,new Date().toISOString()]);
+      store.db.run("UPDATE tasks SET lifecycle_state='done',completion_operation_id=? WHERE id=?",[operationId,task.id]);
     }
 
     const seen = [];
@@ -62,7 +55,7 @@ test("Task pages are stable, active-first, bounded, and expose continuation", as
        ORDER BY completion_rank ASC, tasks.updated_at DESC, tasks.id DESC LIMIT ?`,
       [project.id, 51]
     ).map((row) => row.detail).join("\n");
-    assert.match(plan, /idx_tasks_work_browse_page/);
+    assert.match(plan, /idx_tasks_project_browse_page/);
     assert.doesNotMatch(plan, /USE TEMP B-TREE/);
   } finally {
     await store.close();

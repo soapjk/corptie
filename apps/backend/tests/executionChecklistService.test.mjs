@@ -147,7 +147,7 @@ test("old stopped states are ignored without modifying progress or resuming anyt
   const f = await fixture(t); f.create();
   for (const lifecycle of ["blocked", "paused", "cancelled"]) {
     const old = { ...f.service.read(f.task.id), lifecycle, stopReason: "CHECKLIST_EXPIRED", expiresAt: "2000-01-01", remainingTurns: 0 };
-    f.store.db.run("UPDATE execution_checklists SET body_json=? WHERE task_id=?", [JSON.stringify(old), f.task.id]);
+    f.store.db.run("UPDATE execution_checklist_plans SET body_json=? WHERE task_id=?", [JSON.stringify(old), f.task.id]);
     assert.equal(f.service.read(f.task.id).lifecycle, "active");
     assert.equal(f.service.display(old).stopReason, null);
     f.update({ action: "edit", itemId: old.steps[0].stepId, text: "Project still editable" });
@@ -180,7 +180,7 @@ test("assignment supports many items per child, reassignment and removal without
   let shown = f.service.display(f.service.read(f.task.id));
   assert.deepEqual(shown.steps.slice(0, 2).map(s => s.assignment.title), ["API", "API"]);
   assert.equal(shown.completedCount, 0);
-  const stored = JSON.parse(f.store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?", [f.task.id]).body_json);
+  const stored = JSON.parse(f.store.selectOne("SELECT body_json FROM execution_checklist_plans WHERE task_id=?", [f.task.id]).body_json);
   assert.equal(stored.steps[0].assignment.taskId, child.id);
   assert.equal(stored.steps[0].assignment.executionRevision, 0);
   assert.ok(stored.steps[0].assignment.assignedAt);
@@ -275,4 +275,20 @@ test('paired devices can read an exact plan, pause it idempotently, and cannot i
   const input={action:'pause',planId:plan.planId,expectedRevision:plan.revision,operationId:'phone:pause'};
   for(let i=0;i<2;i++)assert.equal((await fetch(url,{headers,method:'POST',body:JSON.stringify(input)})).status,200);
   assert.equal(f.service.repository.runtime(plan.planId).generation,1);
+});
+
+test("completing a checklist leaves the Session and its queued message intact without rewriting the pointer", async t => {
+  const f = await fixture(t);
+  f.create();
+  const sessionId = f.logical.legacySessionId;
+  const plan = f.service.read(f.task.id);
+  f.store.enqueueAgentTask({taskId:"next",sessionId,agentId:f.store.getSession(sessionId).agentId,
+    text:"中英文",kind:"user",priority:100,source:{type:"desktop"}});
+  f.store.db.run("CREATE TRIGGER no_pointer_update BEFORE UPDATE ON execution_checklists BEGIN SELECT RAISE(ABORT,'redundant pointer write'); END");
+  for (const step of plan.steps) f.update({action:"status",itemId:step.stepId,status:"completed"});
+  assert.equal(f.service.read(f.task.id).lifecycle,"completed");
+  assert.equal(f.store.getSession(sessionId).archived,false);
+  assert.equal(f.store.getLogicalSession(f.logical.logicalSessionId).archived,false);
+  assert.equal(f.store.getAgentTask("next").status,"queued");
+  assert.equal(f.store.selectOne("SELECT current_plan_id FROM execution_checklists WHERE task_id=?",[f.task.id]).current_plan_id,plan.planId);
 });

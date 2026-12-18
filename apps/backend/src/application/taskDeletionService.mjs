@@ -64,14 +64,21 @@ export class TaskDeletionService {
 
   async requestConflictCleanup(job) {
     const owner = job.details.conflictAutomation;
+    if (job.status !== "completed" || !owner?.taskId || !owner.sessionId || !owner.workspaceId) return { preserved: true };
     const task = await this.store.getTask(owner.taskId);
     const dedicatedId = "task:integration_conflicts:" + job.id.replace(/^worktree_integration:/, "");
     const suffix = task?.id?.slice(dedicatedId.length);
     if (task?.processing_job_id !== job.id || !task.id.startsWith(dedicatedId)
       || (suffix && !/^:replacement-[1-9]\d*$/.test(suffix))) return { preserved: true };
     const actor = {type:"conflict_cleanup",id:job.id};
-    const accepted = await this.request(owner.taskId,{idempotencyKey:"conflict-cleanup:"+job.id,
-      deleteWorktree:true,artifactDisposition:"delete",stopRunning:true},actor);
+    let accepted;
+    try {
+      accepted = await this.request(owner.taskId, {idempotencyKey:"conflict-cleanup:"+job.id,
+        deleteWorktree:true,artifactDisposition:"delete",stopRunning:false},actor);
+    } catch (error) {
+      if (error.code === "CONFLICT_SESSION_CONTINUED") return { preserved: true };
+      throw error;
+    }
     const operation = ["queued","running"].includes(accepted.operation.state)
       ? await this.#schedule(accepted.operation.operationId) : accepted.operation;
     if (operation.state !== "succeeded") throw coded(operation.errorCode ?? "TASK_DELETE_INCOMPLETE",
@@ -510,13 +517,13 @@ export class TaskDeletionService {
       }
     }
     if (input.cancelStartup && this.cancelStartup) await this.cancelStartup(taskId);
-    if (actor?.type !== "child_delivery" && input.stopRunning && this.stopSession) {
+    if (actor?.type !== "child_delivery" && actor?.type !== "conflict_cleanup" && input.stopRunning && this.stopSession) {
       for (const session of (await this.store.listSessionsByTask(taskId))) {
         if (await readSessionCleanupReason(this.store, session)) await this.stopSession(session.id);
       }
     }
     if (plan.worktree?.path) await this.backgroundProject?.releaseManaged?.(taskId, plan.worktree.path);
-    if (input.stopRunning && plan.worktree?.path) await this.backgroundProject?.stop(taskId, plan.worktree.path);
+    if (actor?.type !== "conflict_cleanup" && input.stopRunning && plan.worktree?.path) await this.backgroundProject?.stop(taskId, plan.worktree.path);
     const related = [...new Set([...(await this.#children(taskId)), ...(input.deleteAssociatedTasks ? (await this.#associatedTasks(plan.worktree?.worktreeId, taskId)) : [])])];
     if (input.reservation && related.length) throw coded("TASK_DELETE_SCOPE_INVALID", "发现关联任务，已停止清理。", 409);
     // Authorize the complete set before deleting any member. A parent Session
@@ -694,7 +701,7 @@ function contentRisks(worktree) {
 function hardBlockers(inspection) {
   if (!inspection || ["none", "retired", "removed"].includes(inspection.status)) return [];
   const code = inspection.blocker;
-  if (!code || FORCEABLE_RISKS.has(code) || code === "INTEGRATION_PENDING" || code === "TASK_NOT_COMPLETED") return [];
+  if (!code || FORCEABLE_RISKS.has(code) || code === "INTEGRATION_PENDING") return [];
   const messages = {
     MAIN_WORKTREE: "关联目录是目标主 Worktree，禁止删除共享主目录或主分支。",
     PROJECT_MAINTENANCE_WORKTREE: "关联目录或分支由项目长期维护，禁止作为任务工作树删除。",

@@ -1,8 +1,6 @@
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import {asyncMap} from "../utils/asyncCollections.mjs";
 import { assertGitBindingCurrent, gitTargetError, maintenanceTree, projectGitBinding, sameGitBinding } from "../runtime/projectGitTarget.mjs";
-const COMPLETED_EXECUTION_STATES = new Set(["completed"]);
-const COMPLETED_TASK_STATES = new Set(["done", "complete", "completed"]);
 
 export class RepositoryWorktreeIntegrationError extends Error {
   constructor(code, message, statusCode = 400) {
@@ -402,8 +400,7 @@ export class RepositoryWorktreeIntegrationService {
       else if (worktree.mergedIntoMain) reason = "already_integrated";
       else if (!worktree.branchName || !worktree.headOid) reason = "branch_unavailable";
       else if (sessions.some((session) => this.isSessionActive(session))) reason = "session_active";
-      else if (!COMPLETED_EXECUTION_STATES.has(task.execution_status)
-        && !COMPLETED_TASK_STATES.has(task.lifecycle_state)) reason = "task_not_completed";
+      else if (task.execution_status !== "completed") reason = "execution_not_completed";
       (reason ? excluded : eligible).push(reason ? { ...candidate, reason } : candidate);
     }
     eligible.sort((left, right) => {

@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -197,6 +198,7 @@ test("workspace_transitions gains transition_kind during migration without rewri
     // Simulate a pre-existing database created before the transition_kind column
     // existed. SQLite lacks ALTER TABLE DROP COLUMN support before 3.35, so we
     // rebuild the table without the column, preserving its data shape.
+    prepareLegacySchemaFixture(legacy);
     legacy.exec(`
       -- This fixture predates the transition_kind migration. A current
       -- user_version would deliberately skip the migration pass.

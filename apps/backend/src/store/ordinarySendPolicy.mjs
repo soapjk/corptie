@@ -81,9 +81,8 @@ register("coordinationRequestFinish coordinationRequestPublishDispatch coordinat
 register("coordinationRequestSettleNativeTurn", id("logical"));
 register("coordinationRequestRelate", ([, relation, target]) => relation === "cancel" ? [resource("request", target)] : []);
 
-register("completeTaskFromUserIntent", ([, taskId]) => [resource("task", taskId)]);
-register("completeTaskFromSessionIntent", ([, input]) => [resource("task", input?.targetTaskId)]);
-register("restoreCompletedTaskExecution setTaskCreationState markTaskCreationPending commitTaskCreationReady recordTaskCreationFailure", task);
+register("confirmChildDeliveryIntent", ([, taskId]) => [resource("task", taskId)]);
+register("setTaskCreationState markTaskCreationPending commitTaskCreationReady recordTaskCreationFailure", task);
 register("commitTaskDeletionSessionStop advanceWorkspaceTransition", reference);
 register("prepareTaskDeletionSessionStop", session);
 
@@ -198,8 +197,8 @@ resolveProjectSessionStartupEffect recordProjectSessionInitialTurnReceipt
 recordProjectSessionInitialTurnFailure beginProjectSessionCompensation
 releaseProjectSessionCompensationSession completeProjectSessionCompensation projectTaskCreateProject
 projectTaskCreateTask projectTaskRejectTaskAcceptance projectTaskRecordAcceptanceAssessment
-projectTaskAddDependency projectTaskRemoveDependency authorizeTaskCompletionPreparation
-issueTaskCompletionUserIntent rejectTaskCompletionNonDirectAttempt resolveTaskDeliveryProof
+projectTaskAddDependency projectTaskRemoveDependency prepareChildDeliveryApproval
+issueChildDeliveryIntent rejectTaskCompletionNonDirectAttempt resolveTaskDeliveryProof
 captureTaskIntegrationSnapshot prepareTaskIntegrationApproval confirmTaskIntegrationApproval
 claimSessionWorkspaceCreation recordSessionWorkspaceCreationResult recordSessionWorkspaceCreationFailure
 claimSessionFork recordSessionForkFailure appendSessionForkTimeline settleManagedSandboxTurn
@@ -225,7 +224,7 @@ prepareArtifactRetiredRelocation prepareArtifactPublish prepareArtifactPublishAn
 prepareArtifactPage commitArtifactPage cancelArtifactPage commitArtifactEvidence stageChildArtifactCleanup
 collectChildArtifactCleanup claimChildArtifactCleanupFile finishChildArtifactCleanupFile
 recordChildArtifactCleanupFailure drainSessionErasurePage advanceSessionErasure replaySessionErasure
-reviseBoundTaskForActor persistCreatedProviderSession
+persistCreatedProviderSession
 commitCreatedSessionReservation releaseLiveQueuedMessage decideRuntimeQueueOperation recordRuntimeQueueBlock
 rerouteRuntimeQueueOperation endMessageReceiptWait recoverRuntimeQueueOperation claimRuntimeQueueOperation
 claimIdleUserDispatch prepareRuntimeQueueDispatch claimPreparedProjectSessionLaunch

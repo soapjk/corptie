@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -126,6 +127,7 @@ test("active Worktree execution index migrates once and remains stable on restar
     store.db.run(`CREATE UNIQUE INDEX idx_worktree_integration_jobs_active
       ON worktree_integration_jobs(repository_id)
       WHERE status = 'queued'`);
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=13");
     await store.close();
 
@@ -180,6 +182,7 @@ test("migration removes duplicate and hidden historical Worktree jobs", async ()
         (id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
         VALUES (?,'repository:duplicates',?,?, 'test','{}',?,?)`, [id, status, status, date, date]);
     }
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=13");
     await store.close();
 
@@ -196,6 +199,7 @@ test("migration removes duplicate and hidden historical Worktree jobs", async ()
         (id,repository_id,status,phase,plan_fingerprint,details_json,created_at,updated_at)
         VALUES (?,'repository:duplicates',?,?, 'test','{}',?,?)`, [id, status, status, date, date]);
     }
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=13");
     await store.close();
 

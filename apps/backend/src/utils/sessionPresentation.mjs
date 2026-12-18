@@ -135,13 +135,9 @@ export function composeStoredSessionList({
     ...(archived ? [] : mockSessions)
   ];
   return candidates
-    .filter((session) => resolveSessionArchiveState(session, {
-      taskStatus: session?.taskStatus
-    }).archived === archived)
+    .filter((session) => resolveSessionArchiveState(session).archived === archived)
     .map((session) => {
-      const archiveState = resolveSessionArchiveState(session, {
-        taskStatus: session?.taskStatus
-      });
+      const archiveState = resolveSessionArchiveState(session);
       return {
         ...session,
         sessionKind: session.sessionKind ?? "legacy",

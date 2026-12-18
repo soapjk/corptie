@@ -268,7 +268,7 @@ final class EntityAPIClient: ObservableObject {
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
                 throw EntityLaunchError(
-                    message: envelope?.error ?? "加载 CorptieTask 失败（HTTP \(http.statusCode)）",
+                    message: envelope?.error ?? "加载会话失败（HTTP \(http.statusCode)）",
                     code: envelope?.code
                 )
             }
@@ -302,7 +302,7 @@ final class EntityAPIClient: ObservableObject {
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
                 throw EntityLaunchError(
-                    message: envelope?.error ?? "加载 CorptieTask 失败（HTTP \(http.statusCode)）",
+                    message: envelope?.error ?? "加载会话失败（HTTP \(http.statusCode)）",
                     code: envelope?.code
                 )
             }
@@ -347,7 +347,7 @@ final class EntityAPIClient: ObservableObject {
         } else {
             detail = error.localizedDescription
         }
-        return "CorptieTask 加载失败；未用空列表覆盖现有内容。此错误不代表数据已删除。\(detail)"
+        return "会话加载失败；未用空列表覆盖现有内容。此错误不代表数据已删除。\(detail)"
     }
 
     func task(id: String) async -> CorptieTask? {
@@ -355,7 +355,7 @@ final class EntityAPIClient: ObservableObject {
             let url = baseURL.appending(path: "history/tasks/\(id)")
             let (data, response) = try await URLSession.shared.data(from: url)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                errorMessage = "加载 CorptieTask 失败（HTTP \(http.statusCode)）"
+                errorMessage = "加载会话失败（HTTP \(http.statusCode)）"
                 return nil
             }
             let task = try decoder.decode(CorptieTask.self, from: data)
@@ -401,7 +401,7 @@ final class EntityAPIClient: ObservableObject {
 
     // Update the retained resource through its logical Session management route.
     @discardableResult
-    func updateCorptieTask(taskId: String, title: String? = nil, priority: String? = nil, lifecycleState: String? = nil,
+    func updateCorptieTask(taskId: String, title: String? = nil, priority: String? = nil,
                         mainRoleId: String? = nil, autoTitleEnabled: Bool? = nil, coordinationEnabled: Bool? = nil) async -> CorptieTask? {
         guard let url = sessionManagementURL(taskId: taskId, operation: "management") else { return nil }
         var request = URLRequest(url: url)
@@ -410,7 +410,6 @@ final class EntityAPIClient: ObservableObject {
         var body = ClientTaskUpdate()
         body.title = title
         body.priority = priority
-        body.lifecycleState = lifecycleState
         body.mainRoleId = mainRoleId
         body.autoTitleEnabled = autoTitleEnabled
         body.coordinationEnabled = coordinationEnabled
@@ -420,7 +419,7 @@ final class EntityAPIClient: ObservableObject {
 
     @discardableResult
     func setTaskArchived(_ archived: Bool, taskId: String) async -> CorptieTask? {
-        guard let url = sessionManagementURL(taskId: taskId, operation: "archive") else { return nil }
+        guard let url = sessionManagementURL(taskId: taskId, operation: "actions/archive") else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -555,85 +554,6 @@ final class EntityAPIClient: ObservableObject {
             if notificationOutcome != .succeeded { notificationOutcome = .errorOutcome(error) }
             errorMessage = (error as? EntityLaunchError)?.message ?? error.localizedDescription
             return false
-        }
-    }
-
-    func issueCorptieTaskCompletionIntent(
-        task: CorptieTask,
-        interactionId: String,
-        requestId: String,
-        uiSurface: String
-    ) async -> CorptieTaskCompletionIntentReceipt? {
-        guard let ownershipURL = sessionManagementURL(taskId: task.id, operation: "completion-intents") else { return nil }
-        var request = URLRequest(
-            url: ownershipURL
-        )
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let acceptanceStatus = task.acceptanceAssessment?.status ?? "not_assessed"
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "requestId": requestId,
-            "interactionId": interactionId,
-            "uiSurface": uiSurface,
-            "displayedTaskId": task.id,
-            "displayedTaskTitle": task.title,
-            "displayedAcceptanceStatus": acceptanceStatus
-        ])
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(message: envelope?.displayMessage ?? L10n("Unable to authorize CorptieTask completion"), code: envelope?.code)
-            }
-            let receipt = try decoder.decode(CorptieTaskCompletionIntentReceipt.self, from: data)
-            guard receipt.taskId == task.id, receipt.projectId == task.projectId,
-                  receipt.interactionId == interactionId else {
-                throw EntityLaunchError(message: L10n("Completion authorization target mismatch"), code: "COMPLETION_INTENT_TARGET_MISMATCH")
-            }
-            errorMessage = nil
-            return receipt
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.issueCorptieTaskCompletionIntent")
-            errorMessage = (error as? EntityLaunchError)?.message ?? error.localizedDescription
-            return nil
-        }
-    }
-
-    // Consumes the exact immutable receipt captured at the user's click. Retry
-    // uses the same request/idempotency keys and never reads current selection.
-    @discardableResult
-    func confirmCorptieTaskCompletion(submission: CorptieTaskCompletionSubmission) async -> CorptieTask? {
-        let taskId = submission.taskId
-        let receipt = submission.receipt
-        guard let ownershipURL = sessionManagementURL(taskId: taskId, operation: "confirm-completion") else { return nil }
-        var request = URLRequest(
-            url: ownershipURL
-        )
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "intentToken": receipt.intentToken,
-            "requestId": submission.requestId,
-            "idempotencyKey": submission.idempotencyKey
-        ])
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                throw EntityLaunchError(message: envelope?.displayMessage ?? L10n("Unable to confirm CorptieTask completion"), code: envelope?.code)
-            }
-            let result = try decoder.decode(CorptieTaskCompletionEnvelope.self, from: data)
-            guard result.task.id == taskId else {
-                throw EntityLaunchError(message: L10n("Completion response target mismatch"), code: "COMPLETION_RESPONSE_TARGET_MISMATCH")
-            }
-            appState.acceptCorptieTask(result.task)
-            await AppStateSyncController.shared.refreshSnapshot()
-            errorMessage = nil
-            return result.task
-        } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.confirmCorptieTaskCompletion")
-            errorMessage = (error as? EntityLaunchError)?.message ?? error.localizedDescription
-            return nil
         }
     }
 
@@ -782,7 +702,7 @@ final class EntityAPIClient: ObservableObject {
             preferred: explicitSourceSession ?? backendClient.selectedSession,
             sessions: backendClient.sessions
         ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            errorMessage = L10n("所属项目没有可用于创建 CorptieTask 的 Session。")
+            errorMessage = L10n("所属项目没有可用于创建会话的 Session。")
             return nil
         }
         var request = URLRequest(url: baseURL.appending(path: "tasks"))
@@ -1184,7 +1104,7 @@ final class EntityAPIClient: ObservableObject {
         dispatchInitialTurn: Bool = true
     ) async -> EntitySessionLaunchResult {
         guard let task = appState.task(taskId) else {
-            let message = errorMessage ?? L10n("CorptieTask 不存在或无法读取最新版本。")
+            let message = errorMessage ?? L10n("会话不存在或无法读取最新版本。")
             errorMessage = message
             return .failure(message: message, code: "TASK_NOT_FOUND")
         }
@@ -1194,7 +1114,7 @@ final class EntityAPIClient: ObservableObject {
             preferred: explicitSourceSession ?? backendClient.selectedSession,
             sessions: backendClient.sessions
         ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            let message = L10n("所属项目没有可用于启动 CorptieTask 的 Session。")
+            let message = L10n("所属项目没有可用于启动会话的 Session。")
             errorMessage = message
             return .failure(message: message, code: "SOURCE_SESSION_NOT_FOUND")
         }
@@ -1817,7 +1737,7 @@ final class EntityAPIClient: ObservableObject {
                    let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    fields["taskId"] is String {
                     await AppStateSyncController.shared.refreshSnapshot()
-                    errorMessage = L10n("Task 已保存，但会话未启动。") + " "
+                    errorMessage = L10n("会话已保存，尚未启动。") + " "
                         + L10n("请从任务列表打开启动状态与恢复，不要重复创建。")
                     return nil
                 }

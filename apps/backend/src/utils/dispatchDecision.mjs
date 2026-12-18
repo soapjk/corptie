@@ -9,6 +9,7 @@ const messages = {
   MAILBOX_MESSAGE_NOT_FOUND:"邮箱消息记录不存在，无法派发。",
   MAILBOX_MESSAGE_IGNORED:"消息已被忽略。",
   MAILBOX_MESSAGE_ADOPTED:"消息已由其他执行回合接管。",
+  RECIPIENT_SESSION_ARCHIVED:"接收会话已归档，恢复会话后可继续。",
   RECIPIENT_SESSION_NOT_FOUND:"接收会话不存在。",
   RECIPIENT_SESSION_DELETED:"接收会话已删除。",
   RECIPIENT_SESSION_ARCHIVED:"接收会话已归档。",

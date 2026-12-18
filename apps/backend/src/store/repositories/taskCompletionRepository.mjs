@@ -114,7 +114,7 @@ export class TaskCompletionRepository {
     });
   }
 
-  completeTaskWithAuthorization(input) {
+  recordChildDeliveryConsent(input) {
     return this.runInTransaction(() => {
       const existing = this.getTaskCompletionOperationByIdempotency(
         input.sourceType, input.idempotencyKey
@@ -133,44 +133,34 @@ export class TaskCompletionRepository {
         error.code = "TASK_PROJECT_MISMATCH";
         throw error;
       }
-      const completed = task.lifecycle_state === "done";
-      if (completed && !(task.parent_task_id && input.details?.childDelivery)) {
-        const error = new Error("The Task was already completed by another operation.");
-        error.code = "TASK_ALREADY_COMPLETED";
+      if (!task.parent_task_id || !input.receiptId || input.details?.childDelivery?.taskId !== task.id
+        || input.details.childDelivery.parentTaskId !== task.parent_task_id) {
+        throw Object.assign(new Error("A child delivery approval is required."), { code: "CHILD_DELIVERY_REQUIRED" });
+      }
+      const intent = this.getTaskCompletionIntent(input.receiptId);
+      if (!intent || intent.taskId !== input.taskId || intent.projectId !== input.projectId) {
+        const error = new Error("Completion intent target mismatch.");
+        error.code = "COMPLETION_INTENT_TARGET_MISMATCH";
         throw error;
       }
-      if (input.receiptId) {
-        const intent = this.getTaskCompletionIntent(input.receiptId);
-        if (!intent || intent.taskId !== input.taskId || intent.projectId !== input.projectId) {
-          const error = new Error("Completion intent target mismatch.");
-          error.code = "COMPLETION_INTENT_TARGET_MISMATCH";
-          throw error;
-        }
-        this.db.run(
-          `UPDATE task_completion_intents
-           SET consumed_operation_id = ?, consumed_at = ?
-           WHERE receipt_id = ? AND consumed_operation_id IS NULL`,
-          [input.operationId, input.createdAt, input.receiptId]
-        );
-        if (this.db.getRowsModified() !== 1) {
-          const error = new Error("Completion intent has already been consumed.");
-          error.code = "COMPLETION_INTENT_REPLAYED";
-          throw error;
-        }
+      this.db.run(
+        `UPDATE task_completion_intents
+         SET consumed_operation_id = ?, consumed_at = ?
+         WHERE receipt_id = ? AND consumed_operation_id IS NULL`,
+        [input.operationId, input.createdAt, input.receiptId]
+      );
+      if (this.db.getRowsModified() !== 1) {
+        const error = new Error("Completion intent has already been consumed.");
+        error.code = "COMPLETION_INTENT_REPLAYED";
+        throw error;
       }
       this.db.run(
-        `INSERT INTO task_completion_authorizations
-         (operation_id, task_id, project_id, source_type, nonce, validated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [input.operationId, input.taskId, input.projectId, input.sourceType, input.nonce, input.createdAt]
-      );
-      this.db.run(
-        `UPDATE tasks SET lifecycle_state='done', completion_operation_id=?, completion_source_type=?,
+        `UPDATE tasks SET completion_operation_id=?, completion_source_type=?,
          resource_version=resource_version+1, updated_at=? WHERE id=?`,
         [input.operationId, input.sourceType, input.createdAt, input.taskId]
       );
       if (this.db.getRowsModified() !== 1) {
-        const error = new Error("Task completion did not update exactly one row.");
+        const error = new Error("Child delivery approval did not update exactly one row.");
         error.code = "TASK_COMPLETION_WRITE_FAILED";
         throw error;
       }

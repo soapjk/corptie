@@ -23,7 +23,7 @@ export class TaskAcceptanceError extends Error {
 
 export function taskExecutionPrompt(task) {
   return [
-    `请完成工作项「${task?.title ?? "未命名"}」。`,
+    `请在当前会话中处理「${task?.title ?? "未命名"}」。`,
     EXECUTION_CHECKLIST_INSTRUCTIONS
   ].filter(Boolean).join("\n");
 }

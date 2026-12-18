@@ -1,6 +1,6 @@
 import {projectSessionStartupDomainOperations} from './projectSessionStartupDomainContract.mjs';
 import {projectTaskDomainOperations} from './projectTaskDomainContract.mjs';
-import {taskCompletionDomainOperations} from './taskCompletionDomainContract.mjs';
+import {childDeliveryApprovalDomainOperations} from './childDeliveryApprovalDomainContract.mjs';
 import {taskWorktreeDomainOperations} from './taskWorktreeDomainContract.mjs';
 import {taskIntegrationDomainOperations} from './taskIntegrationDomainContract.mjs';
 import {sessionWorkspaceDomainOperations} from './sessionWorkspaceDomainContract.mjs';
@@ -19,7 +19,7 @@ const reads=[
   "assertAssignableAgent",
   "listGitRepositories", "listWorktreeRepositorySummaries", "listWorktreeRegistrations",
   "listLogicalSessionsByWorkspaceId",
-  "readIntegrationBlockerId","listOverlappingQueuedJobIds","listConflictResolutionJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
+  "readIntegrationBlockerId","listOverlappingQueuedJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
     "listWorktreeIntegrationJobsForWorktree",
   "getLatestWorktreeIntegrationJob",
   "getWorktreeIntegrationJob",
@@ -135,7 +135,6 @@ const writes=[
   "holdTaskDeletionOutcome",
   "holdWorktreeIntegrationOutcome",
   "beginAuthorizedTaskDeletion",
-  "restoreCompletedTaskExecution",
   "prepareTaskDeletionSessionStop",
   "commitTaskDeletionSessionStop"
 ];
@@ -144,7 +143,7 @@ export const projectWorkspaceDomainOperations=Object.freeze(Object.fromEntries([
 ...writes.map(method=>[method,Object.freeze({method,kind:"write"})]),
 ...Object.entries(projectSessionStartupDomainOperations),
 ...Object.entries(projectTaskDomainOperations),
-...Object.entries(taskCompletionDomainOperations),
+...Object.entries(childDeliveryApprovalDomainOperations),
 ...Object.entries(taskWorktreeDomainOperations),
 ...Object.entries(taskIntegrationDomainOperations),
 ...Object.entries(sessionWorkspaceDomainOperations),

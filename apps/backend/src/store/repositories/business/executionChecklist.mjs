@@ -4,14 +4,16 @@ export function createExecutionChecklistRecords(store) {
   return {
     currentPlan(taskId) {
       return cachedRecord(store.db, "executionChecklist.currentPlan", [taskId], () => {
-        const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?", [taskId]);
+        const row = store.selectOne(`SELECT p.body_json FROM execution_checklists c
+          JOIN execution_checklist_plans p ON p.plan_id=c.current_plan_id
+          WHERE c.task_id=? AND p.task_id=c.task_id AND p.owner_session_id=c.session_id`, [taskId]);
         return row ? JSON.parse(row.body_json) : null;
       });
     },
 
     saveCurrentPlan(plan) {
-      return store.db.run(`INSERT INTO execution_checklists(task_id,session_id,body_json,updated_at) VALUES(?,?,?,?)
-      ON CONFLICT(task_id) DO UPDATE SET session_id=excluded.session_id,body_json=excluded.body_json,updated_at=excluded.updated_at`, [plan.taskId, plan.logicalSessionId, JSON.stringify(plan), plan.updatedAt]);
+      return store.db.run(`INSERT INTO execution_checklists(task_id,session_id,current_plan_id,updated_at) VALUES(?,?,?,?)
+      ON CONFLICT(task_id) DO UPDATE SET session_id=excluded.session_id,current_plan_id=excluded.current_plan_id,updated_at=excluded.updated_at`, [plan.taskId, plan.logicalSessionId, plan.planId, plan.updatedAt]);
     },
 
     dispatch(dispatchId) {

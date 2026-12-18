@@ -71,14 +71,11 @@ export function createTaskExecutionComposition({
     return sessionApplicationService.restartSession(task.current_session_id, context);
   }
 
-  async function setTaskArchivedForEntityRoutes(taskId, archived) {
-    const task = (await store.setTaskArchived(taskId, archived));
-    for (const session of (await store.listSessionsByTask(taskId))) {
-      if (archived) {
-        void sessionRuntimeReleaseService.request(session.id, "task-archived");
-      } else {
-        await sessionRuntimeReleaseService.restore(session.id);
-      }
+  async function setTaskArchivedForEntityRoutes(taskId, archived, expected = null) {
+    const task = await store.setTaskArchived(taskId, archived, expected);
+    if (task.current_session_id) {
+      if (archived) void sessionRuntimeReleaseService.request(task.current_session_id, "session-archived");
+      else await sessionRuntimeReleaseService.restore(task.current_session_id);
     }
     return task;
   }
@@ -89,7 +86,7 @@ export function createTaskExecutionComposition({
     getSessionRoute: async (sessionId) => (await store.getLogicalSessionByLegacySessionId(sessionId)),
     ensureWorkspace: ensureTaskWorkspace,
     switchWorkspace: (sessionId, worktreeId) => sessionWorktrees.switchWorkspace(
-      sessionId, worktreeId, "Resume the bound Task in its restored Worktree."
+      sessionId, worktreeId, "Resume this Session in its restored Worktree."
     ),
     restoreSessionRoute: async (sessionId) => {
       const logical = (await store.getLogicalSessionByLegacySessionId(sessionId));
@@ -103,7 +100,6 @@ export function createTaskExecutionComposition({
     resumeSession: (sessionId) => sessionApplicationService.resumeSession(sessionId, {
       source: "task-restore"
     }),
-    updateTask: async (taskId,_patch,evidence) => (await store.restoreCompletedTaskExecution(taskId,evidence)),
     onChanged: (type, payload) => emitEvent(type, payload)
   });
   return {

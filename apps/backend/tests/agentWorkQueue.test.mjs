@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -266,6 +267,7 @@ test("startup migrates the legacy Agent-wide running index to a Session-wide ind
     store.db.run(`CREATE UNIQUE INDEX idx_agent_operations_one_running
       ON agent_operations(agent_id) WHERE status = 'running'`);
     // Reproduce the unversioned schema that owned this Agent-wide index.
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version = 0");
     await store.close();
 

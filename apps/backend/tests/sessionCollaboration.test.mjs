@@ -15,7 +15,6 @@ import {
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { resolveChannelRecipientSession } from "../src/collaboration/collaborationHttpApi.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-session-collaboration-"));

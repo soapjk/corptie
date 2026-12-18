@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -139,6 +140,7 @@ test("retirement closes only pending task collaboration cards and preserves thei
       [id, JSON.stringify({ collaborationAuthorizationKind: kind })]);
     }
     store.db.run("DELETE FROM data_migrations WHERE migration_id IN ('retire-task-collaboration-delivery-v1','retire-task-collaboration-items-v1')");
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=0");
     store.migrate();
     assert.deepEqual(store.selectAll("SELECT status,text FROM session_items WHERE session_id='session' ORDER BY id"),

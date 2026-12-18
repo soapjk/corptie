@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
 import assert from "node:assert/strict";
@@ -224,6 +225,7 @@ test("upgrade retires only unsent existing-target prompts and never replays them
       status: "pending", turnStatus: "waiting_approval", title: "Authorize", text: "", createdAt,
       rawMetadataJSON: JSON.stringify({ collaborationConfirmationStatus: "pending", presentationText: request.body }) });
   }
+  prepareLegacySchemaFixture(f.store.db);
   f.store.db.run("PRAGMA user_version = 43");
   assert.equal(f.store.migrate(), true);
   assert.equal(f.store.migrate(), false);

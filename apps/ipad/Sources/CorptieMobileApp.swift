@@ -632,7 +632,7 @@ struct WorkspaceView: View {
                 openScheduledTask: openScheduledTask)
                 .id(id)
         } else {
-            ContentUnavailableView("选择一个 Task 或会话", systemImage: "bubble.left.and.text.bubble.right",
+            ContentUnavailableView("选择一个 会话", systemImage: "bubble.left.and.text.bubble.right",
                 description: Text("消息与状态自动更新。"))
         }
     }
@@ -667,7 +667,7 @@ struct WorkspaceView: View {
         taskCreationStates[project.id]?.flush()
         guard let source = candidates.first(where: { $0.id == workspace.selection })
             ?? candidates.first(where: { $0.sessionKind == "projectChat" }) ?? candidates.first else {
-            connection.notice = "此项目尚无来源会话，暂时无法创建 Task。请先在 Mac 上建立项目讨论。"
+            connection.notice = "此项目尚无来源会话，暂时无法创建会话。请先在 Mac 上建立项目讨论。"
             return
         }
         let state = PadTaskCreationState(projectID: project.id, sourceSessionID: source.id, connection: connection)
@@ -2111,8 +2111,8 @@ private struct PadCollaborationCard: View {
                     VStack(alignment: .leading, spacing: 6) {
                         detail("来源项目", presentation?.sourceProject)
                         detail("目标项目", presentation?.targetProject)
-                        detail("来源 Task", presentation?.sourceTaskID)
-                        detail("目标 Task", presentation?.targetTaskID)
+                        detail("来源会话", presentation?.sourceTaskID)
+                        detail("目标会话", presentation?.targetTaskID)
                         detail("Channel", presentation?.channelID)
                     }
                     .padding(.top, 6)

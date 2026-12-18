@@ -45,6 +45,7 @@ export class WorktreeIntegrationJobService {
     this.stopConflictTask = options.stopConflictTask;
     this.repositoryBranches = options.repositoryBranches;
     this.conflictCleanupRuns = new Map();
+    this.conflictJobsBySession = new Map();
     this.assertRepositoryWritable=options.assertRepositoryWritable ?? (()=>{});
     this.hierarchy = new TaskWorktreeHierarchyService({store:this.store});
     this.integrationGraph = new WorktreeIntegrationGraph({ store: this.store, hierarchy: this.hierarchy });
@@ -336,6 +337,9 @@ export class WorktreeIntegrationJobService {
         worktreeId: worktree.worktreeId,
         ignoreLogicalSessionIds: deletionState.releasableLogicalSessionIds
       });
+      for (const id of deletionState.releasableLogicalSessionIds) {
+        await this.store.retireLogicalSessionWorkspace(id, worktree.worktreeId);
+      }
       return deletionResult(worktree, "removed", null, null, removal);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
@@ -384,6 +388,9 @@ export class WorktreeIntegrationJobService {
           worktreeId: worktree.worktreeId,
           ignoreLogicalSessionIds: deletionState.releasableLogicalSessionIds
         });
+        for (const id of deletionState.releasableLogicalSessionIds) {
+          await this.store.retireLogicalSessionWorkspace(id, worktree.worktreeId);
+        }
         removed.push(deletionResult(worktree, "removed", null, null, removal));
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
@@ -1144,15 +1151,43 @@ export class WorktreeIntegrationJobService {
     }
   }
 
+  // Populated by the existing recovery pass and committed job transitions.
+  // Only the IDs are hints. Reload and verify the owner before acting.
+  #trackConflict(job, previous) {
+    const key = value => value?.status === "completed"
+      ? value.details.conflictAutomation?.cleanup?.state !== "completed" && value.details.conflictAutomation?.sessionId
+      : ["paused","queued","running"].includes(value?.status) && value.details.conflictResolution?.sessionId;
+    const before = key(previous);
+    const after = key(job);
+    if (!before && !after) return;
+    if (before && before !== after) {
+      const jobs = this.conflictJobsBySession.get(before);
+      jobs?.delete(job.id);
+      if (!jobs?.size) this.conflictJobsBySession.delete(before);
+    }
+    if (after) {
+      let jobs = this.conflictJobsBySession.get(after);
+      if (!jobs) this.conflictJobsBySession.set(after, jobs = new Set());
+      jobs.add(job.id);
+    }
+  }
+
   async reconcileConflictResolutionSession(sessionId) {
     const id = String(sessionId ?? "").trim();
-    if (!id) return [];
-    const ids=await this.store.listConflictResolutionJobIds(id);
-    return asyncMap(ids,async jobId => {
-      const job = await this.#requireJob(jobId);
+    const ids = this.conflictJobsBySession.get(id);
+    if (!ids) return [];
+    const results = await asyncMap([...ids], async jobId => {
+      const job = await this.store.getWorktreeIntegrationJob(jobId);
+      const owner = job?.status === "completed" ? job.details.conflictAutomation : job?.details.conflictResolution;
+      if (owner?.sessionId !== id || job.status === "canceled" || owner.cleanup?.state === "completed") {
+        ids.delete(jobId);
+        if (!ids.size) this.conflictJobsBySession.delete(id);
+        return null;
+      }
       return presentJob(job.status === "completed" ? await this.#cleanupConflictSession(job)
         : await this.#reconcileConflictResolution(job,true));
     });
+    return results.filter(Boolean);
   }
 
   async cancel(jobId, input = {}) {
@@ -2246,6 +2281,7 @@ export class WorktreeIntegrationJobService {
     for(const id of ids){
       let job = await this.store.getWorktreeIntegrationJob(id);
       if (!job) continue;
+      this.#trackConflict(job);
       if (job.status === "completed") {
         await this.#cleanupConflictSession(job);
         await this.store.retireWorktreeIntegrationJob?.(id);
@@ -3107,8 +3143,11 @@ export class WorktreeIntegrationJobService {
     // This is a terminal side effect. A cleanup failure must never pause or replay the merge.
     try {
       const receipt = await this.reclaimConflictTask(job);
-      const updated = await this.store.recordConflictSessionCleanup?.(job.id,{state:"completed",operationId:receipt?.operationId ?? null});
+      const updated = await this.store.recordConflictSessionCleanup?.(job.id, {
+        state:"completed", operationId:receipt?.operationId ?? null, ...(receipt?.preserved && {preserved:true})
+      });
       if (updated) {
+        this.#trackConflict(updated, job);
         this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(updated)});
         if (!this.activeJobs.has(job.id)) await this.store.retireWorktreeIntegrationJob?.(job.id);
         return updated;
@@ -3511,6 +3550,7 @@ export class WorktreeIntegrationJobService {
         code: patch.auditData?.code ?? null, message: patch.error ?? null } };
     }
     const updated = (await this.store.transitionWorktreeIntegrationJob(stored, { ...patch, details }));
+    this.#trackConflict(updated, stored);
     this.onEvent("WorktreeIntegrationJobChanged", { job: presentJob(updated) });
     const priorNotice = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(stored.phase) && stored.details.conflictResolution?.decisionNotice;
     const nextNotice = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(updated.phase) && updated.details.conflictResolution?.decisionNotice;
@@ -3655,10 +3695,7 @@ export class WorktreeIntegrationJobService {
       ? (await this.store.getSessionTurn?.(resolution.sessionId, delivery.bindingId, instruction.targetTurnId)) : null;
     const hasExecutionEvidence = instruction?.status === "completed" && Boolean(instruction.targetTurnId)
       && (!this.store.getSessionTurn || turn?.execution_status === "completed");
-    const hasUnsettledConflictInstruction = ((await this.store.listAgentTasksForSession?.(
-      resolution.sessionId,
-      { statuses: ["queued", "running"] }
-    )) ?? []).length > 0;
+    const hasUnsettledConflictInstruction = operations.some(operation => ["queued","running"].includes(operation.status));
     if (!hasUnsettledConflictInstruction && session.status === "complete"
       && this.store.getSessionTurn && !hasExecutionEvidence) {
       return (await this.#rejectConflictResolution(job, item, resolution, {
@@ -3770,19 +3807,14 @@ export class WorktreeIntegrationJobService {
       const taskId = association.taskId ?? session?.taskId ?? logical?.taskId ?? null;
       const task = taskId ? (await this.store.getTask(taskId)) : null;
       const active = session ? this.isSessionActive(session) : association.active === true;
-      if (isCompletedTask(task)) {
-        // One resolution path drives both detail presentation and deletion. A
-        // completed Task releases only a settled, identifiable Session route.
-        if (!active && association.logicalSessionId) {
+      // Only an explicitly archived, settled Session can release its own route.
+      if (session?.archived === true && association.logicalSessionId && session.taskId === taskId
+        && logical?.legacySessionId === session.id && logical.activeWorkspaceId === worktree.worktreeId) {
+        if (!active && !association.active) {
           releasableLogicalSessionIds.push(association.logicalSessionId);
           return null;
         }
-        return {
-          ...association,
-          active,
-          taskId: null,
-          taskTitle: null
-        };
+        return { ...association, active: true, taskId: null, taskTitle: null };
       }
       return {
         ...association,
@@ -3837,11 +3869,6 @@ async function conflictSessionFailure(store, sessionId) {
   }
 }
 
-function isCompletedTask(task) {
-  const status = String(task?.status ?? "").trim().toLowerCase();
-  return new Set(["done", "complete", "completed"]).has(status);
-}
-
 export function worktreeDeletionBlocker(worktree) {
   if (worktree.isMain) return blocker("MAIN_WORKTREE", "The main Worktree cannot be deleted.");
   if (worktree.isProjectMaintenance || worktree.projectGitBinding && worktree.worktreeId === worktree.projectGitBinding.worktreeId) {
@@ -3869,7 +3896,7 @@ export function worktreeDeletionBlocker(worktree) {
     const labels = associationLabels(taskAssociations, "taskTitle", "taskId");
     return blocker(
       "TASK_ASSOCIATED",
-      `This Worktree is still associated with ${pluralizedAssociation("Task", labels)}. Complete or move ${labels.length === 1 ? "it" : "them"} before deleting the Worktree.`
+      `This Worktree is still associated with ${pluralizedAssociation("Session", labels)}. Archive or move ${labels.length === 1 ? "it" : "them"} before deleting the Worktree.`
     );
   }
   if (associations.length > 0) {

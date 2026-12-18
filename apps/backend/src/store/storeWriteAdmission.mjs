@@ -1,7 +1,7 @@
 import { firstRunGreetingId } from "../application/firstRunProductGuide.mjs";
 import { ensureBuiltinComputerUse } from "./startupCatalogDomain.mjs";
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
-import { probeTaskCompletionPreparation } from "./taskCompletionDomain.mjs";
+import { probeChildDeliveryApproval } from "./childDeliveryApprovalDomain.mjs";
 import { PROVIDER_TERMINAL_TOPIC } from "./providerTerminalDomain.mjs";
 import { readMailboxDispatchPage } from "./dispatchReadQueries.mjs";
 import { probeKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
@@ -30,9 +30,13 @@ function schemaReady(store, tables, indexes) {
   return rows.length === names.length && rows.every(row => row.type === (tables.includes(row.name) ? "table" : "index"));
 }
 
+// Dispatch audits already use their own row identities. Their handlers take
+// positional arguments and never create knowledge command receipts.
+const directWrites = new Set(["acknowledgeKnowledgeEffect", "drainArtifactIndexJobs",
+  "stageStandaloneMemoryAudit", "settleStandaloneMemoryAudit", "projectDispatchAudit"]);
 const receiptProbes = Object.fromEntries(
   Object.values({ ...knowledgeDomainBundleOperations, ...memoryUserDomainOperations })
-    .filter(({ kind, method }) => kind === "write" && method !== "acknowledgeKnowledgeEffect" && method !== "drainArtifactIndexJobs")
+    .filter(({ kind, method }) => kind === "write" && !directWrites.has(method))
     .map(({ method }) => [method, (store, [request]) => probeKnowledgeCommand(store, method, request)])
 );
 
@@ -66,8 +70,8 @@ export const writeProbes = Object.freeze({
   reconcileInterruptedSkillInstallations(store) {
     if (!store.listPendingInstallOperations().length) return done([]);
   },
-  authorizeTaskCompletionPreparation(store, args) {
-    return probeTaskCompletionPreparation(store, ...args);
+  prepareChildDeliveryApproval(store, args) {
+    return probeChildDeliveryApproval(store, ...args);
   },
   settleTaskSessionExecution(store, [id], handlers) {
     const result = handlers.probeTaskSessionExecution(id);

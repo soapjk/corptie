@@ -901,8 +901,8 @@ test("Codex, Claude, and OpenClacky receive one provider-neutral Task read and c
     });
   }
   const expected = attachments.get(ids[0]).tools;
-  assert.ok(expected.some((tool) => tool.name === "corptie_task_get_bound"));
-  assert.ok(expected.some((tool) => tool.name === "corptie_task_complete"));
+  assert.ok(expected.some((tool) => tool.name === "corptie_session_get_bound"));
+  assert.ok(!expected.some((tool) => tool.name === "corptie_task_complete"));
   for (const id of ids.slice(1)) assert.deepEqual(attachments.get(id).tools, expected);
 });
 

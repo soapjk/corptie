@@ -84,7 +84,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, requests, produ
   function policy(task, supportsNoTools = false, session = store.getSession(task.sessionId),
       logical = store.getLogicalSessionByLegacySessionId(task.sessionId), boundRole, probe = false) {
     if (awaitingDispatchReceipt(task) || task.source?.liveDispatchReserved || task.status === 'queued' && attempted(task)) return dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'blocked');
-    if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
+    if (!session || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
+    if (session.archived) return dispatchBlocked('RECIPIENT_SESSION_ARCHIVED', 'blocked');
     if (session.taskId && childReclamationActive(store, session.taskId))
       return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
     const blocked = queueBlock(store, task, logical?.logicalSessionId);

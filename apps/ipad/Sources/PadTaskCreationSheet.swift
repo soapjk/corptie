@@ -27,7 +27,7 @@ struct PadTaskCreationSheet: View {
         NavigationStack {
             Form {
                 Section(route.projectName) {
-                    TextField("Task 名称", text: $state.draft.title)
+                    TextField("会话名称", text: $state.draft.title)
                         .accessibilityIdentifier("task-create-title")
                     Text(EntityTitlePolicy.guidance)
                         .font(.caption).foregroundStyle(.secondary)
@@ -36,15 +36,15 @@ struct PadTaskCreationSheet: View {
 
                 if let options = state.options {
                     if options.taskHierarchyCapabilities?.supportsChildCreation == true {
-                        Section("父任务") {
-                            Picker("父任务",selection:Binding(get:{state.draft.parentTaskId},set:{id in
+                        Section("父会话") {
+                            Picker("父会话",selection:Binding(get:{state.draft.parentTaskId},set:{id in
                                 if let id {
                                     guard let parent=workspace.tasks.first(where:{$0.id == id}),
                                           parent.hierarchy?.canCreateChild == true else { return }
                                     state.selectParent(parent)
                                 } else { state.selectParent(nil) }
                             })) {
-                                Text("独立 Task").tag(String?.none)
+                                Text("独立会话").tag(String?.none)
                                 ForEach(workspace.tasks.filter{$0.projectId == state.projectID && $0.hierarchy?.canCreateChild == true}) {
                                     Text($0.title).tag(Optional($0.id))
                                 }
@@ -97,13 +97,13 @@ struct PadTaskCreationSheet: View {
                             workspace.selection = result.sessionId
                             dismiss()
                         }.buttonStyle(.corptiePrimary).disabled(!state.matches(connection))
-                        Button("再创建一个 Task") { state.startAnother() }.buttonStyle(.corptieRow)
+                        Button("再创建一个会话") { state.startAnother() }.buttonStyle(.corptieRow)
                             .disabled(!state.matches(connection))
                     } else if let taskId = state.failedTaskID {
                         Button("启动状态与恢复") { startupRecoveryTarget = .init(id: taskId) }
                             .buttonStyle(.corptieRow)
                             .disabled(!state.matches(connection))
-                        Text("Task 已保留，请在任务列表中查看，不要重复创建。")
+                        Text("会话已保留，请在会话列表中查看，不要重复创建。")
                             .font(.caption).foregroundStyle(.secondary)
                         Text(taskId).font(.caption2.monospaced()).textSelection(.enabled)
                     } else if state.pending != nil {
@@ -114,14 +114,14 @@ struct PadTaskCreationSheet: View {
                         Button("重新加载执行选项") { Task { await state.loadOptions(connection, refresh: true) } }
                             .buttonStyle(.corptieRow)
                             .disabled(state.loading || !state.matches(connection))
-                        Button("创建 Task 与配套会话") { Task { await state.submit(connection) } }
+                        Button("创建 会话") { Task { await state.submit(connection) } }
                             .buttonStyle(.corptiePrimary)
                             .disabled(!state.canSubmit || !state.matches(connection))
                             .accessibilityIdentifier("task-create-submit")
                     }
                 }
             }
-            .navigationTitle("创建 Task")
+            .navigationTitle("创建会话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {

@@ -364,7 +364,7 @@ private struct NativeBusinessCard: View {
                 }
             }
         case .focus(let list):
-            Text("当前项目中需要关注的未完成 Task，点击可打开对应会话。")
+            Text("点击打开当前项目中需要关注的会话。")
                 .font(.caption).foregroundStyle(.secondary)
             listContainer(count: list.items.count) {
                 ForEach(list.items) { row in
@@ -532,9 +532,9 @@ private struct NativeBusinessCard: View {
         switch card.kind {
         case "sessionInfo": "会话信息"
         case "chatSummary": "会话摘要"
-        case "taskInfo": "Task 信息"
+        case "taskInfo": "会话信息"
         case "projectOverview": "项目概述"
-        case "focusTasks": "待关注 Task"
+        case "focusTasks": "待关注会话"
         case "contextReferences": "引用"
         case "artifacts": "Artifact"
         case "memoryHits": "本 Session 已命中记忆"

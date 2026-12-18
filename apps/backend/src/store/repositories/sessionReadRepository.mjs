@@ -215,8 +215,7 @@ export class SessionReadRepository {
       row = { ...row, project_id: row.projection_owner_project_id, task_id: row.projection_historical_task_id ?? row.task_id,
         title: row.projection_owner_title ?? row.title, session_kind: row.projection_owner_kind,
         super_agent_enabled: row.projection_owner_coordination, mode_owner_session_id: row.id,
-        agent_id: row.projection_owner_role_id ?? row.agent_id,
-        projection_task_status: null, projection_task_archived: 0 };
+        agent_id: row.projection_owner_role_id ?? row.agent_id };
     }
     const rawStatus = parseJson(row.raw_json, {});
     const args = parseJson(row.args_json, []);
@@ -284,8 +283,7 @@ export class SessionReadRepository {
       taskId: row.task_id
     });
     const archiveState = resolveSessionArchiveState(
-      { sessionKind, archived: Boolean(row.archived) },
-      { taskStatus: row.projection_task_status, taskArchived: row.projection_task_archived === 1 }
+      { sessionKind, archived: Boolean(row.archived) }
     );
     return {
       id: publicId,
@@ -308,6 +306,7 @@ export class SessionReadRepository {
       shadowOwnerSessionId: row.projection_summary_owner ?? row.projection_request_owner ?? null,
       sessionPurpose: (row.projection_summary_owner || row.projection_request_owner) ? "coordinationShadow" : row.processing_source ? "temporaryProcessing" : "ordinary",
       processingSource: row.processing_source ?? null,
+      ...(row.deletion_status === "deleting" && { deleting: true }),
       status: displayStatus,
       executionStatus,
       executionTurn: row.projection_turn_id ? {

@@ -2810,10 +2810,12 @@ export class GitWorkspaceManager {
       throw new Error("The selected worktree does not belong to this project.");
     }
     const ignoredLogicalSessionIds = new Set(input.ignoreLogicalSessionIds ?? []);
-    const boundSessions = (await this.store.listLogicalSessionsByWorkspaceId(sourceWorktreeId)).filter((session) => {
-      return !ignoredLogicalSessionIds.has(session.logicalSessionId);
-    });
-    if (boundSessions.length > 0) {
+    for (const route of await this.store.listLogicalSessionsByWorkspaceId(sourceWorktreeId)) {
+      if (ignoredLogicalSessionIds.has(route.logicalSessionId)) {
+        if (!input.requireArchivedSessions) continue;
+        const session = route.legacySessionId ? await this.store.getSession(route.legacySessionId) : null;
+        if (route.archived && session?.archived && !(await readSessionCleanupReason(this.store, session))) continue;
+      }
       const error = new Error("The Worktree is being used by a Session. Switch or remove the Session before deleting it.");
       error.code = "WORKTREE_IN_USE";
       throw error;

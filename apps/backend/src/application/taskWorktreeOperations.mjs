@@ -6,10 +6,6 @@ import { maintenancePath } from "../runtime/projectGitTarget.mjs";
 
 // Owns task worktree inspection and reclamation, independent of the HTTP runtime.
 export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryApplicationService, emitEvent }) {
-  function completedTaskStatus(status) {
-    return ["done", "complete", "completed"].includes(String(status ?? ""));
-  }
-
   async function inspectTaskWorktree(taskId, deletionOperation = null, snapshot = null) {
     const task = snapshot?.task ?? await store.getTask(taskId);
     if (!task) {
@@ -47,7 +43,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
         : busy ? "SESSION_BUSY" : integrationBusy ? "ACTIVE_WORKTREE_INTEGRATION_JOB"
         : operationState ? "GIT_OPERATION_IN_PROGRESS"
         : conflicts ? "UNRESOLVED_CONFLICTS" : !worktree.branchName ? "WORKTREE_BRANCH_AMBIGUOUS"
-        : !completedTaskStatus(task.lifecycle_state) ? "TASK_NOT_COMPLETED" : worktree.dirty ? "UNCOMMITTED_CHANGES"
+        : worktree.dirty ? "UNCOMMITTED_CHANGES"
         : !(worktree.deliveryComparison?.delivered ?? worktree.mergedIntoMain) ? "NOT_MERGED_INTO_MAIN" : null;
       return { status: "available", repositoryId: delivery.repository_id, sessionId: sessions.at(-1)?.id ?? null,
         worktree, blocker, integrationJob: integrationBusy ? { id: job.id, status: job.status, phase: job.phase } : null, canReclaim: blocker === null };
@@ -120,7 +116,6 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryA
     if (worktree.isMain) blocker = "MAIN_WORKTREE";
     else if (hasBusySession) blocker = "SESSION_BUSY";
     else if (boundSessions.some(candidate => candidate.taskId !== taskId)) blocker = "SHARED_WITH_ACTIVE_TASK";
-    else if (!completedTaskStatus(task.lifecycle_state)) blocker = "TASK_NOT_COMPLETED";
     else if (worktree.dirty) blocker = "UNCOMMITTED_CHANGES";
     else if (worktree.mergedIntoMain !== true) blocker = "NOT_MERGED_INTO_MAIN";
     else if (worktree.pendingIntegration) blocker = "INTEGRATION_PENDING";

@@ -356,14 +356,7 @@ export class SessionRouteRepository {
        WHERE bindings.provider_id = ?
          AND bindings.state = 'active'
          AND bindings.provider_session_id IS NOT NULL
-         AND COALESCE((
-           sessions.archived = 1
-           OR (sessions.session_kind = 'worker' AND EXISTS (
-             SELECT 1 FROM tasks archived_task
-             WHERE archived_task.id = sessions.task_id
-               AND (archived_task.lifecycle_state = 'done' OR archived_task.archived = 1)
-           ))
-         ), 0) = 0
+         AND COALESCE(sessions.archived, logical.archived, 0) = 0
        ORDER BY provider_session_id ASC`,
       [normalizedProviderId]
     ).map((row) => row.provider_session_id);
@@ -541,6 +534,10 @@ export class SessionRouteRepository {
            WHERE id = ?`,
           [JSON.stringify(rawStatus), timestamp, logical.legacySessionId]
         );
+        if (session?.taskId) this.db.run(
+          "UPDATE tasks SET archived=?,updated_at=?,resource_version=resource_version+1 WHERE id=? AND current_session_id=? AND archived<>? AND deletion_status IS NULL",
+          [1, timestamp, session.taskId, session.id, 1]
+        );
       }
       this.assertLogicalSessionRoute(logicalSessionId);
     });
@@ -568,6 +565,10 @@ export class SessionRouteRepository {
         this.db.run(
           `UPDATE sessions SET archived = 0, raw_json = ?, updated_at = ? WHERE id = ?`,
           [JSON.stringify(rawStatus), timestamp, logical.legacySessionId]
+        );
+        if (session?.taskId) this.db.run(
+          "UPDATE tasks SET archived=?,updated_at=?,resource_version=resource_version+1 WHERE id=? AND current_session_id=? AND archived<>? AND deletion_status IS NULL",
+          [0, timestamp, session.taskId, session.id, 0]
         );
       }
       this.assertLogicalSessionRoute(logicalSessionId);

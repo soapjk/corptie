@@ -200,7 +200,7 @@ final class PadTaskCreationState {
                     let selected = available.first(where: { $0.id == preferred }) ?? available.first
                     if let selected {
                         selectProvider(selected.id)
-                    } else { notice = "没有可用于创建 Task 的 Provider。" }
+                    } else { notice = "没有可用于创建会话的 Provider。" }
                     return
                 }
             }
@@ -305,16 +305,16 @@ final class PadTaskCreationState {
            !value.taskId.isEmpty, value.startupOperationId != nil {
             failedTaskID = value.taskId
             failedLogicalSessionID = value.logicalSessionId
-            notice = "Task 已保存，但会话未启动。请查看启动状态与恢复，不要重复创建。"
+            notice = "会话已保存，尚未启动。请查看启动状态与恢复，不要重复创建。"
             return
         }
         if let value = receipt.completedTask(in: projectID) {
             PadOperationNotifications.shared.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
                 expectedScope: "\(serverID)|\(address)")
-            result = value; notice = "Task 与配套会话已创建。"; flush()
+            result = value; notice = "会话已创建。"; flush()
         } else {
-            notice = receipt.status == "dispatching" ? "正在创建 Task 与配套会话…" : "创建结果尚未确认；请核对已有 Task，不要重复提交。"
+            notice = receipt.status == "dispatching" ? "正在创建 会话…" : "创建结果尚未确认；请核对已有会话，不要重复提交。"
         }
     }
 
@@ -327,7 +327,7 @@ final class PadTaskCreationState {
     func acceptRecovered(taskId: String, sessionId: String) {
         guard failedTaskID == taskId, !sessionId.isEmpty else { return }
         result = .init(taskId: taskId, sessionId: sessionId, projectId: projectID)
-        failedTaskID = nil; notice = "Task 与配套会话已创建。"; flush()
+        failedTaskID = nil; notice = "会话已创建。"; flush()
     }
 
     func flush() {

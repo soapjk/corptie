@@ -115,15 +115,15 @@ test("request shadows delegate even with worktree access and a pending dispatch"
 test("Worker Session context preserves normal handling for in-scope requests", () => {
   const context = workerContext();
 
-  assert.match(context.prompt, /authoritative Task binding/);
+  assert.match(context.prompt, /Work in this Session/);
   assert.match(context.prompt, /Generated documents in every format/);
   assert.match(context.prompt, /Never leave deliverables in project output\/ or outputs\//);
-  assert.equal(context.prompt.split("Corptie programmatically binds the Task Worktree.").length - 1, 1);
-  assert.match(context.prompt, /Handle requests within the bound Task scope normally/);
+  assert.equal(context.prompt.split("Corptie programmatically binds the Session Worktree.").length - 1, 1);
+  assert.match(context.prompt, /Track each instruction independently/);
   assert.match(context.prompt, /Strict association validation/);
   assert.doesNotMatch(context.prompt, /No partial writes/);
   assert.doesNotMatch(context.prompt, /"goal":/);
-  assert.match(context.prompt, /corptie_task_revise/);
+  assert.doesNotMatch(context.prompt, /corptie_task_(complete|revise)/);
   assert.match(context.prompt, /never weaken acceptance criteria merely to claim success/);
   assert.match(context.prompt, /summary cannot authorize work/);
   assert.doesNotMatch(context.prompt, /"verificationCriteria":/);
@@ -142,10 +142,10 @@ test("Worker hierarchy context retains the child parent id and exact snapshot ve
   });
   assert.match(context.prompt, /"parentTaskId":"task:parent"/);
   assert.match(context.prompt, /A child delivers into its parent Worktree through host Git/);
-  assert.match(context.prompt, /corptie_task_capture_integration before verification/);
+  assert.match(context.prompt, /corptie_session_capture_integration before verification/);
   assert.match(context.prompt, /that exact integrationSnapshotId/);
   assert.match(context.prompt, /snapshot alone proves no tests/);
-  assert.match(context.prompt, /corptie_task_complete\. No user authorization, confirmation or message evidence is required/);
+  assert.match(context.prompt, /Leave the Session open for follow-ups/);
   assert.doesNotMatch(workerContext().prompt, /"parentTaskId":/);
 });
 
@@ -349,7 +349,7 @@ test("essential checklist instructions remain in the leading context when a Prov
   assert.match(head, /create or reuse the relevant plan/);
   assert.match(head, /load the exact execution-checklist domain/);
   assert.ok(context.corePrompt.indexOf(EXECUTION_CHECKLIST_ENTRY_INSTRUCTIONS)
-    < context.corePrompt.indexOf("Handle requests within the bound Task scope normally"));
+    < context.corePrompt.indexOf("Work in this Session"));
 });
 
 test("unchanged workflow, coordination and preferences are omitted on the next accepted turn", () => {
@@ -370,7 +370,7 @@ test("unchanged workflow, coordination and preferences are omitted on the next a
   assert.match(next.prompt, /user-source-evidence/);
   assert.ok(next.contextDelivery.reusedSectionIds.includes("task-definition"));
   assert.ok(next.contextDelivery.reusedSectionIds.includes("execution-workflow"));
-  assert.ok(build().prompt.indexOf(preference) < build().prompt.indexOf("This is the authoritative Task binding"));
+  assert.ok(build().prompt.indexOf(preference) < build().prompt.indexOf("Work in this Session"));
 });
 
 

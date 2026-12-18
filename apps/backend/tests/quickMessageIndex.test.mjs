@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -148,6 +149,7 @@ test("recommendation reads use indexed statistics, independent of large tool his
 test("upgrading a version 32 database removes callback triggers before the first message write", async () => {
   const f = await fixture();
   try {
+    prepareLegacySchemaFixture(f.store.db);
     f.store.db.run(`PRAGMA user_version=32;
       DROP TABLE legacy_mailbox_items;
       DELETE FROM data_migrations WHERE migration_id IN ('legacy-mailbox-visibility-index-v1','preference-selection-explicit-writes-v2');

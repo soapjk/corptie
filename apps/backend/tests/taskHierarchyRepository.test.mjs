@@ -7,7 +7,7 @@ import { readTaskHierarchyPage } from "../src/application/taskHierarchyService.m
 import { validateTaskInput } from "../src/domain/projectTaskValidation.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 import { readChildOutlineActivity } from "../src/store/repositories/childOutlineActivity.mjs";
 import { classifyTaskDeliveryParticipation, startupHasNoDeliveryResources } from "../src/store/repositories/taskHierarchyRepository.mjs";
 
@@ -158,15 +158,15 @@ test("Git parent completion checks user intent independently of integration and 
   const project=await f.service.createProject({name:"Code",workspaceId:"workspace:hierarchy",contributorAgentIds:f.project.contributorAgentIds});
   const root=f.store.createTask({projectId:project.id,title:"Code_parent"});
   f.store.createTask({projectId:project.id,title:"Code_child",parentTaskId:root.id},{},{expectedParentResourceVersion:root.resource_version});
-  const completion=new TaskCompletionService({store:f.service.store});
+  const completion=new ChildDeliveryApprovalService({store:f.service.store});
   assert.deepEqual(await completion.listAudit(root.id),[]);
   const input={requestId:"test:hierarchy",interactionId:"interaction:hierarchy",uiSurface:"task_completion_confirmation",displayedTaskId:root.id,displayedTaskTitle:root.title};
 
-  const receipt=await completion.issueMacOSIntent(root.id,input,{type:"user",id:"user:local-macos"});
-  await completion.completeFromMacOS(root.id,{intentToken:receipt.intentToken,requestId:input.requestId,idempotencyKey:"complete:hierarchy"});
-  await assert.rejects(()=>completion.completeFromSession({targetTaskId:root.id},{}),{code:"PROJECT_ID_REQUIRED"});
-  assert.equal(f.store.getTask(root.id).lifecycle_state,"done");
-  assert.ok((await completion.listAudit(root.id)).length > 0);
+  await assert.rejects(completion.issueMacOSIntent(root.id,input,{type:"user",id:"user:local-macos"}),
+    {code:"CHILD_DELIVERY_REQUIRED"});
+  assert.equal(completion.completeFromSession,undefined);
+  assert.notEqual(f.store.getTask(root.id).lifecycle_state,"done");
+  assert.deepEqual(await completion.listAudit(root.id),[]);
 });
 
 test("Worktree inventory finds active and paused jobs despite a newer unrelated job",async t=>{

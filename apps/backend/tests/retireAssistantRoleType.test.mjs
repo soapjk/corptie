@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -25,6 +26,7 @@ async function fixture(t) {
   initial.db.run("ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'");
   initial.db.run("ALTER TABLE collaborator_registry ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'");
   initial.db.run("DELETE FROM data_migrations WHERE migration_id='retire-assistant-role-type-v1'");
+  prepareLegacySchemaFixture(initial.db);
   initial.db.run("PRAGMA user_version=40");
   const legacy = initial.createAgent({ id: "assistant", name: "Renamed", description: "Managed by platform",
     workDir: directory, systemPrompt: "You are the built-in assistant", avatarPath: "/tmp/custom.png" });

@@ -442,7 +442,7 @@ struct PadWorktreeManagementView: View {
 
     @ViewBuilder private func worktreeAssociations(_ worktree: ClientManagedWorktree) -> some View {
         if !worktree.associations.isEmpty {
-            card("关联会话与 Task", systemImage: "link") {
+            card("关联会话", systemImage: "link") {
                 ForEach(Array(worktree.associations.enumerated()), id: \.offset) { _, association in
                     Button {
                         if let session = association.sessionId { openSession(session) }
@@ -714,7 +714,7 @@ struct PadWorktreeManagementView: View {
         if !worktree.conflictFiles.isEmpty { return "请先解决冲突。" }
         if worktree.dirty != false { return "请先提交或放弃未提交修改。" }
         if worktree.mergedIntoMain != true { return "请先合并到主分支。" }
-        if !worktree.associations.isEmpty { return "请先移动或结束关联的会话与 Task。" }
+        if !worktree.associations.isEmpty { return "请先移动或结束关联的会话。" }
         return nil
     }
 
@@ -978,7 +978,7 @@ private struct PadWorktreePlanSheet: View {
                         )) {
                             Text(tree.branchName ?? tree.path)
                             if let hierarchy = tree.hierarchy {
-                                Text(hierarchy.role == "child" ? "包含父分支及同级子任务的依赖" : "集成分支 · \(hierarchy.childCount) 个子任务")
+                                Text(hierarchy.role == "child" ? "包含父分支及同级子会话的依赖" : "集成分支 · \(hierarchy.childCount) 个子会话")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -1094,7 +1094,7 @@ private struct PadWorktreeJobReview: View {
                             }
                         }
                         if !item.associations.isEmpty {
-                            DisclosureGroup("关联会话与 Task（\(item.associations.count)）") {
+                            DisclosureGroup("关联会话（\(item.associations.count)）") {
                                 ForEach(item.associations, id: \.logicalSessionId) { association in
                                     Text(association.taskTitle ?? association.title ?? association.logicalSessionId)
                                         .font(.footnote)

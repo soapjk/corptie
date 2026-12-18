@@ -225,3 +225,10 @@ test("slow logs are emitted outside transactions and lock age is separate from t
     assert.ok(timings.commitMs >= 0 && timings.writeTransactionMs >= timings.commitMs);
   } finally { activity.close(); metrics.close(); }
 });
+
+test("Session dispatch audit writes use their own identities without a knowledge receipt lookup", () => {
+  for (const name of ["stageStandaloneMemoryAudit", "settleStandaloneMemoryAudit", "projectDispatchAudit"]) {
+    assert.equal(storeDomainOperations[name].kind,"write");
+    assert.equal(Object.hasOwn(writeProbes,name),false);
+  }
+});

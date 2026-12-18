@@ -134,7 +134,7 @@ export function handleEntityHttpRequest({
   restartTask,
   setTaskArchived,
   restoreTaskExecution,
-  taskCompletionService,
+  childDeliveryApprovalService,
   resolveAgentAvailability,
   suggestAgentSessionTitle,
   onEntityChanged,
@@ -147,7 +147,7 @@ export function handleEntityHttpRequest({
   auditLog = (entry) => console.log(`[agent-create] ${JSON.stringify(entry)}`)
 }) {
   let path = url.pathname;
-  const ownerRoute = /^\/sessions\/([^/]+)\/(deletion|actions\/(?:delete|restore)|worktree(?:\/reclaim)?|reject-acceptance|acceptance-assessment|revisions|completion-intents|confirm-completion|startup-recovery|integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies))$/.exec(path);
+  const ownerRoute = /^\/sessions\/([^/]+)\/(deletion|actions\/(?:delete|restore|archive)|worktree(?:\/reclaim)?|reject-acceptance|acceptance-assessment|revisions|child-acceptance-intents|child-acceptance-confirmations|startup-recovery|integration-(?:acceptance(?:-intents|-confirmations)?|snapshots)|child-deliver(?:y|ies))$/.exec(path);
   const historyRoute = /^\/history\/tasks\/([^/]+)(\/snapshots)?$/.exec(path);
   let routeOwner = null;
   const readJson = async request => {
@@ -290,7 +290,7 @@ export function handleEntityHttpRequest({
         if (!routeOwner.taskId) throw apiError('SESSION_RESOURCE_FLOW_REQUIRED','This Session requires the canonical lifecycle service.',409);
         // This is a command on an existing resource, not an old-ID ownership
         // resolver. Preserve every option and receipt in the existing service.
-        path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2]}`;
+        path = `/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerRoute[2] === "actions/archive" ? "archive" : ownerRoute[2]}`;
         url = new URL(url); url.pathname = path;
       }
       if (historyRoute) {
@@ -1027,7 +1027,9 @@ export function handleEntityHttpRequest({
         const id = decodeURIComponent(taskArchiveMatch[1]);
         const input = await readJson(request);
         if (typeof setTaskArchived !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task archive is unavailable.", 503);
-        const task = await setTaskArchived(id, input.archived);
+        const expected = routeOwner && { historicalSessionId: routeOwner.historicalSessionId,
+          logicalSessionId:routeOwner.logicalSessionId, routingVersion:routeOwner.routingVersion };
+        const task = await setTaskArchived(id, input.archived, expected);
         projectService.emit("TaskChanged", task, input.archived ? "archived" : "unarchived");
         return sendJson(response, 200, await presentTaskWithOrigin(projectService, task));
       }
@@ -1042,8 +1044,8 @@ export function handleEntityHttpRequest({
             validateEntityName(input.title, "title", "Task");
           }
           if (input.lifecycleState === "done") {
-            if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion is unavailable.", 503);
-            await taskCompletionService.rejectNonDirectAttempt(id, { callSurface: "macos_task_patch" });
+            if (!childDeliveryApprovalService) throw apiError("CAPABILITY_UNAVAILABLE", "Child delivery approval is unavailable.", 503);
+            await childDeliveryApprovalService.rejectNonDirectAttempt(id, { callSurface: "macos_task_patch" });
           }
           return sendJson(
             response,
@@ -1139,41 +1141,13 @@ export function handleEntityHttpRequest({
         );
       }
 
-      const completionIntentMatch = path.match(/^\/tasks\/([^/]+)\/completion-intents$/);
       if(await handleChildTaskDeliveryHttp({request,response,url,service:projectService.childTaskDeliveryService,
-        completion:taskCompletionService,actor:localMacUserActor(),revalidate:()=>{},readJson,sendJson})) return;
-      if (request.method === "POST" && completionIntentMatch) {
-        if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion is unavailable.", 503);
-        const input = await readJson(request);
-        rejectUnknownFields(input, new Set([
-          "requestId", "interactionId", "uiSurface", "displayedTaskId",
-          "displayedTaskTitle", "displayedAcceptanceStatus"
-        ]));
-        return sendJson(response, 201, await taskCompletionService.issueMacOSIntent(
-          decodeURIComponent(completionIntentMatch[1]), input, localMacUserActor()
-        ));
-      }
-
-      const completionConfirmationMatch = path.match(/^\/tasks\/([^/]+)\/confirm-completion$/);
-      if (request.method === "POST" && completionConfirmationMatch) {
-        const id = decodeURIComponent(completionConfirmationMatch[1]);
-        const input = await readJson(request);
-        rejectUnknownFields(input, new Set(["intentToken", "requestId", "idempotencyKey"]));
-        if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion is unavailable.", 503);
-        const result = await taskCompletionService.completeFromMacOS(id, input);
-        return sendJson(response, 200, {
-          task: result.task ? await presentTaskWithScheduledWake(projectService, result.task) : null,
-          operation: result.operation,
-          childDelivery: result.childDelivery ?? null,
-          idempotentReplay: result.idempotentReplay
-        });
-      }
-
+        completion:childDeliveryApprovalService,actor:localMacUserActor(),revalidate:()=>{},readJson,sendJson})) return;
       const completionAuditMatch = path.match(/^\/tasks\/([^/]+)\/completion-audit$/);
       if (request.method === "GET" && completionAuditMatch) {
-        if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
+        if (!childDeliveryApprovalService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
         return sendJson(response, 200, {
-          operations: await taskCompletionService.listAudit(
+          operations: await childDeliveryApprovalService.listAudit(
             decodeURIComponent(completionAuditMatch[1]), url.searchParams.get("limit")
           )
         });
@@ -1181,9 +1155,9 @@ export function handleEntityHttpRequest({
 
       const completionOperationMatch = path.match(/^\/task-completion-operations\/([^/]+)$/);
       if (request.method === "GET" && completionOperationMatch) {
-        if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
+        if (!childDeliveryApprovalService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion audit is unavailable.", 503);
         return sendJson(response, 200, {
-          operation: await taskCompletionService.getAuditOperation(
+          operation: await childDeliveryApprovalService.getAuditOperation(
             decodeURIComponent(completionOperationMatch[1])
           )
         });

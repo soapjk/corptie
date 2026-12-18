@@ -10,10 +10,10 @@ import {AsyncCorptieStore} from '../src/store/asyncCorptieStore.mjs';
 import {ProjectSessionStartupCoordinator} from '../src/application/projectSessionStartupCoordinator.mjs';
 import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
 import { TaskDeletionService } from '../src/application/taskDeletionService.mjs';
-import {TaskCompletionService} from '../src/application/taskCompletionService.mjs';
+import {ChildDeliveryApprovalService} from '../src/application/childDeliveryApprovalService.mjs';
 
 const oid='a'.repeat(40),treeOid='b'.repeat(40),hash='c'.repeat(64);
-async function fixture(fault=null, taskId="task:one", prepareSeed=null){
+async function fixture(fault=null, taskId="task:one", prepareSeed=null, child=false){
  const directory=await mkdtemp(join(tmpdir(),'corptie-project-domain-'));
  const paths={dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
  const seed=new CorptieStore(paths);let store;
@@ -25,7 +25,9 @@ async function fixture(fault=null, taskId="task:one", prepareSeed=null){
   seed.db.run('INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)',['repository:one','workspace:one',join(directory,'.git'),now,now]);
   seed.db.run(`INSERT INTO git_worktrees (worktree_id,repository_id,path,canonical_path,git_dir,is_main,availability,head_oid,branch_ref,branch_name,detached,inventory_version,observed_at,raw_json) VALUES ('worktree:one','repository:one',?,?,?,0,'available',?,'refs/heads/task/one','task/one',0,'inventory:one',?,'{}')`,[path,path,join(directory,'.git','worktrees','one'),oid,now]);
   seed.createProject({id:'project:one',name:'Project',workspaceId:'workspace:one',contributorAgentIds:['agent:worker']});
-  const task=seed.createTask({id:taskId,projectId:'project:one',title:'Authoritative_startup',mainAgentId:'agent:worker'});
+  const parent=child && seed.createTask({projectId:"project:one",title:"Parent"});
+  const task=seed.createTask({id:taskId,projectId:'project:one',title:'Authoritative_startup',mainAgentId:'agent:worker',
+    ...(child && {parentTaskId:parent.id})},{},child?{expectedParentResourceVersion:parent.resource_version}:{});
   for(const [id,kind,cwd]of [['source','projectChat',directory],['worker','worker',path]]){
    seed.createSession({id,title:id,provider:'provider:test',agentId:'agent:worker',sessionKind:kind,projectId:'project:one',...(kind==='worker'?{taskId:task.id,deferTaskProjection:true}:{}),cwd});
    seed.createLogicalSessionRoute({logicalSessionId:`session:${id}`,legacySessionId:id,providerThreadId:`native:${id}`,providerSessionId:`native:${id}`,providerId:'provider:test',boundCwd:cwd,sessionName:id});
@@ -68,7 +70,7 @@ test('Project completion refusal commits its immutable audit without completing 
   const project=new ProjectApplicationService({store:f.store});
   await assert.rejects(project.updateTask(f.input.taskId,{lifecycleState:'done'}),{code:'TASK_COMPLETION_INTENT_REQUIRED'});
   assert.equal((await project.getTask(f.input.taskId)).lifecycle_state,'todo');
-  const audit=await new TaskCompletionService({store:f.store}).listAudit(f.input.taskId);
+  const audit=await new ChildDeliveryApprovalService({store:f.store}).listAudit(f.input.taskId);
   assert.equal(audit.length,1);assert.equal(audit[0].result,'rejected');
  }finally{await f.close();}
 });
@@ -96,26 +98,30 @@ for(const method of ['claimProjectSessionStartupEffect','recordProjectSessionPro
 test('completion rejects unauthenticated preparation before invoking child Git project',async()=>{
  const f=await fixture();try{
   const child=await f.store.projectTaskCreateTask({id:'task:child',projectId:'project:one',title:'Child',parentTaskId:f.input.taskId,mainAgentId:'agent:worker'});
-  const service=new TaskCompletionService({store:f.store});let prepared=0;
+  const service=new ChildDeliveryApprovalService({store:f.store});let prepared=0;
   service.childDelivery={prepareVersion:async()=>{prepared++;throw new Error('must not prepare');}};
   await assert.rejects(service.issueUserIntent(child.id,{requestId:'malicious'}, {type:'session',id:'source'}),{code:'DIRECT_USER_INTENT_REQUIRED'});
   assert.equal(prepared,0);assert.equal((await f.store.getTask(f.input.taskId)).lifecycle_state,'todo');
  }finally{await f.close();}
 });
 
-test('lost completion ACK reuses the committed receipt after restart',async()=>{
- const f=await fixture('completeTaskFromUserIntent');try{
-  let service=new TaskCompletionService({store:f.store});const task=await f.store.getTask(f.input.taskId);
+test('lost child approval ACK reuses the committed receipt after restart',async()=>{
+ const f=await fixture('confirmChildDeliveryIntent',"task:one",null,true);try{
+  let service=new ChildDeliveryApprovalService({store:f.store});const task=await f.store.getTask(f.input.taskId);
   const actor={type:'user',id:'user:local-macos'};
-  const intent=await service.issueUserIntent(task.id,{requestId:'complete-once',interactionId:'click-once',uiSurface:'task_completion_confirmation',displayedTaskId:task.id,displayedTaskTitle:task.title},actor);
+  const delivery={prepareVersion:async()=>({taskId:task.id,parentTaskId:task.parent_task_id,taskRevision:task.revision,projectId:task.project_id,artifacts:[]}),wake:async()=>{}};
+  service.childDelivery=delivery;
+  const intent=await service.issueUserIntent(task.id,{requestId:'complete-once' ,interactionId:'click-once',uiSurface:'child_delivery_confirmation',displayedTaskId:task.id,displayedTaskTitle:task.title},actor);
   const input={requestId:'complete-once',idempotencyKey:'complete-once',intentToken:intent.intentToken};
   // The acknowledgement was lost but the completion receipt committed, so the
-  // caller receives the finished Task instead of an undecided outcome.
-  const first=await service.completeFromUser(task.id,input,actor);
-  assert.equal(first.task.lifecycle_state,'done');
-  const restarted=await f.restart();service=new TaskCompletionService({store:restarted});
-  const replay=await service.completeFromUser(task.id,input,actor);
-  assert.equal(replay.idempotentReplay,true);assert.equal(replay.task.lifecycle_state,'done');
+  // caller receives the approved delivery instead of an undecided outcome.
+  const first=await service.approveFromUser(task.id,input,actor);
+  assert.equal(first.task.lifecycle_state,task.lifecycle_state);
+  assert.ok(first.childDelivery);
+  const restarted=await f.restart();service=new ChildDeliveryApprovalService({store:restarted});
+  service.childDelivery=delivery;
+  const replay=await service.approveFromUser(task.id,input,actor);
+  assert.equal(replay.idempotentReplay,true);assert.equal(replay.task.lifecycle_state,task.lifecycle_state);
   const audit=await service.listAudit(task.id);assert.equal(audit.filter(operation=>operation.result!=='rejected').length,1);
  }finally{await f.close();}
 });
@@ -224,6 +230,7 @@ test('session projection uses the explicit parent route and excludes unrelated h
 test('cleanup rejects other tasks and records failure independently of the completed merge',async()=>{
  const id='worktree_integration:cleanup', taskId='task:opaque-cleanup-helper';
  const f=await fixture(null,taskId,seed=>{
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
    seed.db.run("UPDATE tasks SET current_session_id='worker', processing_source='child_reclamation', processing_job_id=? WHERE id=?",[id,taskId]);
  });
  try{
@@ -235,7 +242,7 @@ test('cleanup rejects other tasks and records failure independently of the compl
   assert.equal(await f.store.readTaskDeletionAuthorization(actor,'task:one'),false);
   assert.equal(await f.store.readTaskDeletionAuthorization(actor,taskId),true);
   assert.ok((await f.store.listIntegrationRecoveryIds('')).includes(id));
-  assert.ok((await f.store.listConflictResolutionJobIds('worker')).includes(id));
+  assert.equal(f.store.listConflictResolutionJobIds, undefined);
   await f.store.recordConflictSessionCleanup(id,{state:'blocked',code:'TEST_CLEANUP_FAILURE'});
   const saved=await f.store.getWorktreeIntegrationJob(job.id);
   assert.equal(saved.status,'completed');
@@ -243,9 +250,28 @@ test('cleanup rejects other tasks and records failure independently of the compl
  }finally{await f.close();}
 });
 
+for (const status of ["queued","running","completed"]) test("conflict cleanup preserves an additional user instruction ("+status+")",async()=>{
+ const id="worktree_integration:user",taskId="task:integration_conflicts:user";
+ const f=await fixture(null,taskId,seed=>{
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
+   seed.db.run("UPDATE tasks SET current_session_id='worker', processing_source='worktree_management', processing_job_id=? WHERE id=?",[id,taskId]);
+   seed.enqueueAgentTask({taskId:"follow-up",sessionId:"worker",agentId:"agent:worker",kind:"user",text:"继续",priority:100,source:{type:"desktop"}});
+   if(status!=="queued")seed.updateAgentTask("follow-up",{status});
+ });
+ try {
+   await f.store.createWorktreeIntegrationJob({id,repositoryId:"repository:one",status:"completed",phase:"completed",
+     planFingerprint:"pin",details:{plan:{items:[]},conflictAutomation:{taskId,sessionId:"worker",workspaceId:"wt:one"}}});
+   await assert.rejects(f.store.readTaskDeletionAuthorization({type:"conflict_cleanup",id},taskId),
+     {code:status==="completed"?"CONFLICT_SESSION_CONTINUED":"CONFLICT_CLEANUP_BUSY"});
+   assert.equal((await f.store.getAgentTask("follow-up")).status,status);
+   assert.equal((await f.store.getSession("worker")).archived,false);
+ } finally {await f.close();}
+});
+
 test('pending question survives restart and excludes the conflict task from deletion',async()=>{
  const id='worktree_integration:wait',taskId='task:integration_conflicts:wait';
  const f=await fixture(null,taskId,seed=>{
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
    seed.db.run("UPDATE tasks SET current_session_id='worker', processing_source='child_reclamation', processing_job_id=? WHERE id=?",[id,taskId]);
    seed.upsertTimelineItemProjection('worker',{id:'question',turnId:'turn',type:'userInput',status:'pending'});
  });

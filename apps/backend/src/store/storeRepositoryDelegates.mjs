@@ -188,7 +188,7 @@ const domainDelegates = Object.freeze({
     "getLatestRepositoryIntegrationRun", "updateRepositoryIntegrationRun", "updateRepositoryIntegrationItem",
     "createWorktreeIntegrationJob", "createWorktreeIntegrationJobIdempotently", "retireWorktreeIntegrationJob",
     "getWorktreeIntegrationJob", "getWorktreeIntegrationJobByIdempotencyKey", "listWorktreeIntegrationJobs",
-    "getLatestWorktreeIntegrationJob", "readIntegrationBlockerId","listOverlappingQueuedJobIds","listConflictResolutionJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
+    "getLatestWorktreeIntegrationJob", "readIntegrationBlockerId","listOverlappingQueuedJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
     "listWorktreeIntegrationJobsForWorktree", "getActiveWorktreeIntegrationJobForConflictTask",
     "listRecoverableWorktreeIntegrationJobs", "updateWorktreeIntegrationJob"
   ],
@@ -199,7 +199,7 @@ const domainDelegates = Object.freeze({
     "createTaskCompletionIntent", "getTaskCompletionIntent", "getTaskCompletionIntentByTokenHash",
     "getTaskCompletionIntentByRequest", "getTaskCompletionOperationByIdempotency", "getTaskCompletionOperation",
     "listTaskCompletionOperations", "recordRejectedTaskCompletion", "recordRejectedTaskCompletionBypass",
-    "completeTaskWithAuthorization"
+    "recordChildDeliveryConsent"
   ],
   taskDeletionRepository: [
     "deleteTask", "markTaskDeletion", "beginTaskDeletionOperation",

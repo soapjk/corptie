@@ -28,7 +28,7 @@ test("archived Session runtime release waits for unsettled work and preserves pe
     logger: { warn() {} }
   });
 
-  const release = service.request(session.id, "task-completed");
+  const release = service.request(session.id, "session-archived");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 0);
   assert.equal(scheduled.length, 1);
@@ -38,7 +38,7 @@ test("archived Session runtime release waits for unsettled work and preserves pe
   assert.deepEqual(await release, { status: "released", result: { status: "disconnected" } });
   assert.deepEqual(calls, [[session.id, {
     source: "session-archive-runtime-release",
-    reason: "task-completed"
+    reason: "session-archived"
   }]]);
 });
 
@@ -67,10 +67,10 @@ test("unarchiving cancels a pending runtime release", async () => {
   assert.equal(scheduled.length, 0);
 });
 
-test("completed Task and startup reconciliation select only archived Sessions", async () => {
+test("startup reconciliation select only archived Sessions", async () => {
   const requested = [];
   const sessions = [
-    { id: "session:worker", archived: true, archiveReason: "taskCompleted", taskId: "task:one" },
+    { id: "session:worker", archived: true, archiveReason: "system", taskId: "task:one" },
     { id: "session:manual", archived: true, archiveReason: "manual", taskId: null }
   ];
   const service = new SessionRuntimeReleaseService({
@@ -84,11 +84,9 @@ test("completed Task and startup reconciliation select only archived Sessions", 
   });
   service.request = (id, reason) => { requested.push([id, reason]); return Promise.resolve(); };
 
-  assert.equal((await service.releaseCompletedTaskSessions("task:one")), 1);
   assert.equal((await service.reconcileArchivedSessions()), 2);
   assert.deepEqual(requested, [
-    ["session:worker", "task-completed"],
-    ["session:worker", "taskCompleted"],
+    ["session:worker", "system"],
     ["session:manual", "manual"]
   ]);
 });

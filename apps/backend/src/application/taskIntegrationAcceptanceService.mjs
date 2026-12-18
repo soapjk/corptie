@@ -152,9 +152,6 @@ export class TaskIntegrationAcceptanceService {
         currentHeadOid:current.parentHeadOid,scopeHash:current.scopeHash,canPromote:true,reason:null});
     } catch(cause) { return present({state:"stale",receiptId:id,testedHeadOid:snapshot.parentHeadOid,canPromote:true,reason:cause.code ?? "INTEGRATION_ACCEPTANCE_STALE"}); }
   }
-  async assertCompletionAllowed() {
-    // TaskCompletionService owns lifecycle authorization; Git evidence is optional.
-  }
 
   requireUser(context) {
     if (context?.type !== "user" || typeof context.id !== "string" || !context.id) throw fail("DIRECT_USER_INTENT_REQUIRED", "A trusted user action is required.", 403);

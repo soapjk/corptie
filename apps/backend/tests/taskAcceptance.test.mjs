@@ -99,7 +99,7 @@ test("worker prompt leaves Task description and acceptance criteria in trusted c
     description: "Implement the requested behavior",
     acceptance_criteria: "Task-specific criterion"
   });
-  assert.match(prompt, /请完成工作项「Ship feature」/);
+  assert.match(prompt, /请在当前会话中处理「Ship feature」/);
   assert.doesNotMatch(prompt, /Implement the requested behavior/);
   assert.doesNotMatch(prompt, /Task-specific criterion/);
   assert.doesNotMatch(prompt, /任务描述：|验收标准：/);
@@ -200,7 +200,7 @@ test("a paused Session can continue without creating or preserving an unsupporte
 });
 
 test("provider-neutral Task tool reports evidence as the authenticated Agent", async () => {
-  const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_task_report_acceptance");
+  const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_session_report_acceptance");
   assert.ok(definition);
   assert.equal(definition.inputSchema.additionalProperties, false);
   const calls = [];
@@ -209,7 +209,7 @@ test("provider-neutral Task tool reports evidence as the authenticated Agent", a
     return { completionSuggestion: { recommended: true } };
   }, {
     actorId: "agent-one",
-    tool: "corptie_task_report_acceptance",
+    tool: "corptie_session_report_acceptance",
     metadata: { sessionId: "session-one", taskId: "task-one" },
     arguments: { results: passingInput.results }
   });
@@ -222,7 +222,7 @@ test("provider-neutral Task tool reports evidence as the authenticated Agent", a
 });
 
 test("provider-neutral bound Task recovery tool accepts no target id and returns the current definition", async () => {
-  const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_task_get_bound");
+  const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_session_get_bound");
   assert.ok(definition);
   assert.deepEqual(definition.inputSchema.required, []);
   assert.deepEqual(definition.inputSchema.properties, {});
@@ -233,7 +233,7 @@ test("provider-neutral bound Task recovery tool accepts no target id and returns
       return { id: metadata.taskId, title: "Current bound Task" };
     }
   }, {
-    actorId: "agent:one", tool: "corptie_task_get_bound", arguments: {},
+    actorId: "agent:one", tool: "corptie_session_get_bound", arguments: {},
     metadata: { sessionId: "session:one", taskId: "task:one" }
   });
   assert.equal(result.title, "Current bound Task");
@@ -242,67 +242,12 @@ test("provider-neutral bound Task recovery tool accepts no target id and returns
   }]);
 });
 
-test("provider-neutral completion takes only the target and retry identifiers", async () => {
-  const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_task_complete");
-  assert.ok(definition);
-  assert.equal(definition.inputSchema.additionalProperties, false);
-  const fields = new Set(["targetTaskId", "projectId", "requestId", "idempotencyKey"]);
-  assert.deepEqual(new Set(definition.inputSchema.required), fields);
-  assert.deepEqual(new Set(Object.keys(definition.inputSchema.properties)), fields);
-  assert.match(definition.description, /without user authorization or message evidence/);
-  const calls = [];
-  const argumentsValue = {
-    targetTaskId: "task:one", projectId: "work:one",
-    requestId: "request:one", idempotencyKey: "completion:one"
-  };
-  const result = await callTaskAcceptanceDynamicTool({
-    reportAcceptance() { throw new Error("wrong handler"); },
-    completeTask(actorId, input, metadata) {
-      calls.push({ actorId, input, metadata });
-      return { task: { id: input.targetTaskId, status: "done" } };
-    }
-  }, {
-    actorId: "agent:one", tool: "corptie_task_complete",
-    arguments: argumentsValue,
-    metadata: { sessionId: "provider-session:one", logicalSessionId: "session:logical" }
-  });
-  assert.equal(result.task.status, "done");
-  assert.deepEqual(calls[0], {
-    actorId: "agent:one", input: argumentsValue,
-    metadata: { sessionId: "provider-session:one", logicalSessionId: "session:logical" }
-  });
-});
-
-test("provider-neutral revision tool carries only the new problem definition", async () => {
-  const definition = taskAcceptanceDynamicTools.find((tool) => tool.name === "corptie_task_revise");
-  assert.ok(definition);
-  assert.deepEqual(new Set(definition.inputSchema.required), new Set(["expectedRevision", "next", "sourceMessageId"]));
-  assert.equal(definition.inputSchema.additionalProperties, false);
-  assert.equal(Object.hasOwn(definition.inputSchema.properties.next.properties, "goal"), false);
-  const calls = [];
-  const argumentsValue = {
-    expectedRevision: 3,
-    sourceMessageId: "user-message:revision-request",
-    next: { title: "Next problem", description: "Next scope" },
-    executionSummary: "Previous problem completed."
-  };
-  const result = await callTaskAcceptanceDynamicTool({
-    reviseTask(actorId, input, metadata) {
-      calls.push({ actorId, input, metadata });
-      return { task: { id: "task:one", revision: 4 }, snapshot: { version: 3 } };
-    }
-  }, {
-    actorId: "agent:one",
-    tool: "corptie_task_revise",
-    arguments: argumentsValue,
-    metadata: { sessionId: "provider-session:one", taskId: "task:one" }
-  });
-  assert.equal(result.task.revision, 4);
-  assert.deepEqual(calls, [{
-    actorId: "agent:one",
-    input: argumentsValue,
-    metadata: { sessionId: "provider-session:one", taskId: "task:one" }
-  }]);
+test("cached completion and revision invocations cannot reach any handler", async () => {
+  for (const tool of ["corptie_task_complete", "corptie_task_revise"]) {
+    assert.equal(taskAcceptanceDynamicTools.some(definition => definition.name === tool), false);
+    await assert.rejects(callTaskAcceptanceDynamicTool({completeTask:assert.fail,reviseTask:assert.fail},
+      {tool, actorId:"agent:one"}), {code:"HOST_TOOL_UNSUPPORTED"});
+  }
 });
 
  test("retired definition fields are not reintroduced by reporting and empty or duplicate outcomes fail", () => {

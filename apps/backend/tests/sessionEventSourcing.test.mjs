@@ -1,3 +1,4 @@
+import { prepareLegacySchemaFixture } from "./helpers/legacySchemaFixture.mjs";
 import assert from "node:assert/strict";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -329,6 +330,7 @@ test("canonical completion migration repairs history as read and future receipts
       "DELETE FROM data_migrations WHERE migration_id = ?",
       ["session-events-canonical-agent-message-v2"]
     );
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=0");
     await store.close();
 
@@ -393,6 +395,7 @@ test("canonical completion migration tolerates retained events whose historical 
       "DELETE FROM data_migrations WHERE migration_id = ?",
       ["session-events-canonical-agent-message-v2"]
     );
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=0");
     await store.close();
 
@@ -556,6 +559,7 @@ test("has_agent_message migration is retryable and removes JSON from hot cursor 
     });
     store.db.run("UPDATE session_events SET has_agent_message = 0");
     store.db.run("DELETE FROM data_migrations WHERE migration_id = ?", ["session-events-has-agent-message-v1"]);
+    prepareLegacySchemaFixture(store.db);
     store.db.run("PRAGMA user_version=0");
     await store.close();
 
@@ -588,6 +592,7 @@ test("legacy schema migrates the cursor column without creating a full database 
   try {
     await store.close();
     const legacy = new DatabaseSync(dbPath);
+    prepareLegacySchemaFixture(legacy);
     legacy.exec(`
       PRAGMA user_version=0;
       DROP TRIGGER IF EXISTS formal_message_insert;

@@ -18,7 +18,7 @@ import { WorktreeIntegrationGraph } from "../src/application/worktreeIntegration
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
 import { ChildTaskDeliveryRepository } from "../src/store/repositories/childTaskDeliveryRepository.mjs";
-import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { ChildDeliveryApprovalService } from "../src/application/childDeliveryApprovalService.mjs";
 
 const exec = promisify(execFile);
 const git = async (path, args) => (await exec("git", ["-C", path, ...args], {
@@ -208,10 +208,10 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})
   }});
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
-  const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
-  const receipt=await completion.issueMacOSIntent(child.id,{requestId:"real:child",interactionId:"real:click",uiSurface:"task_completion_confirmation",
+  const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
+  const receipt=await completion.issueMacOSIntent(child.id,{requestId:"real:child",interactionId:"real:click",uiSurface:"child_delivery_confirmation",
     displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
-  const result=await completion.completeFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"real:accept"});
+  const result=await completion.approveFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"real:accept"});
   const id=result.childDelivery.operationId;
   for(let attempt=0;attempt<100;attempt++) {
     await drainChildEffects(service);
@@ -504,7 +504,7 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   await f.entities.recordAcceptanceAssessment(f.parent.id, input);
   const passed = await f.acceptance.readStatus(f.parent.id);
   assert.equal(passed.state, "passed"); assert.equal(passed.testedHeadOid, snapshot.parentHeadOid);
-  await f.acceptance.assertCompletionAllowed(f.store.getTask(f.parent.id));
+  assert.equal(f.store.getTask(f.parent.id).archived, 0);
   const job = f.store.createWorktreeIntegrationJob({ repositoryId: f.repositoryId, status: "running", planFingerprint: "fixture:promotion",
     details: { plan: { taskScope: { ...f.scope("promote_parent"), acceptanceReceiptId: passed.receiptId },
       reservedWorktreeIds: [f.mainWorktreeId, ...[...f.trees.values()].map(tree => tree.worktreeId)], writeWorktreeIds: [f.mainWorktreeId] } } });
@@ -588,9 +588,9 @@ test("canceling a real conflict preserves earlier merged child code and does not
   assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),f.baseHead);
 });
 
-test("Task lifecycle can complete independently of Git acceptance while source authority stays scoped",async t=>{
+test("unverified integration keeps the Session open and source authority scoped",async t=>{
   const f=await fixture(t);await f.commit(f.children[0],"pending.js");
-  await f.acceptance.assertCompletionAllowed(f.store.getTask(f.parent.id));
+  assert.equal(f.store.getTask(f.parent.id).archived, 0);
   const status=await f.acceptance.readStatus(f.parent.id);assert.equal(status.canPromote,true);
   assert.equal(status.state,"not_recorded");assert.equal(status.hasUnintegratedChildren,true);
   const ids=f.children.map(child=>f.trees.get(child.id).worktreeId),input={operationType:"merge",sourceWorktreeIds:ids,
@@ -624,9 +624,9 @@ test("new committed code after human approval is delivered under the same operat
     requestAfterChildDelivery:async()=>{cleaned++;return {operation:{operationId:"delete:late"}};},
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})}});
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
-  const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
-  const intent=await completion.issueMacOSIntent(child.id,{requestId:"approve-before-late",interactionId:"click-late",uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
-  const result=await completion.completeFromMacOS(child.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"approve-before-late"});
+  const completion=new ChildDeliveryApprovalService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
+  const intent=await completion.issueMacOSIntent(child.id,{requestId:"approve-before-late",interactionId:"click-late",uiSurface:"child_delivery_confirmation",displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
+  const result=await completion.approveFromMacOS(child.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"approve-before-late"});
   const opId=result.childDelivery.operationId,approvalId=(await service.repository.getOperation(opId)).approvalOperationId;
   const original=JSON.stringify(f.store.getTaskCompletionOperation(approvalId));
   const latest=await f.commit(child,"after-approval.js");

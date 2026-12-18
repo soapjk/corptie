@@ -852,7 +852,7 @@ struct UnifiedConsoleView: View {
             TextField(L10n("Search"), text: $searchText)
                 .textFieldStyle(.plain)
                 .focused($isSearchFieldFocused)
-                .accessibilityLabel(L10n("Search Project, Task and chat history"))
+                .accessibilityLabel(L10n("搜索项目和会话记录"))
                 .accessibilityIdentifier("project-outline-search")
                 .onSubmit { searchSubmitRevision &+= 1 }
                 .onKeyPress(.escape) { searchText = ""; isSearchFieldFocused = false; return .handled }
@@ -997,8 +997,8 @@ struct UnifiedConsoleView: View {
             ConsoleToolbarGlyph.archive(active: isShowingWorkerArchive)
         }
         .platformProjectOutlineToolbarControl()
-        .help(isShowingWorkerArchive ? L10n("返回活动 Task") : L10n("查看归档 Task"))
-        .accessibilityLabel(isShowingWorkerArchive ? L10n("返回活动 Task") : L10n("查看归档 Task"))
+        .help(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看归档会话"))
+        .accessibilityLabel(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看归档会话"))
         .accessibilityIdentifier("project-outline-archive")
     }
 
@@ -1248,7 +1248,7 @@ struct UnifiedConsoleView: View {
                         .multilineTextAlignment(.center)
                     Text(pendingTaskChatIds.contains(task.id)
                          ? L10n("正在准备聊天…")
-                         : L10n("此 Task 的聊天会话尚未就绪。"))
+                         : L10n("Session is not ready. Try again shortly."))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

@@ -1,3 +1,4 @@
+import { sessionArchiveBlocked } from "../sessionArchiveGuard.mjs";
 import { readTaskResource } from "./sessionOwnershipRepository.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { associationError, validateTaskInput } from "../../domain/projectTaskValidation.mjs";
@@ -15,7 +16,7 @@ export class TaskRepository {
       FROM task_coordination_dispatches d LEFT JOIN task_presentation t ON t.id=d.target_task_id LEFT JOIN sessions s ON s.id=t.current_session_id
       WHERE d.parent_task_id=? ORDER BY d.created_at DESC,d.dispatch_id LIMIT ?`, [parentTaskId, Math.max(1, Math.min(20, limit))]);
   }
-  constructor({ hierarchy, renameSession, getDatabase, selectOne, selectAll, runInTransaction, scheduleSave, getProject, getWorkspace, getGitRepositoryForWorkspace, listSessionsByTask, hasPendingScheduledWakeForTask, recordRejectedTaskCompletionBypass, getSession, getSessionEvent, assertAssignableAgent }) {
+  constructor({ hierarchy, renameSession, getDatabase, selectOne, selectAll, runInTransaction, scheduleSave, getProject, getWorkspace, getGitRepositoryForWorkspace, hasPendingScheduledWakeForTask, recordRejectedTaskCompletionBypass, getSession, getSessionEvent, assertAssignableAgent }) {
     this.hierarchy = hierarchy;
     this.renameSession = renameSession;
     this.getDatabase = getDatabase;
@@ -26,7 +27,6 @@ export class TaskRepository {
     this.getProject = getProject;
     this.getWorkspace = getWorkspace;
     this.getGitRepositoryForWorkspace = getGitRepositoryForWorkspace;
-    this.listSessionsByTask = listSessionsByTask;
     this.hasPendingScheduledWakeForTask = hasPendingScheduledWakeForTask;
     this.recordRejectedTaskCompletionBypass = recordRejectedTaskCompletionBypass;
     this.getSession = getSession;
@@ -221,7 +221,11 @@ export class TaskRepository {
     );
   }
 
-  setTaskArchived(id, archived) {
+  setTaskArchived(id, archived, expected = null) {
+    return this.runInTransaction(() => this.#setArchived(id, archived, expected));
+  }
+
+  #setArchived(id, archived, expected) {
     const task = this.getTask(id);
     const reject = (code, message) => {
       const error = new Error(message);
@@ -230,23 +234,44 @@ export class TaskRepository {
     };
     if (!task) reject("TASK_NOT_FOUND", "Task not found.");
     if (typeof archived !== "boolean") reject("INVALID_ARCHIVED", "archived must be a boolean.");
-    if (Boolean(task.archived) === archived) return task;
+    const sessionId = task.current_session_id;
+    if (expected && (!sessionId || sessionId !== expected.historicalSessionId))
+      reject("SESSION_BINDING_CHANGED", "会话绑定已变更。");
+    if (Boolean(task.archived) === archived) {
+      if (expected && !this.selectOne('SELECT 1 FROM logical_sessions WHERE legacy_session_id=? AND logical_session_id=? AND routing_version=? AND deleted_at IS NULL AND transition_state IS NULL',
+        [sessionId,expected.logicalSessionId,expected.routingVersion])) reject("SESSION_BINDING_CHANGED", "会话绑定已变更。");
+      return task;
+    }
     if (task.deletion_status === "deleting") reject("TASK_DELETING", "Task deletion is in progress.");
     if (archived) {
       if (this.selectOne(`SELECT 1 FROM tasks t WHERE t.parent_task_id=? AND NOT (${unstartedChildFailure}) AND
         (t.deletion_status IS NOT 'deleted' OR EXISTS (SELECT 1 FROM child_reclamation_receipts r
         WHERE r.task_id=t.id AND r.completed_at IS NULL) OR EXISTS (SELECT 1 FROM coordination_shadow_reclamation s WHERE s.task_id=t.id)) LIMIT 1`,[id])) reject("TASK_HAS_CHILDREN", "Handle child Tasks before archiving the parent.");
-      if (task.lifecycle_state === "done") reject("TASK_COMPLETED", "Completed Tasks are already archived.");
       if (["running", "blocked", "queued", "starting"].includes(task.execution_status)
-        || this.listSessionsByTask(id).some((session) => ["running", "processing", "blocked", "queued", "starting"].includes(session.executionStatus ?? session.status))) {
-        reject("TASK_ARCHIVE_BUSY", "请先停止 Task 执行，再归档。");
+        || this.selectOne(`SELECT 1 FROM sessions s WHERE s.task_id=? AND s.deleted_at IS NULL
+          AND ${sessionArchiveBlocked} LIMIT 1`,[id])) {
+        reject("TASK_ARCHIVE_BUSY", "请等待会话执行和排队消息处理完毕，再归档。");
       }
       if (this.hasPendingScheduledWakeForTask(id)) {
         reject("TASK_ARCHIVE_PENDING_WAKE", "请先取消等待执行的计划任务，再归档。");
       }
     }
+    const now = createdAtFromOrNow();
+    if (sessionId) {
+      // session_owner_presentation mirrors the flag onto the logical route.
+      this.db.run(`UPDATE sessions SET archived=?,updated_at=? WHERE id=? AND task_id=? AND deleted_at IS NULL
+        ${archived ? "" : "AND json_extract(raw_json,'$.workspaceRetired') IS NULL"}
+        ${expected ? "AND EXISTS (SELECT 1 FROM logical_sessions l WHERE l.legacy_session_id=sessions.id AND l.logical_session_id=? AND l.routing_version=? AND l.deleted_at IS NULL AND l.transition_state IS NULL)" : ""}`,
+        [Number(archived), now, sessionId, id, ...(expected ? [expected.logicalSessionId,expected.routingVersion] : [])]);
+      if (!this.db.getRowsModified()) {
+        if (!archived && this.getSession(sessionId)?.rawStatus?.workspaceRetired) {
+          reject("WORKSPACE_RETIRED", "工作树已回收，请在 Mac 的会话详情中恢复工作树。");
+        }
+        reject("SESSION_BINDING_CHANGED", "会话绑定已变更。");
+      }
+    }
     this.db.run("UPDATE tasks SET archived=?, resource_version=resource_version+1, updated_at=? WHERE id=?",
-      [archived ? 1 : 0, createdAtFromOrNow(), id]);
+      [Number(archived), now, id]);
     this.scheduleSave();
     return this.getTask(id);
   }

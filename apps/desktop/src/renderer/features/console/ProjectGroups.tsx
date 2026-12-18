@@ -71,7 +71,7 @@ export function ProjectGroups({ items, expanded, toggle, reorder, render, create
           onClick={e => { if (!ignore.current || e.detail === 0) toggle(p.id); ignore.current = false }}>
           <Badge project={p} open={open}/><span className="clip">{p.name}</span>
         </button>
-        {create && known.has(p.id) && <IconButton label={'在「' + p.name + '」中新建任务'} onClick={() => create(p)}>
+        {create && known.has(p.id) && <IconButton label={'在「' + p.name + '」中新建会话'} onClick={() => create(p)}>
           <Plus size={14}/>
         </IconButton>}
       </div>

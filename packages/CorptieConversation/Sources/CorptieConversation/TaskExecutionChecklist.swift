@@ -126,7 +126,7 @@ public struct TaskExecutionChecklist: View {
                     Button { send(.init(action: "close", revision: plan.revision)) } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 20).contentShape(Rectangle())
                     }
-                    .help("关闭本批清单，不停止任务").accessibilityLabel("关闭本批清单")
+                    .help("关闭本批清单，继续执行").accessibilityLabel("关闭本批清单")
                     .accessibilityIdentifier("task-execution-checklist.close")
                 }
             }
@@ -178,7 +178,7 @@ public struct TaskExecutionChecklist: View {
             get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
             if let item = pendingRemoval {
                 if item.assignment != nil {
-                    Button("解除子任务关联") { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
+                    Button("解除子会话关联") { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
                 }
                 Button("删除事项", role: .destructive) { send(.init(action: "remove", revision: plan.revision, itemID: item.stepId)); pendingRemoval = nil }
             }
@@ -196,7 +196,7 @@ public struct TaskExecutionChecklist: View {
     private var stateLabel: String {
         if isClosed { return "本批清单已关闭" }
         if !plan.steps.isEmpty && completed == plan.steps.count {
-            return "清单已完成 · Task 验收独立进行"
+            return "本批清单已完成"
         }
         return "事项进度"
     }
@@ -221,11 +221,11 @@ public struct TaskExecutionChecklist: View {
                     Button {
                         openAssignment?(assignment)
                     } label: {
-                        Text("↳ \(assignment.title ?? "子任务") · \(assignmentLabel(assignment.status))")
+                        Text("↳ \(assignment.title ?? "子会话") · \(assignmentLabel(assignment.status))")
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .disabled(assignment.destinationSessionID == nil || openAssignment == nil)
-                    .help(assignment.reason ?? assignment.title ?? "子任务")
+                    .help(assignment.reason ?? assignment.title ?? "子会话")
                 }
                 if let verification = item.verification {
                     Button {
@@ -269,7 +269,7 @@ public struct TaskExecutionChecklist: View {
                 if item.ordinal > 0 { Button("上移") { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal - 1)) } }
                 if item.ordinal + 1 < plan.steps.count { Button("下移") { send(.init(action: "move", revision: plan.revision, itemID: item.stepId, position: item.ordinal + 1)) } }
                 if item.assignment != nil {
-                    Button("解除子任务关联") { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
+                    Button("解除子会话关联") { send(.init(action: "unassign", revision: plan.revision, itemID: item.stepId)) }
                 }
                 Button("删除事项", role: .destructive) { pendingRemoval = item }
             }
@@ -281,7 +281,7 @@ public struct TaskExecutionChecklist: View {
         switch status {
         case "running", "processing", "in_progress": "执行中"
         case "completed", "complete": "本轮已结束"
-        case "done": "任务已完成"
+        case "done": "已交付"
         case "failed": "执行失败"
         case "blocked": "等待条件"
         case "cancelled": "已取消"

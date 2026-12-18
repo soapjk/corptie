@@ -4,7 +4,6 @@ import type { Files } from '../../../bridge/api'
 import { IconButton, Status, useLoad } from '../../ui/common'
 
 const priority = new Map(Object.entries({ urgent: '紧急', high: '高', medium: '中', low: '低' }))
-const lifecycle = new Map(Object.entries({ todo: '待开始', in_progress: '进行中', done: '已完成' }))
 
 function FileList({ id, first }: { id: string; first: Files }) {
   const [files, set] = useState(first)
@@ -45,12 +44,11 @@ export const Inspector = memo(function Inspector({ id }: { id: string }) {
           <IconButton label="复制工作目录" onClick={() => void window.desktop.copy(value.directory!).then(() => note('已复制'), () => note('复制失败'))}>
             <Copy size={13}/></IconButton>{copied && <small role="status">{copied}</small>}</div>}
       </section>}
-      {task && <section><h3>关联任务</h3><span>{task.title}</span>
-        <span>{[task.revision != null && '版本 ' + task.revision, task.priority && '优先级 ' + (priority.get(task.priority) ?? task.priority),
-          task.lifecycleState && (lifecycle.get(task.lifecycleState) ?? task.lifecycleState)].filter(Boolean).join(' · ')}</span>
+      {task && <section><h3>会话信息</h3><span>{task.title}</span>
+        <span>{[task.revision != null && '版本 ' + task.revision, task.priority && '优先级 ' + (priority.get(task.priority) ?? task.priority)].filter(Boolean).join(' · ')}</span>
         {task.coordinationEnabled != null && <span>协作模式 · {task.coordinationEnabled ? '已开启' : '未开启'}</span>}
       </section>}
-      {!!value.focus?.length && <section><h3>进行中的任务</h3>{value.focus.map((t,i) => <span key={i}>{t}</span>)}</section>}
+      {!!value.focus?.length && <section><h3>进行中的工作</h3>{value.focus.map((t,i) => <span key={i}>{t}</span>)}</section>}
       {value.files && <FileList key={version} id={id} first={value.files}/>}
       {!!value.schedules?.length && <section><h3>计划</h3>{value.schedules.map((s,i) => <span key={i}>
         {s.name}{s.next && Number.isFinite(Date.parse(s.next)) && <small> · {new Date(s.next).toLocaleString()}</small>}</span>)}</section>}

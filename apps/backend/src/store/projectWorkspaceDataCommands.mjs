@@ -1,3 +1,4 @@
+import { sessionArchiveBlocked } from "./sessionArchiveGuard.mjs";
 import { projectGitHandlers } from "./projectGitDomain.mjs";
 import { canInspectInterruptedDeletion, isTaskDeletionUser } from "../domain/taskDeletionUser.mjs";
 import { isDescendant } from "../domain/sessionAuthorization.mjs";
@@ -259,8 +260,7 @@ export const projectWorkspaceDataHandlers={
     const updated = store.updateWorktreeIntegrationJob(current.id,patch);
     if (verified) {
       const resolution = current.details.conflictResolution;
-      const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?",[resolution.taskId]);
-      const plan = row && JSON.parse(row.body_json);
+      const plan = store.records.executionChecklist.currentPlan(resolution.taskId);
       if (plan?.lifecycle === "completed" && plan.instructionId === resolution.instructionId &&
           store.getLogicalSession(plan.logicalSessionId)?.legacySessionId === resolution.sessionId) {
         const cards = store.selectAll(`SELECT id FROM session_items WHERE session_id=? AND binding_id=?
@@ -404,12 +404,23 @@ export const projectWorkspaceDataHandlers={
   if (actor?.type === "conflict_cleanup") {
     const job = store.getWorktreeIntegrationJob(actor.id), owner = job?.details.conflictAutomation;
     if (job?.status !== "completed" || owner?.taskId !== taskId || !owner.sessionId || !owner.workspaceId ||
-        !task.processing_source || task.processing_job_id !== job.id) return false;
-    const sessions = store.listSessionsByTask(taskId);
-    if ((!task.deletion_status && task.current_session_id !== owner.sessionId) || sessions.some(session => session.id !== owner.sessionId) ||
+        !["worktree_management","child_reclamation"].includes(task.processing_source) ||
+        task.processing_job_id !== job.id || task.parent_task_id) return false;
+    if ((!task.deletion_status && task.current_session_id !== owner.sessionId) ||
         store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')!='deleted' LIMIT 1",[taskId])) return false;
-    const checklist = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?",[taskId]);
-    const plan = checklist && JSON.parse(checklist.body_json);
+    const sessions = store.selectAll(`SELECT s.id, s.archived, ${sessionArchiveBlocked} AS busy FROM sessions s
+      WHERE s.task_id=? AND s.deleted_at IS NULL LIMIT 2`,[taskId]);
+    if (sessions.some(session => session.id !== owner.sessionId)) return false;
+    if ((!task.deletion_status && sessions.length !== 1) || sessions[0]?.archived || sessions[0]?.busy
+      || store.hasPendingScheduledWakeForTask(taskId)) {
+      fail("CONFLICT_CLEANUP_BUSY","冲突会话还有待处理的消息或执行，已保留。");
+    }
+    // The host only owns the instructions it started. Preserve a conversation
+    // that the user or another workflow has continued, even after it went idle.
+    if (store.selectOne(`SELECT 1 FROM agent_operations WHERE session_id=? AND kind='user'
+      AND COALESCE(json_extract(source_json,'$.type'),'') NOT IN ('session-initialization','worktree-integration')
+      LIMIT 1`,[owner.sessionId])) fail("CONFLICT_SESSION_CONTINUED","冲突会话收到其他指令，已保留。");
+    const plan = store.records.executionChecklist.currentPlan(taskId);
     if (plan && !plan.closed && plan.lifecycle !== "completed" &&
         plan.steps.some(step => step.status === "blocked" && /需要用户决定|等待用户(?:选择|决定)/u.test(step.reason ?? "")
           && !conflictStepAnswered(store, owner.sessionId, plan, step))) {
@@ -436,11 +447,6 @@ export const projectWorkspaceDataHandlers={
     if (retained && (input.deleteWorktree!==false || unboundStartupId(store,store.getTask(taskId))!==retained.startupId)) fail('STARTUP_CLEANUP_SCOPE_CHANGED');
   }
   return store.beginTaskDeletionOperation(taskId,input,key,options);
- },
- restoreCompletedTaskExecution(store,id,{sessionId}){
-  const task=store.getTask(id),session=store.getSession(sessionId);
-  if(!task||task.archived||task.deletion_status||task.current_session_id!==sessionId||task.lifecycle_state!=='done'||!session||session.taskId!==id||session.deletedAt)fail('TASK_RESTORE_STATE_CHANGED');
-  return store.updateTask(id,{lifecycleState:'in_progress',executionStatus:'idle',acceptanceAssessment:null});
  },
  prepareTaskDeletionSessionStop(store,sessionId){
   const session=store.getSession(sessionId),route=store.getLogicalSessionByLegacySessionId(sessionId);

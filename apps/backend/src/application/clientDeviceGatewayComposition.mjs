@@ -268,15 +268,15 @@ export function startClientDeviceGateway({
         readSessionUsage(sessionId, session, { requireFreshAccount }),
       // Same services the desktop entity routes call; the device layer adds permission, DTO and receipt boundaries.
       entityCommands: {
-        childDelivery: { service:()=>projectService.childTaskDeliveryService, completion:()=>projectService.taskCompletionService },
+        childDelivery: { service:()=>projectService.childTaskDeliveryService, completion:()=>projectService.childDeliveryApprovalService },
         projectGit: (...args) => projectInitializationService.git.handle(...args),
         createProject: (input, options) => projectInitializationService.createForClient(input, options),
         inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
         repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),
         updateTask: (taskId, patch, task) => projectService.updateTask(taskId, patch, task),
         assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable(task),
-        setTaskArchived: async (taskId, archived) => {
-          const task = await setTaskArchivedForEntityRoutes(taskId, archived);
+        setTaskArchived: async (taskId, archived, expected) => {
+          const task = await setTaskArchivedForEntityRoutes(taskId, archived, expected);
           projectService.emit("TaskChanged", task, archived ? "archived" : "unarchived");
           return task;
         },

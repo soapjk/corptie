@@ -5,7 +5,7 @@ struct CorptieTaskExecutionStartDecisionTests {
     @Test func resumesAnExistingSessionBeforeConsideringBoundAgent() {
         #expect(
             CorptieTaskExecutionStartDecision.resolve(
-                status: "in_progress",
+                workspaceRetired: false,
                 currentSessionId: "session:existing",
                 mainRoleId: "agent:bound"
             ) == .resume(sessionId: "session:existing")
@@ -15,7 +15,7 @@ struct CorptieTaskExecutionStartDecisionTests {
     @Test func createsSessionDirectlyWithBoundAgent() {
         #expect(
             CorptieTaskExecutionStartDecision.resolve(
-                status: "todo",
+                workspaceRetired: false,
                 currentSessionId: nil,
                 mainRoleId: "agent:bound"
             ) == .createSession(roleId: "agent:bound")
@@ -25,20 +25,20 @@ struct CorptieTaskExecutionStartDecisionTests {
     @Test func asksForAgentOnlyWhenNoSessionOrBindingExists() {
         #expect(
             CorptieTaskExecutionStartDecision.resolve(
-                status: "todo",
+                workspaceRetired: false,
                 currentSessionId: nil,
                 mainRoleId: "  "
             ) == .chooseAgent
         )
     }
 
-    @Test func completedCorptieTaskUsesAtomicRestoreBeforeExistingSessionResume() {
+    @Test func retiredWorkspaceIsRebuiltBeforeSessionResume() {
         #expect(
             CorptieTaskExecutionStartDecision.resolve(
-                status: "done",
+                workspaceRetired: true,
                 currentSessionId: "session:existing",
                 mainRoleId: "agent:bound"
-            ) == .restoreCompleted
+            ) == .restoreWorkspace
         )
     }
 }
