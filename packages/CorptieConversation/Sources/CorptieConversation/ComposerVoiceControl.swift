@@ -41,6 +41,7 @@ public final class ComposerVoiceDraft {
     private(set) var phase: Phase = .idle
     public private(set) var entries: [Entry] = []
     public var busy: Bool { phase != .idle }
+    public var hasRecording: Bool { phase.hasRecording }
     public var isEmpty: Bool { entries.isEmpty }
     public var byteCount: Int { entries.reduce(0) { $0 + $1.clip.data.count } }
     private(set) var failure: LocalizedStringKey?
@@ -301,13 +302,20 @@ public struct ComposerVoiceControl: View {
             if active { draft.finish() }
             else { draft.start(model: model) }
         } label: {
+            #if os(macOS)
+            if active {
+                RecordingActionGlyph(symbol: "stop.fill", tint: .red)
+            } else {
+                ComposerActionGlyph(systemName: "mic.fill", tint: ComposerPalette.secondaryText,
+                                    weight: .semibold, showsSurface: false)
+            }
+            #else
             ComposerActionGlyph(systemName: active ? "stop.fill" : "mic.fill",
                                 tint: active ? .red : ComposerPalette.secondaryText, weight: .semibold, showsSurface: false)
                 .background(active ? Color.red.opacity(0.12) : .clear, in: Circle())
-                #if os(iOS)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
-                #endif
+            #endif
         }
         .buttonStyle(.corptieCircle)
         .disabled(active ? !draft.phase.canFinish : (!available || draft.busy))
@@ -370,10 +378,24 @@ public struct ComposerVoiceEditor<Editor: View>: View {
     }
 }
 
+#if os(macOS)
+private struct RecordingActionGlyph: View {
+    let symbol: String
+    let tint: Color
+    var busy = false
+
+    var body: some View {
+        ComposerActionGlyph(systemName: symbol, tint: tint, isBusy: busy, weight: .semibold, showsSurface: false)
+            .background(tint.opacity(0.12), in: Circle())
+    }
+}
+#endif
+
 private struct VoiceRecordingLine: View {
     let draft: ComposerVoiceDraft
+    @Environment(\.composerRecordingGrid) private var recordingGrid
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: recordingGrid ? RecordingGrid.gap : 10) {
             if let failure = draft.failure {
                 Text(failure, bundle: .module).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -381,18 +403,20 @@ private struct VoiceRecordingLine: View {
                 Spacer(minLength: 0)
             } else if draft.phase.hasRecording {
                 let paused = draft.phase == .paused || draft.phase == .resuming
-                Circle().fill(paused ? Color.secondary : Color.red).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(verbatim: String(format: "0:%02d / 0:%02d", draft.elapsed, ClientVoiceClip.maximumSeconds))
-                    .monospacedDigit().font(.callout).fixedSize()
-                    .accessibilityLabel(Text(paused ? "录音已暂停" : "录音中", bundle: .module))
-                    .accessibilityValue(Text(verbatim: "\(draft.elapsed) / \(ClientVoiceClip.maximumSeconds)"))
-                VoiceWaveform(levels: draft.levels).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Circle().fill(paused ? Color.secondary : Color.red).frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(verbatim: String(format: "0:%02d / 0:%02d", draft.elapsed, ClientVoiceClip.maximumSeconds))
+                        .monospacedDigit().font(.callout).fixedSize()
+                        .accessibilityLabel(Text(paused ? "录音已暂停" : "录音中", bundle: .module))
+                        .accessibilityValue(Text(verbatim: "\(draft.elapsed) / \(ClientVoiceClip.maximumSeconds)"))
+                    VoiceWaveform(levels: draft.levels).foregroundStyle(.secondary)
+                }
+                .padding(.trailing, recordingGrid ? 10 - RecordingGrid.gap : 0)
                 #if os(macOS)
                 let label = Text(paused ? "继续录音" : "暂停录音", bundle: .module)
                 Button(action: draft.togglePause) {
-                    ComposerActionGlyph(systemName: paused ? "play.fill" : "pause.fill",
-                                        tint: ComposerPalette.secondaryText, isBusy: !draft.phase.canFinish,
-                                        weight: .semibold, showsSurface: false)
+                    RecordingActionGlyph(symbol: paused ? "play.fill" : "pause.fill",
+                                         tint: .blue, busy: !draft.phase.canFinish)
                 }
                 .buttonStyle(.corptieCircle)
                 .disabled(!draft.phase.canFinish)
@@ -405,14 +429,26 @@ private struct VoiceRecordingLine: View {
                 Spacer(minLength: 0)
             }
             Button { draft.cancel() } label: {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
+                #if os(macOS)
+                if draft.hasRecording {
+                    RecordingActionGlyph(symbol: "xmark", tint: Color(red: 0.81, green: 0.37, blue: 0.02))
+                } else {
+                    cancelGlyph
+                }
+                #else
+                cancelGlyph
+                #endif
             }
             .buttonStyle(.corptieCircle)
             .accessibilityLabel(Text("取消", bundle: .module))
             .accessibilityIdentifier("voice-cancel")
         }
         .frame(minHeight: ComposerShellMetrics.minimumInputHeight)
+    }
+
+    private var cancelGlyph: some View {
+        Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+            .frame(width: 28, height: 28).contentShape(Rectangle())
     }
 }
 
@@ -436,7 +472,6 @@ public struct ComposerVoiceChips: View {
                     }
                     .font(.caption).padding(.leading, 10).frame(height: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.corptieInline)
                 .disabled(draft.busy)
                 .accessibilityLabel(failed ? Text("播放失败，点击重试", bundle: .module) :
                     playing ? Text("停止试听", bundle: .module) : Text("试听", bundle: .module))
@@ -446,10 +481,10 @@ public struct ComposerVoiceChips: View {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary).frame(width: 34, height: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.corptieInline)
                 .accessibilityLabel(Text("移除语音", bundle: .module))
                 .accessibilityIdentifier("composer-voice-remove")
             }
+            .buttonStyle(.corptieContainer)
             .frame(height: ComposerShellMetrics.attachmentChipEdge)
             .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: ComposerShellMetrics.attachmentChipCornerRadius))
         }

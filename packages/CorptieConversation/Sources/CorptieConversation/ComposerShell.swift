@@ -15,6 +15,7 @@ public enum ComposerShellMetrics {
     public static let cornerRadius: CGFloat = 13
     public static let actionGlyphEdge: CGFloat = 24
     public static let actionHitEdge: CGFloat = 28
+    public static let toolbarInset: CGFloat = 8
     public static let actionVisualEdge: CGFloat = 22
     public static let attachmentStripHeight: CGFloat = 62
     public static let attachmentChipEdge: CGFloat = 48
@@ -353,9 +354,9 @@ public struct ConversationComposerChrome<Header: View, Content: View>: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: contentSpacing) {
-            if !headerAtBottom { header.padding(.horizontal, 8) }
+            if !headerAtBottom { header.padding(.horizontal, ComposerShellMetrics.toolbarInset) }
             content
-            if headerAtBottom { header.padding(.horizontal, 8) }
+            if headerAtBottom { header.padding(.horizontal, ComposerShellMetrics.toolbarInset) }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, verticalPadding)

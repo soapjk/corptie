@@ -729,6 +729,30 @@ struct ConversationStatusInteractionTests {
         }
     }
 
+    private struct VoiceComposer: View {
+        let draft: ComposerVoiceDraft
+        let compact: Bool
+        let available: Bool
+        let model: String?
+
+        var body: some View {
+            SessionComposerLayout {
+                ComposerVoiceEditor(draft: draft) { Text("Unsent caption").accessibilityIdentifier("voice-caption") }
+                    .padding(.leading, 10)
+                    .padding(.trailing, draft.hasRecording ? ComposerShellMetrics.toolbarInset : 10)
+            } toolbar: {
+                SessionComposerToolbar(compact: compact) {
+                    Text("max").frame(height: 30)
+                } usage: { EmptyView() } voice: {
+                    ComposerVoiceControl(draft: draft, available: available, model: { model })
+                } action: {
+                    ComposerSendControl(disabled: draft.busy, busy: false) {}
+                }
+            }
+            .environment(\.composerRecordingGrid, draft.hasRecording)
+        }
+    }
+
     private func voice(_ draft: ComposerVoiceDraft, available: Bool = true, model: String? = "fixture",
                        width: CGFloat = 440) -> some View {
         VStack {
@@ -740,17 +764,35 @@ struct ConversationStatusInteractionTests {
                 }
             }.frame(height: 100).accessibilityHidden(true)
             HStack { ComposerVoiceChips(draft: draft) }
-            ComposerVoiceEditor(draft: draft) { Text("Unsent caption").accessibilityIdentifier("voice-caption") }
-            ComposerVoiceControl(draft: draft, available: available, model: { model })
+            VoiceComposer(draft: draft, compact: width < ComposerToolbarDensity.collapseBelow,
+                          available: available, model: model)
         }
         .frame(width: width, height: 300)
         .environment(\.accessibilityEnabled, true)
     }
 
+    private func checkVoiceGrid(_ host: NSView, paused: Bool) throws {
+        let buttons = controls(host)
+        func bounds(_ id: String) throws -> NSRect {
+            let button = try #require(buttons.first { $0.identifier == id && $0.role == .button })
+            return try #require((button.element as AnyObject).accessibilityFrame?())
+        }
+        let toggle = try bounds(paused ? "voice-resume" : "voice-pause")
+        let cancel = try bounds("voice-cancel")
+        let stop = try bounds("voice-stop")
+        let send = try bounds("conversation-composer-send")
+        #expect(toggle.size == CGSize(width: 28, height: 28))
+        #expect(cancel == toggle.offsetBy(dx: 32, dy: 0))
+        #expect(stop == toggle.offsetBy(dx: 0, dy: -32))
+        #expect(send == stop.offsetBy(dx: 32, dy: 0))
+    }
+
     private func clickVoiceButton(_ name: String, owner: NSWindow) async throws {
         let root = try #require(owner.contentView)
         try await settle(root)
-        let button = try #require(controls(root).first { $0.identifier == name && $0.role == .button })
+        let elements = controls(root)
+        let button = try #require(elements.first { $0.identifier == name && $0.role == .button },
+                                  "Missing \(name) in \(elements.compactMap(\.identifier))")
         let frame = try #require((button.element as AnyObject).accessibilityFrame?())
         let rect = root.convert(owner.convertFromScreen(frame), from: nil)
         #expect(root.bounds.contains(rect))
@@ -804,7 +846,7 @@ struct ConversationStatusInteractionTests {
     func voiceInlinePausesAndResumesOneClipAndCanStopWhilePaused(_ scheme: ColorScheme) async throws {
         let mic = Microphone()
         let draft = ComposerVoiceDraft(device: mic)
-        let host = NSHostingView(rootView: voice(draft, width: scheme == .dark ? 220 : 440)
+        let host = NSHostingView(rootView: voice(draft, width: scheme == .dark ? 220 : 640)
             .environment(\.colorScheme, scheme))
         let window = mountVoice(host)
         defer { mic.answer(false); draft.cancel(); window.contentView = nil; window.close() }
@@ -813,7 +855,9 @@ struct ConversationStatusInteractionTests {
         mic.answer(true)
         try await settle(host)
         let id = try #require(mic.recording)
+        try checkVoiceGrid(host, paused: false)
         try await clickVoiceButton("voice-pause", owner: window)
+        try checkVoiceGrid(host, paused: true)
         #expect(mic.paused && draft.phase == .paused && draft.busy)
         #expect(!draft.canSubmit(text: "", imageCount: 0, imageBytes: 0, currentModel: "fixture"))
         let levels = draft.levels
@@ -822,6 +866,7 @@ struct ConversationStatusInteractionTests {
         #expect(mic.reads == reads && draft.levels == levels && draft.elapsed == 8)
         #expect(controls(host).contains { $0.identifier == "voice-resume" && !$0.text.isEmpty })
         try await clickVoiceButton("voice-resume", owner: window)
+        try checkVoiceGrid(host, paused: false)
         #expect(mic.recording == id && mic.starts == 1 && !mic.paused)
         mic.seconds = 9.25
         try await Task.sleep(for: .milliseconds(160))

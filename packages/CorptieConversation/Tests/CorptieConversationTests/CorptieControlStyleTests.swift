@@ -131,6 +131,37 @@ struct CorptieControlStyleTests {
         #expect(sent == 1 && stopped == 1 && opened == 1)
     }
 
+    @Test(arguments: [ColorScheme.light, .dark])
+    func voiceChipKeepsOneBackgroundWhenEitherButtonIsPressed(_ scheme: ColorScheme) async throws {
+        _ = NSApplication.shared
+        let draft = ComposerVoiceDraft()
+        let clip = try #require(ClientVoiceClip(pcm16: Data(count: 24_000), model: "fixture"))
+        draft.restore([await ComposerVoiceDraft.Entry.prepare(clip)])
+        let chip = HStack { ComposerVoiceChips(draft: draft) }
+            .background(scheme == .light ? Color.white : Color.black)
+            .environment(\.colorScheme, scheme)
+        let host = NSHostingView(rootView: chip)
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { draft.cancel(); window.contentView = nil; window.close() }
+        for x in [host.bounds.midX, host.bounds.maxX - 17] {
+            try sendMouse(.leftMouseDown, to: window, at: CGPoint(x: x, y: host.bounds.midY))
+            try await Task.sleep(for: .milliseconds(60))
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+            // Sample the empty band above the waveform and the remove glyph.
+            let y = Int(9 * scale)
+            let preview = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y))
+            let remove = try #require(bitmap.colorAt(x: Int((host.bounds.maxX - 17) * scale), y: y))
+            #expect(preview == remove)
+            try sendMouse(.leftMouseUp, to: window, at: CGPoint(x: -10, y: -10))
+        }
+    }
+
     @Test func linksAndCardsChangeContentWithoutPaintingASecondBackground() throws {
         for style in [CorptieInlineButtonStyle.corptieLink, .corptieContainer] {
             let button = Button {} label: {

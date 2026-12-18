@@ -1,7 +1,19 @@
 import CorptieClientCore
 import SwiftUI
 
+public extension EnvironmentValues {
+    @Entry var composerRecordingGrid = false
+}
+
+enum RecordingGrid {
+    static let gap: CGFloat = 4
+    static let rowHeight = ComposerShellMetrics.minimumInputHeight
+    // Both rows center their 28 pt controls within the standard input height.
+    static let rowGap = ComposerShellMetrics.actionHitEdge + gap - rowHeight
+}
+
 public struct SessionComposerLayout<Editor: View, Toolbar: View>: View {
+    @Environment(\.composerRecordingGrid) private var recordingGrid
     let editor: Editor
     let toolbar: Toolbar
 
@@ -11,7 +23,7 @@ public struct SessionComposerLayout<Editor: View, Toolbar: View>: View {
     }
 
     public var body: some View {
-        ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
+        ConversationComposerChrome(verticalPadding: 10, contentSpacing: recordingGrid ? RecordingGrid.rowGap : 8, headerAtBottom: true) {
             toolbar
         } content: {
             editor
@@ -36,6 +48,7 @@ public enum ComposerToolbarDensity {
 }
 
 public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: View, Action: View>: View {
+    @Environment(\.composerRecordingGrid) private var recordingGrid
     private let compact: Bool
     let configuration: Configuration
     let usage: Usage
@@ -66,9 +79,12 @@ public struct SessionComposerToolbar<Configuration: View, Usage: View, Voice: Vi
             Spacer(minLength: 0)
             configuration
             voice.fixedSize()
+                .padding(.trailing, recordingGrid ? RecordingGrid.gap - spacing : 0)
             action.fixedSize()
         }
+        .frame(height: recordingGrid ? RecordingGrid.rowHeight : nil)
         .lineLimit(1)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-composer-toolbar")
     }
 }
