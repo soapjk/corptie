@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { reasoningWheel } from './reasoningWheel'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Check, ChevronDown, Cpu, X, Zap } from 'lucide-react'
 import type { Actions, ModelField, ModelSettings, Selection } from '../../../bridge/api'
@@ -96,14 +97,49 @@ function Options({ id, actions, active, disabled }: Props) {
 }
 
 export function ModelPicker(props: Props) {
-  const { actions, live } = props
+  const { actions, live, id, disabled, active } = props
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [badgeState, display] = useState<{ levels: string[]; value?: string; error?: string }>({ levels: [] })
+  const configuring = useRef(actions.configuring)
+  const controller = useRef<ReturnType<typeof reasoningWheel> | undefined>(undefined)
+  useLayoutEffect(() => { configuring.current = actions.configuring }, [actions.configuring])
+  useLayoutEffect(() => {
+    const button = trigger.current
+    display({ levels: [] })
+    if (!button || disabled || !live || !actions.composer) return
+    const control = reasoningWheel(change => window.desktop.composer(id, change),
+      (levels, value) => display({ levels, value }), error => display({ levels: [], error: explain(error) }))
+    controller.current = control
+    const allowed = () => !button.hasAttribute('data-popup-open') && (!configuring.current || control.busy)
+    const hover = () => { if (allowed()) control.prepare() }
+    const wheel = (event: WheelEvent) => { if (allowed()) control.wheel(event) }
+    button.addEventListener('pointerenter', hover)
+    button.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      control.dispose()
+      controller.current = undefined
+      button.removeEventListener('pointerenter', hover)
+      button.removeEventListener('wheel', wheel)
+    }
+  }, [id, active, live, disabled, actions.composer, actions.provider, actions.model, actions.serviceTier])
+  useLayoutEffect(() => {
+    controller.current?.sync(actions.reasoningLevel)
+    if (!controller.current?.busy) display(state => state.value ? { ...state, value: undefined } : state)
+  }, [actions.reasoningLevel])
+  const level = badgeState.value ?? actions.reasoningLevel
+  const index = badgeState.levels.indexOf(level ?? '')
   const model = actions.model ?? actions.provider ?? (live ? '设备默认' : '连接中')
   const badge = <><Cpu size={14}/><span className="clip">{model}</span>
-    {actions.reasoningLevel && <span className="reasoning">{levelName(actions.reasoningLevel)}</span>}
+    {level && <span className="reasoning" aria-label={levelName(level)}>
+      {index < 0 || badgeState.levels.length > 16 ? levelName(level) :
+        <span className="level-strip" aria-hidden style={{ transform: 'translateY(-' + index * 16 + 'px)' }}>
+          {badgeState.levels.map(value => <span key={value}>{levelName(value)}</span>)}
+        </span>}
+    </span>}
     {fast(actions.serviceTier) && <Zap size={12} aria-label="快速"/>}</>
   if (!actions.composer) return <span className="model" title="此设备未开放会话模型设置">{badge}</span>
   return <Popover.Root>
-    <Popover.Trigger className="model" aria-label="模型与推理" title={model} disabled={!live}>
+    <Popover.Trigger ref={trigger} className="model" aria-label="模型与推理" title={badgeState.error ?? model} disabled={!live}>
       {badge}<ChevronDown size={12}/>
     </Popover.Trigger>
     <Popover.Portal>

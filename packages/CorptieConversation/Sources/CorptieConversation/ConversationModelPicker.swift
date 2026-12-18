@@ -9,7 +9,7 @@ private let modelControlHeight: CGFloat = 44
 
 /// The caller owns Fast mode submission and its busy state.
 public struct ConversationFastModeToggle: View {
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
     let mode: ComposerServiceTier
     let hint: String
     let select: (String) -> Void
@@ -26,7 +26,7 @@ public struct ConversationFastModeToggle: View {
         })) {
             Image(systemName: mode.isOn ? "bolt.fill" : "bolt")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(mode.isOn ? (scheme == .dark ? Color.yellow : Color.orange) : Color.secondary)
+                .foregroundStyle(enabled && mode.available ? ComposerPalette.modelAccent : Color.secondary)
                 .frame(width: modelControlHeight, height: modelControlHeight)
                 .contentShape(Rectangle())
         }
@@ -40,11 +40,18 @@ public struct ConversationFastModeToggle: View {
     }
 }
 
-struct ReasoningSliderSteps: Equatable {
+public struct ReasoningSliderSteps: Equatable {
     let values: [String]
     let selected: Int
 
-    init(levels: [String], current: String?, defaultLevel: String? = nil) {
+    public var current: String? { values.indices.contains(selected) ? values[selected] : nil }
+
+    public func stepped(by direction: Int) -> String? {
+        guard direction == 1 || direction == -1, values.indices.contains(selected + direction) else { return nil }
+        return values[selected + direction]
+    }
+
+    public init(levels: [String], current: String?, defaultLevel: String? = nil) {
         // A default selects an existing position, never an extra slider stop.
         values = levels
         selected = current.flatMap { levels.firstIndex(of: $0) }
@@ -122,7 +129,7 @@ public struct ConversationReasoningSlider: View {
                     if editing { edit.begin(steps) }
                     else { commit(edit.end(steps)) }
                 })
-                .tint(.primary)
+                .tint(enabled ? ComposerPalette.modelAccent : Color.secondary)
                 .frame(minHeight: modelControlHeight)
                 .accessibilityLabel(title)
                 .accessibilityValue(value)

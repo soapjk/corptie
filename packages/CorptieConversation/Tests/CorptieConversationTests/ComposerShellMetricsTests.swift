@@ -183,12 +183,17 @@ struct ComposerShellMetricsTests {
     @MainActor func compactCreationFitsPhoneWidthsWithoutRemountingTheEditor(scheme: ColorScheme) {
         let mounts = Mounts()
         let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
-            models: true, serviceTier: true, permissions: true)
-        func composer(width: CGFloat, compact: Bool, quotaWidth: CGFloat) -> some View {
+            models: true, reasoning: true, serviceTier: true, permissions: true)
+        let longName = String(repeating: "Long model ", count: 10)
+        let catalog = ClientProviderModels(currentModel: "m", currentReasoningLevel: "low", catalog: [
+            .init(id: "m", name: longName, description: nil, defaultReasoningLevel: "low",
+                  reasoningLevels: ["low", "medium", "high", "xhigh"], serviceTiers: nil)
+        ])
+        func composer(width: CGFloat, compact: Bool, quotaWidth: CGFloat, level: String? = nil) -> some View {
             ConversationCreationComposer(destinationID: 0, providers: [provider],
-                selection: .init(providerId: provider.id, model: String(repeating: "Long model ", count: 10),
-                                 reasoningLevel: "xhigh", serviceTier: "fast"),
-                catalog: nil, permission: .init(sandbox: "workspace-write", approval: "on-request"),
+                selection: .init(providerId: provider.id, model: level == nil ? longName : "m",
+                                 reasoningLevel: level ?? "xhigh", serviceTier: "fast"),
+                catalog: level == nil ? nil : catalog, permission: .init(sandbox: "workspace-write", approval: "on-request"),
                 selectPermission: { _ in }, load: { _, _ in throw CancellationError() }, select: { _, _ in },
                 addImages: {}, importing: false, canSend: true, busy: false, submit: {}) {
                     ConversationCreationEditor { EditorProbe(mounts: mounts) } attachments: { EmptyView() }
@@ -203,8 +208,8 @@ struct ComposerShellMetricsTests {
                 .frame(width: width)
         }
         let host = NSHostingView(rootView: composer(width: 390, compact: true, quotaWidth: 44))
-        func height(_ width: CGFloat, compact: Bool = true, quotaWidth: CGFloat = 44) -> CGFloat {
-            host.rootView = composer(width: width, compact: compact, quotaWidth: quotaWidth)
+        func height(_ width: CGFloat, compact: Bool = true, quotaWidth: CGFloat = 44, level: String? = nil) -> CGFloat {
+            host.rootView = composer(width: width, compact: compact, quotaWidth: quotaWidth, level: level)
             let size = host.fittingSize
             host.setFrameSize(size)
             host.layoutSubtreeIfNeeded()
@@ -219,6 +224,10 @@ struct ComposerShellMetricsTests {
         #expect(height(320, quotaWidth: 80) > oneRow)
         #expect(height(375, compact: false) > oneRow)
         #expect(height(390) == oneRow)
+        for level in ["low", "xhigh", "medium"] {
+            #expect(height(350, level: level) == oneRow)
+            #expect(height(390, quotaWidth: 80, level: level) == oneRow)
+        }
         #expect(mounts.count == 1)
     }
 

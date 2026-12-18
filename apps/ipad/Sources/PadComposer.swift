@@ -663,6 +663,8 @@ private struct PadModelMenu: View {
     }
 
     @State private var isPresented = false
+    @State private var hoveringModel = false
+    private var needsInspector: Bool { isPresented || reasoningPending || hoveringModel }
 
     var body: some View {
         Button {
@@ -676,10 +678,16 @@ private struct PadModelMenu: View {
                     : ComposerModelLabel.reasoningShort(currentReasoningLevel),
                 isBusy: workspace.configuringComposer && !reasoningPending,
                 maxWidth: maxWidth,
-                showsSurface: false, isFast: isFast
+                showsSurface: false, isFast: isFast,
+                reasoningLabels: reasoningLevels.map(ComposerModelLabel.reasoningShort)
             )
         }
         .buttonStyle(CorptieInlineButtonStyle(selected: isPresented))
+        .onHover { hoveringModel = $0 && reasoningLevels.count > 1 }
+        .composerReasoningWheel(enabled: hoveringModel && !isPresented && canConfigure && reasoningLevels.count > 1) { direction in
+            let steps = ReasoningSliderSteps(levels: reasoningLevels, current: currentReasoningLevel)
+            if let next = steps.stepped(by: direction) { selectReasoning(next, for: reasoningTarget) }
+        }
         .accessibilityLabel(currentModelLabel)
         .accessibilityValue(isFast ? "Fast" : "")
         .accessibilityHint("打开模型与推理设置")
@@ -762,8 +770,8 @@ private struct PadModelMenu: View {
             .frame(idealWidth: 363, maxWidth: 363, idealHeight: 285, maxHeight: 285)
         }
         // A second choice can still need the inspector binding after the card closes.
-        .task(id: isPresented || reasoningPending ? sessionID : nil) {
-            if isPresented || reasoningPending { await store.observe(sessionID: sessionID, connection: connection) }
+        .task(id: needsInspector ? sessionID : nil) {
+            if needsInspector { await store.observe(sessionID: sessionID, connection: connection) }
         }
         .onChange(of: workspace.selection) { isPresented = false }
     }
