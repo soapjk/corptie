@@ -692,7 +692,7 @@ private struct PadModelMenu: View {
         .accessibilityValue(isFast ? "Fast" : "")
         .accessibilityHint("打开模型与推理设置")
         .accessibilityIdentifier("conversation-composer-model")
-        .conversationCard(isPresented: $isPresented, surface: .solidWhite) {
+        .conversationCard(isPresented: $isPresented, mobileAlignment: .bottom, surface: .solidWhite) {
             let provider = adapter.configuration.provider
             let target = browsed ?? provider.id
             let current = target == provider.id

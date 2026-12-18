@@ -36,6 +36,7 @@ struct ConversationCardButton<Label: View, Detail: View>: View {
 public extension View {
     func conversationCard<Content: View>(isPresented: Binding<Bool>, anchor: UnitPoint? = nil,
                                          above: Bool = false, alignLeading: Bool = false,
+                                         mobileAlignment: Alignment = .center,
                                          surface: ConversationCardSurface = .message,
                                          dismissOnDeactivate: (@MainActor () -> Bool)? = nil,
                                          @ViewBuilder content: @escaping () -> Content) -> some View {
@@ -49,7 +50,7 @@ public extension View {
         }
         #else
         fullScreenCover(isPresented: isPresented) {
-            ZStack {
+            ZStack(alignment: mobileAlignment) {
                 Color.black.opacity(0.15).ignoresSafeArea()
                     .onTapGesture { isPresented.wrappedValue = false }
                     .accessibilityHidden(true)

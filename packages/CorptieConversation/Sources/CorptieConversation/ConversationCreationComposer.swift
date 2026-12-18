@@ -126,7 +126,8 @@ public struct ConversationModelButton<Picker: View>: View {
             .onHover { hovered = $0 }
             .composerReasoningWheel(enabled: hovered && !showsPicker && step != nil) { step?($0) }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
-            .conversationCard(isPresented: $showsPicker, above: true, surface: .solidWhite, content: picker)
+            .conversationCard(isPresented: $showsPicker, above: true, mobileAlignment: .bottom,
+                              surface: .solidWhite, content: picker)
     }
 
     public func trigger(highlighted: Bool) -> some View {

@@ -57,7 +57,7 @@ public struct CreationComposerUsage: View {
                 .accessibilityLabel(Text("最近记录的额度", bundle: .module))
                 .accessibilityValue("\(SessionUsagePolicy.percent(remaining, maximumFractionDigits: 2))%")
                 .accessibilityIdentifier("conversation-usage-quota")
-                .conversationCard(isPresented: $presented, above: true) {
+                .conversationCard(isPresented: $presented, above: true, mobileAlignment: .bottom) {
                     details(account, reset: window.resetsAt)
                 }
             }
