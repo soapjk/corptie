@@ -52,8 +52,10 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     /// The host records one diagnostic per failed coordination turn. Keep
     /// every source ID and timestamp, including when an older page is loaded.
     public internal(set) var coordinationFailures: [Item] = []
+    public internal(set) var automationGroup: ConversationAutomationGroup<Item>?
     public var messageItems: [Item] {
         guard case .message(let item) = kind else { return [] }
+        if let automationGroup { return automationGroup.items }
         if !coordinationFailures.isEmpty { return coordinationFailures }
         return mediaItems.isEmpty ? [item] : mediaItems
     }

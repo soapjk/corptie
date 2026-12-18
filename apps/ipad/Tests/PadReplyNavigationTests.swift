@@ -5,6 +5,69 @@ import CorptieClientCore
 
 @MainActor
 struct PadReplyNavigationTests {
+    private func receipts(_ ids: [String]) throws -> ClientMessagePage {
+        let items: [[String: Any]] = ids.enumerated().map { index, id in
+            ["id": id, "turnId": id, "type": "automationEvent", "text": "", "automationName": "same",
+             "automationId": String(index / 2), "automationEventType": "ScheduledSessionTaskCreated"]
+        }
+        let value: [String: Any] = ["schemaVersion": 2, "sessionId": "s", "revision": 1,
+                                    "items": items, "hasEarlier": false]
+        return try JSONDecoder().decode(ClientMessagePage.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    @Test func groupedReceiptsStayBoundToTheSessionAndNavigationRevealsTheOriginal() throws {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "groups-\(UUID().uuidString)")!)
+        workspace.selection = "s"
+        let records = try receipts(["a", "b", "c", "d", "e", "f"])
+        workspace.messages = records.items
+        #expect(workspace.displayEntries.map(\.id) == ["message:a"])
+        #expect(workspace.resolveTimelineRowID("message:f") == "message:a")
+        #expect(workspace.automationRows.ids["message:a"] == ["message:a"])
+        workspace.toggleAutomation("message:a")
+        #expect(workspace.automationRows.ids["message:a"]?.count == 4)
+        workspace.toggleAutomation("automation-item:c")
+        #expect(workspace.automationRows.byID["automation-record:d"]?.row.expanded == true)
+        workspace.selection = "other"
+        workspace.messages = records.items
+        #expect(workspace.automationRows.ids["message:a"] == ["message:a"])
+        workspace.selection = "s"
+        #expect(workspace.automationRows.byID["automation-record:d"]?.row.expanded == true)
+        workspace.toggleAutomation("message:a")
+        #expect(workspace.resolveTimelineRowID("automation-record:d") == "message:a")
+        let target = workspace.showNavigationWindow(records, target: "f")
+        #expect(target == "automation-record:f")
+        #expect(workspace.automationRows.byID["automation-record:f"]?.row.expanded == true)
+        #expect(workspace.messages == records.items)
+    }
+
+    @Test func groupingHappensBeforeMobileHistoryWindowingAndTailUpdates() throws {
+        let workspace = PadWorkspace(defaults: UserDefaults(suiteName: "groups-\(UUID().uuidString)")!)
+        workspace.selection = "s"
+        let records = try receipts((0..<100).map { "a\($0)" }).items
+        workspace.messages = try page(["body"]).items + records
+        #expect(workspace.displayEntries.map(\.id) == ["message:body", "message:a0"])
+        #expect(!workspace.hasHiddenDisplayHistory)
+        #expect(workspace.automationRows.byID.count == 1)
+        let revision = workspace.tailDisplayRevision
+        var updated = workspace.messages
+        updated[2].automationRunStatus = "failed"
+        workspace.messages = updated
+        #expect(workspace.tailDisplayRevision > revision)
+        #expect(workspace.automationRows.byID["message:a0"]?.row.alerts.count == 1)
+        workspace.toggleAutomation("message:a0")
+        workspace.toggleAutomation("automation-item:a0")
+        let opened = workspace.automationRows.ids
+        workspace.messages = updated + [ClientMessage(id: "tail", text: "new body")]
+        #expect(workspace.automationRows.ids == opened)
+        #expect(workspace.automationRows.byID["automation-record:a1"]?.row.expanded == true)
+        updated[2].automationRunStatus = "completed"
+        workspace.messages = updated + [ClientMessage(id: "tail", text: "longer body")]
+        #expect(workspace.automationRows.byID["message:a0"]?.row.alerts.isEmpty == true)
+        workspace.messages = Array(updated.prefix(2))
+        #expect(workspace.automationRows.ids.isEmpty)
+        #expect(workspace.automationRows.byID.isEmpty)
+    }
+
     private func page(_ ids: [String], cursor: String? = nil) throws -> ClientMessagePage {
         var value: [String: Any] = ["schemaVersion": 2, "sessionId": "s", "revision": 10,
             "items": ids.map { ["id": $0, "type": "userMessage", "text": $0] }, "hasEarlier": cursor != nil]

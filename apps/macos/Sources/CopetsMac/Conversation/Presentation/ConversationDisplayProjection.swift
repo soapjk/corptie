@@ -135,7 +135,8 @@ private func makeVisibleDetailDisplay(
         ConversationTimeline.makeEntries(from: displayItems, showsPendingInputAsProcessing: true,
                                          isCancelled: { Task.isCancelled })
     }
-    let uniqueDisplayEntries = uniquedChatDisplayEntries(displayEntries.filter { !errors.isErrorOnly($0) })
+    let uniqueDisplayEntries = ConversationAutomationGroup.grouping(
+        uniquedChatDisplayEntries(displayEntries.filter { !errors.isErrorOnly($0) }))
     let anchoredWindow = restorationAnchorRowID.flatMap { anchorRowID in
         restorationDetailEntries(
             from: uniqueDisplayEntries,
@@ -247,7 +248,9 @@ func restorationDetailEntries(
     historyLimit: Int,
     lookAhead: Int = 12
 ) -> [ChatDisplayEntry]? {
-    guard let anchorIndex = displayEntries.firstIndex(where: { $0.id == anchorRowID }) else {
+    guard let anchorIndex = displayEntries.firstIndex(where: {
+        $0.id == anchorRowID || $0.automationGroup?.contains(rowID: anchorRowID) == true
+    }) else {
         return nil
     }
     let lowerBound = max(displayEntries.startIndex, anchorIndex - max(0, historyLimit - 1))
@@ -371,7 +374,7 @@ struct ScheduledTriggerPresentation: Equatable {
     let isExpanded: Bool
     let expansionID: String
     var receipt: ConversationAutomationReceipt.Presentation? = nil
-    static func expansionID(for itemID: String) -> String { "scheduled-trigger:" + itemID }
+    static func expansionID(for itemID: String) -> String { ConversationAutomationRow.detailKey(itemID) }
 }
 
 @MainActor
@@ -628,6 +631,7 @@ private func detailDisplaySignature(for visibleEntries: [ChatDisplayEntry], visi
     let entrySignatures = visibleEntries.flatMap { entry -> [ChatDisplayEntry] in
         entry.mediaItems.count > 1 ? entry.mediaItems.map { .init(kind: .message($0)) } : [entry]
     }.map { entry in
+        if let group = entry.automationGroup { return "automation:\(group.revision)" }
         switch entry.kind {
         case .message(let item):
             return detailItemSignature(item)

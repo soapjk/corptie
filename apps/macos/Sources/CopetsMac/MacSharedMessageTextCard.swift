@@ -267,7 +267,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.automationDisclosure != nil || row.failedSubmissionID != nil || row.withdrawnMessageID == nil && (row.voice != nil || row.messageHandlers?.isEmpty == false || row.phaseButtonTitle != nil || row.processStep != nil || row.isCoordinationCard || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { switch $0.kind { case .locateMessage, .sendMessage: return true; default: return false } } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -323,6 +323,11 @@ struct MacSharedMessageTextCard: View {
                 }
                 else if let progress = row.coordinationProgress {
                     MacCoordinationProgressCard(progress: progress)
+                }
+                else if let disclosure = row.automationDisclosure {
+                    ConversationAutomationDisclosure(row: disclosure.control, laneWidth: layout.cardWidth, toggle: toggle)
+                        .environment(\.locale, AppLanguageController.shared.locale)
+                        .frame(width: layout.cardWidth, alignment: .leading)
                 }
                 else if let trigger = row.scheduledTrigger, let receipt = trigger.receipt {
                     ConversationAutomationReceiptCard(receipt, messageExpanded: Binding(
@@ -1206,7 +1211,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         }
         var plan = MessageResizePlan(generation: resizeGeneration, cardWidth: card)
         defer { output = plan }
-        guard measure, row.nativeStyle != .process, row.scheduledTrigger == nil else { return true }
+        guard measure, row.nativeStyle != .process, row.scheduledTrigger == nil, row.automationDisclosure == nil else { return true }
         let textWidth = max(20, card - ChatBubbleWidthPolicy.horizontalPadding)
         func append(_ text: NSAttributedString, geometry: ConversationTextMeasurement.BodyGeometry? = nil,
                     anchor: Int? = nil) -> Int? {
@@ -1309,7 +1314,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         (row.nativeStyle == .agent || row.nativeStyle == .user)
             && row.images.isEmpty && row.actions.isEmpty && row.voice == nil
             && row.messageHandlers?.isEmpty != false && row.scheduledMessageSource == nil
-            && row.phaseButtonTitle == nil && row.processStep == nil
+            && row.phaseButtonTitle == nil && row.processStep == nil && row.automationDisclosure == nil
             && row.memoryMarkers.isEmpty
     }
 

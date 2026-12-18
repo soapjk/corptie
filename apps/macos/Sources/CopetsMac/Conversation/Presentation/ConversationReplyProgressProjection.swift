@@ -11,7 +11,8 @@ enum ConversationReplyProgressProjection {
 
     static func containingRow(forRowID rowID: String, in entries: [ChatDisplayEntry]) -> ChatDisplayEntry? {
         archivedProcess(forRowID: rowID, in: entries) ?? entries.first {
-            $0.coordinationFailures.contains { "message:" + $0.id == rowID }
+            $0.automationGroup?.contains(rowID: rowID) == true ||
+                $0.coordinationFailures.contains { "message:" + $0.id == rowID }
         }
     }
 }

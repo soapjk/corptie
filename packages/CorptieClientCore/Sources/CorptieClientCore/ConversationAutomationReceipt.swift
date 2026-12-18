@@ -44,12 +44,16 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
     public let execution: Execution?
 
     public func statusLabel(_ words: ConversationEventText) -> String {
-        guard let execution else { return words.eventLabel("ScheduledSessionTaskCreated") }
-        switch execution.status {
+        Self.statusLabel(execution?.status, words: words)
+    }
+
+    static func statusLabel(_ status: String?, words: ConversationEventText) -> String {
+        guard let status else { return words.eventLabel("ScheduledSessionTaskCreated") }
+        switch status {
         case "completed": return words.text("调度已完成", "Scheduler completed")
         case "expired": return words.text("计划已过期", "Schedule expired")
         case "missed": return words.text("已错过执行时间", "Missed run")
-        default: return words.runStatus(execution.status)
+        default: return words.runStatus(status)
         }
     }
 
@@ -60,7 +64,7 @@ public struct ConversationAutomationReceipt: Codable, Equatable, Sendable {
         /// Keep collapsed text layout independent of the size of the full message.
         public var preview: String { Self.preview(value) }
 
-        fileprivate static func preview(_ value: String) -> String {
+        static func preview(_ value: String) -> String {
             let prefix = value.drop(while: \.isWhitespace).prefix(160)
             let line = prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return prefix.endIndex == value.endIndex ? line : line + "…"

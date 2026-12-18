@@ -20,6 +20,18 @@ enum ReplyIdentityLayout {
     static let bottomSpacing: CGFloat = 0
 }
 
+/// Keep the variable-size disclosure and its projected children out of
+/// ordinary text rows. The table creates cells only for visible children.
+final class MacAutomationDisclosure {
+    let control: ConversationAutomationRow
+    let children: [AppKitChatTimelineRow]
+
+    init(_ control: ConversationAutomationRow, children: [AppKitChatTimelineRow] = []) {
+        self.control = control
+        self.children = children
+    }
+}
+
 struct AppKitChatTimelineRow: Identifiable {
     var memorySourceItemIDs: [String] = []
     var memoryMarkers: [MessageMemoryBadge] = []
@@ -53,6 +65,7 @@ struct AppKitChatTimelineRow: Identifiable {
     var voice: (itemID: String, attachments: [ClientVoiceAttachment])?
     var coordinationProgress: ClientCoordinationProgress? = nil
     var scheduledTrigger: ScheduledTriggerPresentation? = nil
+    var automationDisclosure: MacAutomationDisclosure?
     var replyIdentity: ConversationReplyIdentity? = nil
     var replyIdentityHeight: CGFloat { replyIdentity == nil ? 0 : ReplyIdentityLayout.topSpacing + ReplyIdentityLayout.headerHeight + ReplyIdentityLayout.bottomSpacing }
     var forkItemID: String? = nil
@@ -390,7 +403,7 @@ enum ChatBubbleWidthPolicy {
 
     static func prepareWidth(for row: AppKitChatTimelineRow, typography: ConversationTypography,
                              reusing previous: NaturalWidthMetrics?) -> NaturalWidthMetrics? {
-        guard !row.isWorkspaceCard, row.scheduledTrigger == nil, row.nativeStyle != .process,
+        guard !row.isWorkspaceCard, row.scheduledTrigger == nil, row.automationDisclosure == nil, row.nativeStyle != .process,
               row.collaborationRoute == nil, row.userInput == nil, row.executionPlan == nil, !row.isCoordinationCard else { return nil }
         let title = row.showsHeader ? row.title : ""
         let metadata = row.showsHeader ? row.metadata : ""
@@ -430,7 +443,9 @@ enum ChatBubbleWidthPolicy {
         let isFunctionalCard = row.nativeStyle == .agent
             && (row.contentSurfaceRole != .assistant || row.userInput != nil || row.executionPlan != nil)
         let fullAvailableWidth = isFunctionalCard ? min(laneWidth, functionalCardMaximumWidth) : laneWidth
-        if row.scheduledTrigger?.receipt != nil { return min(fullAvailableWidth, ConversationAutomationReceiptCard.maximumWidth) }
+        if row.scheduledTrigger?.receipt != nil || row.automationDisclosure != nil {
+            return min(fullAvailableWidth, ConversationAutomationReceiptCard.maximumWidth)
+        }
         if row.scheduledTrigger != nil { return fullAvailableWidth }
         if row.nativeStyle == .process {
             if row.isExpanded || row.phaseButtonTitle != nil {

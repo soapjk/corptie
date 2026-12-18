@@ -47,10 +47,12 @@ struct DetailIncrementalProjection {
         nextDisplayItems.reserveCapacity(detail.items.count)
         var firstTailTurnIndex: Int?
         var confirmations: [String: CodexThreadItem] = [:]
+        var receiptIndices: [String: Int] = [:]
         // Fold coverage detection into the existing source-filter pass. No
         // historical hash, retained index or additional observer is needed.
         for item in detail.items where !isLowSignalDetailProcessItem(item) {
             if item.type == "collaborationConfirmation" { confirmations[item.id] = item }
+            if item.type == "automationEvent" { receiptIndices[item.id] = nextDisplayItems.count }
             if firstTailTurnIndex == nil, item.turnId == tailTurnID {
                 firstTailTurnIndex = nextDisplayItems.count
             }
@@ -73,6 +75,15 @@ struct DetailIncrementalProjection {
             guard errors.matches(cachedErrors, excluding: tailIDs) else { return nil }
         }
         let appendedItems = nextDisplayItems.dropFirst(cachedSourceItemCount)
+        // Scheduler updates can replace a record far above a streaming reply.
+        // Reproject changed runs off the main thread. Never splice through a group.
+        if nextDisplayItems.last?.type == "automationEvent" { return nil }
+        for entry in cachedDisplayEntries {
+            guard case .message(let item) = entry.kind, item.type == "automationEvent" else { continue }
+            for record in entry.messageItems {
+                guard let index = receiptIndices[record.id], nextDisplayItems[index] == record else { return nil }
+            }
+        }
         // Confirmation cards are independent product rows, often before the
         // Provider's current tail. Rebind only these cached rows by stable ID;
         // keep the streaming fast path and its process grouping unchanged.
@@ -99,7 +110,8 @@ struct DetailIncrementalProjection {
                   firstTailTurnIndex == cachedSourceItemCount,
                   appendedItems.allSatisfy({ $0.turnId == firstAppended.turnId }),
                   nextDisplayItems[cachedSourceItemCount - 1] == cachedLast else { return nil }
-            let appendedEntries = makeChatDisplayEntries(from: Array(appendedItems)).filter { !errors.isErrorOnly($0) }
+            let appendedEntries = ConversationAutomationGroup.grouping(
+                makeChatDisplayEntries(from: Array(appendedItems)).filter { !errors.isErrorOnly($0) })
             guard canIncrementallyAppendChatDisplayEntries(
                 cached: cachedDisplayEntries,
                 appended: appendedEntries
@@ -132,9 +144,9 @@ struct DetailIncrementalProjection {
         guard tailItems.lazy.filter({ $0.type == "userMessage" }).prefix(2).count < 2 else {
             return nil
         }
-        let nextTailEntries = makeChatDisplayEntriesForTurn(
+        let nextTailEntries = ConversationAutomationGroup.grouping(makeChatDisplayEntriesForTurn(
             stableChronologicalChatItems(Array(tailItems))
-        ).filter { !errors.isErrorOnly($0) }
+        ).filter { !errors.isErrorOnly($0) })
         guard let oldTailStart = cachedDisplayEntries.firstIndex(where: {
             chatDisplayEntryTurnId($0) == nextLast.turnId
         }) else {

@@ -312,6 +312,7 @@ extension CodexThreadItem {
         collaborationConfirmationStatus = m.collaborationConfirmationStatus
         collaborationAuthorizationKind = m.collaborationAuthorizationKind
         collaborationChannelId = m.collaborationChannelId
+        automationId = m.automationId
         automationName = m.automationName
         automationReceipt = m.automationReceipt
         messageOrigin = m.messageOrigin

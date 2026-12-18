@@ -102,6 +102,18 @@ private struct CollapsedProcessLayout: Layout {
     }
 }
 
+struct ConversationDisclosureButton<Label: View>: View {
+    let expanded: Bool
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+
+    var body: some View {
+        Button(action: action, label: label)
+            .buttonStyle(.corptieContainer)
+            .accessibilityValue(Text(expanded ? "已展开" : "已收起", bundle: .module))
+    }
+}
+
 public struct ProcessCard<Details: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var summarySize: CGFloat = 12
@@ -174,12 +186,10 @@ public struct ProcessCard<Details: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let toggle {
-                Button(action: toggle) {
+                ConversationDisclosureButton(expanded: expanded, action: toggle) {
                     header
                 }
-                .buttonStyle(.corptieContainer)
                 .accessibilityLabel([summary, progressLabel, secondary].compactMap { $0 }.joined(separator: "，"))
-                .accessibilityValue(expanded ? "已展开" : "已收起")
                 .accessibilityHint(expanded ? "收起执行详情" : "展开执行详情")
                 .accessibilityIdentifier("chat.timeline.process-disclosure")
             } else {

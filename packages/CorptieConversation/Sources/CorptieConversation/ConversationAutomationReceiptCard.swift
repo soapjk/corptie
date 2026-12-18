@@ -18,9 +18,9 @@ public struct ConversationAutomationReceiptCard: View {
     }
 
     public init(title: String, receipt: ConversationAutomationReceipt, languageCode: String,
-                conditionInterval: Double? = nil, processInterval: Double? = nil) {
+                conditionInterval: Double? = nil, processInterval: Double? = nil, messageExpanded: Binding<Bool>? = nil) {
         self.init(receipt.presentation(title: title, words: ConversationEventText(languageCode: languageCode),
-            conditionInterval: conditionInterval, processInterval: processInterval))
+            conditionInterval: conditionInterval, processInterval: processInterval), messageExpanded: messageExpanded)
     }
 
     private var expanded: Bool { messageExpanded?.wrappedValue ?? localExpansion }

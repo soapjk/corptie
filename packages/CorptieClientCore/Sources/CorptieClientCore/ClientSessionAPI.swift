@@ -58,6 +58,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let collaborationConfirmationStatus: String?
     public let collaborationAuthorizationKind: String?
     public let collaborationChannelId: String?
+    public var automationId: String? = nil
     public let automationName: String?
     public var automationReceipt: ConversationAutomationReceipt? = nil
     public var messageOrigin: String? = nil
@@ -107,7 +108,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case collaborationRoutingVersion, collaborationRequestTitle, collaborationMessageKind
         case collaborationProcessingStatus, collaborationConfirmationId, collaborationConfirmationStatus
         case collaborationAuthorizationKind, collaborationChannelId
-        case automationName, automationReceipt, automationEventType, automationEventOccurredAt, automationRunAt, automationNextRunAt
+        case automationId, automationName, automationReceipt, automationEventType, automationEventOccurredAt, automationRunAt, automationNextRunAt
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
         case automationExpiresAt, systemEventKind, systemEventReason, systemEventSource
@@ -174,6 +175,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationConfirmationStatus = try container.decodeIfPresent(String.self, forKey: .collaborationConfirmationStatus)
         collaborationAuthorizationKind = try container.decodeIfPresent(String.self, forKey: .collaborationAuthorizationKind)
         collaborationChannelId = try container.decodeIfPresent(String.self, forKey: .collaborationChannelId)
+        automationId = try container.decodeIfPresent(String.self, forKey: .automationId)
         automationName = try container.decodeIfPresent(String.self, forKey: .automationName)
         if type == "automationEvent" {
             automationReceipt = try container.decodeIfPresent(ConversationAutomationReceipt.self, forKey: .automationReceipt)
@@ -300,7 +302,7 @@ public struct ClientMessageImage: Codable, Sendable, Equatable, Identifiable {
     public var contentHash: String? = nil
     public var geometry: MessageImageGeometry? { .init(pixelWidth: pixelWidth, pixelHeight: pixelHeight) }
 }
-extension ClientMessage: ConversationExecutionItem {
+extension ClientMessage: ConversationExecutionItem, ConversationAutomationItem {
     public var timelineReplyToMessageID: String? { replyAssociation?.replyToMessageId }
     public var timelineLegacyMessageStatus: String? { status }
     public var timelineIsLocalSubmission: Bool { sourceType == "local_submission" }
