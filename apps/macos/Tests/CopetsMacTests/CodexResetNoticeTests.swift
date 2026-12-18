@@ -60,7 +60,7 @@ struct CodexResetNoticeTests {
         #expect(contents.contains("openQuota(.init(hostID: hostID, providerID: usage.account?.provider))"))
         #expect(contents.contains(".buttonStyle(.corptieInline)"))
         #expect(contents.contains("isResetNoticePresented = true"))
-        #expect(contents.contains(".conversationCard(isPresented: $isResetNoticePresented, above: true)"))
+        #expect(contents.contains(".conversationCard(isPresented: $isResetNoticePresented, mobileAlignment: .bottom)"))
         #expect(!contents.contains("usage.route?.providerId =="))
         #expect(!contents.contains("usage.account?.provider =="))
         #expect(contents.contains("if let refreshed, let account = refreshed.account"))

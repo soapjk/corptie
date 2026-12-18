@@ -74,6 +74,10 @@ private struct StandardTimelineContent: View {
 @MainActor @Observable private final class ComposerFixtureBackend {
     private(set) var submissions = 0
     private(set) var level = "low"
+    let usage = Data("""
+        {"schemaVersion":1,"sessionId":"effort-fixture","accountFresh":true,
+         "account":{"available":true,"provider":"local","model":"local","rateLimits":{"primary":{"usedPercent":37}}}}
+        """.utf8)
 
     func configuration(locked: Bool = false) -> Data {
         let access = locked ? #"{"available":false,"reason":"SESSION_CONFIGURATION_LOCKED"}"# : #"{"available":true}"#
@@ -87,6 +91,10 @@ private struct StandardTimelineContent: View {
     }
 
     func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        if let url = request.url, request.httpMethod == "GET", url.path == "/client/v1/sessions/effort-fixture/usage" {
+            return (usage, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"])!)
+        }
         guard let url = request.url, url.path == "/client/v1/sessions/effort-fixture/composer" else {
             throw ClientConnectionError.invalidResponse
         }
@@ -153,6 +161,7 @@ private struct StandardTimelineContent: View {
         let initial = service.configuration()
         workspace.capabilities = try! JSONDecoder().decode(ClientSessionCapabilities.self, from: initial)
         workspace.composerConfiguration = try! JSONDecoder().decode(ClientComposerConfiguration.self, from: initial)
+        workspace.applyUsage(try! JSONDecoder().decode(ClientSessionUsage.self, from: service.usage))
     }
 }
 
@@ -179,7 +188,7 @@ private struct PickerTouchFixture: View {
     var body: some View {
         Button("Model \(selected)") { search = ""; shown = true }
             .accessibilityIdentifier("fixture-model")
-            .conversationCard(isPresented: $shown, surface: .solidWhite) {
+            .conversationCard(isPresented: $shown, mobileAlignment: .bottom, surface: .solidWhite) {
                 ConversationModelPicker(search: $search, searchTitle: "Search", refreshTitle: "Refresh",
                                         refresh: { search = "" }) {
                     Text("Provider")

@@ -184,13 +184,44 @@ final class StandardTimelineFixtureTests: XCTestCase {
 }
 
 extension StandardTimelineFixtureTests {
-    @MainActor func testComposerReasoningFailureRetryAndReopen() throws {
+    @MainActor private func launchComposerFixture() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
         app.launchEnvironment["CORPTIE_REASONING_FIXTURE"] = "1"
         app.launch()
+        return app
+    }
 
+    @MainActor func testComposerCardsStayNearBottomAndClearSearchKeyboard() {
+        let app = launchComposerFixture()
+        func assertBottomControl(_ control: XCUIElement, above edge: CGFloat) {
+            XCTAssertTrue(control.waitForExistence(timeout: 5))
+            XCTAssertTrue(control.isHittable)
+            // Allow for the home indicator, card padding and the control's own inset.
+            let gap = edge - control.frame.maxY
+            XCTAssertTrue((10...80).contains(gap), "\(control.frame) relative to bottom edge \(edge)")
+        }
+
+        let quota = app.buttons["conversation-usage-quota"]
+        XCTAssertTrue(quota.waitForExistence(timeout: 10))
+        quota.tap()
+        let overview = app.buttons["provider.quota.open"]
+        assertBottomControl(overview, above: app.frame.maxY)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(overview.waitForNonExistence(timeout: 3))
+
+        app.buttons["conversation-composer-model"].tap()
+        let slider = app.sliders["composer-reasoning-slider"]
+        assertBottomControl(slider, above: app.frame.maxY)
+        app.textFields.firstMatch.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        assertBottomControl(slider, above: keyboard.frame.minY)
+    }
+
+    @MainActor func testComposerReasoningFailureRetryAndReopen() throws {
+        let app = launchComposerFixture()
         let open = app.buttons["conversation-composer-model"]
         let state = app.staticTexts["fixture-effort-state"]
         let provider = app.buttons["Fixture Provider"]

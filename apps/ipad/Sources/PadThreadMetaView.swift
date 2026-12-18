@@ -92,7 +92,7 @@ private struct PadUsageBar: View {
                     quotaSlot(remaining: quota.remaining).contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
-                .conversationCard(isPresented: $isResetNoticePresented, above: true) {
+                .conversationCard(isPresented: $isResetNoticePresented, mobileAlignment: .bottom) {
                     resetNoticePopover(window: quota.window)
                 }
                 .task(id: isResetNoticePresented) {
