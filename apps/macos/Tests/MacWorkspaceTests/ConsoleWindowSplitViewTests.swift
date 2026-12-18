@@ -30,7 +30,8 @@ struct ConsoleWindowSplitViewTests {
         window.isReleasedWhenClosed = false
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        let host = NSHostingView(rootView: UnifiedConsoleView().consoleSidebarHeader
+        let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
+            configuration: UnifiedConsoleView().sidebarConfiguration, search: NSTextField())
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .overlay(alignment: .topLeading) { MainSidebarHeading(selection: .constant(.console)) }
             .background(WorkbenchStyle.sidebarColor)
@@ -52,6 +53,88 @@ struct ConsoleWindowSplitViewTests {
                 print("WINDOW_PREVIEW_\(Int(width))=" + bytes.base64EncodedString())
             }
         }
+    }
+
+    @Test
+    func sidebarKeepsSearchAndScrollContentUnderNavigation() throws {
+        struct Row: Identifiable { let id: String }
+        _ = NSApplication.shared
+        let controller = MainSidebarController()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 284, height: 400),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        let surface = NSHostingView(rootView: MainSidebarSlot(controller: controller)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(WorkbenchStyle.sidebarColor)
+            .ignoresSafeArea(.container, edges: .top))
+        surface.sizingOptions = []
+        window.contentView = surface
+        defer { window.contentView = nil; window.close() }
+        let rows = (1...1000).map { Row(id: String($0)) }
+        let group = ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("项目")), rows: rows, isExpanded: true)
+        let outline = ConsoleNativeOutline(groups: { [group] }) { row in
+            Text("工作台任务 " + row.id).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).frame(height: 26)
+                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+        }
+        let page = SidebarPage(tab: .console, configuration: MainSidebarConfiguration(
+            placeholder: "搜索", identifier: "query", text: .constant("Work")))
+        let other = SidebarPage(tab: .settings, configuration: MainSidebarConfiguration(
+            placeholder: "搜索设置", identifier: "settings", text: .constant("设置")))
+        controller.register(page, content: AnyView(outline.environment(\.sidebarScrollInset, MainWindowNavigationRail.clearance)))
+        controller.register(other, content: AnyView(Text("Settings")))
+        window.orderBack(nil)
+        func settle() {
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        }
+        settle()
+        func findOutline(_ view: NSView) -> NSOutlineView? {
+            if let outline = view as? NSOutlineView { return outline }
+            for child in view.subviews {
+                if let found = findOutline(child) { return found }
+            }
+            return nil
+        }
+        let list = try #require(findOutline(controller.slot))
+        let scroll = try #require(list.enclosingScrollView)
+        #expect(list.numberOfRows == 1001)
+        #expect(!scroll.drawsBackground)
+        #expect(scroll.contentInsets.bottom == MainWindowNavigationRail.clearance)
+        #expect(abs(scroll.convert(scroll.bounds, to: nil).minY) < 1)
+        let editor = controller.search
+        #expect(editor.window === window)
+        #expect(editor.stringValue == "Work")
+        list.scrollRowToVisible(500)
+        settle()
+        func capture(_ key: String) {
+            guard ProcessInfo.processInfo.environment["CORPTIE_HEADER_PREVIEW"] == "1" else { return }
+            let view = surface
+            let area = NSRect(x: 0, y: view.isFlipped ? view.bounds.height - 122 : 0, width: 284, height: 122)
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: area) else { return }
+            view.cacheDisplay(in: area, to: bitmap)
+            if let bytes = bitmap.representation(using: .png, properties: [:]) {
+                print("WINDOW_PREVIEW_" + key + "=" + bytes.base64EncodedString())
+            }
+        }
+        capture("scroll")
+        let origin = scroll.contentView.bounds.origin
+        controller.select(.settings)
+        settle()
+        #expect(editor.window === window)
+        #expect(editor.stringValue == "设置")
+        controller.select(.console)
+        settle()
+        #expect(editor.stringValue == "Work")
+        #expect(scroll.contentView.bounds.origin == origin)
+        list.scroll(NSPoint(x: 0, y: list.bounds.maxY))
+        settle()
+        let last = list.convert(list.rect(ofRow: 1000), to: nil)
+        #expect(last.minY >= MainWindowNavigationRail.clearance - 1)
+        #expect(last.maxY <= scroll.convert(scroll.bounds, to: nil).maxY)
+        capture("end")
     }
 
     @Test

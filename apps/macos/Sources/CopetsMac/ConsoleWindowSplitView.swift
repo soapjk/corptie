@@ -790,14 +790,16 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             // tree for the gesture and apply the newest value once at the end.
             // The detail root is always refreshed so message text reflows live.
             if resizing {
-                pendingSidebar = sidebar
+                if sharedSidebar == nil { pendingSidebar = sidebar }
                 pendingDetail = detail
             } else {
                 pendingSidebar = nil
                 pendingDetail = nil
-                let sidebarTrace = SessionSwitchTrace.shared.start(.sidebarRoot)
-                sidebarController.host.rootView = sidebar
-                SessionSwitchTrace.shared.finish(sidebarTrace)
+                if sharedSidebar == nil {
+                    let sidebarTrace = SessionSwitchTrace.shared.start(.sidebarRoot)
+                    sidebarController.host.rootView = sidebar
+                    SessionSwitchTrace.shared.finish(sidebarTrace)
+                }
                 let detailTrace = SessionSwitchTrace.shared.start(.detailRoot)
                 detailController.host.rootView = detail
                 detailRootCommitCount += 1
@@ -863,7 +865,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         guard isActive, isViewLoaded, let item = splitViewItems.first,
               (projectColumnAnimationTarget ?? item.isCollapsed) != collapsed else { return }
         // A reversal must not persist a partly expanded sidebar as its width.
-        if collapsed, projectColumnAnimationTarget == nil { saveWidth() }
+        if sharedSidebar == nil, collapsed, projectColumnAnimationTarget == nil { saveWidth() }
         projectColumnAnimationGeneration += 1
         let generation = projectColumnAnimationGeneration
         let reduceMotion = reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -901,7 +903,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         guard isViewLoaded, splitView.bounds.width > 0,
               splitViewItems.first?.isCollapsed == false else { return }
         isRestoring = true
-        let stored = widthDefaults.double(forKey: widthKey)
+        let stored = sharedSidebar?.width ?? CGFloat(widthDefaults.double(forKey: widthKey))
         let minimum = MainWindowMinimumSizePolicy.projectColumnMinimumWidth
         let preferred = stored > 0 ? stored : (mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.projectColumnDefaultWidth)
         let maximum = max(minimum,
@@ -911,7 +913,6 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         heldProjectWidth = min(max(minimum, preferred), min(maximum, splitViewItems[0].maximumThickness))
         splitView.setPosition(heldProjectWidth, ofDividerAt: 0)
         splitViewItems[0].holdingPriority = .defaultHigh
-        sharedSidebar?.settle(width: heldProjectWidth)
         isRestoring = false
         if isActive { updateWindowMinimumSize() }
     }
@@ -919,7 +920,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     private func saveWidth() {
         guard isViewLoaded, !splitViewItems[0].isCollapsed else { return }
         let width = sidebarController.view.frame.width
-        if width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth { widthDefaults.set(width, forKey: widthKey) }
+        guard width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth, width != sharedSidebar?.width else { return }
+        widthDefaults.set(width, forKey: widthKey)
     }
 
     @objc private func dividerTrackingDidEnd(_ notification: Notification) {

@@ -450,7 +450,7 @@ struct MainWindowResizeLayoutTests {
         )
         #expect(legacyBoard.contains("max: TwoPaneLayoutMetrics.sidebarMaximumWidth"))
         let nativeSplit = try String(contentsOf: sourceRoot.appendingPathComponent("ConsoleWindowSplitView.swift"), encoding: .utf8)
-        #expect(unifiedConsole.contains(".mainSidebar(.console)"))
+        #expect(unifiedConsole.contains(".mainSidebar(.console,"))
         #expect(nativeSplit.contains("sidebar.minimumThickness = MainWindowMinimumSizePolicy.projectColumnMinimumWidth"))
         #expect(nativeSplit.contains("sidebar.maximumThickness = 900"))
         #expect(!unifiedConsole.contains("navigationResizeHandle"))

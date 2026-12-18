@@ -137,13 +137,10 @@ struct AutomationsView: View {
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .mainWindowPageHeader { pageHeader }
-        .mainSidebar(.automations) {
-            VStack(spacing: 0) {
-                MainSidebarSearch(placeholder: L10n("搜索自动化名称、消息或会话"), text: $searchText)
-                    .accessibilityIdentifier("automations.search")
-                categoryList
-            }
-        }
+        .mainSidebar(.automations, configuration: MainSidebarConfiguration(
+            placeholder: L10n("搜索自动化名称、消息或会话"), identifier: "automations.search", text: $searchText,
+            primary: AnyView(createButton), tools: AnyView(refreshButton)
+        )) { categoryList }
         .safeAreaInset(edge: .bottom) {
             if let error = scheduling.automationsError {
                 HStack {
@@ -207,26 +204,34 @@ struct AutomationsView: View {
             title: category?.title ?? L10n("Automations"),
             systemImage: AutomationCategory.all.symbol
         ) {
-            Button { showsCreationHelp = true } label: {
-                Label(L10n("创建自动化"), systemImage: "plus").labelStyle(.iconOnly)
-            }
-                .buttonStyle(.corptieAction)
-                .conversationCard(isPresented: $showsCreationHelp) {
-                    creationHelpPopover
-                }
-                .accessibilityIdentifier("automations.create")
+            if sharedSidebar.collapsed { createButton }
             if scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
-            Button {
-                Task { await scheduling.loadAutomations() }
-            } label: {
-                Label(L10n("Refresh"), systemImage: "arrow.clockwise")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 28, height: 28)
-            }
-            .buttonStyle(.corptieInline)
-            .help(L10n("Refresh"))
-            .accessibilityIdentifier("automations.refresh")
+            if sharedSidebar.collapsed { refreshButton }
         }
+    }
+
+    private var createButton: some View {
+        Button { showsCreationHelp = true } label: {
+            Label(L10n("创建自动化"), systemImage: "plus").labelStyle(.iconOnly)
+        }
+            .buttonStyle(.corptieAction)
+            .conversationCard(isPresented: $showsCreationHelp) {
+                creationHelpPopover
+            }
+            .accessibilityIdentifier("automations.create")
+    }
+
+    private var refreshButton: some View {
+        Button {
+            Task { await scheduling.loadAutomations() }
+        } label: {
+            Label(L10n("Refresh"), systemImage: "arrow.clockwise")
+                .labelStyle(.iconOnly)
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.corptieInline)
+        .help(L10n("Refresh"))
+        .accessibilityIdentifier("automations.refresh")
     }
 
     private var creationHelpPopover: some View {

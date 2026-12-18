@@ -101,7 +101,7 @@ public struct ResourceBrowser: View {
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let openFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
     let previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)?
-    let desktopColumns: (@MainActor (AnyView, AnyView) -> AnyView)?
+    let desktopColumns: (@MainActor (AnyView, AnyView, Binding<String>, AnyView?, AnyView) -> AnyView)?
     let columnLayout: ResourceBrowserColumnLayout?
     @State private var store = ResourceBrowserStore()
     @State private var query = ""
@@ -127,7 +127,7 @@ public struct ResourceBrowser: View {
                 openFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 previewImageFile: (@MainActor (ClientResourceFocus) async throws -> URL)? = nil,
                 columnLayout: ResourceBrowserColumnLayout? = nil,
-                desktopColumns: (@MainActor (AnyView, AnyView) -> AnyView)? = nil) {
+                desktopColumns: (@MainActor (AnyView, AnyView, Binding<String>, AnyView?, AnyView) -> AnyView)? = nil) {
         self.desktopColumns = desktopColumns
         _focus = focus; self.active = active; self.connected = connected; self.projects = projects
         self.currentProjectId = currentProjectId; self.api = api; self.openSession = openSession
@@ -141,7 +141,9 @@ public struct ResourceBrowser: View {
     public var body: some View {
         GeometryReader { geometry in
             if let desktopColumns {
-                desktopColumns(AnyView(catalogColumn()), AnyView(readingColumn(desktopHeader: columnLayout)))
+                desktopColumns(AnyView(catalogColumn()), AnyView(readingColumn(desktopHeader: columnLayout)),
+                               $query, store.canCreate ? AnyView(createButton.buttonStyle(.corptieInline)) : nil,
+                               AnyView(refreshButton.buttonStyle(.corptieInline).frame(width: 28, height: 28)))
             } else if geometry.size.width >= 700 {
                 let width = columnLayout == nil ? listWidth
                     : ResourceBrowserColumnLayout.sidebarWidth(preferred: listWidth, available: geometry.size.width)
@@ -188,9 +190,9 @@ public struct ResourceBrowser: View {
     }
     private func catalogColumn(trailingInset: CGFloat = 0) -> some View {
         catalog(trailingInset: trailingInset)
-            .padding(.top, columnLayout?.contentTopInset ?? 0)
+            .padding(.top, desktopColumns == nil ? (columnLayout?.contentTopInset ?? 0) : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background { if let columnLayout { columnLayout.sidebarBackground.ignoresSafeArea(.container, edges: .vertical) } }
+            .background { if desktopColumns == nil, let columnLayout { columnLayout.sidebarBackground.ignoresSafeArea(.container, edges: .vertical) } }
             .accessibilityIdentifier("resources.catalog")
     }
     private func readingColumn(desktopHeader: ResourceBrowserColumnLayout?) -> some View {
@@ -206,11 +208,15 @@ public struct ResourceBrowser: View {
             .accessibilityIdentifier("resources.catalog.title")
     }
     @ViewBuilder private var catalogActions: some View {
-        if store.canCreate {
-            Button { showCreate = true } label: { Image(systemName: "plus") }
-                .help("创建 Artifact").accessibilityLabel("创建 Artifact")
-                .accessibilityIdentifier("resources.catalog.create")
-        }
+        if store.canCreate { createButton }
+        refreshButton
+    }
+    private var createButton: some View {
+        Button { showCreate = true } label: { Image(systemName: "plus") }
+            .help("创建 Artifact").accessibilityLabel("创建 Artifact")
+            .accessibilityIdentifier("resources.catalog.create")
+    }
+    private var refreshButton: some View {
         Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }
             .help("刷新资源").accessibilityLabel("刷新资源")
             .accessibilityIdentifier("resources.catalog.refresh")
@@ -241,17 +247,9 @@ public struct ResourceBrowser: View {
                 catalogHeader(trailingInset: trailingInset)
                     .buttonStyle(.corptieInline)
                     .controlSize(.small)
-            } else {
-                HStack {
-                    TextField("搜索标题、摘要、标签", text: $query)
-                        .corptieTextField().accessibilityIdentifier("resources.catalog.search")
-                    catalogActions
-                }.buttonStyle(.corptieInline).controlSize(.small)
-            }
-            if desktopColumns == nil {
-            TextField("搜索标题、摘要、标签", text: $query)
-                .corptieTextField()
-                .accessibilityIdentifier("resources.catalog.search")
+                TextField("搜索标题、摘要、标签", text: $query)
+                    .corptieTextField()
+                    .accessibilityIdentifier("resources.catalog.search")
             }
             CorptiePicker("项目", selection: $project) {
                 Text("全部项目").tag("")

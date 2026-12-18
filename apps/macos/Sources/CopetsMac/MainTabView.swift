@@ -325,6 +325,7 @@ private struct MainTabPageHost: NSViewRepresentable {
     let selection: AppTab
     let router: AppTabRouter
     let resizeState: MainWindowResizeState
+    let sidebar: MainSidebarController
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     func makeNSView(context: Context) -> MainTabPageContainer {
@@ -348,16 +349,19 @@ private struct MainTabPageHost: NSViewRepresentable {
                     .environmentObject(router)
                     .environmentObject(resizeState)
                     .environmentObject(router.sidebarState(for: tab))
+                    .environment(\.mainSidebarController, SidebarReference(sidebar))
             )
             hostingView.sizingOptions = []
             hostingView.layerContentsRedrawPolicy = .onSetNeedsDisplay
             return hostingView
         }
+        sidebar.select(selection)
         container.select(selection, animated: false)
         return container
     }
 
     func updateNSView(_ container: MainTabPageContainer, context: Context) {
+        sidebar.select(selection)
         container.select(selection, animated: !accessibilityReduceMotion && !resizeState.isLiveResize)
     }
 
@@ -381,19 +385,18 @@ final class MemoryNavigationState: ObservableObject {
 struct MainWindowContentView: View {
     @StateObject private var router = AppTabRouter.shared
     @StateObject private var selectionState = AppTabRouter.shared.selectionState
+    @StateObject private var sidebar = MainSidebarController()
     @EnvironmentObject private var resizeState: MainWindowResizeState
 
     var body: some View {
         let selection = Binding(get: { selectionState.selectedTab }, set: { router.selectFromNavigationRail($0) })
         ConsoleWindowSplitView(mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared) {
-            MainSidebarSlot(tab: selectionState.selectedTab)
+            MainSidebarSlot(controller: sidebar)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.top, selectionState.selectedTab == .console ? 0 : MainWindowLayoutMetrics.titlebarHeight)
-                .overlay(alignment: .bottom) { MainWindowNavigationRail(selection: selection) }
-            .background(WorkbenchStyle.sidebarColor)
-            .ignoresSafeArea(.container, edges: .top)
+                .background(WorkbenchStyle.sidebarColor)
+                .ignoresSafeArea(.container, edges: .top)
         } detail: {
-            MainTabPageHost(selection: selectionState.selectedTab, router: router, resizeState: resizeState)
+            MainTabPageHost(selection: selectionState.selectedTab, router: router, resizeState: resizeState, sidebar: sidebar)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .top)
         }
