@@ -10,18 +10,131 @@ private struct ProjectCanvasEntryRequest: Equatable {
     let size: CGSize
 }
 
-private struct ProjectCanvasDataRebuildInput: Equatable {
-    let active: Bool
-    let projects: [Project]
-    let tasks: [CorptieTask]
-    let sessions: [CardSessionKey]
+struct ProjectCanvasRequest: Equatable, Sendable {
+    let entities: UInt64
+    let devices: UInt64
+    let sessions: UInt64
+    let selectedTaskID: String?
+    let query: String
+    let sort: ProjectOutlineSort
+    let archive: Bool
+    let expanded: Set<String>
+    let fixed: Set<String>
+    let deferralRevision: UInt64
 }
 
-private struct CanvasTaskHierarchyProjection {
+struct CanvasTaskHierarchyProjection: Sendable {
     var roots: [String] = []
     var rowsByRoot: [String: [CorptieTask]] = [:]
     var depths: [String: Int] = [:]
     var childCounts: [String: Int] = [:]
+}
+
+struct ProjectCanvasSnapshot: Sendable {
+    var members: [String: [String]] = [:]
+    var order: [String] = []
+    var projects: [Project] = []
+    var chats: [TaskSession] = []
+    var runningDiscussions: Set<String> = []
+    var discussionIDs: [String: String] = [:]
+    var hierarchy: [String: CanvasTaskHierarchyProjection] = [:]
+    var tasksByID: [String: CorptieTask] = [:]
+    var attentionCount = 0
+    var deferred: [String: ConsoleAttentionPolicy.Receipt] = [:]
+    var usedMainThread = false
+}
+
+/// Prepare attention membership and layout inputs together. The view retains
+/// live selection, hit testing, drag positions and the previous valid canvas.
+actor ProjectCanvasPlanner {
+    func prepare(_ request: ProjectCanvasRequest, projects: [Project], tasks: [CorptieTask],
+                 orderedIDs: [String], lookup: TaskSessionLookup,
+                 previous: ProjectCanvasSnapshot, deferred: [String: ConsoleAttentionPolicy.Receipt])
+        -> ProjectCanvasSnapshot? {
+        guard !Task.isCancelled else { return nil }
+        var next = ProjectCanvasSnapshot()
+        next.usedMainThread = Thread.isMainThread
+        var activity: [String: String] = [:]
+        var chats: [TaskSession] = []
+        for id in orderedIDs {
+            guard !Task.isCancelled else { return nil }
+            guard let session = lookup.byID[id], !session.isCoordinationShadow else { continue }
+            if let taskID = session.taskId, let date = session.lastMessageAt {
+                activity[taskID] = max(date, activity[taskID] ?? "")
+            }
+            guard session.archived != true else { continue }
+            if session.resolvedSessionKind == .projectChat, let projectID = session.projectId {
+                if next.discussionIDs[projectID] == nil { next.discussionIDs[projectID] = id }
+                if session.executionTaskStatus == .running { next.runningDiscussions.insert(projectID) }
+            } else if session.resolvedSessionKind == .assistantChat,
+                      request.query.isEmpty || session.title.localizedCaseInsensitiveContains(request.query) {
+                chats.append(session)
+            }
+        }
+        next.chats = request.sort.ordered(chats, id: { $0.id }, title: { $0.title },
+            updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        next.deferred = deferred.filter { !request.fixed.contains($0.key) }
+        next.tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let grouped = Dictionary(grouping: tasks.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }, by: \.projectId)
+        let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        next.order = previous.order.filter { byID[$0] != nil }
+        let known = Set(next.order)
+        next.order.append(contentsOf: projects.filter { !known.contains($0.id) }.map(\.id))
+        for projectID in next.order {
+            guard !Task.isCancelled, let project = byID[projectID] else { return nil }
+            var wanted: [String] = []
+            for task in grouped[projectID] ?? [] {
+                guard !Task.isCancelled else { return nil }
+                let session = lookup.currentSession(for: task)
+                let receipt = ConsoleAttentionPolicy.receipt(task, session: session)
+                if session != nil, next.deferred[task.id] != receipt { next.deferred[task.id] = nil }
+                if request.archive {
+                    if task.archived == true { wanted.append(task.id) }
+                    continue
+                }
+                var input = ConsoleAttentionPolicy.input(task, session: session,
+                    selected: task.id == request.selectedTaskID, deferred: next.deferred[task.id] == receipt)
+                let automaticallyVisible = ConsoleAttentionPolicy.shouldShow(input)
+                input.fixedDisplay = request.fixed.contains(task.id)
+                if ConsoleAttentionPolicy.shouldShow(input) {
+                    if automaticallyVisible && !input.running && !input.deferred { next.attentionCount += 1 }
+                    wanted.append(task.id)
+                }
+            }
+            let wantedIDs = Set(wanted)
+            var ids = (previous.members[projectID] ?? []).filter { wantedIDs.contains($0) }
+            let retained = Set(ids)
+            ids.append(contentsOf: wanted.filter { !retained.contains($0) })
+            next.members[projectID] = ids
+            let showAll = request.query.isEmpty || project.displayName.localizedCaseInsensitiveContains(request.query)
+            let visible = ids.compactMap { next.tasksByID[$0] }.filter {
+                ($0.archived == true) == request.archive && (showAll || $0.title.localizedCaseInsensitiveContains(request.query))
+            }
+            guard !visible.isEmpty || (ClientWorkspaceScope.isScoped(projectID) && !request.archive && showAll) else { continue }
+            next.projects.append(project)
+            var candidates = request.sort.ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
+                activityAt: { activity[$0.id] }, prioritizesActivity: true)
+            var seen = Set(candidates.map(\.id))
+            var offset = 0
+            while offset < candidates.count {
+                if let id = candidates[offset].parentTaskId, seen.insert(id).inserted,
+                   let parent = next.tasksByID[id], parent.projectId == projectID { candidates.append(parent) }
+                offset += 1
+            }
+            let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: projectID, parentTaskId: $0.parentTaskId) }
+            let index = TaskHierarchyIndex(nodes: nodes)
+            let order = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: request.query.isEmpty ? request.expanded : seen)
+            var hierarchy = CanvasTaskHierarchyProjection(roots: index.rootIDsByProject[projectID] ?? [],
+                depths: index.depthByTaskID, childCounts: index.childrenByParentID.mapValues(\.count))
+            for id in order {
+                if let root = index.rootByTaskID[id], let task = next.tasksByID[id] {
+                    hierarchy.rowsByRoot[root, default: []].append(task)
+                }
+            }
+            next.hierarchy[projectID] = hierarchy
+        }
+        return next
+    }
 }
 
 /// No transcript reads or per-card observers. Index on collection changes,
@@ -31,7 +144,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     var isActive = true
     let projects: [Project]
     let tasks: [CorptieTask]
-    let sessions: [TaskSession]
+    let sessionIndex: SessionIndexStore
+    var entityRevision: UInt64 = 0
+    var deviceRevision: UInt64 = 0
+    var sessionRevision: UInt64 = 0
     let selectedTaskID: String?
     var selectedSessionID: String? = nil
     let query: String
@@ -45,9 +161,11 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     let discuss: (Project) -> Void
     let createTask: (Project) -> Void
     let taskMenu: (CorptieTask) -> TaskMenu
-    @State private var members: [String: [String]] = [:]
+    @State private var planner = ProjectCanvasPlanner()
+    @State private var canvas = ProjectCanvasSnapshot()
     @State private var expandedChildGroups: Set<String> = []
-    @State private var cardHierarchyByProject: [String: CanvasTaskHierarchyProjection] = [:]
+    @State private var deferralRevision: UInt64 = 0
+    @State private var hasPreparedCanvas = false
     @ObservedObject private var displayPreferences = TaskCardDisplayPreferences.shared
     @State private var clickHistory = TaskCardClickHistory()
     @State private var canvasPositions: [String: CGPoint] = Self.loadCanvasPositions()
@@ -59,16 +177,18 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private static var canvasKey: String { "console.freeProjectCanvas.positions.v1" }
     private static var anchorKey: String { "console.freeProjectCanvas.anchor.v1" }
     private var isFilteredCanvas: Bool { !query.isEmpty || showsArchive }
-    private var canInitializeCanvas: Bool { reachable || !projects.isEmpty || !sessions.isEmpty }
+    private var canInitializeCanvas: Bool {
+        hasPreparedCanvas && (reachable || !projects.isEmpty || !sessionIndex.orderedIDs.isEmpty)
+    }
     private var effectiveCanvasPositions: [String: CGPoint] { filteredCanvasPositions ?? canvasPositions }
     private var canvasOrder: [String] {
-        (showsArchive ? [] : [Self.chatCardID]) + orderedProjects.map(\.id)
+        (showsArchive ? [] : [Self.chatCardID]) + canvas.projects.map(\.id)
     }
     private var selectedCardID: String? {
-        if let selectedTaskID, let task = tasks.first(where: { $0.id == selectedTaskID }) {
+        if let selectedTaskID, let task = canvas.tasksByID[selectedTaskID] {
             return task.projectId
         }
-        guard let session = sessions.first(where: { $0.id == selectedSessionID }) else { return nil }
+        guard let selectedSessionID, let session = sessionIndex.row(id: selectedSessionID)?.session else { return nil }
         return session.resolvedSessionKind == .assistantChat ? Self.chatCardID : session.projectId
     }
     private static func loadCanvasPositions() -> [String: CGPoint] {
@@ -104,11 +224,6 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 commitCanvasPositions(frames, anchorID: anchor)
         }
     }
-    @State private var retainedTasks: [String: CorptieTask] = [:]
-    @State private var sessionByTask: [String: TaskSession] = [:]
-    @State private var runningDiscussionProjectIDs = Set<String>()
-    @State private var discussionSessionIDByProject: [String: String] = [:]
-    @State private var projectOrder: [String] = []
     @State private var browsing: Project?
     @State private var pageTasks: [CorptieTask] = []
     @State private var cursor: String?
@@ -119,9 +234,6 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     @State private var reachable = AppStateStore.shared.isReachable
     @State private var syncError = AppStateStore.shared.syncError
     @State private var counts: [String: (attention: Int, running: Int)] = [:]
-    @State private var residentTaskIDs = Set<String>()
-    @State private var tasksByProject: [String: [CorptieTask]] = [:]
-    @State private var latestActivityByTask: [String: String] = [:]
     @State private var deferred: [String: ConsoleAttentionPolicy.Receipt] = Self.loadDeferred()
     private static var deferredKey: String { "console.taskCards.deferred.v1" }
 
@@ -177,7 +289,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                     snapshot: layoutSnapshot
                                 ) {
                                     if !showsArchive {
-                                    ConsoleChatCanvasCard(sessions: chatSessions, selectedSessionID: selectedSessionID,
+                                    ConsoleChatCanvasCard(sessions: canvas.chats, selectedSessionID: selectedSessionID,
                                         isActive: isActive, openChat: openChat, createChat: createChat)
                                         .modifier(groupInteraction(for: Self.chatCardID, availableWidth: max(1, viewport.size.width - 20)))
                                         .modifier(ProjectCanvasMotionModifier(motion: canvasDrag.motion(for: Self.chatCardID),
@@ -185,7 +297,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                         .zIndex(frontProjectID == Self.chatCardID ? 1 : 0)
                                         .layoutValue(key: ProjectPackingID.self, value: Self.chatCardID).id(Self.chatCardID)
                                     }
-                                    ForEach(orderedProjects) { project in
+                                    ForEach(canvas.projects) { project in
                                         group(project, availableWidth: max(1, viewport.size.width - 20))
                                             .modifier(ProjectCanvasMotionModifier(motion: canvasDrag.motion(for: project.id),
                                                 frozenSize: canvasDrag.snapshot[project.id]?.size))
@@ -205,43 +317,44 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
         }
         }
-        .onAppear { if isActive { rebuild() } }
-        .onChange(of: displayPreferences.taskIDs) { _, fixedIDs in
-            // Fixing a Task supersedes a prior local dismissal of the same issue.
-            let next = deferred.filter { !fixedIDs.contains($0.key) }
-            if next != deferred {
-                deferred = next
-                if let data = try? JSONEncoder().encode(next) {
+        .task(id: canvasRequest) {
+            guard let request = canvasRequest else { return }
+            let result = await planner.prepare(request, projects: projects, tasks: tasks,
+                orderedIDs: sessionIndex.orderedIDs, lookup: sessionIndex.taskSessionLookup,
+                previous: canvas, deferred: deferred)
+            guard !Task.isCancelled, let result, request == canvasRequest else { return }
+            canvas = result
+            hasPreparedCanvas = true
+            if attentionCount != result.attentionCount { attentionCount = result.attentionCount }
+            if result.deferred != deferred {
+                deferred = result.deferred
+                if let data = try? JSONEncoder().encode(deferred) {
                     CorptieAppEnvironment.userDefaults.set(data, forKey: Self.deferredKey)
                 }
             }
-            if isActive { rebuild() }
         }
         .onDisappear { canvasDrag.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in canvasDrag.cancel() }
-        .onChange(of: isActive ? Set(orderedProjects.map(\.id)) : []) { _, _ in canvasDrag.cancel() }
-        .onChange(of: showsArchive) { _, _ in if isActive { rebuild() } }
-        .onChange(of: query) { _, _ in filteredCanvasPositions = nil; rebuildHierarchy() }
-        .onChange(of: sortMode) { _, _ in rebuildHierarchy() }
-        .onChange(of: expandedChildGroups) { _, _ in rebuildHierarchy() }
+        .onChange(of: isActive ? Set(canvas.projects.map(\.id)) : []) { _, _ in canvasDrag.cancel() }
+        .onChange(of: query) { _, _ in filteredCanvasPositions = nil }
         .onChange(of: showsArchive) { _, _ in filteredCanvasPositions = nil }
         .onChange(of: browsing?.id) { _, next in
             if next == nil { viewportState.prepareForEntry() }
         }
         .onChange(of: isActive) { _, active in
-            if active { viewportState.prepareForEntry(); rebuild() }
-            else { viewportState.cancelAutomaticEntry(); canvasDrag.cancel() }
+            if active { viewportState.prepareForEntry() }
+            else { hasPreparedCanvas = false; viewportState.cancelAutomaticEntry(); canvasDrag.cancel() }
         }
         .onReceive(AppStateStore.shared.$isReachable.removeDuplicates()) { reachable = $0 }
         .onReceive(AppStateStore.shared.$syncError.removeDuplicates()) { syncError = $0 }
-        // Activation is handled above. Coalesce data changes into one rebuild,
-        // and do not map or compare the hidden canvas's entire inventories.
-        .onChange(of: ProjectCanvasDataRebuildInput(active: isActive,
-            projects: isActive ? projects : [], tasks: isActive ? tasks : [],
-            sessions: isActive ? sessions.map(CardSessionKey.init) : [])) { previous, next in
-            if previous.active && next.active { rebuild() }
-        }
-        .onChange(of: selectedTaskID) { _, _ in if isActive { rebuild() } }
+    }
+
+    private var canvasRequest: ProjectCanvasRequest? {
+        guard isActive else { return nil }
+        return ProjectCanvasRequest(entities: entityRevision, devices: deviceRevision,
+            sessions: sessionRevision, selectedTaskID: selectedTaskID,
+            query: query, sort: sortMode, archive: showsArchive, expanded: expandedChildGroups,
+            fixed: displayPreferences.taskIDs, deferralRevision: deferralRevision)
     }
 
     private var canvasOrigin: CGPoint {
@@ -250,136 +363,11 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 
     private static var chatCardID: String { "canvas:assistant-chats" }
-    private var chatSessions: [TaskSession] {
-        let visible = sessions.filter { $0.resolvedSessionKind == .assistantChat && $0.archived != true
-            && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
-        return sortMode.ordered(visible, id: { $0.id }, title: { $0.title },
-                                updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
-    }
-
-    private var orderedProjects: [Project] {
-        let index = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
-        return projectOrder.compactMap { index[$0] }.filter {
-            !displayedTasks(for: $0).isEmpty || (ClientWorkspaceScope.isScoped($0.id) && !showsArchive &&
-                (query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query)))
-        }
-    }
-
-    // Animate structural changes, not streaming messages, hover or container width.
-    private var packingAnimationKey: [[String]] {
-        orderedProjects.map { project in
-            [project.id, project.displayName] + displayedTasks(for: project).flatMap { [$0.id, $0.title] }
-        }
-    }
-
-    private func rebuild() {
-        latestActivityByTask = Dictionary(grouping: sessions.filter { $0.lastMessageAt != nil },
-                                         by: { $0.taskId ?? "" })
-            .mapValues { $0.compactMap(\.lastMessageAt).max() ?? "" }
-        runningDiscussionProjectIDs = Set(sessions.compactMap { session in
-            session.archived != true && session.resolvedSessionKind == .projectChat
-                && session.executionTaskStatus == .running ? session.projectId : nil
-        })
-        var discussionSessions: [String: String] = [:]
-        for session in sessions where session.archived != true && session.resolvedSessionKind == .projectChat {
-            guard let projectID = session.projectId, discussionSessions[projectID] == nil else { continue }
-            discussionSessions[projectID] = session.id
-        }
-        discussionSessionIDByProject = discussionSessions
-        let lookup = TaskSessionLookup(sessions: sessions)
-        var bindings: [String: TaskSession] = [:]
-        for task in tasks { bindings[task.id] = lookup.currentSession(for: task) }
-        sessionByTask = bindings
-        var nextDeferred = deferred
-        for task in tasks {
-            guard let saved = nextDeferred[task.id], let session = bindings[task.id] else { continue }
-            if saved != ConsoleAttentionPolicy.receipt(task, session: session) {
-                nextDeferred.removeValue(forKey: task.id)
-            }
-        }
-        if nextDeferred != deferred {
-            deferred = nextDeferred
-            if let data = try? JSONEncoder().encode(nextDeferred) {
-                CorptieAppEnvironment.userDefaults.set(data, forKey: Self.deferredKey)
-            }
-        }
-        let existingProjects = Set(projects.map(\.id))
-        members = members.filter { existingProjects.contains($0.key) }
-        projectOrder = projectOrder.filter { existingProjects.contains($0) }
-        let known = Set(projectOrder)
-        projectOrder.append(contentsOf: projects.filter { !known.contains($0.id) }.map(\.id))
-        let grouped = Dictionary(grouping: tasks.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }, by: \.projectId)
-        tasksByProject = grouped
-        residentTaskIDs = Set(tasks.map(\.id))
-        var nextAttentionCount = 0
-        for project in projects {
-            let candidates = grouped[project.id] ?? []
-            for task in candidates { retainedTasks[task.id] = task }
-            let wanted = candidates.filter { task in
-                if showsArchive { return task.archived == true }
-                let session = bindings[task.id]
-                let receipt = ConsoleAttentionPolicy.receipt(task, session: session)
-                var input = ConsoleAttentionPolicy.input(task, session: session,
-                    selected: task.id == selectedTaskID, deferred: deferred[task.id] == receipt)
-                let automaticallyVisible = ConsoleAttentionPolicy.shouldShow(input)
-                input.fixedDisplay = displayPreferences.taskIDs.contains(task.id)
-                if ConsoleAttentionPolicy.shouldShow(input) {
-                    if automaticallyVisible && !input.running && !input.deferred { nextAttentionCount += 1 }
-                    return true
-                }
-                return false
-            }
-            let wantedIDs = Set(wanted.map(\.id))
-            var ids = (members[project.id] ?? []).filter { wantedIDs.contains($0) }
-            let old = Set(ids)
-            ids.append(contentsOf: wanted.filter { !old.contains($0.id) }.map(\.id))
-            members[project.id] = ids
-        }
-        if attentionCount != nextAttentionCount { attentionCount = nextAttentionCount }
-        let retainedIDs = Set(members.values.flatMap { $0 })
-        retainedTasks = retainedTasks.filter { retainedIDs.contains($0.key) }
-        rebuildHierarchy()
-    }
-
-    private func rebuildHierarchy() {
-        let byID=Dictionary(tasks.map { ($0.id,$0) },uniquingKeysWith: { _,last in last })
-        var result:[String:CanvasTaskHierarchyProjection]=[:]
-        for project in projects {
-            var candidates=displayedTasks(for:project)
-            var seen=Set(candidates.map(\.id))
-            var offset=0
-            while offset<candidates.count {
-                if let id=candidates[offset].parentTaskId,seen.insert(id).inserted,let parent=byID[id],parent.projectId==project.id {candidates.append(parent)}
-                offset+=1
-            }
-            let nodes=candidates.map {TaskHierarchyIndex.Node(id:$0.id,projectId:$0.projectId,parentTaskId:$0.parentTaskId)}
-            let index=TaskHierarchyIndex(nodes:nodes)
-            let values=Dictionary(candidates.map {($0.id,$0)},uniquingKeysWith: { _,last in last })
-            let visible=TaskHierarchyIndex.visibleOrder(nodes:nodes,expanded:query.isEmpty ? expandedChildGroups : seen)
-            var projection=CanvasTaskHierarchyProjection(roots:index.rootIDsByProject[project.id] ?? [],
-                depths:index.depthByTaskID,childCounts:index.childrenByParentID.mapValues(\.count))
-            for id in visible {
-                if let root=index.rootByTaskID[id],let task=values[id] {projection.rowsByRoot[root,default:[]].append(task)}
-            }
-            result[project.id]=projection
-        }
-        cardHierarchyByProject=result
-    }
-
-    private func displayedTasks(for project: Project) -> [CorptieTask] {
-        let visible = (members[project.id] ?? []).compactMap { retainedTasks[$0] }.filter {
-            ($0.archived == true) == showsArchive
-                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || project.displayName.localizedCaseInsensitiveContains(query))
-        }
-        return sortMode.ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
-                                activityAt: { latestActivityByTask[$0.id] }, prioritizesActivity: true)
-    }
-
     private func group(_ project: Project, availableWidth: CGFloat) -> some View {
-        let hierarchy=cardHierarchyByProject[project.id] ?? CanvasTaskHierarchyProjection()
+        let hierarchy = canvas.hierarchy[project.id] ?? CanvasTaskHierarchyProjection()
         return
-        CompactProjectCard(project: project, isChatRunning: runningDiscussionProjectIDs.contains(project.id),
-                        isChatSelected: discussionSessionIDByProject[project.id].map { selectedSessionID == $0 } ?? false,
+        CompactProjectCard(project: project, isChatRunning: canvas.runningDiscussions.contains(project.id),
+                        isChatSelected: canvas.discussionIDs[project.id].map { selectedSessionID == $0 } ?? false,
                         isActive: isActive, discuss: { discuss(project) }, createTask: { createTask(project) }) {
             ProjectTaskCardGrid(itemCount: hierarchy.roots.count, availableWidth: availableWidth) {
                 ForEach(hierarchy.roots,id: \.self) { rootID in
@@ -421,7 +409,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 
     private func card(_ task: CorptieTask) -> some View {
-        let session = sessionByTask[task.id] ?? ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
+        let session = sessionIndex.taskSessionLookup.currentSession(for: task)
         let execution = session?.executionTaskStatus ?? task.executionStatus.flatMap(TaskStatus.init(rawValue:))
         let needsAttention = session?.attention != nil || ConsoleAttentionPolicy.currentSummary(task, session: session)?.intervention == "required"
         return Button {
@@ -444,7 +432,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                     CorptieAppEnvironment.userDefaults.set(data, forKey: Self.deferredKey)
                 }
                 if selectedTaskID == task.id { returnAfterDeferring(task.id) }
-                rebuild()
+                deferralRevision &+= 1
             }
             .disabled(ConsoleAttentionPolicy.input(task, session: session, selected: false, deferred: false).running)
             .help("立即从本机重点面板移出；若正在浏览，返回上次点击的可用卡片。新回复或新事项出现后重新显示。")
@@ -456,7 +444,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func isDeferred(_ task: CorptieTask) -> Bool {
         if displayPreferences.taskIDs.contains(task.id) { return false }
         guard let receipt = deferred[task.id] else { return false }
-        let session = sessionByTask[task.id] ?? ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
+        let session = sessionIndex.taskSessionLookup.currentSession(for: task)
         return receipt == ConsoleAttentionPolicy.receipt(task, session: session)
     }
 
@@ -470,7 +458,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard let previous = clickHistory.dismiss(id, eligible: Set(candidates.keys)),
               let task = candidates[previous] else { clearSelection(); return }
-        let session = sessionByTask[task.id] ?? ConsoleTaskSelectionPolicy.session(for: task, in: sessions)
+        let session = sessionIndex.taskSessionLookup.currentSession(for: task)
         openTask(task, session)
     }
 
@@ -496,7 +484,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 
     private func status(_ task: CorptieTask, _ session: TaskSession?) -> String {
-        if browsing == nil, !residentTaskIDs.contains(task.id) { return "已移出活动集合 · 刷新后收起" }
+        if browsing == nil, canvas.tasksByID[task.id] == nil { return "已移出活动集合 · 刷新后收起" }
         if task.archived == true { return "已归档" }
         if task.lifecycleState == "done" { return "已完成 · 验证情况见详情" }
         switch session?.attention?.kind {
@@ -646,33 +634,5 @@ struct CanvasGroupCardModifier: ViewModifier {
             if !active && dragging { dragging = false; cancelDrag() }
         }
         .onDisappear { dragging = false }
-    }
-}
-
-private struct CardSessionKey: Equatable {
-    let id: String
-    let projectID: String?
-    let isProjectChat: Bool
-    let taskID: String?
-    let status: TaskStatus
-    let attention: SessionAttention?
-    let archived: Bool?
-    let received: Int?
-    let read: Int?
-    let timelineRevision: Int?
-    let lastMessageAt: String?
-
-    init(_ session: TaskSession) {
-        id = session.id
-        projectID = session.projectId
-        isProjectChat = session.resolvedSessionKind == .projectChat
-        taskID = session.taskId
-        status = session.executionTaskStatus
-        attention = session.attention
-        archived = session.archived
-        received = session.lastAgentMessageSequence
-        read = session.lastReadMessageSequence
-        timelineRevision = session.timelineRevision
-        lastMessageAt = session.lastMessageAt
     }
 }

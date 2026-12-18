@@ -33,22 +33,42 @@ public actor ConversationTextMeasurement {
     }
 
     public final class Source: Sendable {
-        fileprivate let value: AttributedString
+        fileprivate enum Storage: Sendable {
+            case snapshot(AttributedString)
+            #if os(macOS)
+            case rendered(ConversationMessageRenderer.Text)
+            #endif
+        }
+        fileprivate let storage: Storage
         fileprivate let length: Int
 
-        @MainActor public init?(_ text: NSAttributedString) {
-            guard text.length > 0, text.length <= 200_000 else { return nil }
+        private static func canMeasure(_ text: NSAttributedString) -> Bool {
+            guard text.length > 0, text.length <= 200_000 else { return false }
             var attachment = false
             text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, _, stop in
                 if value != nil { attachment = true; stop.pointee = true }
             }
-            guard !attachment else { return nil }
+            return !attachment
+        }
+
+        #if os(macOS)
+        // Only the renderer can supply these frozen runs. Reuse them without
+        // bridging every character through AttributedString at drag start.
+        init?(rendered text: ConversationMessageRenderer.Text) {
+            guard Self.canMeasure(text.value) else { return nil }
+            storage = .rendered(text)
+            length = text.value.length
+        }
+        #endif
+
+        @MainActor public init?(_ text: NSAttributedString) {
+            guard Self.canMeasure(text) else { return nil }
             #if os(macOS)
             guard let snapshot = try? AttributedString(text, including: \.appKit) else { return nil }
             #else
             guard let snapshot = try? AttributedString(text, including: \.uiKit) else { return nil }
             #endif
-            value = snapshot
+            storage = .snapshot(snapshot)
             length = text.length
         }
     }
@@ -105,8 +125,15 @@ public actor ConversationTextMeasurement {
     /// Read once at mounting time. Preview remains opt-in until device sign-off.
     public enum ResizeMode: String, Sendable {
         case baseline, geometry, preview
-        public static let configured = Self(rawValue:
-            ProcessInfo.processInfo.environment["CORPTIE_RESIZE_MODE"] ?? "") ?? .geometry
+        public static let configured: Self = {
+            if let name = ProcessInfo.processInfo.environment["CORPTIE_RESIZE_MODE"],
+               let mode = Self(rawValue: name) { return mode }
+            #if os(macOS)
+            return .preview
+            #else
+            return .geometry
+            #endif
+        }()
     }
 
     public enum Placement: Sendable {
@@ -222,7 +249,14 @@ public actor ConversationTextMeasurement {
 
         init(source: Source) {
             self.source = source
-            storage = NSTextStorage(attributedString: NSAttributedString(source.value))
+            switch source.storage {
+            case .snapshot(let value):
+                storage = NSTextStorage(attributedString: NSAttributedString(value))
+            #if os(macOS)
+            case .rendered(let text):
+                storage = NSTextStorage(attributedString: text.value)
+            #endif
+            }
             #if os(macOS)
             manager.backgroundLayoutEnabled = false
             #endif

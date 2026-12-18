@@ -649,10 +649,13 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         var hasShortCards: Bool { self == .shortCards || self == .shortCardsWide || self == .shortCardsCompact }
     }
 
+    // Sample the same 240 pt drag over 0.8 seconds at either input cadence.
+    // These are CPU samples, not measurements of display presentation.
+    private static let dragSteps = ProcessInfo.processInfo.environment["CORPTIE_RESIZE_HZ"] == "120" ? 96 : 48
+
     #if CORPTIE_RESIZE_PROFILE
     // Run in an offline Release test process with -Xswiftc -DCORPTIE_RESIZE_PROFILE.
-    // Aggregate real updates, not per-drag percentiles. Keep the original 48
-    // input positions and the production throttle in both arms.
+    // Aggregate real updates with the same production throttle in both arms.
     private var profiling: ResizeSamples?
 
     func testLiveResizeStageCosts() throws {
@@ -709,7 +712,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
                     XCTAssertEqual(group.widthOnlyRows, 0)
                 }
                 XCTAssertGreaterThanOrEqual(group.updates.count, 100)
-                XCTAssertEqual(group.steps.count, group.releaseWall.count * 48)
+                XCTAssertEqual(group.steps.count, group.releaseWall.count * Self.dragSteps)
                 XCTAssertEqual(group.prepared.count, group.layout.count + group.releaseBatches)
                 XCTAssertEqual(group.installs.isEmpty, !(usePreview && expectsImages))
                 XCTAssertEqual(group.raster.isEmpty, !(usePreview && expectsImages))
@@ -862,6 +865,11 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
                 let sorted = values.sorted()
                 func rank(_ q: Double) -> String { ms(sorted[Int(ceil(Double(sorted.count) * q)) - 1]) }
                 return "\(values.count):\(rank(0.5))/\(values.count >= 100 ? rank(0.95) : "-")/\(rank(1))"
+            }
+            let stepCPU = steps.map(\.cpu).sorted()
+            if stepCPU.count >= 100 {
+                let p99 = stepCPU[Int(ceil(Double(stepCPU.count) * 0.99)) - 1]
+                print("RESIZE-TAIL \(name) preview=\(preview) direct=\(direct) mainCPU_p99_ms=\(ms(p99))")
             }
             let changed = steps.filter { $0.commits > 0 }
             let idle = steps.filter { $0.commits == 0 }
@@ -1071,15 +1079,13 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         let host = try XCTUnwrap(descendants(root).compactMap { $0 as? ProseResizeHost }.first)
         let native = host.textView
         let initialRequests = requests
-        window.dragging = true
-        window.setContentSize(NSSize(width: 620, height: 640))
-        finishPendingResize(timeline, in: window)
-        XCTAssertEqual(timeline.previewCommits, 0)
         let oldFrame = native.frame
         let oldContainer = native.textContainer?.containerSize
-        for width: CGFloat in [550, 487, 445] {
+        window.dragging = true
+        for width: CGFloat in [620, 550, 487, 445] {
             window.setContentSize(NSSize(width: width, height: 640))
             finishPendingResize(timeline, in: window)
+            if width == 620 { XCTAssertEqual(timeline.previewCommits, 1) }
             let band = try XCTUnwrap(host.displayed,
                 "width \(width), host \(host.bounds), native \(native.frame), installs \(timeline.previewCommits)")
             XCTAssertEqual(band.size.width, host.bounds.width, accuracy: 0.5)
@@ -1186,6 +1192,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         window.dragging = true
         window.setContentSize(NSSize(width: 605, height: 640))
         finishPendingResize(timeline, in: window)
+        XCTAssertEqual(timeline.previewCommits, 1)
         var release: CheckedContinuation<Void, Never>?
         defer { release?.resume() }
         timeline.resizeMeasurer = { worker, requests, preview in
@@ -1201,7 +1208,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         release?.resume()
         release = nil
         finishPendingResize(timeline, in: window)
-        XCTAssertEqual(timeline.previewCommits, 0)
+        XCTAssertEqual(timeline.previewCommits, 1, "The in-flight band must not install after release")
         XCTAssertFalse(host.isPresenting)
         XCTAssertEqual(host.textView.frame, host.bounds)
         XCTAssertTrue(timeline.isAtBottom)
@@ -1454,13 +1461,112 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         finishPendingResize(timeline, in: window)
         XCTAssertEqual(starts.count, 3)
-        for (earlier, later) in zip(starts, starts.dropFirst()) {
-            XCTAssertGreaterThanOrEqual(earlier.duration(to: later), .milliseconds(100))
+        if starts.count >= 2 {
+            XCTAssertGreaterThanOrEqual(starts[0].duration(to: starts[1]), .milliseconds(100))
         }
         let finalWidth = try XCTUnwrap(cell.measuredWidth)
         XCTAssertGreaterThan(finalWidth, secondWidth)
         XCTAssertEqual(finalWidth, cell.bounds.width, accuracy: 1)
         XCTAssertTrue(timeline.isAtBottom)
+    }
+
+    func testReleaseWakesPendingSampleWithoutWaitingForTheDragInterval() throws {
+        let (window, host, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let cell = try XCTUnwrap(descendants(host).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        // Exceed the harness deadline so a timer-driven pass cannot accidentally pass.
+        timeline.textResizeInterval = .seconds(10)
+        window.dragging = true
+        window.setContentSize(.init(width: 680, height: 640))
+        finishPendingResize(timeline, in: window)
+        let first = timeline.measuredBatches
+        window.setContentSize(.init(width: 510, height: 640))
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        XCTAssertTrue(timeline.hasPendingResize)
+        XCTAssertEqual(timeline.measuredBatches, first)
+        window.setContentSize(.init(width: 570, height: 640))
+        window.layoutIfNeeded()
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(timeline.measuredBatches, first + 1)
+        XCTAssertEqual(try XCTUnwrap(cell.measuredWidth), cell.bounds.width, accuracy: 1)
+        XCTAssertTrue(timeline.isAtBottom)
+    }
+
+    func testHiddenTimelinePublishesOnlyTheLatestPreparedBodyOnResume() throws {
+        let (window, host, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let cell = try XCTUnwrap(descendants(host).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        let width = try XCTUnwrap(cell.measuredWidth)
+        let schedule = try XCTUnwrap(cell.scheduleBodyCommit)
+        var ready = 0
+        cell.scheduleBodyCommit = { ready += 1; schedule() }
+        timeline.isHidden = true
+        for (index, scenario) in [Scenario.paragraph, .shortReply].enumerated() {
+            cell.setContent(messages(scenario)[0], availableWidth: width, onToggleExpansion: { _ in })
+            let seeded = cell.hostUpdateCount
+            waitForResizeEvent { ready == index + 1 }
+            XCTAssertEqual(cell.hostUpdateCount, seeded)
+        }
+        let before = cell.hostUpdateCount
+        timeline.isHidden = false
+        waitForResizeEvent { cell.hostUpdateCount > before }
+        XCTAssertEqual(cell.hostUpdateCount, before + 1)
+        XCTAssertFalse(cell.commitPreparedBody())
+    }
+
+    func testMovingAndChangingHeightDoNotRemeasureTheReply() throws {
+        let (window, _, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let initial = timeline.measuredBatches
+        let origin = window.frame.origin
+        let width = timeline.bounds.width
+        for step in 1...6 {
+            window.setFrameOrigin(NSPoint(x: origin.x + CGFloat(step), y: origin.y))
+            window.setContentSize(.init(width: 740, height: 640 - CGFloat(step) * 10))
+            window.layoutIfNeeded()
+        }
+        finishPendingResize(timeline, in: window)
+        XCTAssertEqual(timeline.bounds.width, width, accuracy: 1)
+        XCTAssertEqual(timeline.measuredBatches, initial)
+    }
+
+    func testWindowAndWheelAdvanceWhileTextLayoutIsDelayed() throws {
+        let (window, host, timeline) = try mountReply()
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let document = try XCTUnwrap(timeline.documentView)
+        print("SCROLL_COMPATIBILITY scroll=\(type(of: timeline).isCompatibleWithResponsiveScrolling) clip=\(type(of: timeline.contentView).isCompatibleWithResponsiveScrolling) document=\(type(of: document).isCompatibleWithResponsiveScrolling)")
+        var waiting = false
+        timeline.resizeMeasurer = { worker, requests, preview in
+            waiting = true
+            try? await Task.sleep(for: .milliseconds(200))
+            waiting = false
+            return await worker.layoutBatch(requests, preview: preview)
+        }
+        window.dragging = true
+        window.setContentSize(.init(width: 610, height: 640))
+        window.layoutIfNeeded()
+        waitForResizeEvent { waiting }
+        let original = timeline.clipView.bounds.minY
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                          wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0))
+        timeline.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+        XCTAssertGreaterThan(timeline.clipView.bounds.minY, original)
+        for width in [580, 510, 640] {
+            window.setContentSize(.init(width: CGFloat(width), height: 640))
+            window.layoutIfNeeded()
+            XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1)
+        }
+        XCTAssertTrue(waiting)
+        XCTAssertNil(timeline.clipView.destination)
+        timeline.resizeMeasurer = { await $0.layoutBatch($1, preview: $2) }
+        window.dragging = false
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        XCTAssertFalse(waiting)
+        XCTAssertFalse(timeline.isAtBottom)
     }
 
     func testScrollingWhileMeasuringReleasesResizeBottomAnchor() throws {
@@ -1816,11 +1922,12 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         XCTAssertGreaterThan(timeline.resizeCommits, before, "A moving target must not starve commits")
         XCTAssertGreaterThanOrEqual(starts.count, 2, "Continuous dragging must not postpone all later samples until release")
         let releaseOffset = timeline.clipView.bounds.minY
+        let liveStarts = starts
         window.dragging = false
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         finishPendingResize(timeline, in: window)
         XCTAssertEqual(peak, 1)
-        for (earlier, later) in zip(starts, starts.dropFirst()) {
+        for (earlier, later) in zip(liveStarts, liveStarts.dropFirst()) {
             XCTAssertGreaterThanOrEqual(earlier.duration(to: later), .milliseconds(100))
         }
         XCTAssertTrue(timeline.isAtBottom, "Offsets while measuring \(offsets), at release \(releaseOffset), final \(timeline.clipView.bounds.minY)")
@@ -2218,11 +2325,11 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         var flush: [Double] = [], deferred: [Double] = []
         var changedTableSamples = 0
         var widths = Set<CGFloat>()
-        for step in 1...48 {
-            let delta = CGFloat(step * 5)
+        for step in 1...Self.dragSteps {
+            let delta = CGFloat(step) * 240 / CGFloat(Self.dragSteps)
             let size = scenario == .heightOnly ? NSSize(width: startWidth, height: 640 - delta)
                                                : NSSize(width: startWidth - delta, height: 640)
-            let next = Date(timeIntervalSinceNow: 1.0 / 60)
+            let next = Date(timeIntervalSinceNow: 0.8 / Double(Self.dragSteps))
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             window.setContentSize(size)
             let resizedAt = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
@@ -2364,6 +2471,13 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             window.layoutIfNeeded()
             finishPendingResize(timeline, in: window)
             XCTAssertTrue(table.rows(in: table.visibleRect).contains(60))
+            // Jumping past the prefetched neighborhood mounts a placeholder
+            // first. Require real text to arrive outside the measured drag.
+            waitForResizeEvent {
+                window.layoutIfNeeded()
+                guard let row = table.view(atColumn: 0, row: 60, makeIfNecessary: false) else { return false }
+                return (bodyWidth(descendants(row)) ?? 0) > 0
+            }
             let mounted = try XCTUnwrap(table.view(atColumn: 0, row: 60, makeIfNecessary: false))
             let body = try XCTUnwrap(bodyWidth(descendants(mounted)))
             XCTAssertLessThanOrEqual(body, table.tableColumns[0].width)
@@ -2398,7 +2512,15 @@ extension ConversationResizeBenchmarkTests {
     }
 
     private enum Probe: String, CaseIterable {
-        case full, widthOnly, heightOnly, deferWidths, skipHeightUpdates, hiddenSidebar, pausedLayers, empty
+        case full, widthOnly, heightOnly, deferWidths, skipHeightUpdates
+        case threeColumns, hiddenSidebar, hiddenDetail, hiddenBoth, pausedLayers, empty
+
+        var wide: Bool {
+            switch self {
+            case .threeColumns, .hiddenSidebar, .hiddenDetail, .hiddenBoth: true
+            default: false
+            }
+        }
     }
 
     // Run alone, offline. This measures CPU and layout, never screen presentation.
@@ -2410,17 +2532,70 @@ extension ConversationResizeBenchmarkTests {
               flags.fixtureMode == .standard, !flags.replaysStreamingUpdates else {
             return XCTFail("Use the offline, non-streaming standard fixture")
         }
+        let defaults = CorptieAppEnvironment.userDefaults
+        let projectIDs = (0..<20).map { "fixture:sidebar:\($0)" }
+        let values: [String: Any] = [
+            "ui.conversation.showDetails": true, MainSidebar.collapsedKey: false,
+            "console.nativeSidebar.listWidth.v2": 284.0,
+            "console.navigationCard.navigationMode": ConsoleNavigationMode.projectOutline.rawValue,
+            "corptie.projectOutline.expandedProjectIDs.v2": projectIDs
+        ]
+        let previous = values.keys.map { ($0, defaults.object(forKey: $0)) }
+        for (key, value) in values { defaults.set(value, forKey: key) }
+        defer {
+            for (key, value) in previous {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
         let client = BackendClient.shared
         client.start()
         defer { client.stop() }
         let id = try XCTUnwrap(client.selectedSession?.id)
-        for probe in Probe.allCases + [.full] {
+        // The stock timeline fixture contains one chat and no projects. Populate
+        // the actual Work column through the same state commit as live updates.
+        let state = client.appState
+        let projects = projectIDs.map { key in
+            Project(id: key, workspaceId: key, name: key, description: "", status: "active", profile: "general",
+                    tags: [], contributorRoleIds: [], createdAt: "2026-12-18", updatedAt: "2026-12-18")
+        }
+        var tasks: [CorptieTask] = []
+        var sessions: [TaskSession] = []
+        for project in projects {
+            for index in 0..<24 {
+                let taskID = project.id + ":task:\(index)"
+                let rowID = taskID + ":session"
+                let date = "2026-12-01"
+                var task = CorptieTask(id: taskID, projectId: project.id, title: "Sidebar task \(index)", priority: "medium",
+                    lifecycleState: "in_progress", mainRoleId: nil, currentSessionId: rowID, executionStatus: "idle",
+                    createdAt: date, updatedAt: date)
+                task.logicalSessionId = rowID
+                tasks.append(task)
+                var session = TaskSession(id: rowID, title: task.title, agent: "Fixture", roleId: nil, sessionKind: .worker,
+                    projectId: project.id, taskId: taskID, status: .complete, progress: 1, summary: "",
+                    suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: date,
+                    accent: .cyan, archived: false, pinned: false, sortOrder: nil, capabilities: nil, external: nil)
+                session.logicalSessionId = rowID
+                sessions.append(session)
+            }
+        }
+        XCTAssertEqual(state.apply(changeSet: .init(snapshotRequired: false, baseRevision: state.revision,
+            revision: state.revision + 1, upserts: .init(sessions: sessions, tasks: tasks, projects: projects,
+                roles: [], skills: [], repositories: [], integrationRuns: []),
+            deletes: .init(sessions: [], tasks: [], projects: [], roles: [], skills: [], repositories: [], integrationRuns: []))), .applied)
+        defer {
+            _ = state.apply(changeSet: .init(snapshotRequired: false, baseRevision: state.revision, revision: state.revision + 1,
+                upserts: .init(sessions: [], tasks: [], projects: [], roles: [], skills: [], repositories: [], integrationRuns: []),
+                deletes: .init(sessions: sessions.map(\.id), tasks: tasks.map(\.id), projects: projectIDs, roles: [],
+                    skills: [], repositories: [], integrationRuns: [])))
+        }
+        for probe in Probe.allCases + [.threeColumns, .full] {
             try autoreleasepool { try measureMainWindow(probe, sessionID: id) }
         }
     }
 
     private func measureMainWindow(_ probe: Probe, sessionID: String) throws {
-        let initial = NSRect(x: 30, y: 60, width: 1140, height: 760)
+        // Keep the wide probes above the automatic rail collapse threshold throughout the drag.
+        let initial = NSRect(x: 30, y: 60, width: probe.wide ? 1660 : 1140, height: 760)
         let window = ProbeWindow(contentRect: initial, styleMask: [.titled, .resizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -2444,20 +2619,33 @@ extension ConversationResizeBenchmarkTests {
         let deadline = Date(timeIntervalSinceNow: 5)
         var timeline: TelegramTimelineTableView?
         var table: NSTableView?
+        var outline: ConsoleNativeOutlineView?
+        var rail: NSView?
         if probe != .empty {
             repeat {
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
                 window.layoutIfNeeded()
-                timeline = descendants(host).compactMap { $0 as? TelegramTimelineTableView }
+                let views = descendants(host)
+                timeline = views.compactMap { $0 as? TelegramTimelineTableView }
                     .first { !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 }
                 table = timeline?.documentView as? NSTableView
-            } while (table?.numberOfRows ?? 0) < 1 && Date() < deadline
+                outline = views.compactMap { $0 as? ConsoleNativeOutlineView }
+                    .first { !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 }
+                rail = views.first { $0 is DetailRailSlidePositioning && !$0.isHiddenOrHasHiddenAncestor
+                    && $0.bounds.width > 0 && $0.bounds.height > 0 }
+            } while ((table?.numberOfRows ?? 0) < 2 || (outline?.numberOfRows ?? 0) < 25
+                || (probe.wide && rail == nil)) && Date() < deadline
             let list = try XCTUnwrap(table, "Missing timeline for \(probe)")
-            XCTAssertGreaterThan(list.numberOfRows, 0)
+            XCTAssertGreaterThan(list.numberOfRows, 1)
+            XCTAssertGreaterThan(try XCTUnwrap(outline).numberOfRows, 24, "Missing populated project groups")
             XCTAssertEqual(BackendClient.shared.selectedSession?.id, sessionID)
-            if probe == .hiddenSidebar {
+            if probe.wide { _ = try XCTUnwrap(rail, "Missing mounted detail column for \(probe)") }
+            if probe == .hiddenSidebar || probe == .hiddenBoth {
                 let sidebar = try XCTUnwrap(descendants(host).first { $0.identifier?.rawValue == "console.sidebar.content" })
                 sidebar.isHidden = true
+            }
+            if probe == .hiddenDetail || probe == .hiddenBoth {
+                try XCTUnwrap(rail?.subviews.first).isHidden = true
             }
             if probe == .pausedLayers { try XCTUnwrap(host.layer).speed = 0 }
         }
@@ -2473,20 +2661,28 @@ extension ConversationResizeBenchmarkTests {
         let startHeights = timeline?.heightInvalidations ?? 0
         let sidebar = descendants(host).first { $0.identifier?.rawValue == "console.sidebar.content" }
         let held = sidebar?.bounds.size
-        var cpu = [Double](), sync = [Double](), rowChanges = 0, sidebarChanges = 0
+        let hz = Self.dragSteps == 96 ? 120 : 60
+        let steps = hz * 6 / 5
+        let budget = 1000.0 / Double(hz)
+        var cpu = [Double](), sync = [Double](), wall = [Double](), rowChanges = 0, sidebarChanges = 0
+        var rowEvaluations = 0
+        ConsoleSessionRowProbe.onBody = { rowEvaluations += 1 }
+        defer { ConsoleSessionRowProbe.onBody = nil }
         var lastRows = table?.rows(in: table?.visibleRect ?? .zero)
         let process = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
-        for step in 1...72 {
-            let wave = sin(Double(step) * .pi / 18)
+        for step in 1...steps {
+            let wave = sin(Double(step) * 4 * .pi / Double(steps))
             let width = initial.width + (probe == .heightOnly ? 0 : (170 * wave).rounded())
             let height = initial.height + (probe == .widthOnly ? 0 : (90 * wave).rounded())
-            let next = Date(timeIntervalSinceNow: 1.0 / 60)
+            let next = Date(timeIntervalSinceNow: 1.0 / Double(hz))
+            let wallStart = CACurrentMediaTime()
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             window.setFrame(NSRect(x: initial.minX, y: initial.maxY - height, width: width, height: height), display: false)
             window.layoutIfNeeded()
             window.displayIfNeeded()
             CATransaction.flush()
             sync.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            wall.append((CACurrentMediaTime() - wallStart) * 1000)
             RunLoop.main.run(until: next)
             cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
             let rows = table?.rows(in: table?.visibleRect ?? .zero)
@@ -2504,14 +2700,20 @@ extension ConversationResizeBenchmarkTests {
         if probe == .deferWidths { XCTAssertEqual(commits, 0) }
         if probe == .skipHeightUpdates { XCTAssertEqual(heights, 0) }
         if probe == .full { XCTAssertGreaterThan(commits, 0) }
+        if probe.wide {
+            XCTAssertEqual(outline?.isHiddenOrHasHiddenAncestor, probe == .hiddenSidebar || probe == .hiddenBoth)
+            XCTAssertEqual(rail?.subviews.first?.isHiddenOrHasHiddenAncestor, probe == .hiddenDetail || probe == .hiddenBoth)
+        }
         func stats(_ samples: [Double]) -> String {
             let sorted = samples.sorted()
-            return [0.5, 0.95].map { String(format: "%.2f", sorted[Int(ceil(Double(sorted.count) * $0)) - 1]) }
+            return [0.5, 0.95, 0.99].map { String(format: "%.2f", sorted[Int(ceil(Double(sorted.count) * $0)) - 1]) }
                 .joined(separator: "/")
         }
-        print("MAIN-RESIZE \(probe.rawValue) rows=\(table?.numberOfRows ?? 0) rangeChanges=\(rowChanges) "
+        print("MAIN-RESIZE \(probe.rawValue) hz=\(hz) n=\(steps) rows=\(table?.numberOfRows ?? 0) rangeChanges=\(rowChanges) "
+            + "outline=\(outline?.numberOfRows ?? 0) sidebarBodies=\(rowEvaluations) "
             + "sidebarChanges=\(sidebarChanges) commits=\(commits) heights=\(heights) "
-            + "sync=\(stats(sync)) main=\(stats(cpu)) processMs=\(Int(total))")
+            + "sync=\(stats(sync)) main=\(stats(cpu)) wall=\(stats(wall)) "
+            + "mainOverBudget=\(cpu.filter { $0 > budget }.count) processMs=\(Int(total))")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
     }
 }

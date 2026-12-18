@@ -21,9 +21,9 @@ struct SessionDetailPanel: View {
     @State private var contextReferences: [SessionContextReference] = []
     @State private var isLoadingContextReferences = false
     @State private var displayValues = SessionDetailPanelValues()
-    @State private var focusTaskSource: [CorptieTask] = []
-    @State private var focusProjectID: String?
+    @State private var focusRevision: UInt64 = 0
     @State private var focusTasks: [ConversationFocusTask] = []
+    @State private var focusProjectID: String?
     @State private var navigationError: String?
     @State private var showsAllContextReferences = false
     private enum DetailNativeSheet: Identifiable {
@@ -48,23 +48,34 @@ struct SessionDetailPanel: View {
         updateEntityDisplayValues()
     }
     private func updateEntityDisplayValues() {
-        var value = displayValues
-        value.tasks = entityClient.tasks
-        value.projects = entityClient.projects
-        value.roles = entityClient.roles
-        let relevantTasks = value.tasks.filter {
-            $0.projectId == session.projectId && $0.archived != true && $0.deletionStatus == nil && $0.lifecycleState != "done"
-        }
+        let state = backendClient.appState
+        let value = SessionDetailPanelValues(task: session.taskId.flatMap { state.task($0) },
+            project: session.projectId.flatMap { state.project($0) },
+            role: roleID.flatMap { state.agent($0) })
         if displayValues != value { displayValues = value }
-        if focusTaskSource != relevantTasks || focusProjectID != session.projectId {
-            focusProjectID = session.projectId
-            focusTaskSource = relevantTasks
-            focusTasks = relevantTasks.sorted {
-                if $0.summaryNeedsIntervention != $1.summaryNeedsIntervention { return $0.summaryNeedsIntervention }
-                return $0.updatedAt > $1.updatedAt
-            }.prefix(3).map {
-                ConversationFocusTask(id: $0.id, title: $0.title, sessionID: $0.logicalSessionId, summary: $0.conversationDetailSummary)
+        if detailKind == .projectDetail { focusRevision &+= 1 }
+    }
+
+    // Only a mounted project card requests this projection. Task and chat
+    // sessions never sort the project's inventory on an entity update.
+    nonisolated static func projectFocus(_ tasks: [CorptieTask], projectID: String) async -> [ConversationFocusTask] {
+        // Keep the first three in stable order, even for tied timestamps.
+        var top: [CorptieTask] = []
+        for task in tasks {
+            guard !Task.isCancelled else { return [] }
+            guard task.projectId == projectID, task.archived != true, task.deletionStatus == nil,
+                  task.lifecycleState != "done" else { continue }
+            let position = top.firstIndex { current in
+                if task.summaryNeedsIntervention != current.summaryNeedsIntervention { return task.summaryNeedsIntervention }
+                return task.updatedAt > current.updatedAt
+            } ?? top.count
+            if position < 3 {
+                top.insert(task, at: position)
+                if top.count > 3 { top.removeLast() }
             }
+        }
+        return top.map {
+            ConversationFocusTask(id: $0.id, title: $0.title, sessionID: $0.logicalSessionId, summary: $0.conversationDetailSummary)
         }
     }
     private func restoreOwnedReferences() {
@@ -172,8 +183,9 @@ struct SessionDetailPanel: View {
             }
         }
         .onChange(of: session.id) { _, _ in richDetailReady = nil; nativeManagementExpanded = false; retireDetailDestination() }
-        .onChange(of: session.taskId) { _, _ in retireDetailDestination() }
+        .onChange(of: session.taskId) { _, _ in updateDisplayValues(); retireDetailDestination() }
         .onChange(of: session.projectId) { _, _ in updateDisplayValues(); retireDetailDestination() }
+        .onChange(of: session.roleId) { _, _ in updateDisplayValues() }
         .onChange(of: session.external?.provider) { _, _ in retireDetailDestination() }
         .onChange(of: isPresentationActive) { _, active in if !active { retireDetailDestination() } }
         .onDisappear { retireDetailDestination() }
@@ -256,13 +268,13 @@ struct SessionDetailPanel: View {
         }
     }
     private var worktreeRefreshID: String {
-        let branch = displayValues.projects.first { $0.id == session.projectId }?.maintenanceBranch
+        let branch = displayedProject?.maintenanceBranch
         return session.updatedAt + ":" + (branch ?? "")
     }
 
     private var detailAdapters: ConversationDetailAdapters {
-        let task = displayValues.tasks.first { $0.id == session.taskId }
-        let project = displayValues.projects.first { $0.id == session.projectId }
+        let task = displayValues.task?.id == session.taskId ? displayValues.task : nil
+        let project = displayedProject
         return ConversationDetailAdapters(readTurnSummary: { execution in
                 let generation = activity?.generation ?? 0
                 guard isPresentationActive else { throw CancellationError() }
@@ -343,13 +355,13 @@ struct SessionDetailPanel: View {
             case .localFile:
                 if let path = reference.locator { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
             case .project:
-                if let value = displayValues.projects.first(where: { $0.id == reference.targetId }) { detailNativeSheet = .project(value) }
+                if let id = reference.targetId, let value = backendClient.appState.project(id) { detailNativeSheet = .project(value) }
                 else { AppTabRouter.shared.navigationError = "项目暂不可用，请先刷新资源列表" }
             case .task:
                 if let value = backendClient.appState.task(reference.targetId ?? "") { detailNativeSheet = .task(value) }
                 else { AppTabRouter.shared.navigationError = "Task 暂不可用，请先刷新资源列表" }
             case .agent:
-                if let value = displayValues.roles.first(where: { $0.roleId == reference.targetId }) { detailNativeSheet = .agent(value) }
+                if let id = reference.targetId, let value = backendClient.appState.agent(id) { detailNativeSheet = .agent(value) }
                 else { AppTabRouter.shared.navigationError = "角色暂不可用，请先刷新资源列表" }
             case .session:
                 if let target = reference.targetId, let resolved = residentDetailSessionID(target) {
@@ -399,7 +411,7 @@ struct SessionDetailPanel: View {
                 .id(session.id)
 
             if detailKind == .projectDetail,
-               let project = displayValues.projects.first(where: { $0.id == session.projectId }) {
+               let project = displayedProject {
                 Button {
                     AppTabRouter.shared.openMemory(ownerType: "project", ownerId: project.id)
                 } label: {
@@ -567,10 +579,19 @@ struct SessionDetailPanel: View {
 
     @ViewBuilder
     private var projectDetailContent: some View {
-        if let project = displayValues.projects.first(where: { $0.id == session.projectId }) {
+        if let project = displayedProject {
             ConversationProjectOverviewCard(description: project.description)
-            ConversationFocusTasksCard(tasks: focusTasks) { taskID, sessionID in
+            ConversationFocusTasksCard(tasks: focusProjectID == project.id ? focusTasks : []) { taskID, sessionID in
                 AppTabRouter.shared.openTaskSession(taskId: taskID, sessionId: sessionID, source: .userSelection)
+            }
+            .id(project.id)
+            .task(id: isPresentationActive ? focusRevision : nil) {
+                guard isPresentationActive else { return }
+                let revision = focusRevision
+                let tasks = await Self.projectFocus(entityClient.tasks, projectID: project.id)
+                guard !Task.isCancelled, isPresentationActive, revision == focusRevision else { return }
+                focusProjectID = project.id
+                if focusTasks != tasks { focusTasks = tasks }
             }
             ArtifactSectionView(projectId: project.id, taskId: nil)
                 .id(project.id)
@@ -722,12 +743,19 @@ struct SessionDetailPanel: View {
     }
 
     private var agentDisplayName: String {
-        sessionAgentDisplayName(session: session, roles: displayValues.roles)
+        sessionAgentDisplayName(session: session, roles: assistantAgent.map { [$0] } ?? [])
+    }
+
+    private var displayedProject: Project? {
+        displayValues.project?.id == session.projectId ? displayValues.project : nil
+    }
+
+    private var roleID: String? {
+        session.roleId?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var assistantAgent: Role? {
-        guard let roleId = session.roleId else { return nil }
-        return displayValues.roles.first { $0.roleId == roleId }
+        displayValues.role?.roleId == roleID ? displayValues.role : nil
     }
 
     private var friendlyUpdatedAt: String {
@@ -751,8 +779,7 @@ struct SessionDetailPanel: View {
 /// Copy-on-write values scoped to this panel. Global publishers never directly
 /// invalidate its body; only an active panel publishes changed display values.
 private struct SessionDetailPanelValues: Equatable {
-    var tasks: [CorptieTask] = []
-    var projects: [Project] = []
-    var roles: [Role] = []
-
+    var task: CorptieTask?
+    var project: Project?
+    var role: Role?
 }

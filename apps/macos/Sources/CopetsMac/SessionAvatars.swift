@@ -78,7 +78,11 @@ struct AnimatedAvatarImage: NSViewRepresentable {
     let path: String
     var animates = true
     var fallbackPath: String?
-    final class Coordinator { var path: String?; var fallbackPath: String? }
+    final class Coordinator {
+        var path: String?
+        var fallbackPath: String?
+        var loading: Task<Void, Never>?
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AspectFillAnimatedImageView {
@@ -87,18 +91,31 @@ struct AnimatedAvatarImage: NSViewRepresentable {
 
     func updateNSView(_ imageView: AspectFillAnimatedImageView, context: Context) {
         imageView.animates = animates
-        if context.coordinator.path != path || context.coordinator.fallbackPath != fallbackPath {
-            imageView.image = AvatarImageSupport.displayImage(at: path)
-                ?? fallbackPath.flatMap { BuiltinRoleAvatarImage.image(for: $0) }
-            context.coordinator.fallbackPath = fallbackPath
-            context.coordinator.path = path
+        let coordinator = context.coordinator
+        guard coordinator.path != path || coordinator.fallbackPath != fallbackPath else { return }
+        coordinator.loading?.cancel()
+        coordinator.loading = nil
+        coordinator.path = path
+        coordinator.fallbackPath = fallbackPath
+        if let builtin = BuiltinRoleAvatarImage.image(for: path) {
+            imageView.image = builtin
+            return
         }
+        imageView.image = fallbackPath.flatMap { BuiltinRoleAvatarImage.image(for: $0) }
+        coordinator.loading = Task { @MainActor [weak imageView, path] in
+            guard let image = await AvatarImageSupport.displayImage(at: path), !Task.isCancelled else { return }
+            imageView?.image = image
+        }
+    }
+
+    static func dismantleNSView(_ imageView: AspectFillAnimatedImageView, coordinator: Coordinator) {
+        coordinator.loading?.cancel()
     }
 
     final class AspectFillAnimatedImageView: NSView {
         private let imageView = NSImageView()
         private var imageSize: CGSize = .zero
-        var animates = true { didSet { imageView.animates = animates } }
+        var animates = true { didSet { if oldValue != animates { imageView.animates = animates } } }
 
         var image: NSImage? {
             didSet {

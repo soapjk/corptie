@@ -58,11 +58,18 @@ public actor ConversationTimelinePlanner {
 
     /// The native viewport is authoritative, including variable-height rows.
     /// Prefetch only adjacent rows, never the entire history on a jump.
-    public nonisolated static func neighbors(of visible: Range<Int>, count: Int, radius: Int = 3) -> [Int] {
+    public nonisolated static func neighbors(of visible: Range<Int>, count: Int, radius: Int = 3,
+                                               previousStart: Int? = nil) -> [Int] {
         guard !visible.isEmpty, radius > 0, count > 0,
               visible.lowerBound >= 0, visible.upperBound <= count else { return [] }
         let start = max(0, visible.lowerBound - radius)
         let end = visible.upperBound + min(radius, count - visible.upperBound)
-        return Array(start..<visible.lowerBound) + Array(visible.upperBound..<end)
+        let lower = start..<visible.lowerBound
+        let upper = visible.upperBound..<end
+        guard let previousStart else { return Array(lower) + Array(upper) }
+        // Look toward motion first, closest row first on either side.
+        return visible.lowerBound > previousStart
+            ? Array(upper) + lower.reversed()
+            : Array(lower.reversed()) + upper
     }
 }

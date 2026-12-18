@@ -7,11 +7,12 @@ import CorptieConversation
     static let headerHeight: CGFloat = 24
 
     static func group(header: AnyView, rows: [SessionRowModel], showsAll: Bool,
-                      searching: Bool = false) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
-        let count = ConsoleChatPreviewPolicy.visibleCount(total: rows.count, showsAll: showsAll || searching)
+                      searching: Bool = false, totalCount: Int? = nil) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry> {
+        let total = totalCount ?? rows.count
+        let count = ConsoleChatPreviewPolicy.visibleCount(total: total, showsAll: showsAll || searching)
         var entries = rows.prefix(count).map { ConsoleNativeOutlineEntry.session($0) }
         if entries.isEmpty { entries = [.empty("assistant-empty", L10n("No Chats"))] }
-        if !searching, rows.count > 5 { entries.append(.moreChats) }
+        if !searching, total > 5 { entries.append(.moreChats) }
         return .init(id: "assistant", header: header, rows: entries, isExpanded: true,
             usesSectionStyle: true, allowsCollapse: false, showsDisclosureIndicator: false,
             structureRevision: entries.count, chatPreviewExpanded: showsAll,

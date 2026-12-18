@@ -448,6 +448,28 @@ import XCTest
         XCTAssertEqual(view.rootCommitCount, baseline + 1, "Commit is idempotent")
     }
 
+    func testDividerEndCommitsOnlyTheLatestRootsInItsWindow() {
+        let view = ConversationRegionContainer<AnyView, AnyView>(
+            content: AnyView(Color.clear), accessory: AnyView(Color.clear), atTop: true, height: 0)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        let before = view.rootCommitCount
+        view.liveResizeOverride = true
+        for index in 0..<8 {
+            view.applyRoots(content: AnyView(Text(String(index))), accessory: AnyView(Color.clear), overlap: 0)
+        }
+        NotificationCenter.default.post(name: ConsoleNativeSplitView.didEndDividerTracking, object: nil)
+        XCTAssertEqual(view.rootCommitCount, before)
+        view.liveResizeOverride = false
+        NotificationCenter.default.post(name: ConsoleNativeSplitView.didEndDividerTracking, object: window)
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        XCTAssertEqual(view.rootCommitCount, before + 1)
+        XCTAssertFalse(view.hasPendingRoots)
+    }
+
     func testDiscardingPendingRootsRestoresImmediateUpdates() {
         let view = ConversationRegionContainer<AnyView, AnyView>(
             content: AnyView(Color.clear), accessory: AnyView(Color.clear),

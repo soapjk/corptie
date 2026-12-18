@@ -34,6 +34,21 @@ extension UnifiedConsoleView {
         }
     }
 
+    var sidebarRequest: ConsoleSidebarRequest {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ConsoleSidebarRequest(sessionRevision: visibleSessionIndexStore.sidebarRevision,
+            entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision, sort: outlineSort,
+            archive: isShowingWorkerArchive, flat: navigationMode == .sessionList, discussionTitle: L10n("Project Chat"),
+            search: query, filterRevision: query.isEmpty ? 0 : visibleSessionIndexStore.filterRevision)
+    }
+
+    private var preparedSidebar: ConsoleSidebarSnapshot? {
+        guard let sidebar = outlineProjectionStore.sidebar,
+              sidebar.request.archive == isShowingWorkerArchive,
+              sidebar.request.search == sidebarRequest.search else { return nil }
+        return sidebar
+    }
+
     var projectOutlineList: some View {
         ConsoleNativeOutline(groups: { navigationOutlineGroups }, presentation: ConsoleOutlinePresentationStamp(
             entityRevision: entityGroupingRevision &+ deviceProjects.revision,
@@ -45,7 +60,10 @@ extension UnifiedConsoleView {
             language: AppLanguageController.shared.languageCode, search: searchText,
             fullyExpandedProjectIDs: outlineFullyExpandedProjectIDs, expandedTaskIDs: expandedParentTaskIDs,
             showingArchive: isShowingWorkerArchive, sidebarActive: sidebarState.isSelected,
-            showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList, childPresentationRevision: entityClient.childPresentationRevision)) { entry in
+            showsAllChats: showsAllChatSessions, flatLayout: navigationMode == .sessionList,
+            childPresentationRevision: entityClient.childPresentationRevision, sidebarVersion: outlineProjectionStore.sidebarVersion,
+            processingProjectIDs: sessionIndexStore.processingProjectIDs,
+            expandedProjects: outlineExpansionPreferences.expandedProjectIDs, expandedDevices: deviceProjects.expanded)) { entry in
             if entry.sessionRowHeight != nil {
                 let selected = isSessionCardSelected(entry)
                 outlineEntryContent(entry)
@@ -56,6 +74,13 @@ extension UnifiedConsoleView {
             } else {
                 outlineEntryContent(entry)
             }
+        }
+        .equatable()
+        .task(id: sidebarRequest) {
+            let request = sidebarRequest
+            await outlineProjectionStore.prepareSidebar(request, index: visibleSessionIndexStore, tasks: entityClient.tasks,
+                repositories: entityClient.repositories, workspaces: entityClient.workspaces,
+                isCurrent: { sidebarRequest == request })
         }
     }
 
@@ -77,7 +102,7 @@ extension UnifiedConsoleView {
             let task = row.session.isCoordinationShadow ? nil : row.session.taskId.flatMap { entityClient.task($0) }
             ConsoleSidebarSessionRow(row: row, runningChildren: sessionIndexStore.runningChildCount(
                 parentID: row.session.logicalSessionId ?? row.session.external?.logicalSessionId, hierarchyCount: task?.hierarchy?.runningChildCount), task: task,
-                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { id in entityClient.projects.first { $0.id == id }?.displayName } : nil,
+                projectName: navigationMode == .sessionList ? row.session.projectId.flatMap { backendClient.appState.project($0)?.displayName } : nil,
                 isActive: sidebarState.isSelected,
                 isSelected: selectionController.presentationSessionID == row.id,
                 select: { openSessionFromUserSelection($0) },
@@ -87,7 +112,7 @@ extension UnifiedConsoleView {
         case .projectChat(let project):
             outlineProjectChatRow(project)
         case .task(let task):
-            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? entityClient.projects.first(where: { $0.id == task.projectId })?.displayName : nil)
+            hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive, projectName: navigationMode == .sessionList ? backendClient.appState.project(task.projectId)?.displayName : nil)
                 .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id, leadingInset: ConsoleSessionItemLayout.compactLeadingInset, nativeRowHeight: navigationMode == .sessionList ? ConsoleSessionItemLayout.listedTask.height : ConsoleSessionItemLayout.groupedTask.height)
         case .childPage(let parent):
             childPageControl(parent)
@@ -110,21 +135,28 @@ extension UnifiedConsoleView {
         guard navigationMode == .sessionList else { return groups }
         let projectGroups = groups.dropFirst(2).prefix { !$0.id.hasPrefix("device-group:") }
         let deviceGroups = groups.dropFirst(2 + projectGroups.count)
-        var owners: [String: ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] = [:]
-        for group in projectGroups {
-            for row in group.rows { owners[row.id] = group }
-        }
+        let byProject = Dictionary(projectGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func owner(_ entry: ConsoleNativeOutlineEntry) -> ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>? {
             switch entry {
-            case .session(let row): return projectGroups.first { $0.id == row.session.projectId }
-            case .task(let task): return projectGroups.first { $0.id == task.projectId }
-            case .pendingChild(_, let parent), .childPage(let parent): return projectGroups.first { $0.id == parent.projectId }
-            default: return owners[entry.id]
+            case .session(let row):
+                let projectID = row.session.projectId ?? row.session.taskId.flatMap { entityClient.task($0)?.projectId }
+                return projectID.flatMap { byProject[$0] }
+            case .task(let task): return byProject[task.projectId]
+            case .pendingChild(_, let parent), .childPage(let parent): return byProject[parent.projectId]
+            case .projectChat(let project): return byProject[project.id]
+            default: return nil
             }
         }
         let rows = projectGroups.flatMap(\.rows)
-        let orderedRows = ConsoleNativeOutlineEntry.sortedRoots(rows, by: outlineSort,
-            taskActivity: outlineTaskActivity, discussion: projectChatSession(for:))
+        let orderedRows: [ConsoleNativeOutlineEntry]
+        if let snapshot = preparedSidebar, snapshot.request.flat, snapshot.request.sort != .standard {
+            var byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let ordered = snapshot.flatIDs.compactMap { byID.removeValue(forKey: $0) }
+            let controls = rows.filter { byID[$0.id] != nil }
+            orderedRows = snapshot.request.sort == .name ? controls + ordered : ordered + controls
+        } else {
+            orderedRows = rows
+        }
         let flat = ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>(
             id: "flat-projects", header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
             rows: orderedRows, isExpanded: true,
@@ -132,7 +164,7 @@ extension UnifiedConsoleView {
             showsDisclosureIndicator: false, showsRowDisclosureIndicator: true,
             rowTrailingDisclosureIndicator: { owner($0)?.rowTrailingDisclosureIndicator?($0) ?? false },
             structureRevision: projectGroups.map(\.structureRevision).hashValue,
-            dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
+            dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: outlineProjectionStore.sidebarVersion),
             rowHeight: { entry in
                 if case .task = entry { return ConsoleSessionItemLayout.listedTask.height + 2 * ConsoleSessionItemLayout.cardVerticalInset }
                 if case .projectChat = entry { return ConsoleSessionItemLayout.projectDiscussion.height + 2 * ConsoleSessionItemLayout.cardVerticalInset }
@@ -148,68 +180,52 @@ extension UnifiedConsoleView {
     var nativeOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
         let unreadSummary = sessionIndexStore.projectUnreadSummary
         let processingProjectIDs = sessionIndexStore.processingProjectIDs
-        let assistantRows = assistantSessionRows
+        let prepared = preparedSidebar
+        let index = visibleSessionIndexStore
         let queryIsActive = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let chats = prepared?.assistantIDs ?? []
+        let count = ConsoleChatPreviewPolicy.visibleCount(total: chats.count, showsAll: showsAllChatSessions || queryIsActive)
+        let assistantRows = chats.prefix(count).compactMap { index.row(id: $0) }.filter {
+            !$0.session.isCoordinationShadow && $0.session.resolvedSessionKind == .assistantChat
+        }
         var groups = [ConsoleChatSection.group(
             header: AnyView(outlineChatHeader(hasUnread: unreadSummary.hasUnreadAssistantSessions,
                 isProcessing: sessionIndexStore.hasProcessingAssistantSessions)),
-            rows: assistantRows, showsAll: showsAllChatSessions, searching: queryIsActive)]
+            rows: assistantRows, showsAll: showsAllChatSessions, searching: queryIsActive, totalCount: chats.count)]
         groups.append(.init(id: "projects-heading",
             header: AnyView(ConsolePrimarySectionHeading(title: L10n("Projects"))),
             isSection: true, showsDisclosureIndicator: false))
-        var roots = [String: String]()
-        for repository in entityClient.repositories { roots[repository.workspaceId] = repository.path }
-        for workspace in entityClient.workspaces {
-            roots[workspace.workspaceId] = workspace.location == nil ? workspace.rootPath : nil
-        }
-        let workersByProject = outlineWorkerRowsByProjectID
-        let shadowsByOwner = isShowingWorkerArchive ? [:] : sessionIndexStore.shadowsByOwner
+        let roots = prepared?.workspaceRoots ?? [:]
+        let workersByProject = prepared?.projects ?? [:]
         func appendProject(_ project: Project) {
-            let workers = outlineSort.ordered(workersByProject[project.id] ?? [], id: { $0.id },
-                title: { $0.session.title }, updatedAt: { $0.session.updatedAt }, activityAt: { $0.session.lastMessageAt })
-            let rowIDs = Dictionary(workers.map { row in
-                (row.session.logicalSessionId ?? row.session.external?.logicalSessionId ?? row.id, row.id)
-            }, uniquingKeysWith: { first, _ in first })
-            func parentSessionID(_ row: SessionRowModel) -> String? {
-                guard !isShowingWorkerArchive, let parent = row.session.parentLogicalSessionId,
-                      let parentRowID = rowIDs[parent], parentRowID != row.id else { return nil }
-                return parentRowID
+            let group = workersByProject[project.id] ?? .init()
+            func worker(_ id: String) -> ConsoleNativeOutlineEntry? {
+                guard let row = index.row(id: id), row.session.resolvedSessionKind == .worker,
+                      row.session.isVisibleInSessionList, !row.session.isCoordinationShadow,
+                      (row.session.projectId ?? row.session.taskId.flatMap { entityClient.task($0)?.projectId }) == project.id
+                else { return nil }
+                return .session(row)
             }
-            var children = Dictionary(grouping: workers, by: parentSessionID)
-            for owner in workers {
-                let logicalID = owner.session.logicalSessionId ?? owner.session.external?.logicalSessionId ?? owner.id
-                if let shadows = shadowsByOwner[logicalID] {
-                    children[owner.id, default: []].append(contentsOf: shadows)
-                }
-            }
-            var extraRows: [String: [ConsoleNativeOutlineEntry]] = [:]
-            if !isShowingWorkerArchive && !queryIsActive {
-                for row in workers {
-                    guard let id = row.session.taskId, let parent = entityClient.task(id) else { continue }
-                    if ClientWorkspaceScope.isScoped(id) {
-                        if needsDevicePageControl(id) { extraRows[row.id] = [.devicePage(id)] }
-                        continue
-                    }
-                    if let pending = parent.hierarchy?.pendingChildren, !pending.isEmpty {
-                        extraRows[row.id] = pending.map { .pendingChild($0, parent) }
-                    }
-                    if entityClient.childState.errors[id] != nil || entityClient.taskChildrenCursors[id] != nil
-                        || entityClient.childState.isLoading(id) {
-                        extraRows[row.id, default: []].append(.childPage(parent))
-                    }
-                }
+            func extraRows(_ row: SessionRowModel) -> [ConsoleNativeOutlineEntry] {
+                guard !isShowingWorkerArchive, !queryIsActive,
+                      let id = row.session.taskId, let parent = entityClient.task(id) else { return [] }
+                if ClientWorkspaceScope.isScoped(id) { return needsDevicePageControl(id) ? [.devicePage(id)] : [] }
+                var result = (parent.hierarchy?.pendingChildren ?? []).map { ConsoleNativeOutlineEntry.pendingChild($0, parent) }
+                if entityClient.childState.errors[id] != nil || entityClient.taskChildrenCursors[id] != nil
+                    || entityClient.childState.isLoading(id) { result.append(.childPage(parent)) }
+                return result
             }
             func hasChildren(_ entry: ConsoleNativeOutlineEntry) -> Bool {
                 guard case .session(let row) = entry else { return false }
-                if children[row.id] != nil || extraRows[row.id] != nil { return true }
+                if group.children[row.id] != nil { return true }
                 guard !queryIsActive, !isShowingWorkerArchive, let id = row.session.taskId else { return false }
-                return (entityClient.task(id)?.hierarchy?.childCount ?? 0) > 0
+                return (entityClient.task(id)?.hierarchy?.childCount ?? 0) > 0 || !extraRows(row).isEmpty
             }
-            let rootRows = children[nil] ?? []
+            let rootRows = group.roots
             let visibleCount = ProjectOutlineTaskDisclosurePolicy.visibleCount(totalCount: rootRows.count,
                 showsAll: outlineFullyExpandedProjectIDs.contains(project.id) || navigationMode == .sessionList,
                 isSearching: queryIsActive, isShowingArchive: isShowingWorkerArchive)
-            var rows: [ConsoleNativeOutlineEntry] = rootRows.prefix(visibleCount).map { .session($0) }
+            var rows = rootRows.prefix(visibleCount).compactMap(worker)
             if visibleCount < rootRows.count { rows.append(.more(project.id, rootRows.count - visibleCount)) }
             if needsDevicePageControl(project.id) { rows.append(.devicePage(project.id)) }
             if isShowingWorkerArchive && rows.isEmpty { rows.append(.empty("archive-empty", L10n("No Archived Sessions"))) }
@@ -225,14 +241,22 @@ extension UnifiedConsoleView {
                 showsDisclosureIndicator: false, showsRowDisclosureIndicator: true,
                 rowTrailingDisclosureIndicator: hasChildren,
                 expansionChanged: { outlineProjectExpandedBinding(project.id).wrappedValue = $0 },
-                structureRevision: children.filter { $0.key != nil }.mapValues { $0.map(\.id) }.hashValue
+                structureRevision: group.structureRevision
                     &+ Int(truncatingIfNeeded: entityClient.childPresentationRevision)
                     &+ (ClientWorkspaceScope.isScoped(project.id) ? Int(truncatingIfNeeded: deviceProjects.revision) : 0),
-                dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: visibleSessionIndexStore.groupingRevision),
+                dataRevision: outlineProjectionStore.computationCount &+ Int(truncatingIfNeeded: outlineProjectionStore.sidebarVersion),
                 rowHeight: { $0.cardRowHeight ?? 30 },
                 childRows: { entry in
                     guard case .session(let row) = entry else { return [] }
-                    return (children[row.id] ?? []).map { ConsoleNativeOutlineEntry.session($0) } + (extraRows[row.id] ?? [])
+                    let logicalID = row.session.logicalSessionId ?? row.session.external?.logicalSessionId ?? row.id
+                    let children = (group.children[row.id] ?? []).compactMap { id -> ConsoleNativeOutlineEntry? in
+                        guard let child = index.row(id: id) else { return nil }
+                        if child.session.isCoordinationShadow {
+                            return child.session.shadowOwnerSessionId == logicalID ? .session(child) : nil
+                        }
+                        return child.session.parentLogicalSessionId == logicalID ? worker(id) : nil
+                    }
+                    return children + extraRows(row)
                 }, rowIsExpanded: { entry in
                     guard case .session(let row) = entry, !row.session.isCoordinationShadow else { return false }
                     return queryIsActive || expandedParentTaskIDs.contains(row.session.taskId ?? row.id)

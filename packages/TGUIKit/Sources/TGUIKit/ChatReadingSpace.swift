@@ -462,6 +462,10 @@ public final class ChatReadingSpace {
     /// geometry and the clip origin must agree before presenting the next frame.
     public func positionChat(at submission: AnyHashable?) {
         guard let table else { return }
+        // A prior search can still have a reveal queued for its placeholder.
+        // An explicit send or jump supersedes both that target and its anchor.
+        table.cancelReadingTarget()
+        table.pendingReadingAnchor = nil
         viewportRevision &+= 1
         performing += 1
         defer { performing -= 1 }
@@ -605,7 +609,10 @@ public final class ChatReadingSpace {
         performStreamingUpdate(stableIndex: nil, change)
     }
 
-    private func performStreamingUpdate(stableIndex: Int?, _ change: () -> Void) {
+    /// Supply the stable row only when installing one body without a structural
+    /// change. An explicit navigation target takes priority during hydration.
+    public func performStreamingUpdate(stableIndex candidate: Int?, _ change: () -> Void) {
+        let stableIndex = table?.requestedReadingItem == nil ? candidate : nil
         guard performing == 0, let table else {
             change()
             return

@@ -394,6 +394,7 @@ struct MacSharedMessageTextCard: View {
                     .padding(.bottom, row.bottomRowInset - MessageCardMetrics.rowInset)
             }
         }
+        .frame(height: layout.awaitingBody && layout.cardHeight > 0 ? layout.cardHeight : nil, alignment: .top)
         .environment(\.conversationSkin, skin)
         .environment(\.messageTextSelectionIdentity, MessageTextSelectionIdentity(
             sessionID: row.sessionID, rowID: row.id))
@@ -912,6 +913,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
     var messageRenderer: ConversationMessageRenderer?
     var scheduleBodyCommit: (() -> Void)?
     private var bodyCommitPending = false
+    var isPreparingBody: Bool { renderTask != nil || bodyCommitPending }
     private var renderTask: Task<Void, Never>?
     private var renderedRequest: ConversationMessageRenderer.Request?
     private var renderGeneration: UInt64 = 0
@@ -1049,34 +1051,47 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         return nil
     }
 
+    static func bodyRequest(for row: AppKitChatTimelineRow, skin: ConversationSkin) -> ConversationMessageRenderer.Request? {
+        guard row.nativeStyle != .process, row.processStep == nil,
+              row.phaseButtonTitle == nil, row.scheduledTrigger == nil,
+              row.coordinationProgress == nil, !row.isCoordinationCard, row.executionPlan == nil,
+              row.userInput == nil, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else { return nil }
+        return .init(sessionID: row.sessionID ?? "", messageID: row.id, text: row.nativeText,
+                     style: row.nativeStyle == .user ? .user : .agent,
+                     typography: row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant)))
+    }
+
+    static func bodyMetrics(for row: AppKitChatTimelineRow, content: ConversationMessageRenderer.Content?)
+        -> ChatBubbleWidthPolicy.NaturalWidthMetrics {
+        .init(fullWidth: content?.fullWidth ?? true, bodyWidth: content?.naturalWidth ?? 0,
+              title: row.showsHeader ? row.title : "", metadata: row.showsHeader ? row.metadata : "")
+    }
+
     /// A replacement can arrive while a previous revision or width is being
     /// laid out. Keep the committed body only for the same conversation item.
     @discardableResult
     private func prepareBody(_ row: AppKitChatTimelineRow, width: CGFloat, retaining: Bool) -> Bool {
         cancelPreparation()
-        guard let worker = messageRenderer, row.nativeStyle != .process, row.processStep == nil,
-              row.phaseButtonTitle == nil, row.scheduledTrigger == nil,
-              row.coordinationProgress == nil, !row.isCoordinationCard, row.executionPlan == nil,
-              row.userInput == nil, row.withdrawnMessageID == nil, !row.nativeText.isEmpty else {
+        guard let worker = messageRenderer, let request = Self.bodyRequest(for: row, skin: skin) else {
             renderedRequest = nil
             return false
         }
-        let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
-        let request = ConversationMessageRenderer.Request(sessionID: row.sessionID ?? "", messageID: row.id,
-            text: row.nativeText, style: row.nativeStyle == .user ? .user : .agent, typography: typography)
+        let typography = request.typography
         let generation = renderGeneration
         let geometry = representedImageGeometries
         let cache = NativeTimelineLayoutCache.shared
-        func metrics(for content: ConversationMessageRenderer.Content?) -> ChatBubbleWidthPolicy.NaturalWidthMetrics {
-            .init(fullWidth: content?.fullWidth ?? true, bodyWidth: content?.naturalWidth ?? 0,
-                  title: row.showsHeader ? row.title : "", metadata: row.showsHeader ? row.metadata : "")
-        }
         if !retaining || measuredLayout == nil || renderedRequest?.canDisplayWhilePreparing(request) != true {
-            let seed = metrics(for: nil)
+            // A rewrite must drop the old text and hit targets immediately, but
+            // collapsing a tall reply to a page estimate would clamp the scroll
+            // position to the bottom before the replacement could be installed.
+            let heldHeight = retaining && row.nativeStyle == .agent && Self.isTextOnly(row)
+                ? host?.bounds.height ?? 0 : 0
+            let seed = Self.bodyMetrics(for: row, content: nil)
             let card = cache.cardWidth(for: row, columnWidth: width, skin: skin, typography: typography,
                                        metrics: seed, imageGeometries: geometry)
             measuredLayout = cache.preparedBody(for: row, skin: skin, typography: typography,
                                                 width: card, metrics: seed, snapshot: nil)
+            measuredLayout?.cardHeight = heldHeight
             renderedRequest = nil
         } else if renderedRequest == request, let layout = measuredLayout,
                   layout.cardWidth == resizeWidth(for: row, lane: width, layout: layout),
@@ -1084,10 +1099,16 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
             updateHost()
             return true
         }
-        updateHost()
+        // An append retains the already installed prefix. Rebinding that same
+        // text with new header/footer flags before the worker returns would move
+        // the reading anchor twice. Replacements and controls still update now.
+        if renderedRequest == nil || renderedRequest?.text == request.text ||
+            row.nativeStyle != .agent || !Self.isTextOnly(row) {
+            updateHost()
+        }
         renderTask = Task { @MainActor [weak self] in
             guard let content = try? await worker.prepare(request), !Task.isCancelled else { return }
-            let natural = metrics(for: content)
+            let natural = Self.bodyMetrics(for: row, content: content)
             while !Task.isCancelled {
                 guard let lane = self?.measuredWidth, let appearance = self?.skin,
                       self?.renderGeneration == generation else { return }
@@ -1102,6 +1123,11 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
                 guard self.measuredWidth == lane, self.skin == appearance,
                       self.liveTableWidth == tableWidth else { continue }
                 self.invalidateResizeSources()
+                for fragment in snapshot.fragments {
+                    if let text = fragment.text {
+                        self.resizeSources.updateValue(fragment.resizeSource, forKey: ObjectIdentifier(text.value))
+                    }
+                }
                 self.measuredLayout = cache.preparedBody(for: row, skin: appearance, typography: typography,
                                                          width: card, metrics: natural, snapshot: snapshot)
                 self.renderedRequest = request
@@ -1648,7 +1674,7 @@ struct MeasuredMessageText: NSViewRepresentable {
             // retained message. Preserve a real selection while its selected
             // characters are unchanged; a different message identity still
             // clears it below. Inspect only selected ranges, not the full body.
-            let sameText = view.string == text.string
+            let sameText = previous.length == next.length && view.string == text.string
             let unchangedSelection = selection.contains { $0.rangeValue.length > 0 }
                 && selection.allSatisfy {
                     let range = $0.rangeValue

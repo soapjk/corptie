@@ -190,7 +190,7 @@ struct ResidentSessionPageRoot: View {
             current?.inputs.setLiveResizing(false)
             return
         }
-        liveResizing = window.inLiveResize
+        liveResizing = ConsoleNativeSplitView.isResizing(view)
         current?.inputs.setLiveResizing(liveResizing)
         if isActive, isVisible(view) {
             Task { @MainActor [weak self, weak window] in
@@ -198,14 +198,29 @@ struct ResidentSessionPageRoot: View {
                 self.current?.inputs.resume()
             }
         }
+        // The begin notification names the split, the end names its window.
+        // Only the session inside the divider being dragged should throttle.
+        observations.append(NotificationCenter.default.addObserver(
+            forName: ConsoleNativeSplitView.willBeginDividerTracking, object: nil, queue: .main
+        ) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window, self.view.window === window,
+                      ConsoleNativeSplitView.isResizing(self.view) else { return }
+                self.liveResizing = true
+                self.current?.inputs.setLiveResizing(true)
+            }
+        })
         for name in [NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification,
+                     ConsoleNativeSplitView.didEndDividerTracking,
                      NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification, NSWindow.didChangeOcclusionStateNotification] {
             observations.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
                 MainActor.assumeIsolated {
                     guard let self, let window, self.view.window === window else { return }
                     switch name {
-                    case NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification:
+                    case NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification,
+                         ConsoleNativeSplitView.didEndDividerTracking:
                         self.liveResizing = name == NSWindow.willStartLiveResizeNotification
+                            || (name == ConsoleNativeSplitView.didEndDividerTracking && window.inLiveResize)
                         self.current?.inputs.setLiveResizing(self.liveResizing)
                     case NSWindow.willCloseNotification:
                         self.cancelPendingPresentation()

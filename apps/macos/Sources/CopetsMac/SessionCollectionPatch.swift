@@ -56,44 +56,37 @@ enum SessionCollectionDiffer {
         to next: [TaskSession],
         revision: UInt64
     ) -> SessionCollectionPatch {
-        let previousByID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
-        let nextByID = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
-        let previousIndex = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($0.element.id, $0.offset) })
-        let nextIndex = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($0.element.id, $0.offset) })
-
-        let inserted = next.enumerated().compactMap { index, session in
-            previousByID[session.id] == nil ? SessionInsertion(index: index, session: session) : nil
-        }
-        let removedIDs = previous.compactMap { session in
-            nextByID[session.id] == nil ? session.id : nil
-        }
-        let moved = next.compactMap { session -> SessionMove? in
-            guard let fromIndex = previousIndex[session.id],
-                  let toIndex = nextIndex[session.id],
-                  fromIndex != toIndex else {
-                return nil
+        // A stream delta commonly changes one row without touching the order.
+        // Skip all hash tables in that case, preserving the synchronous commit
+        // observed by selection, completion notifications and reordering.
+        let orderedIDs = next.map(\.id)
+        let stable = previous.count == next.count && previous.lazy.map(\.id).elementsEqual(orderedIDs)
+        let previousIndex = stable ? [:] : Dictionary(uniqueKeysWithValues:
+            previous.enumerated().map { ($0.element.id, $0.offset) })
+        var inserted: [SessionInsertion] = []
+        var moved: [SessionMove] = []
+        var updated: [SessionContentPatch] = []
+        for (index, session) in next.enumerated() {
+            guard let oldIndex = stable ? index : previousIndex[session.id] else {
+                inserted.append(.init(index: index, session: session))
+                continue
             }
-            return SessionMove(sessionID: session.id, fromIndex: fromIndex, toIndex: toIndex)
-        }
-        let updated = next.compactMap { session -> SessionContentPatch? in
-            guard let previousSession = previousByID[session.id], previousSession != session else {
-                return nil
+            if oldIndex != index {
+                moved.append(.init(sessionID: session.id, fromIndex: oldIndex, toIndex: index))
             }
-            return SessionContentPatch(
-                sessionID: session.id,
-                changedFields: changedFields(from: previousSession, to: session),
-                session: session
-            )
+            let old = previous[oldIndex]
+            if old != session {
+                updated.append(.init(sessionID: session.id,
+                                     changedFields: changedFields(from: old, to: session), session: session))
+            }
         }
-
-        return SessionCollectionPatch(
-            revision: revision,
-            orderedIDs: next.map(\.id),
-            inserted: inserted,
-            removedIDs: removedIDs,
-            moved: moved,
-            updated: updated
-        )
+        var removedIDs: [String] = []
+        if previous.count + inserted.count > next.count {
+            let retained = Set(orderedIDs)
+            removedIDs = previous.compactMap { retained.contains($0.id) ? nil : $0.id }
+        }
+        return SessionCollectionPatch(revision: revision, orderedIDs: orderedIDs, inserted: inserted,
+                                      removedIDs: removedIDs, moved: moved, updated: updated)
     }
 
     static func changedFields(from previous: TaskSession, to next: TaskSession) -> SessionChangedFields {

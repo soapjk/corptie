@@ -217,11 +217,12 @@ func makeSessionGroups(
 func filteredSessionRows(_ rows: [SessionRowModel], query: String) -> [SessionRowModel] {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return rows }
-    return rows.filter { row in
-        let session = row.session
-        return [session.title, session.summary, session.agent, session.external?.cwd ?? ""]
-            .contains { $0.localizedCaseInsensitiveContains(trimmed) }
-    }
+    return rows.filter { matchesSessionSearch($0.session, trimmedQuery: trimmed) }
+}
+
+func matchesSessionSearch(_ session: TaskSession, trimmedQuery: String) -> Bool {
+    trimmedQuery.isEmpty || [session.title, session.summary, session.agent, session.external?.cwd ?? ""]
+        .contains { $0.localizedCaseInsensitiveContains(trimmedQuery) }
 }
 
 // 解析某个 Tab（SessionCategory）下应选中的会话 id：

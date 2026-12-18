@@ -217,7 +217,9 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
         let appended = animateAppend && previousLength > 0 && text.length > previousLength
             && (text.string as NSString).compare(string, options: .literal,
                 range: NSRange(location: 0, length: previousLength)) == .orderedSame
-        if !appended && (!animateAppend || text.string != string) { finishAppend() }
+        if !appended && (!animateAppend || previousLength != text.length || text.string != string) {
+            finishAppend()
+        }
         // TextKit substitutes fonts for CJK and emoji in its own storage.
         // Compare the two source revisions before those substitutions.
         if appended, let source = messageSource, source.length == previousLength,
@@ -250,7 +252,7 @@ final class NativeTimelineTextView: NSTextView, NSTextViewDelegate {
 
     private var canAnimateAppend: Bool {
         guard let window else { return false }
-        return window.occlusionState.contains(.visible) && !window.inLiveResize
+        return window.occlusionState.contains(.visible) && !ConsoleNativeSplitView.isResizing(self)
             && scrollingTable?.liveScrolling != true && !isHiddenOrHasHiddenAncestor
             && !visibleRect.isEmpty && selectedRange().length == 0
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

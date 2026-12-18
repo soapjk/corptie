@@ -15,7 +15,7 @@ struct ConsoleOutlineProjectionKey: Equatable, Sendable {
 }
 
 /// Prepared when the inventory changes, never while toggling a Project card.
-struct ConsoleOutlineProjectRows {
+struct ConsoleOutlineProjectRows: Sendable {
     static let empty = Self(orderedTasks: [])
     var structureRevision = 0
     let rootCount: Int
@@ -101,8 +101,8 @@ struct ConsoleOutlineSnapshot: Sendable {
     let sessions: [TaskSession]
     let archivedSessions: [TaskSession]
 
-    @MainActor init(key: ConsoleOutlineProjectionKey, tasks: [CorptieTask], projects: [Project],
-                    sessions: [TaskSession], archivedSessions: [TaskSession]) {
+    init(key: ConsoleOutlineProjectionKey, tasks: [CorptieTask], projects: [Project],
+         sessions: [TaskSession], archivedSessions: [TaskSession]) {
         self.key = key
         let searching = !key.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.tasks = tasks.lazy.filter { ($0.sessionPurpose ?? .ordinary) == .ordinary }.map {
@@ -191,14 +191,146 @@ struct ConsoleOutlineSnapshot: Sendable {
     }
 }
 
+/// Selection, expansion, geometry and streaming text are deliberately absent.
+struct ConsoleSidebarRequest: Equatable, Sendable {
+    let sessionRevision: UInt64
+    let entityRevision: UInt64
+    let deviceRevision: UInt64
+    let sort: ProjectOutlineSort
+    let archive: Bool
+    let flat: Bool
+    let discussionTitle: String
+    var search = ""
+    var filterRevision: UInt64 = 0
+}
+
+/// IDs only. The outline binds visible items to the live row models on the UI actor.
+struct ConsoleSidebarSnapshot: Sendable {
+    struct Group: Sendable {
+        var roots: [String] = []
+        var children: [String: [String]] = [:]
+        var structureRevision = 0
+    }
+
+    let request: ConsoleSidebarRequest
+    let assistantIDs: [String]
+    let projects: [String: Group]
+    let workspaceRoots: [String: String]
+    let flatIDs: [String]
+    let usedMainThread: Bool
+}
+
+/// One serial planner per console. SwiftUI cancels the old request on a key change.
+actor ConsoleSidebarPlanner {
+    func prepare(_ request: ConsoleSidebarRequest, orderedIDs: [String], lookup: TaskSessionLookup,
+                 tasks: [CorptieTask], repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [])
+        -> ConsoleSidebarSnapshot? {
+        guard !Task.isCancelled else { return nil }
+        var roots: [String: String] = [:]
+        for repository in repositories { roots[repository.workspaceId] = repository.path }
+        for workspace in workspaces {
+            roots[workspace.workspaceId] = workspace.location == nil ? workspace.rootPath : nil
+        }
+        var taskProjects: [String: String]?
+        var chats: [TaskSession] = []
+        var workers: [String: [TaskSession]] = [:]
+        var shadows: [String: [String]] = [:]
+        var flat: [(id: String, title: String, activity: String?, updated: String)] = []
+        let sortsFlat = request.flat && request.sort != .standard
+        for id in orderedIDs {
+            guard !Task.isCancelled else { return nil }
+            guard let row = lookup.byID[id] else { continue }
+            if !request.archive, let owner = row.shadowOwnerSessionId {
+                shadows[owner, default: []].append(id)
+            }
+            guard !row.isCoordinationShadow else { continue }
+            if sortsFlat, !request.archive, row.resolvedSessionKind == .projectChat,
+               let projectID = row.projectId, lookup.projectChat(for: projectID)?.id == id {
+                flat.append(("project-chat:" + projectID, request.discussionTitle, row.lastMessageAt, row.updatedAt))
+            }
+            guard matchesSessionSearch(row, trimmedQuery: request.search) else { continue }
+            if row.resolvedSessionKind == .assistantChat {
+                chats.append(row)
+            } else if row.resolvedSessionKind == .worker, row.isVisibleInSessionList {
+                var project = row.projectId
+                if project == nil, let taskID = row.taskId {
+                    if taskProjects == nil {
+                        taskProjects = Dictionary(tasks.map { ($0.id, $0.projectId) }, uniquingKeysWith: { _, last in last })
+                    }
+                    project = taskProjects?[taskID]
+                }
+                workers[project ?? "", default: []].append(row)
+            }
+        }
+        func ordered(_ rows: [TaskSession], _ sort: ProjectOutlineSort) -> [TaskSession] {
+            sort.ordered(rows, id: { $0.id }, title: { $0.title },
+                         updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+        }
+        func owner(_ row: TaskSession) -> String { row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id }
+        var groups: [String: ConsoleSidebarSnapshot.Group] = [:]
+        for (project, rows) in workers {
+            guard !Task.isCancelled else { return nil }
+            let sorted = ordered(rows, request.sort)
+            let byOwner = Dictionary(sorted.map { (owner($0), $0.id) }, uniquingKeysWith: { first, _ in first })
+            var group = ConsoleSidebarSnapshot.Group()
+            for row in sorted {
+                if !request.archive, let parent = row.parentLogicalSessionId.flatMap({ byOwner[$0] }), parent != row.id {
+                    group.children[parent, default: []].append(row.id)
+                } else {
+                    group.roots.append(row.id)
+                    if sortsFlat {
+                        let title = request.sort == .name ? SessionRowModel.makeListTitle(for: row) : ""
+                        flat.append(("session:" + row.id, title, row.lastMessageAt, row.updatedAt))
+                    }
+                }
+            }
+            if !shadows.isEmpty {
+                for row in sorted {
+                    if let ids = shadows[owner(row)] { group.children[row.id, default: []].append(contentsOf: ids) }
+                }
+            }
+            group.structureRevision = group.children.hashValue
+            groups[project] = group
+        }
+        guard !Task.isCancelled else { return nil }
+        let flatIDs = request.sort.ordered(flat, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updated },
+            activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } }, prioritizesActivity: true).map(\.id)
+        return ConsoleSidebarSnapshot(request: request, assistantIDs: ordered(chats, .updated).map(\.id),
+            projects: groups, workspaceRoots: roots, flatIDs: flatIDs, usedMainThread: Thread.isMainThread)
+    }
+}
+
 /// A single bounded published snapshot. Rendering never invokes a builder.
 @MainActor
 final class ConsoleOutlineProjectionStore: ObservableObject {
     @Published private(set) var prepared = ConsoleOutlineProjection.empty
+    @Published private(set) var sidebar: ConsoleSidebarSnapshot?
+    private let sidebarPlanner = ConsoleSidebarPlanner()
+    private(set) var sidebarVersion: UInt64 = 0
+    private var sidebarRequestID: UInt64 = 0
+
+    func prepareSidebar(_ request: ConsoleSidebarRequest, index: SessionIndexStore, tasks: [CorptieTask],
+                        repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [],
+                        isCurrent: () -> Bool = { true }) async {
+        sidebarRequestID &+= 1
+        let id = sidebarRequestID
+        guard sidebar?.request != request, !Task.isCancelled else { return }
+        let next = await sidebarPlanner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
+                                                 tasks: tasks, repositories: repositories, workspaces: workspaces)
+        guard let next, id == sidebarRequestID, !Task.isCancelled, isCurrent() else { return }
+        sidebarVersion &+= 1
+        sidebar = next
+    }
+
     private(set) var preparedKey: ConsoleOutlineProjectionKey?
     private(set) var requestedKey: ConsoleOutlineProjectionKey?
     private var computation: ConsoleOutlineComputation?
-    private var worker: Task<ConsoleOutlineComputation?, Never>?
+    private typealias PreparedOutline = (computation: ConsoleOutlineComputation,
+                                         rows: [String: ConsoleOutlineProjectRows],
+                                         archivedTasks: [String: [CorptieTask]],
+                                         tasksByProject: [String: [CorptieTask]],
+                                         projectsByID: [String: Project])
+    private var worker: Task<PreparedOutline?, Never>?
     private var generation: UInt64 = 0
     private(set) var computationCount = 0
     private(set) var rebuiltProjectIDs: Set<String> = []
@@ -230,6 +362,7 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
         computation?.projectIDs = ids
         var next = prepared
         next.projects = projects
+        sidebarVersion &+= 1
         prepared = next
         manualProjectOrder = ids
         defaults?.set(ids, forKey: Self.manualProjectOrderKey)
@@ -246,15 +379,33 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
         generation &+= 1
         let requested = generation
         worker?.cancel()
-        let snapshot = ConsoleOutlineSnapshot(key: key, tasks: tasks, projects: projects, sessions: sessions,
-            archivedSessions: archivedRows.map(\.session))
+        // Read live row models only here. Grouping, building the ID index and
+        // resolving the task tree all operate on value snapshots off the UI actor.
+        let archivedSessions = key.showsArchive ? archivedRows.map(\.session) : []
         let previous = computation
-        let work = Task.detached(priority: .userInitiated) { snapshot.compute(previous: previous) }
+        let previousRows = prepared.projectRowsByProjectID
+        let revision = computationCount + 1
+        let work = Task.detached(priority: .userInitiated) { () -> PreparedOutline? in
+            guard !Task.isCancelled else { return nil }
+            let snapshot = ConsoleOutlineSnapshot(key: key, tasks: tasks, projects: projects, sessions: sessions,
+                                                  archivedSessions: archivedSessions)
+            guard let result = snapshot.compute(previous: previous), !Task.isCancelled else { return nil }
+            let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            var rows = result.active.mapValues { ConsoleOutlineProjectRows(group: $0, tasks: tasksByID) }
+            for id in rows.keys {
+                rows[id]?.structureRevision = result.rebuiltProjectIDs.contains(id)
+                    ? revision : previousRows[id]?.structureRevision ?? 0
+            }
+            let archived = result.archived.mapValues { $0.allIDs.compactMap { tasksByID[$0] } }
+            let projectsByID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            return (result, rows, archived, rows.mapValues(\.allRows), projectsByID)
+        }
         worker = work
-        let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        let output = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         guard requested == generation else { return }
         worker = nil
-        guard !Task.isCancelled, isCurrent(), var result else { return }
+        guard !Task.isCancelled, isCurrent(), let output else { return }
+        var result = output.computation
         // A drag may have committed while the background snapshot was running.
         let incoming = Set(result.projectIDs)
         let preferredOrder = manualProjectOrder.isEmpty ? (computation?.projectIDs ?? []) : manualProjectOrder
@@ -262,17 +413,11 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
         let retained = preferredOrder.filter { incoming.contains($0) && seen.insert($0).inserted }
         let known = Set(retained)
         result.projectIDs = retained + result.projectIDs.filter { !known.contains($0) }
-        let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let projectsByID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let archivedByID = Dictionary(archivedRows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        var rows = result.active.mapValues { ConsoleOutlineProjectRows(group: $0, tasks: tasksByID) }
-        for id in rows.keys {
-            rows[id]?.structureRevision = result.rebuiltProjectIDs.contains(id)
-                ? computationCount + 1 : prepared.projectRowsByProjectID[id]?.structureRevision ?? 0
-        }
-        let projection = ConsoleOutlineProjection(tasksByProjectID: rows.mapValues(\.allRows),
-            projects: result.projectIDs.compactMap { projectsByID[$0] }, processingProjectIDs: [], projectRowsByProjectID: rows,
-            archivedTasksByProjectID: result.archived.mapValues { $0.allIDs.compactMap { tasksByID[$0] } },
+        let archivedByID = key.showsArchive
+            ? Dictionary(archivedRows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }) : [:]
+        let projection = ConsoleOutlineProjection(tasksByProjectID: output.tasksByProject,
+            projects: result.projectIDs.compactMap { output.projectsByID[$0] }, processingProjectIDs: [], projectRowsByProjectID: output.rows,
+            archivedTasksByProjectID: output.archivedTasks,
             archivedRowsByProjectID: result.archivedSessionIDs.mapValues { $0.compactMap { archivedByID[$0] } })
         computation = result
         preparedKey = key

@@ -54,8 +54,8 @@ private extension CorptieTask {
 }
 
 /// Indexed once at the Session collection update boundary.
-struct TaskSessionLookup {
-    private var byID: [String: TaskSession] = [:]
+struct TaskSessionLookup: Sendable {
+    private(set) var byID: [String: TaskSession] = [:]
     private var logicalMembers: [String: Set<String>] = [:]
     private var firstActiveByTaskID: [String: TaskSession] = [:]
     private var latestActiveByTaskID: [String: TaskSession] = [:]
@@ -203,12 +203,36 @@ final class SessionRowModel: ObservableObject, Identifiable {
         session = patch.session
     }
 
-    private static func makeListTitle(for session: TaskSession) -> String {
+    nonisolated static func makeListTitle(for session: TaskSession) -> String {
         SessionListTitlePolicy.displayTitle(
             session.title,
             isCorptieTaskSession: session.resolvedSessionKind == .worker
                 && session.taskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         )
+    }
+}
+
+private actor ProjectActivityPlanner {
+    struct Index: Sendable {
+        var tasks: [String: CorptieTask]
+        var bindings: [TaskActivityBinding.Key: Set<String>] = [:]
+        var processing: Set<String> = []
+        var counts: [String: Int] = [:]
+    }
+
+    func prepare(_ tasks: [CorptieTask], lookup: TaskSessionLookup) -> Index? {
+        guard !Task.isCancelled else { return nil }
+        var index = Index(tasks: Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }))
+        for task in index.tasks.values {
+            guard !Task.isCancelled else { return nil }
+            guard let binding = task.activityBinding else { continue }
+            index.bindings[binding.key, default: []].insert(task.id)
+            if lookup.activity(for: task) == .processing {
+                index.processing.insert(task.id)
+                index.counts[task.projectId, default: 0] += 1
+            }
+        }
+        return index
     }
 }
 
@@ -225,6 +249,8 @@ final class SessionIndexStore: ObservableObject {
     private(set) var contentRevision: UInt64 = 0
     private(set) var taskSessionLookup = TaskSessionLookup()
     @Published private(set) var outlineActivityRevision: UInt64 = 0
+    /// Search text is tracked separately. A streaming cursor alone does not reorder the sidebar.
+    @Published private(set) var sidebarRevision: UInt64 = 0
     @Published private(set) var projectUnreadSummary = ProjectRailUnreadSummary(sessions: [])
     @Published private(set) var processingProjectIDs: Set<String> = []
     @Published private(set) var hasProcessingAssistantSessions = false
@@ -238,17 +264,25 @@ final class SessionIndexStore: ObservableObject {
     private var processingTasks: Set<String> = []
     private var processingCounts: [String: Int] = [:]
 
-    func updateProjectTasks(_ tasks: [CorptieTask]) {
-        projectTasks = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        boundTasksBySession = [:]; processingTasks = []; processingCounts = [:]
-        for task in projectTasks.values {
-            guard let binding = task.activityBinding else { continue }
-            boundTasksBySession[binding.key, default: []].insert(task.id)
-            if taskSessionLookup.activity(for: task) == .processing {
-                processingTasks.insert(task.id); processingCounts[task.projectId, default: 0] += 1
-            }
+    private let activityPlanner = ProjectActivityPlanner()
+    private var projectRequest: UInt64 = 0
+
+    func updateProjectTasks(_ tasks: [CorptieTask]) async {
+        projectRequest &+= 1
+        let request = projectRequest
+        // A session delta may arrive during the full rebuild. Never overwrite a newer status.
+        while !Task.isCancelled {
+            let revision = contentRevision
+            guard let next = await activityPlanner.prepare(tasks, lookup: taskSessionLookup),
+                  !Task.isCancelled, request == projectRequest else { return }
+            guard revision == contentRevision else { continue }
+            projectTasks = next.tasks
+            boundTasksBySession = next.bindings
+            processingTasks = next.processing
+            processingCounts = next.counts
+            publishProcessingProjects()
+            return
         }
-        publishProcessingProjects()
     }
 
     private func publishProcessingProjects() {
@@ -277,6 +311,7 @@ final class SessionIndexStore: ObservableObject {
         }
         var affectedTasks: Set<String> = []
         var activityChanged = patch.hasStructuralChanges
+        var sidebarChanged = patch.hasStructuralChanges
         let changes = patch.updated.map { (rowsByID[$0.sessionID]?.session, Optional($0.session)) }
             + patch.inserted.map { (Optional<TaskSession>.none, Optional($0.session)) }
             + patch.removedIDs.map { (rowsByID[$0]?.session, Optional<TaskSession>.none) }
@@ -299,6 +334,14 @@ final class SessionIndexStore: ObservableObject {
             processingAssistant(old, delta: -1); processingAssistant(new, delta: 1)
             if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
                 || old?.taskId != new?.taskId || old?.archived != new?.archived { activityChanged = true }
+            if old?.title != new?.title || old?.updatedAt != new?.updatedAt
+                || old?.resolvedSessionKind != new?.resolvedSessionKind
+                || old?.isVisibleInSessionList != new?.isVisibleInSessionList
+                || old?.parentLogicalSessionId != new?.parentLogicalSessionId
+                || old?.logicalSessionId != new?.logicalSessionId
+                || old?.external?.logicalSessionId != new?.external?.logicalSessionId
+                || old?.shadowOwnerSessionId != new?.shadowOwnerSessionId
+                || old?.isCoordinationShadow != new?.isCoordinationShadow { sidebarChanged = true }
             for session in [old, new].compactMap({ $0 }) {
                 affectedTasks.formUnion(boundTasksBySession[.row(session.id)] ?? [])
                 if let owner = session.logicalSessionId ?? session.external?.logicalSessionId {
@@ -314,6 +357,7 @@ final class SessionIndexStore: ObservableObject {
         let assistantProcessing = processingAssistantCount > 0
         if assistantProcessing != hasProcessingAssistantSessions { hasProcessingAssistantSessions = assistantProcessing }
         if activityChanged { outlineActivityRevision &+= 1 }
+        if activityChanged || sidebarChanged { sidebarRevision &+= 1 }
         for id in affectedTasks {
             guard let task = projectTasks[id] else { continue }
             let next = taskSessionLookup.activity(for: task) == .processing
@@ -381,6 +425,7 @@ final class SessionIndexStore: ObservableObject {
         guard next != orderedIDs else { return }
         orderedIDs = next
         groupingRevision &+= 1
+        sidebarRevision &+= 1
     }
 
     func endReorder(authoritativeSessions: [TaskSession]) {
@@ -408,7 +453,6 @@ final class SessionIndexStore: ObservableObject {
             applyContentOnly(authoritativeSessions)
             return
         }
-        let nextByID = Dictionary(uniqueKeysWithValues: authoritativeSessions.map { ($0.id, $0) })
         var groupingChanged = patch.hasStructuralChanges
         var filterChanged = patch.hasStructuralChanges
         var cardsChanged = patch.hasStructuralChanges
@@ -441,13 +485,12 @@ final class SessionIndexStore: ObservableObject {
                 rowsByID[contentPatch.sessionID] = SessionRowModel(session: contentPatch.session)
             }
         }
-        for session in authoritativeSessions where rowsByID[session.id] == nil {
-            rowsByID[session.id] = SessionRowModel(session: session)
-        }
-
-        let nextIDs = patch.orderedIDs.filter { nextByID[$0] != nil }
-        if orderedIDs != nextIDs {
-            orderedIDs = nextIDs
+        if patch.hasStructuralChanges || rowsByID.count != authoritativeSessions.count {
+            for session in authoritativeSessions where rowsByID[session.id] == nil {
+                rowsByID[session.id] = SessionRowModel(session: session)
+            }
+            let nextIDs = patch.orderedIDs.filter { rowsByID[$0] != nil }
+            if orderedIDs != nextIDs { orderedIDs = nextIDs }
         }
         if groupingChanged {
             groupingRevision &+= 1

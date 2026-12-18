@@ -224,42 +224,19 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             }
             return nil
         }
-        let scroll = try XCTUnwrap(findScroll(host))
+        let scroll = try XCTUnwrap(findScroll(host) as? TableView)
         let clip = scroll.contentView
         for direction: Int32 in [1, 1, 1, -1, -1] {
             let before = clip.bounds.minY
             let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line,
                 wheelCount: 1, wheel1: direction, wheel2: 0, wheel3: 0))
-            let started = CACurrentMediaTime()
             scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
             let target = clip.bounds.minY
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                // Inspect the actual animation before yielding. A busy main
-                // queue can resume the 35 ms sample after the animation ends.
-                let animation = try XCTUnwrap(clip.layer?.animation(forKey: "bounds") as? CABasicAnimation)
-                let from = try XCTUnwrap(animation.fromValue as? NSValue).rectValue.minY
-                let to = try XCTUnwrap(animation.toValue as? NSValue).rectValue.minY
-                XCTAssertGreaterThan(animation.duration, 0)
-                XCTAssertEqual(from, before, accuracy: 0.5)
-                XCTAssertEqual(to, target, accuracy: 0.5)
-                XCTAssertGreaterThan((to - from) * CGFloat(direction), 0)
-                try await Task.sleep(for: .milliseconds(35))
-                let presented = try XCTUnwrap(clip.layer?.presentation()).bounds.minY
-                XCTAssertGreaterThan((presented - before) * CGFloat(direction), 0)
-                if CACurrentMediaTime() - started < animation.duration {
-                    XCTAssertGreaterThan((target - presented) * CGFloat(direction), 0)
-                } else {
-                    XCTAssertGreaterThanOrEqual((target - presented) * CGFloat(direction), 0)
-                }
-            }
-            var previous = before
-            for _ in 0..<8 {
-                try await Task.sleep(for: .milliseconds(40))
-                let current = clip.bounds.minY
-                XCTAssertGreaterThanOrEqual((current - previous) * CGFloat(direction), -0.5)
-                previous = current
-            }
-            XCTAssertGreaterThan((previous - before) * CGFloat(direction), 0.5)
+            XCTAssertGreaterThan((target - before) * CGFloat(direction), 0.5)
+            XCTAssertNil(scroll.clipView.destination,
+                         "An immediate reversal must not chase a previous line-wheel animation")
+            await settleMainQueue()
+            XCTAssertEqual(clip.bounds.minY, target, accuracy: 0.5)
         }
     }
 
@@ -451,7 +428,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         let table = try XCTUnwrap(findTable(host))
         let clip = try XCTUnwrap(table.enclosingScrollView?.contentView)
         func tailIndex() throws -> Int {
@@ -482,7 +459,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             if reading {
                 clip.scroll(to: CGPoint(x: 0, y: max(1, table.rect(ofRow: try tailIndex()).maxY - clip.bounds.height - 120)))
                 table.enclosingScrollView?.reflectScrolledClipView(clip)
-                await settleMainQueue()
+                await settleTimeline(in: window)
             }
             let visible = table.rows(in: table.visibleRect)
             let anchor = table.isFlipped ? visible.location : NSMaxRange(visible) - 1
@@ -545,6 +522,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 checkBaseline?()
                 await settleMainQueue()
                 layoutSeconds += CACurrentMediaTime() - start
+                await settleTimeline(in: window)
                 if reading {
                     if next.isStreamingReply { checkUnchangedBody?() }
                     checkBaseline?()
@@ -627,7 +605,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         func timeline(in view: NSView) -> TelegramTimelineTableView? {
             if let table = view as? TelegramTimelineTableView { return table }
             return view.subviews.lazy.compactMap { timeline(in: $0) }.first
@@ -646,7 +624,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
 
         host.rootView = page(1)
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         window.layoutIfNeeded()
         XCTAssertGreaterThan(list.rect(ofRow: 1).height, tail.height)
         XCTAssertEqual(list.rect(ofRow: 2).maxY - clip.bounds.maxY, offset, accuracy: 1)
@@ -687,7 +665,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         let list = try XCTUnwrap(findTable(host))
         let scroll = try XCTUnwrap(list.enclosingScrollView)
         let clip = scroll.contentView
@@ -756,7 +734,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
             }
             host.rootView = page(text, revision, final: revision == 18)
             window.layoutIfNeeded()
-            await settleMainQueue()
+            await settleTimeline(in: window)
             window.layoutIfNeeded()
             XCTAssertEqual(try body().string, text)
             if revision == 18 { XCTAssertGreaterThan(list.rect(ofRow: 1).height, oldHeight) }
@@ -793,7 +771,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         let list = try XCTUnwrap(findTable(host))
         let scroll = try XCTUnwrap(list.enclosingScrollView)
         let clip = scroll.contentView
@@ -804,14 +782,14 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         func move(to y: CGFloat) async {
             clip.scroll(to: NSPoint(x: 0, y: y))
             scroll.reflectScrolledClipView(clip)
-            await settleMainQueue()
+            await settleTimeline(in: window)
             window.layoutIfNeeded()
-            await settleMainQueue()
+            await settleTimeline(in: window)
         }
         func show(_ text: String, _ revision: Int, jump: Int = 0, session: String = "long") async {
             host.rootView = page(text, revision: revision, jump: jump, session: session)
             window.layoutIfNeeded()
-            await settleMainQueue()
+            await settleTimeline(in: window)
         }
         await move(to: list.rect(ofRow: 1).maxY - clip.bounds.height - 80)
         await show(start + more, 1)
@@ -874,7 +852,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         let list = try XCTUnwrap(findTable(host))
         let table = try XCTUnwrap(list.enclosingScrollView as? TableView)
         let clip = table.contentView
@@ -930,7 +908,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(fullUpdates, 0, "A single streaming revision must not merge the whole table")
         host.rootView = page(100, jump: 1)
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         let cell = try XCTUnwrap(list.view(atColumn: 0, row: 1, makeIfNecessary: false))
         let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
         XCTAssertEqual(body.string, reply.nativeText)
@@ -1085,25 +1063,32 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         // to an older message through the same path used when reading history.
         host.rootView = timeline(Array(history.dropFirst(30)), jump: 0, navigationTarget: "message-40")
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         XCTAssertEqual(table.numberOfRows, 61)
         let anchor = 12
+        // Establish a real visible target before taking its pixel offset. Its
+        // pending reveal must not win over the later explicit jump to latest.
+        table.scrollRowToVisible(anchor)
+        await settleTimeline(in: window)
         let original = table.rect(ofRow: anchor)
         XCTAssertGreaterThan(original.height, 10)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: original.minY + 7))
-        let before = original.minY - scroll.contentView.bounds.minY
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await settleTimeline(in: window)
+        let before = table.rect(ofRow: anchor).minY - scroll.contentView.bounds.minY
+        XCTAssertEqual(before, -7, accuracy: 1)
         host.rootView = timeline(history, jump: 0)
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         XCTAssertEqual(table.numberOfRows, 91)
         XCTAssertEqual(table.rect(ofRow: anchor).minY - scroll.contentView.bounds.minY, before, accuracy: 1)
         host.rootView = timeline(history, jump: 1)
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
         host.rootView = timeline(history, jump: 1, clearance: 72)
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         XCTAssertEqual(table.rect(ofRow: 0).height, 72, accuracy: 1)
         XCTAssertEqual(table.rect(ofRow: 1).minY - scroll.contentView.bounds.minY, 72, accuracy: 1)
     }
@@ -1129,7 +1114,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         for width: CGFloat in [860, 540] {
             window.setContentSize(.init(width: width, height: 800))
             window.layoutIfNeeded()
-            await settleMainQueue()
+            await settleTimeline(in: window)
             host.layoutSubtreeIfNeeded()
             let cell = try XCTUnwrap(find(AppKitSharedMessageTextCell.self, in: host))
             let body = try XCTUnwrap(find(NativeTimelineTextView.self, in: cell))
@@ -1171,7 +1156,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         window.contentView = host
         for (expanded, width) in [(false, 500), (true, 500), (false, 340)] {
             host.rootView = timeline(expanded, width: CGFloat(width))
-            await settleMainQueue()
+            await settleTimeline(in: window)
             window.layoutIfNeeded()
             let table = try XCTUnwrap(descendant(host, NSTableView.self))
             let process = try XCTUnwrap(table.rowView(atRow: 2, makeIfNecessary: true))
@@ -1199,7 +1184,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.layoutIfNeeded()
-        await settleMainQueue()
+        await settleTimeline(in: window)
         func find(_ view: NSView) -> NSTableView? {
             if let table = view as? NSTableView { return table }
             return view.subviews.lazy.compactMap { find($0) }.first
@@ -5448,6 +5433,30 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         // Position/Binding publication is coalesced for 120ms by the coordinator.
         try? await Task.sleep(for: .milliseconds(150))
         await settleMainQueue()
+    }
+
+    // Two main-queue turns can't tell us whether a background renderer has
+    // installed the row yet. Wait for mounted bodies and their geometry, never
+    // for a particular scroll offset or for the assertion's expected content.
+    private func settleTimeline(in window: NSWindow, file: StaticString = #filePath, line: UInt = #line) async {
+        func hasWork(_ view: NSView) -> Bool {
+            if let cell = view as? AppKitSharedMessageTextCell { return cell.isPreparingBody }
+            if let table = view as? TelegramTimelineTableView, table.hasPendingRowPlan || table.hasPendingResize { return true }
+            return view.subviews.contains { hasWork($0) }
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        repeat {
+            await settleMainQueue()
+            window.layoutIfNeeded()
+            guard let root = window.contentView else { return XCTFail("Timeline detached", file: file, line: line) }
+            if !hasWork(root) {
+                await settleMainQueue()
+                window.layoutIfNeeded()
+                if !hasWork(root) { return }
+            }
+            try? await Task.sleep(for: .milliseconds(2))
+        } while ContinuousClock.now < deadline
+        XCTFail("Mounted timeline did not finish rendering", file: file, line: line)
     }
 
     private func settleMainQueue() async {

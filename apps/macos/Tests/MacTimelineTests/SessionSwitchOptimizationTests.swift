@@ -436,9 +436,17 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         // not replace it with a persisted user selection or an empty default.
         let router = AppTabRouter()
         router.pendingSessionId = ids[0]
-        let host = NSHostingView(rootView: UnifiedConsoleView()
-            .environmentObject(router)
-            .environmentObject(TabSidebarState(tab: .console)))
+        // The window owns the shared split. Mount the same sidebar slot and
+        // detail hierarchy as MainWindowContentView while keeping the test router.
+        let sidebar = TabSidebarState(tab: .console)
+        let outline = ConsoleOutlineProjectionStore(defaults: .standard)
+        let host = NSHostingView(rootView: ConsoleWindowSplitView(
+            mode: .sessionList, isActive: true, sharedSidebar: MainSidebar.shared
+        ) {
+            MainSidebarSlot(tab: .console)
+        } detail: {
+            UnifiedConsoleView(outlineProjectionStore: outline).environmentObject(router).environmentObject(sidebar)
+        })
         host.sizingOptions = []
         window.contentView = host
         window.orderBack(nil)
@@ -497,10 +505,15 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             if let previousSort { defaults.set(previousSort, forKey: sortKey) }
             else { defaults.removeObject(forKey: sortKey) }
         }
-        defaults.set(previousSort == "name" ? "updated" : "name", forKey: sortKey)
+        // The outline now lives in its own host. The preference must reach
+        // that host without causing the window's outer split to be replaced.
+        let nextSort = previousSort == "name" ? "updated" : "name"
+        let previousCount = outline.computationCount
+        defaults.set(nextSort, forKey: sortKey)
         pump(0.4)
-        XCTAssertGreaterThan(splitController.contentUpdateCount, before,
-            "A genuine shared preference change must still reach the pane roots")
+        XCTAssertGreaterThan(outline.computationCount, previousCount)
+        XCTAssertEqual(outline.preparedKey?.sort.rawValue, nextSort)
+        XCTAssertEqual(splitController.contentUpdateCount, before)
         XCTAssertEqual(editor()?.string, "first session draft")
         XCTAssertEqual(client.sessionSelectionController.selectedSessionID, ids[0])
     }
