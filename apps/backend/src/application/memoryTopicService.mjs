@@ -1,5 +1,6 @@
 import { cosineSimilarity, localBagOfWordsEmbedder } from "./hubService.mjs";
 import { MEMORY_TOPICS, MEMORY_CONTEXTS } from "./memoryTaxonomy.mjs";
+import { memoryMessageProfile } from "./memoryMessageProfile.mjs";
 
 const TOPICS = new Set(MEMORY_TOPICS);
 const CONTEXTS = new Set(MEMORY_CONTEXTS);
@@ -19,13 +20,10 @@ export class MemoryTopicService {
     const text = String(message ?? "").trim().slice(0, 8192);
     const previous = session?.id ? this.store.getSessionMemoryTopics(session.id)?.profile : null;
     const profile = this.#decision(text, previous).profile;
-    if (profile.contexts.length || !text) return profile;
-    const startsDevelopment = /^(?:请|现在|可以|直接|帮我|开始|继续|着手|先|\s)*(?:开发|写代码|修改代码|调试|修复\s*bug)|^(?:please\s+)?(?:start coding|implement\b|debug\b|fix the bug\b)/iu.test(text);
-    const resumesWork = /^(?:开始|继续|接着做|开工|continue|resume)[。.!！\s]*$/iu.test(text);
-    if (startsDevelopment || (resumesWork && session?.projectId && this.store.getProject?.(session.projectId)?.profile === "software")) {
-      return { ...profile, contexts: ["development"] };
-    }
-    return profile;
+    return memoryMessageProfile(text, profile, {
+      projectProfile: session?.projectId ? this.store.getProject?.(session.projectId)?.profile : null,
+      personalChat: session?.sessionKind === "assistantChat"
+    });
   }
 
   requestUpdate(session, message, requestId = null) {

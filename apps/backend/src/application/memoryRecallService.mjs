@@ -1,8 +1,44 @@
 import { preferenceQuery, selectPreferences } from "./preferenceSelection.mjs";
+import { parseMemoryClassification } from "./memoryTaxonomy.mjs";
 const TRUSTED_SOURCE_TYPES = new Set(["user", "system", "consolidated", "pre_compaction"]);
 const DEFAULT_STARTUP_LIMIT = 8;
 const DEFAULT_TURN_LIMIT = 5;
 const AUDIT_CANDIDATE_PREVIEW_LIMIT = 20;
+const PERSONAL_FACT_LIMIT = 3;
+const PERSONAL_FACT_BYTES = 3 * 1024;
+
+function matchesPersonalFact(memory, profile) {
+  if (memory.kind !== "fact" || !["global", "agent"].includes(memory.owner_type)) return false;
+  const { primaryTopic, secondaryTopics, appliesTo } = parseMemoryClassification(memory);
+  if (!Array.isArray(appliesTo) || !Array.isArray(secondaryTopics)) return false;
+  const contextMatch = appliesTo.some(context => context !== "all" && profile.contexts.includes(context));
+  if (appliesTo.length && !contextMatch && !appliesTo.includes("all")) return false;
+  // A manually saved fact can specify applicability without a topic.
+  if (!primaryTopic && !secondaryTopics.length) return contextMatch;
+  return primaryTopic === profile.personalTopic || secondaryTopics.includes(profile.personalTopic);
+}
+
+// Exact matches keep their slots. Only fill otherwise empty slots with a few
+// active facts for a personal request, never with rules or a whole profile.
+function selectRecall(ranked, limit, { personalChat, profile }) {
+  const selected = ranked.filter(entry => entry.score >= 0.18).slice(0, limit).map(entry => entry.memory);
+  const topicFactIds = [];
+  if (personalChat && profile?.personalTopic && selected.length < limit) {
+    const seen = new Set(selected.map(memory => memory.content.trim()));
+    let remaining = PERSONAL_FACT_BYTES;
+    for (const { memory } of ranked) {
+      if (selected.length >= limit || topicFactIds.length >= PERSONAL_FACT_LIMIT) break;
+      if (!matchesPersonalFact(memory, profile)) continue;
+      const text = memory.content.trim(), bytes = Buffer.byteLength(memory.content);
+      if (!text || seen.has(text) || bytes > remaining) continue;
+      remaining -= bytes;
+      seen.add(text);
+      topicFactIds.push(memory.id);
+      selected.push(memory);
+    }
+  }
+  return { selected, topicFactIds };
+}
 
 export class MemoryRecallService {
   constructor({ store, hubService, clock = () => new Date().toISOString() } = {}) {
@@ -22,7 +58,7 @@ export class MemoryRecallService {
       && !(options.preferencesHandled && memory.kind === "preference"));
     const ranked = intent && !isGreeting(intent) ? await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding: options.deepRecall === true, profile: options.profile }) : [];
-    const selected = ranked.filter((entry) => entry.score >= 0.18).slice(0, limit).map((entry) => entry.memory);
+    const { selected, topicFactIds } = selectRecall(ranked, limit, options);
     return this.recordDecision({
       sessionId: scope.sessionId,
       phase: "startup",
@@ -31,7 +67,7 @@ export class MemoryRecallService {
       candidates,
       selected,
       scope,
-      diagnostics: { pendingReviewCount: pendingReviewCount(visible), profile: options.profile ?? null },
+      diagnostics: { pendingReviewCount: pendingReviewCount(visible), profile: options.profile ?? null, topicFactIds },
       touch: false
     });
   }
@@ -63,9 +99,7 @@ export class MemoryRecallService {
       && !(options.preferencesHandled && memory.kind === "preference"));
     const ranked = await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding, profile: options.profile });
-    const selected = ranked.filter((entry) => entry.score >= 0.18)
-      .slice(0, boundedLimit(options.limit, DEFAULT_TURN_LIMIT, 12))
-      .map((entry) => entry.memory);
+    const { selected, topicFactIds } = selectRecall(ranked, boundedLimit(options.limit, DEFAULT_TURN_LIMIT, 12), options);
     const degraded = deepRequested && !allowEmbedding;
     return this.recordDecision({
       sessionId: scope.sessionId,
@@ -77,7 +111,7 @@ export class MemoryRecallService {
       selected,
       scope,
       diagnostics: { ...trigger, deepRequested, degraded, pendingReviewCount: pendingReviewCount(visible),
-        profile: options.profile ?? null },
+        profile: options.profile ?? null, topicFactIds },
       touch: false
     });
   }

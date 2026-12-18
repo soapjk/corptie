@@ -101,6 +101,7 @@ export class ProjectChatContextService {
         { id: "project-snapshot", prompt: `Project snapshot:\n${raw}`, reusable: true }
       ],
       projectId: project.id,
+      projectProfile: project.profile,
       generatedAt: snapshot.generatedAt,
       characters: prompt.length,
       utf8Bytes: encoder.encode(prompt).byteLength,

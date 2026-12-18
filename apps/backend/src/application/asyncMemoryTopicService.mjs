@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cosineSimilarity, localBagOfWordsEmbedder } from "./hubService.mjs";
 import { MEMORY_TOPICS, MEMORY_CONTEXTS } from "./memoryTaxonomy.mjs";
+import { memoryMessageProfile } from "./memoryMessageProfile.mjs";
 import { knowledgeCommand, requireKnowledgeStore } from "./knowledgeCommandPort.mjs";
 
 // Bounded host scheduling/model execution. Reservations and profile CAS belong
@@ -57,10 +58,9 @@ export class AsyncMemoryTopicService {
     const snapshot = await this.store.readMemoryTopicSnapshot(session.id);
     const text = String(message ?? "").trim().slice(0, 8192);
     const profile = decision(text, snapshot.profile, this.clock()).profile;
-    if (profile.contexts.length || !text) return profile;
-    const starts = /^(?:请|现在|可以|直接|帮我|开始|继续|着手|先|\s)*(?:开发|写代码|修改代码|调试|修复\s*bug)|^(?:please\s+)?(?:start coding|implement\b|debug\b|fix the bug\b)/iu.test(text);
-    const resumes = /^(?:开始|继续|接着做|开工|continue|resume)[。.!！\s]*$/iu.test(text);
-    return starts || resumes && snapshot.project?.profile === "software" ? { ...profile, contexts: ["development"] } : profile;
+    return memoryMessageProfile(text, profile, {
+      projectProfile: snapshot.project?.profile, personalChat: session.sessionKind === "assistantChat"
+    });
   }
   async requestUpdate(session, message, requestId = null) {
     if (this.closed || !session?.id) return;

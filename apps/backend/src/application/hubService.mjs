@@ -37,6 +37,18 @@ function matchScore(content, terms) {
   return hit / terms.length;
 }
 
+function matchesMemoryKeyword(intent, value) {
+  const keyword = normalizeMemoryLexicalText(value);
+  if (keyword.length < 2 || !/[\p{L}\p{N}]/u.test(keyword)) return false;
+  // Identifiers may sit next to Chinese words. "Go" inside "Google" is not a hit.
+  for (let i = intent.indexOf(keyword); i >= 0; i = intent.indexOf(keyword, i + 1)) {
+    if (/^\w/.test(keyword) && /\w/.test(intent.charAt(i - 1))) continue;
+    if (/\w$/.test(keyword) && /\w/.test(intent.charAt(i + keyword.length))) continue;
+    return true;
+  }
+  return false;
+}
+
 function chineseMatchScore(content, intent) {
   const normalize = (value) => normalizeMemoryLexicalText(value)
     .replace(/验证|校验|检验|检查/g, "测试")
@@ -223,16 +235,14 @@ export class HubService {
       }
       const lexical = Math.max(matchScore(m.content, terms), chineseMatchScore(m.content, intent));
       // 语义优先；无语义时纯关键词；两者取高者再乘置信度。
-      const raw = Math.max(semantic, lexical);
       const topics = [m.primary_topic, ...safeArray(m.secondary_topics_json)];
       const sameTopic = topics.some((topic) => profileTopics.has(topic));
       const topicFactor = profileTopics.size && topics.some(Boolean) ? (sameTopic ? 1.1 : 0.4) : 1;
-      const keywords = safeArray(m.keywords_json);
-      const keywordFactor = keywords.some((word) => {
-        const keyword = normalizeMemoryLexicalText(word);
-        return keyword.length > 0 && lexicalIntent.includes(keyword);
-      }) ? 1.1 : 1;
-      results.push({ memory: m, score: raw * topicFactor * keywordFactor * Number(m.confidence ?? 0.5) });
+      // A saved keyword can be an alias absent from the prose. Multiplying a
+      // zero text score would lose it even on an exact match.
+      const keywordHit = safeArray(m.keywords_json).some(word => matchesMemoryKeyword(lexicalIntent, word));
+      const raw = Math.max(semantic, lexical, keywordHit ? 0.4 : 0);
+      results.push({ memory: m, score: raw * topicFactor * (keywordHit ? 1.1 : 1) * Number(m.confidence ?? 0.5) });
     }
     return results;
   }

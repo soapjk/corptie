@@ -17,6 +17,9 @@ import { AgentContextService } from "../src/application/agentContextService.mjs"
 import { createCollaborationProviderOptions } from "../src/adapters/collaborationProviderOptions.mjs";
 import { AsyncHubService } from "../src/application/asyncHubService.mjs";
 import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
+import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicService.mjs";
+import { reviewExtractedMemory } from "../src/application/memoryOperationService.mjs";
+import { memoryMessageProfile } from "../src/application/memoryMessageProfile.mjs";
 import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 
 async function fixture() {
@@ -320,11 +323,112 @@ function recallDispatchPorts(seed) {
 }
 
 async function drainDispatchAudits(store) {
-  for (let count = 0; await store.hasDispatchAuditWork(); count++) {
-    assert.ok(count < 1000, "audit worker made no progress");
-    await store.projectDispatchAudit();
+  // Standalone sends return before staging and settlement finish. An empty
+  // snapshot while either write is in flight does not mean the drain is done.
+  for (let count = 0; count < 1000; count++) {
+    const idle = store.writerIdle;
+    if (await store.query("hasDispatchAuditWork", [], { fresh: true })) await store.projectDispatchAudit();
+    else if (idle && store.writerIdle) return;
   }
+  assert.fail("audit worker made no progress");
 }
+
+test("prepared Chat dispatch supplies relevant facts on the first personal question and projects accepted hits", async () => {
+  const f = await fixture();
+  let topics;
+  try {
+    const id = "session:personal";
+    f.store.createSession({ id, title: id, provider: "test-provider",
+      status: "complete", sessionKind: "assistantChat", agentId: f.scope.agentId });
+    f.store.createLogicalSessionRoute({ logicalSessionId: "logical:personal", legacySessionId: id,
+      providerId: "test-provider", providerThreadId: id, providerSessionId: id, sessionName: id, boundCwd: f.directory });
+    const save = (content, fields = {}) => memory(f.store, { ownerType: "global", ownerId: "user:local",
+      primaryTopic: "fitness_health", content, ...fields });
+    const active = save("运动目标是维持体型。", { appliesTo: ["fitness"] });
+    const roleFact = save("固定周六参加长跑。", { ownerType: "agent", ownerId: f.scope.agentId,
+      primaryTopic: null, appliesTo: ["fitness"] });
+    const preference = save("建议分两餐安排。", {
+      kind: "preference", appliesTo: ["fitness"], deliveryMode: "applicable_preference" });
+    const pending = save("体重记录需复核。", { primaryTopic: "personal", secondaryTopics: ["fitness_health"],
+      appliesTo: ["personal", "fitness"], promotionStatus: "candidate", trustLevel: "untrusted", sourceType: "extracted" });
+    const restricted = [pending, save("已撤回。", { revokedAt: new Date().toISOString() }),
+      save("未受信。", { trustLevel: "untrusted" }), save("已过期。", { expiresAt: "2020-01-01T00:00:00Z" }),
+      save("项目专用。", { ownerType: "project", ownerId: f.scope.projectId }),
+      save("只限投资。", { appliesTo: ["finance"] }), save("养有一只宠物。", { primaryTopic: "personal" }),
+      save("按需规则。", { kind: "preference" })];
+    const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
+    topics = new AsyncMemoryTopicService({ store });
+    const reference = await sessionBindingRepository.resolve(id);
+    const service = createSessionApplicationComposition({
+      store, sessionBindingRepository, agentProviderRegistry: {}, memoryRecallService: recallService,
+      memoryTopicService: topics, resolveContextReferences: async () => null, mcpAssignmentRevisionForAgent: () => null
+    });
+    const prepare = () => service.resolveMessageContext(reference, { preparingOrdinary: true });
+    const assemble = await prepare();
+    const records = [];
+    const request = { message: "我一天吃多少合适？", source: { type: "remote-client" } };
+    const first = await assemble({ ...request, dispatchAuditRecords: records });
+    for (const entry of [active, roleFact, preference]) assert.ok(first.prompt.includes(entry.content));
+    for (const entry of restricted) assert.ok(!first.prompt.includes(entry.content));
+    assert.equal(first.memoryRecall.phase, "startup");
+    assert.deepEqual(new Set(records.find(r => r.phase === "startup").diagnostics.topicFactIds),
+      new Set([active.id, roleFact.id]));
+    await store.stageStandaloneMemoryAudit(id, records);
+    await drainDispatchAudits(store);
+    assert.equal(f.store.listSessionMemoryHits(id).length, 0);
+    await store.settleStandaloneMemoryAudit(id, records.map(record => record.id), "provider_accepted");
+    await drainDispatchAudits(store);
+    assert.deepEqual(new Set(f.store.listSessionMemoryHits(id).map(hit => hit.memoryId)),
+      new Set([active.id, roleFact.id, preference.id]));
+    assert.equal(f.store.getMemory(active.id).usage_count, 1);
+    assert.equal(f.store.getMemory(pending.id).usage_count, 0);
+
+    // Classification can finish after the published assembly was prepared.
+    topics.rememberProfile(id, { topics: ["fitness_health"], contexts: ["fitness"], keywords: [] });
+    const followup = await assemble({ ...request, message: "继续", dispatchAuditRecords: [] });
+    assert.ok(followup.prompt.includes(preference.content));
+    const personal = await assemble({ ...request, message: "那我呢？", dispatchAuditRecords: [] });
+    assert.ok(personal.prompt.includes(active.content));
+    const switched = await assemble({ ...request, message: "帮我调试后端代码", dispatchAuditRecords: [] });
+    for (const entry of [active, roleFact, preference]) assert.ok(!switched.prompt.includes(entry.content));
+    const channel = await assemble({ ...request, source: { type: "session_channel" }, dispatchAuditRecords: [] });
+    assert.ok(!channel.prompt.includes(active.content));
+
+    reviewExtractedMemory(f.store, pending.id, { action: "confirm", expectedVersion: pending.version, actorId: "user:test" });
+    const confirmed = await (await prepare())({ ...request, dispatchAuditRecords: [] });
+    assert.equal(confirmed.memoryRecall.phase, "turn");
+    assert.ok(confirmed.prompt.includes(pending.content));
+  } finally {
+    await topics?.close();
+    await f.store.close();
+    await rm(f.directory, { recursive: true, force: true });
+  }
+});
+
+test("supplemental facts respect the ordinary limit, byte budget and explicit search semantics", async () => {
+  const f = await fixture();
+  try {
+    const service = new MemoryRecallService({ store: f.store, hubService: new HubService({ store: f.store }) });
+    const intent = "Plan my workouts";
+    const profile = memoryMessageProfile(intent, null, { personalChat: true });
+    const options = { intent, profile, personalChat: true };
+    const add = content => memory(f.store, { content, primaryTopic: "fitness_health" });
+    const oversized = add("资料".repeat(600));
+    for (let i = 0; i < 6; i++) add("活动 " + i);
+    add("活动 0");
+    const hit = add("Plan my workouts on weekends.");
+    const first = await service.startup(f.scope, options);
+    assert.equal(first.selectedIds[0], hit.id);
+    assert.equal(first.diagnostics.topicFactIds.length, 3);
+    assert.equal(new Set(first.memories.map(m => m.content)).size, 4);
+    assert.ok(!first.selectedIds.includes(oversized.id));
+    assert.deepEqual((await service.turn(intent, f.scope, { ...options, limit: 1 })).selectedIds, [hit.id]);
+    assert.deepEqual((await service.explicitSearch(intent, f.scope)).selectedIds, [hit.id]);
+    for (const greeting of ["", "你好"]) {
+      assert.deepEqual((await service.startup(f.scope, { ...options, intent: greeting })).memories, []);
+    }
+  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
+});
 
 test("opening a v24 database without preference indexes backfills existing rules before message dispatch", async () => {
   const f = await fixture();

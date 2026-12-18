@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MemoryTopicService } from "../src/application/memoryTopicService.mjs";
+import { memoryMessageProfile } from "../src/application/memoryMessageProfile.mjs";
 
 test("session topics change with conversation while short follow-ups reuse the current classification", async () => {
   let profile = null;
@@ -36,6 +37,32 @@ test("cold start recognizes an explicit development request without a model call
   assert.deepEqual(service.profileForMessage(session, "开始开发").contexts, ["development"]);
   assert.deepEqual(service.profileForMessage(session, "继续").contexts, ["development"]);
   assert.deepEqual(service.profileForMessage(session, "帮我看看晚餐菜单").contexts, []);
+});
+
+test("current intent selects a local context without carrying personal facts across topic changes", () => {
+  const cold = { topics: [], contexts: [], keywords: [] };
+  const prior = { topics: ["programming"], contexts: ["development"], keywords: ["OldProject"] };
+  const direct = { personalChat: true };
+  for (const [message, topic] of [
+    ["我一天吃多少合适？", "fitness_health"], ["Plan my workouts", "fitness_health"],
+    ["你还记得我家养了什么吗", "personal"], ["What do you remember about me?", "personal"],
+    ["我的投资怎么分配？", "finance"], ["帮我安排学习计划", "learning_creative"]
+  ]) {
+    const current = memoryMessageProfile(message, prior, direct);
+    assert.equal(current.personalTopic, topic, message);
+    assert.deepEqual(current.keywords, []);
+    assert.equal(memoryMessageProfile(message, cold).personalTopic, undefined);
+  }
+  const previous = { contexts: ["fitness"], topics: ["fitness_health"], keywords: ["previous"] };
+  const technical = memoryMessageProfile("帮我调试健身应用的后端代码", previous, direct);
+  assert.deepEqual(technical, { topics: ["programming"], contexts: ["development"], keywords: [] });
+  assert.equal(memoryMessageProfile("蛋白质是什么？", cold, direct).personalTopic, undefined);
+  assert.equal(memoryMessageProfile("明天天气怎么样？", previous, direct).personalTopic, undefined);
+  assert.equal(memoryMessageProfile("我想开发一个健身 App", previous, direct).personalTopic, undefined);
+  assert.equal(memoryMessageProfile("我家猫每天吃多少？", previous, direct).personalTopic, "personal");
+  assert.equal(memoryMessageProfile("那我呢？", previous, direct).personalTopic, "fitness_health");
+  assert.equal(memoryMessageProfile("那我呢？", prior, direct).personalTopic, undefined);
+  assert.deepEqual(memoryMessageProfile("继续", previous, direct), previous);
 });
 function queuedFixture(classify, options = {}) {
   const profiles = new Map();
