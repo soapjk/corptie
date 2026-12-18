@@ -163,6 +163,84 @@ struct ComposerShellMetricsTests {
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
+    @Test @MainActor func compactCreationPermissionStaysIconOnlyEvenWithRoomForTheCaption() {
+        func size(_ selection: ComposerPermissionChoice?, compact: Bool, unavailable: String? = nil) -> CGSize {
+            let menu = ComposerPermissionMenu(selection: selection, disabled: false, unavailableReason: unavailable) { _ in }
+                .environment(\.compactCreationControls, compact)
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+            return NSHostingView(rootView: menu).fittingSize
+        }
+        let hitSize = CGSize(width: 44, height: 44)
+        for permission in ComposerPermissionChoice.choices {
+            #expect(size(permission, compact: true) == hitSize)
+        }
+        #expect(size(nil, compact: true, unavailable: "权限不可用") == hitSize)
+        let workspace = ComposerPermissionChoice(sandbox: "workspace-write", approval: "on-request")
+        #expect(size(workspace, compact: false).width > hitSize.width)
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    @MainActor func compactCreationFitsPhoneWidthsWithoutRemountingTheEditor(scheme: ColorScheme) {
+        let mounts = Mounts()
+        let provider = ClientCatalogProvider(workspaceProvider: "engine", name: "Engine", available: true,
+            models: true, serviceTier: true, permissions: true)
+        func composer(width: CGFloat, compact: Bool, quotaWidth: CGFloat) -> some View {
+            ConversationCreationComposer(destinationID: 0, providers: [provider],
+                selection: .init(providerId: provider.id, model: String(repeating: "Long model ", count: 10),
+                                 reasoningLevel: "xhigh", serviceTier: "fast"),
+                catalog: nil, permission: .init(sandbox: "workspace-write", approval: "on-request"),
+                selectPermission: { _ in }, load: { _, _ in throw CancellationError() }, select: { _, _ in },
+                addImages: {}, importing: false, canSend: true, busy: false, submit: {}) {
+                    ConversationCreationEditor { EditorProbe(mounts: mounts) } attachments: { EmptyView() }
+                } usage: {
+                    // Reserve the difference between the Mac and iOS add/send targets.
+                    Color.clear.frame(width: quotaWidth + 2 * (44 - ComposerShellMetrics.actionHitEdge), height: 44)
+                }
+                .environment(\.compactCreationControls, compact)
+                .environment(\.colorScheme, scheme)
+                .environment(\.locale, Locale(identifier: "zh-Hans"))
+                .padding(.horizontal, 16)
+                .frame(width: width)
+        }
+        let host = NSHostingView(rootView: composer(width: 390, compact: true, quotaWidth: 44))
+        func height(_ width: CGFloat, compact: Bool = true, quotaWidth: CGFloat = 44) -> CGFloat {
+            host.rootView = composer(width: width, compact: compact, quotaWidth: quotaWidth)
+            let size = host.fittingSize
+            host.setFrameSize(size)
+            host.layoutSubtreeIfNeeded()
+            #expect(abs(size.width - width) < 1)
+            return size.height
+        }
+        let oneRow = height(736, compact: false)
+        for width: CGFloat in [430, 390, 375, 350] {
+            #expect(height(width) == oneRow)
+        }
+        #expect(height(390, quotaWidth: 80) == oneRow)
+        #expect(height(320, quotaWidth: 80) > oneRow)
+        #expect(height(375, compact: false) > oneRow)
+        #expect(height(390) == oneRow)
+        #expect(mounts.count == 1)
+    }
+
+    @Test @MainActor func compactCreationDestinationKeepsTouchHeightForEmptyAndLongRoles() {
+        let name = String(repeating: "很长的角色名称", count: 10)
+        let expectedHeight: CGFloat = 100 + 44 + 4
+        for roles in [[], [name], [name, "Reviewer"]] {
+            let surface = ConversationCreationSurface { EmptyView() } composer: {
+                Color.clear.frame(height: 100)
+            } destination: {
+                ConversationCreationDestination(roles: roles, id: \.self, name: \.self, selected: roles.first,
+                    select: { _ in }) { _, size in
+                        Color.clear.frame(width: size, height: size)
+                    } project: {
+                        CreationProjectButton(String(repeating: "Host / Project ", count: 12), presented: .constant(false))
+                    }
+            } notice: { EmptyView() }
+            let host = NSHostingView(rootView: surface.environment(\.compactCreationControls, true).frame(width: 288))
+            #expect(host.fittingSize.height == expectedHeight)
+        }
+    }
+
     @Test @MainActor func composerUsageSharesToolbarWhileStatusStaysAboveEditor() throws {
         let mounts = Mounts()
         let queue = ClientMessageQueueState(sessionID: "s")

@@ -33,6 +33,7 @@ struct ConversationControlFill: ShapeStyle {
 public struct CorptieButtonStyle: ButtonStyle {
     fileprivate enum Kind { case primary, action, attribute, embedded, destructive }
     fileprivate let kind: Kind
+    private let minimumHitSize: CGFloat?
 
     @Environment(\.controlSize) private var size
     @Environment(\.colorScheme) private var scheme
@@ -41,7 +42,10 @@ public struct CorptieButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    fileprivate init(_ kind: Kind) { self.kind = kind }
+    fileprivate init(_ kind: Kind, minimumHitSize: CGFloat? = nil) {
+        self.kind = kind
+        self.minimumHitSize = minimumHitSize
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
         ControlHover { hovered in
@@ -91,6 +95,7 @@ public struct CorptieButtonStyle: ButtonStyle {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1)) { content in
                 content.scaleEffect(prominent && pressed && !reduceMotion ? 0.98 : 1)
             }
+            .frame(minWidth: minimumHitSize, minHeight: minimumHitSize)
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.45)
             .focusEffectDisabled()
@@ -102,6 +107,9 @@ public extension ButtonStyle where Self == CorptieButtonStyle {
     static var corptieAction: Self { Self(.action) }
     static var corptieDestructive: Self { Self(.destructive) }
     static var corptieAttribute: Self { Self(.attribute) }
+    internal static func corptieAttribute(minimumHitSize: CGFloat?) -> Self {
+        Self(.attribute, minimumHitSize: minimumHitSize)
+    }
     /// For labels with existing hit areas, such as square save and folder buttons.
     static var corptieEmbedded: Self { Self(.embedded) }
 }

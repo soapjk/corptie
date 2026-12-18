@@ -275,6 +275,46 @@ extension ProjectPickerIntegrationTests {
         return view.subviews.flatMap { scrolls($0) }
     }
 
+    func testCompactCreationKeepsLongProjectAndRoleSeparatelyAccessible() async throws {
+        _ = NSApplication.shared
+        let restore = enableAccessibility()
+        defer { restore() }
+        let role = String(repeating: "移动端开发工程师", count: 6)
+        let project = String(repeating: "Remote Host / Project", count: 5)
+        var opened = false
+        let view = ConversationCreationDestination(roles: [role], id: \.self, name: \.self, selected: role,
+            select: { _ in XCTFail("Opening the project picker changed the role") }) { _, size in
+                Color.clear.frame(width: size, height: size)
+            } project: {
+                CreationProjectButton(project, presented: Binding(get: { opened }, set: { opened = $0 }))
+            }
+            .environment(\.compactCreationControls, true)
+            .frame(width: 268)
+        let owner = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 268, height: 44),
+                             styleMask: .borderless, backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        owner.contentView = NSHostingView(rootView: view)
+        defer { owner.close() }
+        owner.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(80))
+        let controls = buttons(owner)
+        let roleButton = try XCTUnwrap(controls.first { attribute($0, "accessibilityValue") as? String == role })
+        let projectButton = try XCTUnwrap(controls.first { name($0) == project })
+        func frame(_ node: NSObject) throws -> CGRect {
+            try XCTUnwrap((attribute(node, "accessibilityFrame") as? NSValue)?.rectValue)
+        }
+        let left = try frame(projectButton), right = try frame(roleButton)
+        XCTAssertTrue(left.intersection(right).isEmpty)
+        for rect in [left, right] {
+            XCTAssertGreaterThanOrEqual(rect.width, 44)
+            XCTAssertEqual(rect.height, 44, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(rect.minX, owner.frame.minX - 1)
+            XCTAssertLessThanOrEqual(rect.maxX, owner.frame.maxX + 1)
+        }
+        try activate(projectButton)
+        XCTAssertTrue(opened)
+    }
+
     func testLeadingPickerPlacementFallsBackInsideTheScreen() {
         let screen = CGRect(x: -1000, y: 40, width: 900, height: 700)
         let anchor = CGRect(x: -840, y: 150, width: 94, height: 27)
