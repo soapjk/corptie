@@ -5,29 +5,41 @@ import AppKit
 import UIKit
 #endif
 
-/// Keeping a single clipped strip lets a reversal retarget an in-flight slide.
-/// Its intrinsic width is independent of the selected label.
+enum ReasoningMotion {
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.16)
+    }
+}
+
+/// Only the active label participates in layout. The offscreen rows can be
+/// wider without reserving that space in the surrounding toolbar.
 struct ComposerReasoningIndicator: View {
     let value: String
     let labels: [String]
     let height: CGFloat
+    let fontSize: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if (2...16).contains(labels.count), let index = labels.firstIndex(of: value) {
-            VStack(spacing: 0) {
-                ForEach(labels.indices, id: \.self) { i in
-                    Text(verbatim: labels[i]).lineLimit(1).frame(height: height)
+            Text(verbatim: value)
+                .lineLimit(1)
+                .hidden()
+                .frame(minWidth: 2 * fontSize, minHeight: height, maxHeight: height)
+                .overlay(alignment: .top) {
+                    VStack(spacing: 0) {
+                        ForEach(labels.indices, id: \.self) { i in
+                            Text(verbatim: labels[i]).lineLimit(1).frame(height: height)
+                        }
+                    }
+                    .fixedSize()
+                    .offset(y: -height * CGFloat(index))
+                    .id(labels)
                 }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .offset(y: -height * CGFloat(index))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: index)
-            .frame(height: height, alignment: .top)
-            .clipped()
-            .id(labels)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: value))
+                .clipped()
+                .animation(ReasoningMotion.animation(reduceMotion: reduceMotion), value: index)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: value))
         } else {
             Text(verbatim: value)
         }
@@ -47,7 +59,9 @@ struct ReasoningWheelDelta {
             guard abs(distance) >= 24 else { return nil }
             distance = 0
         }
-        return y > 0 ? 1 : -1
+        // Positive native deltas move content down. The strip moves down
+        // when its index decreases. The OS already applies natural scrolling.
+        return y > 0 ? -1 : 1
     }
 }
 
@@ -59,17 +73,23 @@ public extension View {
 
 private struct ReasoningWheelModifier: ViewModifier {
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let active: Bool
     let step: (Int) -> Void
+
+    // Include the toolbar siblings in the same layout transaction as the label.
+    private func move(_ direction: Int) {
+        withAnimation(ReasoningMotion.animation(reduceMotion: reduceMotion)) { step(direction) }
+    }
 
     func body(content: Content) -> some View {
         #if os(macOS)
         content.background {
-            if enabled && active { WheelReader(step: step) }
+            if enabled && active { WheelReader(step: move) }
         }
         #elseif os(iOS)
         if #available(iOS 18, *) {
-            content.gesture(PointerWheel(enabled: enabled && active, step: step))
+            content.gesture(PointerWheel(enabled: enabled && active, step: move))
         } else { content }
         #else
         content

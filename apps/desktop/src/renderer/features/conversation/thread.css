@@ -90,10 +90,14 @@ audio {max-width:100%;height:34px}
 .tools .icon {border-radius:50%}
 .tools .model {font-size:12px;min-width:0;max-width:60%;height:28px;padding:0 7px;border-radius:8px}
 .tools .model[data-popup-open] {background:var(--selection);color:var(--ink)}
-.model .reasoning {flex:none;font-size:11px;color:var(--soft);height:16px;line-height:16px;overflow:hidden}
-.model .level-strip {display:grid;text-align:center}
+.model .reasoning {position:relative;flex:none;font-size:11px;color:var(--soft);height:16px;line-height:16px;overflow:hidden;
+  text-align:center;white-space:nowrap;width:max-content;min-width:2em;max-width:50%}
+.model .reasoning[data-short=true] {width:2em}
+.model .reasoning:has(.level-strip)::before {content:attr(aria-label);visibility:hidden}
+.model .level-strip {position:absolute;top:0;left:50%;translate:-50% 0;display:grid;text-align:center}
 .model .level-strip > span {height:16px;white-space:nowrap}
 @media (prefers-reduced-motion:no-preference) {
+  .model .reasoning {interpolate-size:allow-keywords;transition:width 160ms ease-out}
   .model .level-strip {transition:transform 160ms ease-out}
 }
 .model-position {z-index:12;-webkit-app-region:no-drag}

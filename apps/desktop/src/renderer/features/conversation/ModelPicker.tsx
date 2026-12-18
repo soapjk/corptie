@@ -130,7 +130,7 @@ export function ModelPicker(props: Props) {
   const index = badgeState.levels.indexOf(level ?? '')
   const model = actions.model ?? actions.provider ?? (live ? '设备默认' : '连接中')
   const badge = <><Cpu size={14}/><span className="clip">{model}</span>
-    {level && <span className="reasoning" aria-label={levelName(level)}>
+    {level && <span className="reasoning" data-short={levelName(level).length <= 2} aria-label={levelName(level)}>
       {index < 0 || badgeState.levels.length > 16 ? levelName(level) :
         <span className="level-strip" aria-hidden style={{ transform: 'translateY(-' + index * 16 + 'px)' }}>
           {badgeState.levels.map(value => <span key={value}>{levelName(value)}</span>)}

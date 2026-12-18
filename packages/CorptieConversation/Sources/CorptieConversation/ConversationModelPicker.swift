@@ -97,6 +97,7 @@ public struct ConversationReasoningSlider: View {
     private let label: (String) -> String
     private let select: (String) -> Void
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var edit = ReasoningSliderEdit()
 
     public init(_ title: String, levels: [String], current: String?, defaultLevel: String? = nil,
@@ -142,7 +143,8 @@ public struct ConversationReasoningSlider: View {
     }
 
     private func commit(_ index: Int?) {
-        if enabled, let index { select(steps.values[index]) }
+        guard enabled, let index else { return }
+        withAnimation(ReasoningMotion.animation(reduceMotion: reduceMotion)) { select(steps.values[index]) }
     }
 }
 

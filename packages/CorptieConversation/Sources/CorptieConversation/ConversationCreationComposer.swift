@@ -127,16 +127,18 @@ public struct ConversationModelButton<Picker: View>: View {
                         .foregroundStyle(ComposerPalette.modelAccent)
                         .accessibilityLabel("Fast")
                 }
-                Group {
-                    if compact && hovered && step != nil && !reasoning.isEmpty {
-                        ComposerReasoningIndicator(value: reasoning, labels: reasoningLabels, height: 14)
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .minimumScaleFactor(0.45)
-                    } else if let logo { logo.resizable().interpolation(.high).scaledToFit() }
-                    else { Image(systemName: "cpu") }
+                if compact && hovered && step != nil && !reasoning.isEmpty {
+                    ComposerReasoningIndicator(value: reasoning, labels: reasoningLabels, height: 14, fontSize: 10)
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .accessibilityHidden(true)
+                } else {
+                    Group {
+                        if let logo { logo.resizable().interpolation(.high).scaledToFit() }
+                        else { Image(systemName: "cpu") }
+                    }
+                    .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
+                    .accessibilityHidden(true)
                 }
-                .frame(width: compact ? 14 : 18, height: compact ? 14 : 18)
-                .accessibilityHidden(true)
                 if !compact {
                     ComposerModelMenuLabel(modelLabel: model, reasoningShortLabel: reasoning, isBusy: busy,
                         maxWidth: maxWidth, showsSurface: false, presentation: .regular, reasoningLabels: reasoningLabels)

@@ -589,7 +589,8 @@ public struct ComposerModelMenuLabel: View {
                 .truncationMode(.tail)
             if !reasoningShortLabel.isEmpty {
                 ComposerReasoningIndicator(value: reasoningShortLabel, labels: reasoningLabels,
-                                           height: presentation == .regular ? 18 : 13)
+                                           height: presentation == .regular ? 18 : 13,
+                                           fontSize: presentation == .regular ? 13.5 : 9)
                     .font(presentation == .regular ? .system(size: 13.5, weight: .medium, design: .rounded)
                                                   : .system(size: 9, weight: .bold, design: .rounded))
                     .foregroundStyle(presentation == .regular ? Color.secondary : ComposerPalette.secondaryText)
