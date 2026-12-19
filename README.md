@@ -204,6 +204,10 @@ make mobile
 # 如有多台设备可指定设备：make mobile DEVICE="设备名或UDID"
 ```
 
+macOS 开发版需要 Apple Silicon 和有效的 Apple Development 证书。默认由 `codesign` 签名。如果无法唯一确定签名身份，请将所选证书的完整名称或指纹设为 `CORPTIE_APP_SIGNING_IDENTITY`。签名失败时不会改用临时签名。
+
+`make dev` 和 `make restart` 都运行签名的 **Corptie Development**，由 App 启动后端。首次运行会下载并校验项目固定版本的 Node。开发版默认在 `/Volumes/T9/CorptieData/development-launcher` 共享 `runtime/node/bin/node`，各工作树使用独立的应用副本、端口、偏好和数据。可通过 `CORPTIE_DEVELOPMENT_RUNTIME_ROOT` 指定另一处外接卷目录，所有工作树应使用同一位置。避免直接运行 `.build` 中的裸程序。开发版初次访问受保护资源时可能需要单独授权。
+
 更多开发脚本与高级配置说明，可查阅 [Makefile](Makefile) 与 [scripts](scripts) 目录。
 
 

@@ -66,7 +66,9 @@ After code changes, rebuild and restart the development app:
 scripts/dev-rebuild-restart.sh
 ```
 
-The rebuild entry point requires an external volume path and defaults to `/Volumes/T9/CorptieData/development-launcher`. Set `CORPTIE_DEVELOPMENT_RUNTIME_ROOT` to an actual `/Volumes/...` path on your Mac.
+The macOS development app requires Apple Silicon and a valid Apple Development certificate. If `codesign` cannot select a unique identity, set `CORPTIE_APP_SIGNING_IDENTITY` to the certificate's full name or fingerprint. Launch stops if signing fails.
+
+Both `make dev` and `make restart` run the signed **Corptie Development** app, which starts its own backend. The first launch downloads and verifies the pinned Node release. Worktrees share `runtime/node/bin/node` under `/Volumes/T9/CorptieData/development-launcher`, with separate app copies, ports, preferences and data. To use another external volume, set `CORPTIE_DEVELOPMENT_RUNTIME_ROOT` to the same `/Volumes/...` directory across worktrees. Avoid running the raw SwiftPM executable. The development app may need permission on first access to protected resources.
 
 To install the mobile development app, connect and unlock your iPhone or iPad, sign in to Xcode, trust the Mac, and enable Developer Mode:
 

@@ -5,7 +5,7 @@ repo_root="${0:A:h:h}"
 macos_dir="$repo_root/apps/macos"
 report_dir="${TMPDIR:-/private/tmp}/corptie-chat-timeline-benchmark"
 report_path="$report_dir/report.txt"
-binary="$macos_dir/.build/arm64-apple-macosx/release/CorptieMac"
+build_dir="$macos_dir/.build/arm64-apple-macosx/release"
 
 mkdir -p "$report_dir"
 swift build \
@@ -14,14 +14,12 @@ swift build \
   --build-system native \
   --sdk "$(xcrun --sdk macosx --show-sdk-path)"
 
-pkill -f "$repo_root/apps/macos/.build/.*/CorptieMac" 2>/dev/null || true
-CORPTIE_ENV=development \
+benchmark_pid="$(CORPTIE_ENV=development \
 CORPTIE_CHAT_PERFORMANCE_FIXTURE=standard \
 CORPTIE_CHAT_PERFORMANCE_STREAM=1 \
 CORPTIE_CHAT_UI_BATCH_INTERVAL_MS=100 \
 CORPTIE_CHAT_INITIAL_DISPLAY_WEIGHT=500 \
-"$binary" >"$report_dir/app.log" 2>&1 &
-benchmark_pid=$!
+bash "$repo_root/scripts/macos-development-runtime.sh" "$build_dir" "$report_dir/app.log")"
 
 cleanup() {
   kill "$benchmark_pid" 2>/dev/null || true
