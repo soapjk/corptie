@@ -7,10 +7,10 @@ import CorptieConversation
 /// Project avatar raster cache for the sidebar. Bytes are fetched once per
 /// (project, updatedAt), decoded and downsampled off the main actor, and the
 /// outline row only ever reads a ready `UIImage`. Missing / undecodable
-/// avatars fall back to the shared gradient + initials, exactly like macOS.
+/// avatars fall back to the shared initials renderer.
 @MainActor @Observable
 final class PadProjectAvatarStore {
-    /// Downsampled edge in pixels: 22pt @3x is 66px; 96px keeps a sharp squircle
+    /// Downsampled edge in pixels: 22pt @3x is 66px; 96px keeps a sharp icon
     /// without retaining the original raster.
     nonisolated static let thumbnailEdge: CGFloat = 96
 
@@ -68,24 +68,17 @@ final class PadProjectAvatarStore {
     }
 }
 
-/// Sidebar leaf: identical to macOS `ObjectiveAvatarView` body; only the raster origin differs.
 struct PadProjectAvatar: View {
     let project: ClientProject
     let size: CGFloat
     let image: UIImage?
+    var style: ObjectiveAvatarStyle = .project
 
     var body: some View {
         ObjectiveAvatarView(objectiveID: project.id, name: project.name, size: size,
-            picture: image.map { PadAvatarPicture(image: $0, edge: ObjectiveAvatarGeometry.displaySize(for: size)) })
+            picture: image.map {
+                Image(uiImage: $0).resizable().aspectRatio(contentMode: style == .projectCircle ? .fit : .fill)
+            }, style: style)
             .accessibilityHidden(true)
-    }
-}
-
-private struct PadAvatarPicture: View {
-    let image: UIImage
-    let edge: CGFloat
-    var body: some View {
-        Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
-            .frame(width: edge, height: edge)
     }
 }

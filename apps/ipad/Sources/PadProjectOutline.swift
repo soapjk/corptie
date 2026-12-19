@@ -386,6 +386,8 @@ struct PadProjectOutline: View {
                 }
                 .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
                 Menu {
+                    Button("视图", systemImage: "slider.horizontal.3") { choosingView = true }
+                        .accessibilityIdentifier("project-outline-view")
                     Button(showingArchived ? "返回活动会话" : "查看归档会话", systemImage: "archivebox") {
                         showingArchived.toggle()
                     }
@@ -406,6 +408,7 @@ struct PadProjectOutline: View {
                 } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                 .corptieIconMenuStyle()
                 .accessibilityLabel("更多")
+                .accessibilityIdentifier("project-outline-more")
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
             if showingArchived {
@@ -433,38 +436,27 @@ struct PadProjectOutline: View {
             .frame(width: 44, height: 44).background(Color.primary, in: Circle())
     }
 
-    private var phoneBottomBar: some View {
-        HStack(spacing: 10) {
-            if !showingArchived, let id = workspace.previousMobileTaskSession(connection),
-               let session = workspace.sessionsByID[id],
-               focusedProject == nil || session.projectId == focusedProject?.id {
-                Button { onOpenSession(id) } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "arrow.uturn.backward")
-                        Text("回到").foregroundStyle(.secondary)
-                        Text(session.title).fontWeight(.semibold).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 14).frame(minHeight: 44)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+    @ViewBuilder private var phoneBottomBar: some View {
+        if !showingArchived, let id = workspace.previousMobileTaskSession(connection),
+           let session = workspace.sessionsByID[id],
+           focusedProject == nil || session.projectId == focusedProject?.id {
+            Button { onOpenSession(id) } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.uturn.backward")
+                    Text("回到").foregroundStyle(.secondary)
+                    Text(session.title).fontWeight(.semibold).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }
-                .accessibilityIdentifier("project-outline-resume")
-            } else {
-                Spacer(minLength: 0)
+                .padding(.horizontal, 14).frame(minHeight: 44)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
             }
-            Button { choosingView = true } label: {
-                Label("视图", systemImage: "slider.horizontal.3")
-                    .fontWeight(.semibold).padding(.horizontal, 14).frame(minHeight: 44)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityIdentifier("project-outline-view")
+            .accessibilityIdentifier("project-outline-resume")
+            .buttonStyle(.corptieInline).font(.subheadline)
+            .padding(.horizontal, 16).padding(.vertical, 6)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .environment(\.layoutDirection, .leftToRight)
         }
-        .buttonStyle(.corptieInline).font(.subheadline)
-        .padding(.horizontal, 16).padding(.vertical, 6)
-        .background(Color(uiColor: .systemGroupedBackground))
-        .environment(\.layoutDirection, .leftToRight)
     }
 
     private var phoneViewOptions: some View {
@@ -790,7 +782,7 @@ struct PadProjectOutline: View {
     }
 
     private func phoneProjectIcon(_ project: ClientProject, size: CGFloat) -> some View {
-        PadProjectAvatar(project: project, size: size, image: projectAvatars.image(for: project))
+        PadProjectAvatar(project: project, size: size, image: projectAvatars.image(for: project), style: .projectCircle)
             .onChange(of: project.updatedAt, initial: true) { projectAvatars.ensure(project, connection: connection) }
     }
 
@@ -920,7 +912,7 @@ struct PadProjectOutline: View {
                     if !isPhone { ProjectOutlineDisclosureChevron(isExpanded: isExpanded) }
                     HStack(spacing: isPhone ? 7 : ProjectOutlineMetrics.rowSpacing) {
                         PadProjectAvatar(project: project, size: isPhone ? 28 : PadOutlineMetrics.avatarSize,
-                            image: projectAvatars.image(for: project))
+                            image: projectAvatars.image(for: project), style: isPhone ? .projectCircle : .project)
                         VStack(alignment: .leading, spacing: 2) {
                             ConsoleProjectTitle(title: project.displayName,
                             isWorking: workspace.processingProjectIDs.contains(project.id),
@@ -1308,7 +1300,8 @@ private struct PadHostProjectLabel: View {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         HStack(spacing: tablet ? ProjectOutlineMetrics.rowSpacing : nil) {
             PadProjectAvatar(project: project,
-                size: tablet ? PadOutlineMetrics.avatarSize : ProjectOutlineMetrics.headerIconSize, image: nil)
+                size: tablet ? PadOutlineMetrics.avatarSize : ProjectOutlineMetrics.headerIconSize, image: nil,
+                style: UIDevice.current.userInterfaceIdiom == .phone ? .projectCircle : .project)
             VStack(alignment: .leading, spacing: 2) {
                 Text(project.displayName)
                     .font(tablet ? PadOutlineMetrics.projectTitle : .body)

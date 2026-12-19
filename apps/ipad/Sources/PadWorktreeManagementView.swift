@@ -378,7 +378,7 @@ struct PadWorktreeManagementView: View {
             }.disabled(store.loading.contains(.repositories))
         } label: {
             HStack(spacing: 12) {
-                ObjectiveAvatarView(objectiveID: repository.id, name: repository.name, size: 38)
+                ObjectiveAvatarView(objectiveID: repository.id, name: repository.name, size: 38, style: .appIcon)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(repository.name).font(.headline).lineLimit(1)
                     Text(path ?? "选择其他仓库").font(.caption).foregroundStyle(.secondary)

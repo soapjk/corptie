@@ -333,7 +333,7 @@ struct PadConversationCreationPage: View {
                                 select: { id in
                                     if taskState == nil { chatRole = id } else { taskState?.draft.roleID = id }
                                 }) { role, size in
-                                    ObjectiveAvatarView(objectiveID: role.id, name: role.name, size: size)
+                                    ObjectiveAvatarView(objectiveID: role.id, name: role.name, size: size, style: .appIcon)
                                 } project: {
                                     CreationProjectButton([remote?.address, project?.displayName ?? selectedName ?? "选择项目"]
                                         .compactMap { $0 }.joined(separator: " / "), presented: $choosingProject)
