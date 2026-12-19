@@ -180,53 +180,23 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
         })
     }
 
+    private var headerHeight: CGFloat {
+        Header.self == EmptyView.self ? 0 : MainWindowPageLayoutMetrics.headerRowHeight
+    }
+
     var body: some View {
-        ConversationRegionStack(accessoryAtTop: true,
-                                accessoryHeight: Header.self == EmptyView.self ? 0 : MainWindowPageLayoutMetrics.headerRowHeight) {
-            ZStack(alignment: .trailing) {
-                HStack(spacing: 0) {
-                    transcript()
-                        .environment(\.detailColumnVisibility, visibility)
-                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    // Stable transcript identity; only native stack space
-                    // changes. Docked: the full rail width is reserved so the
-                    // reading lane centres with equal gutters. Overlay: no
-                    // slice is reserved and the rail floats above the text.
-                    Color.clear
-                        .frame(width: docked ? Self.dockedReservedWidth : 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+        let reserved = docked ? Self.dockedReservedWidth : 0
+        ConversationRegionStack(accessoryAtTop: true, accessoryHeight: headerHeight, contentTrailingInset: reserved) {
+            transcript()
+                .environment(\.detailColumnVisibility, visibility)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                // Use the committed width so transient threshold crossings
+                // cannot start a slide or remount the inspector during a drag.
+                .onGeometryChange(for: WidthBand.self) {
+                    Self.widthBand(for: $0.size.width + reserved)
+                } action: { band in
+                    updateDocking(for: band)
                 }
-                // Width proposals stay synchronous: never interpolate the
-                // transcript column while the window is being resized, so the
-                // native text keeps reflowing on every live-resize frame.
-                .animation(nil, value: docked)
-                DetailRailSlide(visible: railPhase == .visible,
-                                duration: reduceMotion ? 0 : Self.railSlideDuration,
-                                onSlideOutFinished: {
-                    if railPhase == .slidingOut { railPhase = .hidden }
-                }) {
-                    Group {
-                        if railPhase != .hidden {
-                            detail()
-                                .environment(\.detailColumnVisibility, visibility)
-                                .frame(width: ConversationDetailWidgetMetrics.railWidth)
-                                .frame(maxHeight: .infinity)
-                                .background(DetailOutsideClickDismissal(enabled: !canDock) {
-                                    temporaryVisible = false
-                                })
-                                .frame(width: DetailRailGeometry.viewportWidth, alignment: .trailing)
-                                .modifier(DetailRailContentBackdrop())
-                        }
-                    }
-                }
-                .frame(width: DetailRailGeometry.viewportWidth)
-                .frame(maxHeight: .infinity)
-                .allowsHitTesting(railPhase == .visible)
-                .accessibilityHidden(railPhase != .visible)
-                .zIndex(1)
-            }
-            .clipped()
         } accessory: {
             header().environment(\.detailColumnVisibility, visibility)
                 .modifier(MainHeaderInset(outerInset: MainWindowPageLayoutMetrics.outerPadding))
@@ -237,32 +207,34 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
                     }
                 }
         }
-        .environment(\.detailToggleExclusion, toggleExclusion)
-        // `onGeometryChange` only calls the action when the band changes, so
-        // dragging inside one band performs no state writes at all.
-        .onGeometryChange(for: WidthBand.self) { Self.widthBand(for: $0.size.width) } action: { band in
-            let isInitialLayout = measuredWidthBand == nil
-            measuredWidthBand = band
-            if isInitialLayout {
-                canDock = band != .narrow
-                temporaryVisible = false
-                return
+        .overlay(alignment: .trailing) {
+            // The rail follows the outer edge independently of the editor.
+            DetailRailSlide(visible: railPhase == .visible,
+                            duration: reduceMotion ? 0 : Self.railSlideDuration,
+                            onSlideOutFinished: {
+                if railPhase == .slidingOut { railPhase = .hidden }
+            }) {
+                Group {
+                    if railPhase != .hidden {
+                        detail()
+                            .environment(\.detailColumnVisibility, visibility)
+                            .frame(width: ConversationDetailWidgetMetrics.railWidth)
+                            .frame(maxHeight: .infinity)
+                            .background(DetailOutsideClickDismissal(enabled: !canDock) {
+                                temporaryVisible = false
+                            })
+                            .frame(width: DetailRailGeometry.viewportWidth, alignment: .trailing)
+                            .modifier(DetailRailContentBackdrop())
+                    }
+                }
             }
-            switch band {
-            case .narrow:
-                guard canDock else { return }
-                canDock = false
-                temporaryVisible = false
-            case .hysteresis:
-                // Hold the last decision. No flip, no slide restart, no
-                // transcript width change while the window sits on the edge.
-                break
-            case .wide:
-                guard !canDock else { return }
-                canDock = true
-                temporaryVisible = false
-            }
+            .frame(width: DetailRailGeometry.viewportWidth)
+            .frame(maxHeight: .infinity)
+            .allowsHitTesting(railPhase == .visible)
+            .accessibilityHidden(railPhase != .visible)
+            .padding(.top, headerHeight)
         }
+        .environment(\.detailToggleExclusion, toggleExclusion)
         // One place drives all presentation sources: width crossing the
         // threshold, the toggle and outside-click dismissal.
         .onChange(of: presented) { _, value in
@@ -278,6 +250,30 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
             // No slide completion will arrive once the host is gone; do not
             // leave the rail's content mounted in the sliding-out phase.
             railPhase = .hidden
+        }
+    }
+
+    private func updateDocking(for band: WidthBand) {
+        let isInitialLayout = measuredWidthBand == nil
+        measuredWidthBand = band
+        if isInitialLayout {
+            canDock = band != .narrow
+            temporaryVisible = false
+            return
+        }
+        switch band {
+        case .narrow:
+            guard canDock else { return }
+            canDock = false
+            temporaryVisible = false
+        case .hysteresis:
+            // Hold the last decision. No flip, no slide restart, no
+            // transcript width change while the window sits on the edge.
+            break
+        case .wide:
+            guard !canDock else { return }
+            canDock = true
+            temporaryVisible = false
         }
     }
 }
@@ -351,8 +347,7 @@ protocol DetailRailSlidePositioning: AnyObject {
     var railAlphaValue: CGFloat { get }
 }
 
-/// AppKit-owned horizontal slide for the Detail rail. SwiftUI transitions are
-/// dropped by ConversationRegionStack's rootView replacement, so a standard
+/// AppKit-owned horizontal slide for the Detail rail.
 /// CABasicAnimation translates the hosting view's layer. No frame and no
 /// constraint constant changes for the whole animation: Auto Layout runs once
 /// and SwiftUI never receives a per-frame size proposal. Opacity is never
@@ -370,19 +365,20 @@ private struct DetailRailSlide<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ view: DetailRailSlideView<Content>, context: Context) {
-        view.host.rootView = content()
+        view.updateContent(content())
         view.setVisible(visible, duration: duration, onSlideOutFinished: onSlideOutFinished)
     }
 
 
 }
 
-private final class DetailRailSlideView<Content: View>: NSView, DetailRailSlidePositioning {
+private final class DetailRailSlideView<Content: View>: WindowResizeViewport, DetailRailSlidePositioning {
     /// Move the entire backdrop, including its exposed leading fade, offscreen.
     static var slideDistance: CGFloat { DetailRailGeometry.viewportWidth }
     private static var animationKey: String { "detail-rail-slide" }
 
     let host: NSHostingView<Content>
+    private var pendingContent: Content?
     private var visible = true
     private var onSlideOutFinished: (() -> Void)?
 
@@ -397,23 +393,27 @@ private final class DetailRailSlideView<Content: View>: NSView, DetailRailSlideP
     var railAlphaValue: CGFloat { alphaValue }
 
     init(rootView: Content) {
-        host = NSHostingView(rootView: rootView)
+        let host = NSHostingView(rootView: rootView)
+        self.host = host
         host.sizingOptions = []
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.masksToBounds = true
         host.wantsLayer = true
-        host.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(host)
-        NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: trailingAnchor),
-            host.topAnchor.constraint(equalTo: topAnchor),
-            host.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        super.init(hostedView: host, pinnedTo: .top)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func updateContent(_ content: Content) {
+        if holdsLayout { pendingContent = content }
+        else { host.rootView = content }
+    }
+
+    override func resumeLayout() {
+        super.resumeLayout()
+        if let pendingContent {
+            self.pendingContent = nil
+            host.rootView = pendingContent
+        }
+    }
 
     func applyInitial(visible: Bool) {
         self.visible = visible
@@ -455,8 +455,13 @@ private final class DetailRailSlideView<Content: View>: NSView, DetailRailSlideP
         CATransaction.commit()
         if value { isHidden = false }
 
-        guard duration > 0 else {
-            finishSlideOutIfNeeded()
+        // A non-presented window has no compositor driving completion.
+        // Finish on the next turn, outside the SwiftUI representable update.
+        guard duration > 0, window?.isVisible == true else {
+            if !value {
+                isHidden = true
+                DispatchQueue.main.async { [weak self] in self?.finishSlideOutIfNeeded() }
+            }
             return
         }
 
@@ -600,9 +605,8 @@ final class ConsolePaneController<Content: View>: NSViewController {
     /// `holdingPriority`, height is now a constant), so AppKit just repositions
     /// the existing layer as the window changes. No bitmap, overlay, hidden
     /// host or redraw-policy tricks: the view stays visible and interactive.
-    /// Only the width-stable sidebar may do this. The transcript detail is
-    /// never touched and keeps receiving every geometry frame, so message
-    /// text and the composer re-wrap continuously during the drag.
+    /// This hold applies only to the split's sidebar. The detail pane
+    /// remains a live shell with separate editor and rail viewports.
     func freezeForLiveResize() {
         guard isSidebar, !isFrozenForLiveResize, isViewLoaded,
               let bottomConstraint else { return }
@@ -649,9 +653,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     /// The newest sidebar/detail values offered while the window is being
     /// resized. A geometry frame must not rebuild either SwiftUI tree: the
     /// outline projection is O(total sessions) and the detail tree includes
-    /// the whole transcript. Edges are held by Auto Layout, so the hosted
-    /// views still receive every width change and text keeps reflowing live.
-    /// Both roots are committed once, when the gesture ends.
+    /// the whole transcript. The outer panes track the window, while each
+    /// expensive conversation host receives one final size at release.
     private var pendingSidebar: Sidebar?
     private var pendingDetail: Detail?
     /// Test seam: `NSWindow.inLiveResize` is not settable outside AppKit.
@@ -788,7 +791,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             // geometry frame rebuilds the whole outline projection, which is
             // O(total works/tasks/sessions). Hold the last committed sidebar
             // tree for the gesture and apply the newest value once at the end.
-            // The detail root is always refreshed so message text reflows live.
+            // The detail shell still follows AppKit without replacing its root.
             if resizing {
                 if sharedSidebar == nil { pendingSidebar = sidebar }
                 pendingDetail = detail

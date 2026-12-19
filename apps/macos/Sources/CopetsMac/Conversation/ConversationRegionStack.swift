@@ -9,6 +9,7 @@ struct ConversationRegionStack<Content: View, Accessory: View>: NSViewRepresenta
     var accessoryAtTop = false
     var accessoryHeight: CGFloat? = nil
     var accessoryOverlap: CGFloat = 0
+    var contentTrailingInset: CGFloat = 0
     var floating: AnyView? = nil
     /// Part of the floating dock that is a transparent, centred control: the
     /// transcript may scroll underneath it instead of reserving blank rows.
@@ -24,16 +25,16 @@ struct ConversationRegionStack<Content: View, Accessory: View>: NSViewRepresenta
 
     func makeNSView(context: Context) -> ConversationRegionContainer<AnyView, AnyView> {
         ConversationRegionContainer(content: AnyView(content().environment(\.self, environment)), accessory: accessoryRoot(environment),
-            atTop: accessoryAtTop, height: accessoryHeight, overlap: accessoryOverlap,
+            atTop: accessoryAtTop, height: accessoryHeight, overlap: accessoryOverlap, contentTrailingInset: contentTrailingInset,
             floatingClearanceInset: floatingClearanceInset,
             floating: self.floating.map { AnyView($0.environment(\.self, environment)) })
     }
     func updateNSView(_ view: ConversationRegionContainer<AnyView, AnyView>, context: Context) {
         // `AnyView` erases structure, so replacing either root rebuilds the
-        // whole transcript + rail tree instead of diffing it. A live resize
-        // only changes width: AppKit already drives that through the edge
-        // constraints, so hold the newest roots until the gesture ends.
+        // transcript tree instead of diffing it. Keep only the newest roots
+        // while AppKit moves the viewport edges.
         let environment = self.environment
+        view.setContentTrailingInset(contentTrailingInset)
         view.applyRoots(content: AnyView(self.content().environment(\.self, environment)),
                         accessory: self.accessoryRoot(environment),
                         overlap: accessoryOverlap, floatingClearanceInset: floatingClearanceInset, floating: self.floating.map { AnyView($0.environment(\.self, environment)) })
@@ -128,6 +129,7 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
         floatingClearanceDidLayout?(height)
     }
     private var contentBottom: NSLayoutConstraint?
+    private var contentTrailing: NSLayoutConstraint?
     /// `NSWindow.inLiveResize` is not settable outside AppKit; tests drive the
     /// same branch through this seam.
     var liveResizeOverride: Bool?
@@ -139,6 +141,7 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
     private(set) var rootCommitCount = 0
     var hasPendingRoots: Bool { pendingContent != nil || pendingAccessory != nil }
     init(content: Content, accessory: Accessory, atTop: Bool, height: CGFloat?, overlap: CGFloat = 0,
+         contentTrailingInset: CGFloat = 0,
          floatingClearanceInset: CGFloat = 0, floating: AnyView? = nil) {
         self.floatingClearanceInset = floatingClearanceInset
         self.content = NSHostingView(rootView: content)
@@ -149,13 +152,20 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
         super.init(frame: .zero)
         self.content.sizingOptions = []
         self.accessory.sizingOptions = height == nil ? [.intrinsicContentSize] : []
-        for host in [self.content as NSView, self.accessory as NSView, floatingHost as NSView] {
+        // The fixed-header page contains the transcript and editor in one
+        // host. Keep the editor on the bottom edge as the viewport changes.
+        // Intrinsic-height stacks must still measure at their actual width.
+        let viewport: NSView = atTop && height != nil
+            ? WindowResizeViewport(hostedView: self.content, pinnedTo: .bottom) : self.content
+        for host in [viewport, self.accessory as NSView, floatingHost as NSView] {
             host.translatesAutoresizingMaskIntoConstraints = false
             addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: trailingAnchor)
-            ])
+            let trailing = host.trailingAnchor.constraint(equalTo: trailingAnchor)
+            if host === viewport {
+                contentTrailing = trailing
+                setContentTrailingInset(contentTrailingInset)
+            }
+            NSLayoutConstraint.activate([host.leadingAnchor.constraint(equalTo: leadingAnchor), trailing])
         }
         floatingHost.didResize = { [weak self] in self?.publishFloatingClearance() }
         floatingHost.safeAreaRegions = []
@@ -171,8 +181,8 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
         if atTop {
             NSLayoutConstraint.activate([
                 self.accessory.topAnchor.constraint(equalTo: topAnchor),
-                self.content.topAnchor.constraint(equalTo: self.accessory.bottomAnchor),
-                self.content.bottomAnchor.constraint(equalTo: bottomAnchor)
+                viewport.topAnchor.constraint(equalTo: self.accessory.bottomAnchor),
+                viewport.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
         } else {
             let bottom = self.content.bottomAnchor.constraint(equalTo: self.accessory.topAnchor, constant: max(0, overlap))
@@ -182,8 +192,14 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
                 self.accessory.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
         }
-        self.content.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        viewport.heightAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
     }
+
+    func setContentTrailingInset(_ inset: CGFloat) {
+        let value = -max(0, inset)
+        if contentTrailing?.constant != value { contentTrailing?.constant = value }
+    }
+
     /// A fixed quick-message strip may overlap the transcript. AppKit maintains
     /// these edges; there is no resize callback or geometry state feedback.
     func setAccessoryOverlap(_ overlap: CGFloat) {
@@ -191,10 +207,7 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
         if contentBottom?.constant != value { contentBottom?.constant = value }
     }
 
-    /// Width changes during a drag are delivered by Auto Layout alone; the
-    /// hosted SwiftUI trees still reflow on every frame. Only the *content*
-    /// roots are held, so text keeps wrapping live while no view hierarchy is
-    /// rebuilt until the gesture ends.
+    /// Coalesce model replacements independently of the viewport's geometry.
     func applyRoots(content: @autoclosure @escaping () -> Content, accessory: @autoclosure @escaping () -> Accessory, overlap: CGFloat, floatingClearanceInset: CGFloat? = nil, floating: AnyView? = nil) {
         setAccessoryOverlap(overlap)
         guard holdsRootUpdates else {

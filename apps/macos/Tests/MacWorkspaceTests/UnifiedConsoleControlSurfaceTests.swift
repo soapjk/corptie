@@ -647,8 +647,8 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func conversationHeaderAccessorySharesTheTopRowHeight() throws {
         let split = try source(named: "ConsoleWindowSplitView.swift")
-        #expect(split.contains(
-            "accessoryHeight: Header.self == EmptyView.self ? 0 : MainWindowPageLayoutMetrics.headerRowHeight"))
+        #expect(split.contains("Header.self == EmptyView.self ? 0 : MainWindowPageLayoutMetrics.headerRowHeight"))
+        #expect(split.contains("accessoryHeight: headerHeight"))
         // 72pt pinned a ~45pt header, leaving ~27pt of dead space below it.
         #expect(!split.contains("EmptyView.self ? 0 : 72"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight < 56)

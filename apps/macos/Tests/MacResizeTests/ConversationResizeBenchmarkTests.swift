@@ -2512,12 +2512,22 @@ extension ConversationResizeBenchmarkTests {
     }
 
     private enum Probe: String, CaseIterable {
-        case full, widthOnly, heightOnly, deferWidths, skipHeightUpdates
-        case threeColumns, hiddenSidebar, hiddenDetail, hiddenBoth, pausedLayers, empty
+        case immediate, full, widthOnly, heightOnly, deferWidths, skipHeightUpdates
+        case threeColumnsImmediate, threeColumns, hiddenSidebar, hiddenDetail, hiddenBoth, pausedLayers, empty
+
+        // A programmatic setFrame doesn't deliver AppKit's recursive live-resize
+        // callbacks. Omit them only in the live-content controls and the older
+        // text-isolation probes, which need actual width changes at the cells.
+        var holdContent: Bool {
+            switch self {
+            case .immediate, .threeColumnsImmediate, .deferWidths, .skipHeightUpdates, .empty: false
+            default: true
+            }
+        }
 
         var wide: Bool {
             switch self {
-            case .threeColumns, .hiddenSidebar, .hiddenDetail, .hiddenBoth: true
+            case .threeColumnsImmediate, .threeColumns, .hiddenSidebar, .hiddenDetail, .hiddenBoth: true
             default: false
             }
         }
@@ -2588,7 +2598,7 @@ extension ConversationResizeBenchmarkTests {
                 deletes: .init(sessions: sessions.map(\.id), tasks: tasks.map(\.id), projects: projectIDs, roles: [],
                     skills: [], repositories: [], integrationRuns: [])))
         }
-        for probe in Probe.allCases + [.threeColumns, .full] {
+        for probe in Probe.allCases + [.threeColumns, .threeColumnsImmediate, .full, .immediate] {
             try autoreleasepool { try measureMainWindow(probe, sessionID: id) }
         }
     }
@@ -2654,7 +2664,18 @@ extension ConversationResizeBenchmarkTests {
         window.dragging = true
         if let table, !table.inLiveResize { restore = try simulateTableDrag(table) }
         host.viewWillStartLiveResize()
+        let surface = host as? WindowResizeViewport
+        if !probe.holdContent { surface?.resumeLayout() }
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        let viewports = descendants(host).compactMap { $0 as? WindowResizeViewport }
+            .filter { $0 !== host && !$0.isHiddenOrHasHiddenAncestor }
+        let initialTimeline = timeline?.bounds.size
+        if probe.holdContent {
+            XCTAssertTrue(surface?.holdsLayout == true)
+            XCTAssertTrue(viewports.contains { viewport in timeline?.isDescendant(of: viewport) == true })
+            viewports.forEach { $0.viewWillStartLiveResize() }
+            XCTAssertTrue(viewports.allSatisfy { $0.holdsLayout })
+        }
         if probe == .deferWidths { timeline?.resizeIsolation = .deferWidths }
         if probe == .skipHeightUpdates { timeline?.resizeIsolation = .skipHeightUpdates }
         let startCommits = timeline?.resizeCommits ?? 0
@@ -2666,6 +2687,8 @@ extension ConversationResizeBenchmarkTests {
         let budget = 1000.0 / Double(hz)
         var cpu = [Double](), sync = [Double](), wall = [Double](), rowChanges = 0, sidebarChanges = 0
         var rowEvaluations = 0
+        var frames = [Double](), layouts = [Double](), displays = [Double](), flushes = [Double]()
+        var timelineChanges = 0, missedSizes = 0
         ConsoleSessionRowProbe.onBody = { rowEvaluations += 1 }
         defer { ConsoleSessionRowProbe.onBody = nil }
         var lastRows = table?.rows(in: table?.visibleRect ?? .zero)
@@ -2678,28 +2701,66 @@ extension ConversationResizeBenchmarkTests {
             let wallStart = CACurrentMediaTime()
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             window.setFrame(NSRect(x: initial.minX, y: initial.maxY - height, width: width, height: height), display: false)
+            let afterFrame = CACurrentMediaTime()
             window.layoutIfNeeded()
+            let afterLayout = CACurrentMediaTime()
             window.displayIfNeeded()
+            let afterDisplay = CACurrentMediaTime()
             CATransaction.flush()
+            let afterFlush = CACurrentMediaTime()
             sync.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
-            wall.append((CACurrentMediaTime() - wallStart) * 1000)
+            wall.append((afterFlush - wallStart) * 1000)
+            frames.append((afterFrame - wallStart) * 1000)
+            layouts.append((afterLayout - afterFrame) * 1000)
+            displays.append((afterDisplay - afterLayout) * 1000)
+            flushes.append((afterFlush - afterDisplay) * 1000)
             RunLoop.main.run(until: next)
             cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
             let rows = table?.rows(in: table?.visibleRect ?? .zero)
             if lastRows != rows { rowChanges += 1; lastRows = rows }
             if sidebar?.bounds.size != held { sidebarChanges += 1 }
+            if timeline?.bounds.size != initialTimeline { timelineChanges += 1 }
+            if host.bounds.size != NSSize(width: width, height: height) { missedSizes += 1 }
         }
         let total = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - process) / 1e6
         let commits = (timeline?.resizeCommits ?? 0) - startCommits
         let heights = (timeline?.heightInvalidations ?? 0) - startHeights
+        XCTAssertEqual(missedSizes, 0, "Native surface must follow every window dimension")
+        if probe.holdContent {
+            XCTAssertEqual(timelineChanges, 0)
+            XCTAssertEqual(commits, 0)
+            XCTAssertEqual(heights, 0)
+        }
+        // The measured sine wave ends exactly where it began. Finish at a
+        // distinct size so the settle measurement includes a real relayout.
+        let finalSize = NSSize(width: initial.width + (probe == .heightOnly ? 0 : 85),
+                               height: initial.height + (probe == .widthOnly ? 0 : 45))
+        window.setFrame(NSRect(origin: initial.origin, size: finalSize), display: false)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        if probe.holdContent { XCTAssertEqual(timeline?.bounds.size, initialTimeline) }
         timeline?.resizeIsolation = .normal
         restore?()
+        let releaseStart = CACurrentMediaTime()
         window.dragging = false
+        if probe.holdContent { viewports.forEach { $0.viewDidEndLiveResize() } }
         host.viewDidEndLiveResize()
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        let afterResume = CACurrentMediaTime()
+        window.layoutIfNeeded()
+        let afterFinalLayout = CACurrentMediaTime()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let releaseEnd = CACurrentMediaTime()
+        let releaseMS = (releaseEnd - releaseStart) * 1000
+        let settle = [afterResume - releaseStart, afterFinalLayout - afterResume, releaseEnd - afterFinalLayout]
+            .map { String(format: "%.2f", $0 * 1000) }.joined(separator: "/")
+        XCTAssertEqual(host.bounds.size, finalSize)
+        if let surface { XCTAssertEqual(surface.hostingView.frame, host.bounds) }
         if probe == .deferWidths { XCTAssertEqual(commits, 0) }
         if probe == .skipHeightUpdates { XCTAssertEqual(heights, 0) }
-        if probe == .full { XCTAssertGreaterThan(commits, 0) }
+        if probe == .immediate { XCTAssertGreaterThan(commits, 0) }
         if probe.wide {
             XCTAssertEqual(outline?.isHiddenOrHasHiddenAncestor, probe == .hiddenSidebar || probe == .hiddenBoth)
             XCTAssertEqual(rail?.subviews.first?.isHiddenOrHasHiddenAncestor, probe == .hiddenDetail || probe == .hiddenBoth)
@@ -2713,8 +2774,16 @@ extension ConversationResizeBenchmarkTests {
             + "outline=\(outline?.numberOfRows ?? 0) sidebarBodies=\(rowEvaluations) "
             + "sidebarChanges=\(sidebarChanges) commits=\(commits) heights=\(heights) "
             + "sync=\(stats(sync)) main=\(stats(cpu)) wall=\(stats(wall)) "
-            + "mainOverBudget=\(cpu.filter { $0 > budget }.count) processMs=\(Int(total))")
+            + "frame=\(stats(frames)) layout=\(stats(layouts)) display=\(stats(displays)) flush=\(stats(flushes)) "
+            + "timelineChanges=\(timelineChanges) releaseThroughFlushMs=\(String(format: "%.2f", releaseMS)) "
+            + "resumeLayoutPaintMs=\(settle) mainOverBudget=\(cpu.filter { $0 > budget }.count) processMs=\(Int(total))")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+        window.layoutIfNeeded()
+        if probe.holdContent {
+            XCTAssertFalse(viewports.contains { $0.holdsLayout })
+            XCTAssertNotEqual(timeline?.bounds.size, initialTimeline)
+            XCTAssertEqual(BackendClient.shared.selectedSession?.id, sessionID)
+        }
     }
 }
 #endif
