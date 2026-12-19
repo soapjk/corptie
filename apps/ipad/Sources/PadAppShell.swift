@@ -533,6 +533,7 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
         let controller = PadPhoneTabController()
         controller.mode = .tabBar
         controller.view.tintColor = .systemIndigo
+        if UIDevice.current.userInterfaceIdiom == .phone { controller.tabBar.tintColor = .label }
         controller.tabBarMinimizeBehavior = .never
         controller.view.backgroundColor = .clear
         controller.delegate = context.coordinator
@@ -644,6 +645,8 @@ private struct PadSettingsView: View {
     @State private var providerPage = ProviderSettingsState()
     var showsDoneButton = true
     @State private var selectedTab = PadSettingsTab.general
+    @AppStorage("corptie.mobile.appearance") private var appearance = PadAppearance.system.rawValue
+    private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
     private var compact: Bool {
         PadSettingsNavigationPolicy.usesStack(isCompactWidth: horizontalSizeClass == .compact)
@@ -661,7 +664,7 @@ private struct PadSettingsView: View {
                 regularSettings
             }
         }
-        .tint(PadNavigationColors.accent)
+        .tint(phone ? Color.primary : PadNavigationColors.accent)
         .onChange(of: visibleSettings, initial: true) { _, tab in
             controls.setRolesVisible(tab == .roles, connection: connection)
         }
@@ -695,11 +698,51 @@ private struct PadSettingsView: View {
         providerPage.install([local] + alternatives)
     }
 
+    private var phoneCategories: some View {
+        List {
+            Section {
+                NavigationLink(value: PadSettingsTab.devices) {
+                    HStack(spacing: 14) {
+                        Image(systemName: "desktopcomputer").font(.title).frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(connection.connectedCloudMacName ?? connection.address)
+                                .font(.headline).lineLimit(1).truncationMode(.middle)
+                            Text("当前主机 · 查看配对信息").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 6)
+                }
+            }
+            ForEach(PadSettingsGroup.allCases) { group in
+                Section(group.rawValue) {
+                    ForEach(group.phoneTabs) { tab in
+                        NavigationLink(value: tab) {
+                            HStack(spacing: 12) {
+                                Image(systemName: tab.symbol).font(.body)
+                                    .frame(width: 30, height: 30)
+                                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                                Text(tab.title).font(.body.weight(.medium))
+                                if tab == .appearance {
+                                    Spacer()
+                                    Text(appearance).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            .foregroundStyle(.primary).frame(minHeight: 36)
+                        }
+                        .accessibilityIdentifier("settings.tab.\(tab.rawValue)")
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .accessibilityIdentifier("settings.categories")
+    }
     private var compactSettings: some View {
         NavigationStack(path: $settingsPath) {
-            categories
+            Group {
+                if phone { phoneCategories } else { categories }
+            }
                 .navigationTitle("设置")
-                .navigationBarTitleDisplayMode(.inline)
+                .navigationBarTitleDisplayMode(phone ? .large : .inline)
                 .toolbar { doneToolbar }
                 .navigationDestination(for: PadSettingsTab.self) { tab in
                     settingsDetail(for: tab)
@@ -885,6 +928,9 @@ private struct PadGeneralSettingsView: View {
 
     var body: some View {
         Form {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                PadTabConfigurationView(preferences: tabPreferences).sections
+            }
             Section {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
                 Button("语言与系统设置") {
@@ -897,13 +943,15 @@ private struct PadGeneralSettingsView: View {
             } footer: {
                 Text("会话、自动化、Worktree 与角色数据均由已配对的 Mac 通过长连接主动推送。")
             }
-            Section {
-                NavigationLink {
-                    PadTabConfigurationView(preferences: tabPreferences)
-                } label: {
-                    LabeledContent("Tab 栏", value: "已启用 \(tabPreferences.visibleTabs.count) / 5 项")
+            if UIDevice.current.userInterfaceIdiom != .phone {
+                Section {
+                    NavigationLink {
+                        PadTabConfigurationView(preferences: tabPreferences)
+                    } label: {
+                        LabeledContent("Tab 栏", value: "已启用 \(tabPreferences.visibleTabs.count) / 5 项")
+                    }
+                    .accessibilityIdentifier("settings.general.tabs")
                 }
-                .accessibilityIdentifier("settings.general.tabs")
             }
         }
     }
@@ -913,9 +961,23 @@ private struct PadTabConfigurationView: View {
     let preferences: PadTabPreferences
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(PadTab.allCases) { tab in
+        Form { sections }
+            .navigationTitle("Tab 栏")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder var sections: some View {
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        Section {
+            ForEach(PadTab.allCases) { tab in
+                if phone && tab.isRequired {
+                    LabeledContent {
+                        Text("必选").font(.caption).foregroundStyle(.secondary)
+                    } label: {
+                        Label(tab.title, systemImage: tab.symbol)
+                    }
+                    .accessibilityIdentifier("settings.tabs.\(tab.preferenceID)")
+                } else {
                     Toggle(isOn: Binding(get: { preferences.contains(tab) }, set: { preferences.setEnabled(tab, $0) })) {
                         Label {
                             HStack {
@@ -927,20 +989,25 @@ private struct PadTabConfigurationView: View {
                     .disabled(tab.isRequired || !preferences.canEnable(tab))
                     .accessibilityIdentifier("settings.tabs.\(tab.preferenceID)")
                 }
-            } header: {
+            }
+        } header: {
+            HStack {
+                if phone { Text("底部导航"); Spacer() }
                 Text("已启用 \(preferences.visibleTabs.count) / 5 项")
-            } footer: {
+            }
+        } footer: {
+            if phone {
+                Text("工作台和设置始终保留。未固定的页面仍可从工作台「更多」进入。")
+            } else {
                 Text("工作台固定最前，设置固定最后。关闭 Tab 不会禁用对应功能，仍可通过业务入口打开。")
             }
-            Section {
-                Button("恢复默认") { preferences.restoreDefaults() }.buttonStyle(.corptieRow)
-                    .accessibilityIdentifier("settings.tabs.restore-defaults")
-            } footer: {
-                Text("默认显示全部五项。配置只保存在本机。")
-            }
         }
-        .navigationTitle("Tab 栏")
-        .navigationBarTitleDisplayMode(.inline)
+        Section {
+            Button("恢复默认") { preferences.restoreDefaults() }.buttonStyle(.corptieRow)
+                .accessibilityIdentifier("settings.tabs.restore-defaults")
+        } footer: {
+            Text("默认显示全部五项。配置只保存在本机。")
+        }
     }
 }
 

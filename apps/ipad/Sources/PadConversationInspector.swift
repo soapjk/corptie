@@ -60,12 +60,35 @@ struct PadConversationInspector: View {
         return (session?.updatedAt ?? "") + ":" + (branch ?? "")
     }
 
+    private func phoneIdentity(_ session: ClientSession) -> some View {
+        let project = workspace.projects.first { $0.id == session.projectId }
+        return VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 10) {
+                if let project {
+                    ObjectiveAvatarView(objectiveID: project.id, name: project.displayName, size: 34)
+                }
+                Text(session.title).font(.title3.bold()).textSelection(.enabled)
+            }
+            Divider()
+            if let project { LabeledContent("项目", value: project.displayName) }
+            LabeledContent("主机", value: connection.connectedCloudMacName ?? connection.address)
+            if let role = session.roleId, let name = controls.roleNames[role] {
+                LabeledContent("角色", value: name)
+            }
+        }
+        .padding(16).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    @Environment(PadControlStore.self) private var controls
     private var kind: ConversationInspectorKind {
         .resolve(sessionKind: session?.sessionKind, taskID: session?.taskId, projectID: session?.projectId)
     }
     var body: some View {
         ConversationDetailDashboard {
             if let session {
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    phoneIdentity(session)
+                }
                 PadInspectorResources(store: inspector, connection: connection, sessionID: sessionID, workspace: workspace,
                     kind: kind, onOpenAutomation: onOpenAutomation, richPresentation: richDetailReady != false) { references in
                     ConversationServerDetail(scope: resourceScope,

@@ -21,6 +21,46 @@ enum PadControlPresentation {
     }
 }
 
+/// Only index actual next occurrences returned by the host. A recurring plan
+/// must not appear on days for which the host hasn't supplied a run.
+struct PhoneAutomationAgenda {
+    struct Entry: Identifiable {
+        let item: ClientControlItem
+        let time: Date?
+        var id: String { item.id }
+        var lastRunFailed: Bool { item.lastRunStatus == "failed" || item.lastRunStatus == "error" }
+    }
+
+    private(set) var dates: [Date] = []
+    private(set) var scheduled: [Date: [Entry]] = [:]
+    private(set) var waiting: [Entry] = []
+    private(set) var paused: [Entry] = []
+    private(set) var other: [Entry] = []
+
+    init(_ items: [ClientControlItem], calendar: Calendar = .autoupdatingCurrent) {
+        for item in items {
+            let entry = Entry(item: item, time: item.nextRunAt.flatMap { ConversationTimestampText.date(from: $0) })
+            switch item.status {
+            case "paused":
+                paused.append(entry)
+            case "active":
+                if item.scheduleType == "condition" || item.scheduleType == "processExit" {
+                    waiting.append(entry)
+                } else if let time = entry.time {
+                    scheduled[calendar.startOfDay(for: time), default: []].append(entry)
+                } else {
+                    waiting.append(entry)
+                }
+            default:
+                other.append(entry)
+            }
+        }
+        dates = scheduled.keys.sorted()
+        for day in dates {
+            scheduled[day]?.sort { ($0.time ?? .distantFuture) < ($1.time ?? .distantFuture) }
+        }
+    }
+}
 struct PadControlSelection: Hashable {
     let kind: ClientControlKind
     let id: String
@@ -57,6 +97,13 @@ enum PadTab: Int, CaseIterable, Identifiable {
 enum PadSettingsGroup: String, CaseIterable, Identifiable {
     case preferences = "偏好", connections = "连接", management = "管理"
     var id: String { rawValue }
+    var phoneTabs: [PadSettingsTab] {
+        switch self {
+        case .preferences: [.general, .appearance, .notifications]
+        case .connections: tabs
+        case .management: [.roles, .provider, .memory, .archivedSessions]
+        }
+    }
     var tabs: [PadSettingsTab] {
         switch self {
         case .preferences: [.general, .provider, .appearance, .notifications]
@@ -142,6 +189,7 @@ final class PadControlStore {
     var worktrees = PadWorktreeStore()
     var items: [ClientControlKind: [ClientControlItem]] = [:]
     private(set) var roleAvatars: [String: String] = [:]
+    private(set) var roleNames: [String: String] = [:]
 
     private func replaceItems(_ values: [ClientControlItem], for kind: ClientControlKind) {
         guard items[kind] != values else { return }
@@ -149,6 +197,8 @@ final class PadControlStore {
         if kind == .roles {
             let avatars = values.reduce(into: [String: String]()) { $0[$1.id] = $1.avatarReference }
             if avatars != roleAvatars { roleAvatars = avatars }
+            let names = values.reduce(into: [String: String]()) { $0[$1.id] = $1.name }
+            if names != roleNames { roleNames = names }
         }
     }
     var cursors: [ClientControlKind: String] = [:]

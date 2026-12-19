@@ -5,9 +5,46 @@ import UniformTypeIdentifiers
 import ImageIO
 import CryptoKit
 
+@MainActor private var isPhoneCatalog: Bool {
+    #if os(iOS)
+    UIDevice.current.userInterfaceIdiom == .phone
+    #else
+    false
+    #endif
+}
+
+/// Keep the host's order and version pins. Parse dates when a page arrives,
+/// independently of the search field and the reader's streaming updates.
+struct ResourceCatalogDay: Identifiable {
+    struct Row: Identifiable {
+        let item: ClientResourceSummary
+        let time: Date?
+        var id: String { item.id }
+    }
+    let id: Date?
+    private(set) var rows: [Row] = []
+
+    static func grouped(_ items: [ClientResourceSummary], sort: String,
+                        calendar: Calendar = .autoupdatingCurrent) -> [Self] {
+        var days: [Self] = []
+        var indices: [Date?: Int] = [:]
+        for item in items {
+            let time = ConversationTimestampText.date(from: sort == "created" ? item.createdAt : item.updatedAt)
+            let day = time.map { calendar.startOfDay(for: $0) }
+            let index = indices[day] ?? days.count
+            if index == days.count {
+                indices[day] = index
+                days.append(Self(id: day))
+            }
+            days[index].rows.append(Row(item: item, time: time))
+        }
+        return days
+    }
+}
 @MainActor @Observable
 final class ResourceBrowserStore {
     var items: [ClientResourceSummary] = []
+    private(set) var phoneDays: [ResourceCatalogDay] = []
     var cursor: String?
     var loading = false
     var error: String?
@@ -30,18 +67,19 @@ final class ResourceBrowserStore {
                 items += page.items.filter { ids.insert($0.id).inserted }
                 invalidItems += page.invalidItemCount
             } else { items = page.items; invalidItems = page.invalidItemCount }
+            if isPhoneCatalog { phoneDays = ResourceCatalogDay.grouped(items, sort: sort) }
             cursor = page.nextCursor
             canCreate = page.capabilities.contains("create")
             canFilterRetention = page.capabilities.contains("artifactRetention")
         } catch is CancellationError { }
         catch {
             if generation == token {
-                if let failure = error as? ClientServiceFailure, [401, 403].contains(failure.statusCode) { items = []; cursor = nil; canCreate = false }
+                if let failure = error as? ClientServiceFailure, [401, 403].contains(failure.statusCode) { items = []; phoneDays = []; cursor = nil; canCreate = false }
                 self.error = Self.message(error)
             }
         }
     }
-    func reset() { generation = UUID(); items = []; cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false; canFilterRetention = false }
+    func reset() { generation = UUID(); items = []; phoneDays = []; cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false; canFilterRetention = false }
     static func message(_ error: Error) -> String {
         if let failure = error as? ClientServiceFailure {
             if failure.statusCode == 409 { return "资源已变化，请刷新后重试" }
@@ -144,7 +182,7 @@ public struct ResourceBrowser: View {
                 desktopColumns(AnyView(catalogColumn()), AnyView(readingColumn(desktopHeader: columnLayout)),
                                $query, store.canCreate ? AnyView(createButton.buttonStyle(.corptieInline)) : nil,
                                AnyView(refreshButton.buttonStyle(.corptieInline).frame(width: 28, height: 28)))
-            } else if geometry.size.width >= 700 {
+            } else if geometry.size.width >= 700 && !isPhoneCatalog {
                 let width = columnLayout == nil ? listWidth
                     : ResourceBrowserColumnLayout.sidebarWidth(preferred: listWidth, available: geometry.size.width)
                 HStack(spacing: 0) {
@@ -188,8 +226,163 @@ public struct ResourceBrowser: View {
             }
         }
     }
-    private func catalogColumn(trailingInset: CGFloat = 0) -> some View {
+    private var projectFilter: some View {
+        CorptiePicker("项目", selection: $project) {
+            Text("全部项目").tag("")
+            if let currentProjectId { Text("当前项目").tag(currentProjectId) }
+            ForEach(availableProjects.filter { $0.id != currentProjectId }, id: \.id) { value in Text(value.name).tag(value.id) }
+        }
+    }
+
+    private var statusFilter: some View {
+        CorptiePicker("状态", selection: $status) {
+            Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
+            if store.canFilterRetention {
+                Text("交付物", bundle: .module).tag("delivered"); Text("已保留", bundle: .module).tag("kept")
+            }
+        }
+    }
+
+    @ViewBuilder private var projectPagination: some View {
+        if projectsCursor != nil {
+            if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
+            else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.buttonStyle(.corptieAction).font(.caption).disabled(projectsLoading) }
+        }
+        if let projectsError { Text(projectsError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadProjects() } }.buttonStyle(.corptieAction) }
+    }
+
+    @ViewBuilder private var catalogMessages: some View {
+        if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
+        if let error = store.error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { refreshID &+= 1 }.buttonStyle(.corptieAction) }
+        if store.invalidItems > 0 { Text("\(store.invalidItems) 条资源数据异常，其他资源仍可查看").font(.caption).foregroundStyle(.orange) }
+        if store.loading { ProgressView().controlSize(.small) }
+    }
+
+    @ViewBuilder private var emptyResults: some View {
+        if store.items.isEmpty && !store.loading && store.error == nil && connected {
+            Text(query.isEmpty && project.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
+            if !query.isEmpty || !project.isEmpty || status != "all" { Button("清除筛选") { query = ""; project = ""; status = "all" }.buttonStyle(.corptieAction) }
+        }
+    }
+
+    @ViewBuilder private var pagination: some View {
+        if store.cursor != nil {
+            if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围").font(.caption) }
+            else { Button("加载更多") { Task { await load(more: true) } }.buttonStyle(.corptieAction).disabled(store.loading) }
+        }
+    }
+
+    #if os(iOS)
+    private var phoneCatalog: some View {
+        List {
+            Section {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索标题、摘要、标签", text: $query)
+                        .submitLabel(.search)
+                        .accessibilityIdentifier("resources.catalog.search")
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.corptieInline).accessibilityLabel("清除搜索")
+                    }
+                }
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
+                .listRowSeparator(.hidden)
+                ViewThatFits(in: .horizontal) {
+                    HStack { projectFilter; statusFilter }.fixedSize()
+                    VStack(alignment: .leading) { projectFilter; statusFilter }
+                }
+                .labelsHidden()
+                .padding(.vertical, 6)
+                .listRowSeparator(.hidden)
+            }
+            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            projectPagination
+            catalogMessages
+            emptyResults
+            ForEach(store.phoneDays) { group in
+                Section {
+                    ForEach(group.rows) { row in phoneResource(row) }
+                } header: {
+                    HStack {
+                        if let day = group.id {
+                            if Calendar.current.isDateInToday(day) { Text("今天") }
+                            else if Calendar.current.isDateInYesterday(day) { Text("昨天") }
+                            else { Text(day, format: .dateTime.year().month().day()) }
+                        } else { Text("时间不可用") }
+                        Spacer()
+                        Text("\(group.rows.count) 项")
+                    }
+                }
+            }
+            pagination
+        }
+        .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("资源管理")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Button("最近更新", systemImage: sort == "updated" ? "checkmark" : "clock") { sort = "updated" }
+                    Button("最近创建", systemImage: sort == "created" ? "checkmark" : "calendar") { sort = "created" }
+                    Divider()
+                    Button("刷新资源", systemImage: "arrow.clockwise") { refreshID &+= 1 }
+                        .accessibilityIdentifier("resources.catalog.refresh")
+                } label: { Image(systemName: "slider.horizontal.3") }
+                .corptieIconMenuStyle()
+                .accessibilityLabel("排序与刷新")
+                if store.canCreate { createButton.buttonStyle(.corptieInline) }
+            }
+        }
+    }
+
+    private func phoneResource(_ row: ResourceCatalogDay.Row) -> some View {
+        let item = row.item
+        let type = UTType(filenameExtension: (item.title as NSString).pathExtension)
+        let symbol = type?.conforms(to: .image) == true ? "photo" :
+            type?.conforms(to: .audio) == true ? "waveform" :
+            type?.conforms(to: .movie) == true ? "film" : "doc.text"
+        return Button {
+            focus = .init(id: item.id, version: item.matchedVersion, hash: item.matchedHash)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.title2).foregroundStyle(.secondary)
+                    .frame(width: 42, height: 50).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.title).font(.body.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                    HStack(spacing: 5) {
+                        Text(item.projectName.isEmpty ? "会话资源" : item.projectName).lineLimit(1)
+                        Text("·")
+                        if let version = item.matchedVersion { Text("v\(version)") }
+                        else { Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }
+                        if let time = row.time { Text("·"); Text(time, style: .time) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    if !query.isEmpty && !item.summary.isEmpty {
+                        Text(item.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 6).contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieRow)
+    }
+    #endif
+
+    @ViewBuilder private func catalogContent(trailingInset: CGFloat) -> some View {
+        #if os(iOS)
+        if isPhoneCatalog { phoneCatalog } else { catalog(trailingInset: trailingInset) }
+        #else
         catalog(trailingInset: trailingInset)
+        #endif
+    }
+
+    private func catalogColumn(trailingInset: CGFloat = 0) -> some View {
+        catalogContent(trailingInset: trailingInset)
             .padding(.top, desktopColumns == nil ? (columnLayout?.contentTopInset ?? 0) : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background { if desktopColumns == nil, let columnLayout { columnLayout.sidebarBackground.ignoresSafeArea(.container, edges: .vertical) } }
@@ -251,36 +444,16 @@ public struct ResourceBrowser: View {
                     .corptieTextField()
                     .accessibilityIdentifier("resources.catalog.search")
             }
-            CorptiePicker("项目", selection: $project) {
-                Text("全部项目").tag("")
-                if let currentProjectId { Text("当前项目").tag(currentProjectId) }
-                ForEach(availableProjects.filter { $0.id != currentProjectId }, id: \.id) { value in Text(value.name).tag(value.id) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if projectsCursor != nil {
-                if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
-                else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.buttonStyle(.corptieAction).font(.caption).disabled(projectsLoading) }
-            }
-            if let projectsError { Text(projectsError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadProjects() } }.buttonStyle(.corptieAction) }
+            projectFilter.frame(maxWidth: .infinity, alignment: .leading)
+            projectPagination
             HStack {
-                CorptiePicker("状态", selection: $status) {
-                    Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
-                    if store.canFilterRetention {
-                        Text("交付物", bundle: .module).tag("delivered"); Text("已保留", bundle: .module).tag("kept")
-                    }
-                }
+                statusFilter
                 CorptiePicker("排序", selection: $sort) { Text("最近更新").tag("updated"); Text("最近创建").tag("created") }
             }.labelsHidden().controlSize(.small)
-            if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
-            if let error = store.error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { refreshID &+= 1 }.buttonStyle(.corptieAction) }
-            if store.invalidItems > 0 { Text("\(store.invalidItems) 条资源数据异常，其他资源仍可查看").font(.caption).foregroundStyle(.orange) }
-            if store.loading { ProgressView().controlSize(.small) }
+            catalogMessages
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    if store.items.isEmpty && !store.loading && store.error == nil && connected {
-                        Text(query.isEmpty && project.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
-                        if !query.isEmpty || !project.isEmpty || status != "all" { Button("清除筛选") { query = ""; project = ""; status = "all" }.buttonStyle(.corptieAction) }
-                    }
+                    emptyResults
                     ForEach(store.items) { item in
                         Button { focus = .init(id: item.id, version: item.matchedVersion, hash: item.matchedHash) } label: {
                             VStack(alignment: .leading, spacing: 5) {
@@ -295,10 +468,7 @@ public struct ResourceBrowser: View {
                                 .background(focus?.id == item.id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                         }.buttonStyle(.corptieContainer).id(item.id)
                     }
-                    if store.cursor != nil {
-                        if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围").font(.caption) }
-                        else { Button("加载更多") { Task { await load(more: true) } }.buttonStyle(.corptieAction).disabled(store.loading) }
-                    }
+                    pagination
                 }
             }
         }.padding(.horizontal, columnLayout == nil ? 12 : 16).padding(.top, columnLayout == nil ? 7 : 0).padding(.bottom, 12)
@@ -483,6 +653,9 @@ private struct ResourceDetail: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let detail {
+                    if isPhoneCatalog {
+                        Text(detail.resource.title).font(.title2.bold()).textSelection(.enabled)
+                    }
                     if focus.version == version { Text("正在查看会话引用的固定版本，不会自动跟随更新").font(.caption).foregroundStyle(.secondary) }
                     else if focus.version != nil { Text("正在预览其他版本，原会话引用未改变").font(.caption).foregroundStyle(.secondary) }
                     if version > 0 && detail.resource.currentVersion > version { Text("有更新版本，可从版本菜单选择；当前阅读内容保持不变").font(.caption).foregroundStyle(.secondary) }
@@ -502,7 +675,17 @@ private struct ResourceDetail: View {
                     }
                     DisclosureGroup("来源与关联") {
                         VStack(alignment: .leading, spacing: 10) {
-                            if let id = detail.resource.sourceSessionId { Button("打开来源会话：\(detail.resource.sourceTitle)") { openSession(id) }.buttonStyle(.corptieAction) }
+                            if let id = detail.resource.sourceSessionId {
+                                Button { openSession(id) } label: {
+                                    if isPhoneCatalog {
+                                        Label(detail.resource.sourceTitle.isEmpty ? "打开来源会话" : detail.resource.sourceTitle,
+                                              systemImage: "bubble.left")
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else {
+                                        Text("打开来源会话：\(detail.resource.sourceTitle)")
+                                    }
+                                }.buttonStyle(.corptieAction)
+                            }
                             if detail.references.isEmpty { Text("没有显式引用；来源记录不代表已加入模型上下文").font(.caption).foregroundStyle(.secondary) }
                             if detail.resource.capabilities.contains("reference"), !detail.targets.isEmpty {
                                 CorptiePicker("关联到会话（最近 100 个）", selection: $targetSession) {
@@ -539,39 +722,49 @@ private struct ResourceDetail: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let detail {
-                let title = Text(detail.resource.title)
-                    .font(desktopHeader == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
-                    .lineLimit(1).truncationMode(.middle)
-                    .textSelection(.enabled).help(detail.resource.title)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        title.layoutPriority(1)
-                        versionInfo(detail)
-                        Spacer(minLength: 8)
-                        desktopHeader?.titlebarStatus
-                        documentActions(detail)
-                    }
-                    .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
-                    .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
-                    VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    if isPhoneCatalog {
                         HStack {
-                            title
-                            if let status = desktopHeader?.titlebarStatus {
-                                Spacer(minLength: 8)
-                                status
-                            }
+                            versionInfo(detail)
+                            Spacer(minLength: 6)
+                            documentActions(detail)
                         }
+                    } else {
+                        let title = Text(detail.resource.title)
+                            .font(desktopHeader == nil ? .headline : WorkbenchTypography.font(for: .conversationTitle))
+                            .lineLimit(1).truncationMode(.middle)
+                            .textSelection(.enabled).help(detail.resource.title)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) {
+                                title.layoutPriority(1)
+                                versionInfo(detail)
+                                Spacer(minLength: 8)
+                                desktopHeader?.titlebarStatus
+                                documentActions(detail)
+                            }
                             .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
                             .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
-                        ViewThatFits(in: .horizontal) {
-                            HStack {
-                                versionInfo(detail)
-                                Spacer(minLength: 12)
-                                documentActions(detail)
-                            }
-                            VStack(alignment: .leading, spacing: 6) {
-                                versionInfo(detail)
-                                documentActions(detail)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    title
+                                    if let status = desktopHeader?.titlebarStatus {
+                                        Spacer(minLength: 8)
+                                        status
+                                    }
+                                }
+                                    .padding(.trailing, desktopHeader?.titlebarTrailingInset ?? 0)
+                                    .frame(minHeight: desktopHeader?.titlebarHeight ?? 0)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack {
+                                        versionInfo(detail)
+                                        Spacer(minLength: 12)
+                                        documentActions(detail)
+                                    }
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        versionInfo(detail)
+                                        documentActions(detail)
+                                    }
+                                }
                             }
                         }
                     }

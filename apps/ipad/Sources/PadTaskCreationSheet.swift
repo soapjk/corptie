@@ -19,6 +19,8 @@ struct PadTaskCreationSheet: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var startupRecoveryTarget: PadTaskStartupRecoveryRoute?
 
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    private var canCreate: Bool { state.canSubmit && state.matches(connection) }
     private var provider: Binding<String> {
         Binding(get: { state.draft.providerID }, set: { state.selectProvider($0) })
     }
@@ -26,7 +28,7 @@ struct PadTaskCreationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(route.projectName) {
+                Section(isPhone ? "会话名称" : route.projectName) {
                     TextField("会话名称", text: $state.draft.title)
                         .accessibilityIdentifier("task-create-title")
                     Text(EntityTitlePolicy.guidance)
@@ -34,6 +36,12 @@ struct PadTaskCreationSheet: View {
                 }
                 .disabled(state.pending != nil || state.submitting || !state.matches(connection))
 
+                if isPhone {
+                    Section("归属") {
+                        LabeledContent("主机", value: connection.connectedCloudMacName ?? connection.address)
+                        LabeledContent("项目", value: route.projectName)
+                    }
+                }
                 if let options = state.options {
                     if options.taskHierarchyCapabilities?.supportsChildCreation == true {
                         Section("父会话") {
@@ -56,7 +64,7 @@ struct PadTaskCreationSheet: View {
                             ForEach(options.roles) { Text($0.name).tag($0.id) }
                         }
                         .corptiePickerStyle()
-                        Picker("Provider", selection: provider) {
+                        Picker(isPhone ? "执行引擎" : "Provider", selection: provider) {
                             ForEach(options.providers) { item in
                                 Text(item.available ? item.name : "\(item.name)（不可用）")
                                     .tag(item.id).disabled(!item.available)
@@ -114,14 +122,31 @@ struct PadTaskCreationSheet: View {
                         Button("重新加载执行选项") { Task { await state.loadOptions(connection, refresh: true) } }
                             .buttonStyle(.corptieRow)
                             .disabled(state.loading || !state.matches(connection))
-                        Button("创建 会话") { Task { await state.submit(connection) } }
-                            .buttonStyle(.corptiePrimary)
-                            .disabled(!state.canSubmit || !state.matches(connection))
-                            .accessibilityIdentifier("task-create-submit")
+                        if !isPhone {
+                            Button("创建 会话") { Task { await state.submit(connection) } }
+                                .buttonStyle(.corptiePrimary)
+                                .disabled(!state.canSubmit || !state.matches(connection))
+                                .accessibilityIdentifier("task-create-submit")
+                        }
                     }
                 }
             }
-            .navigationTitle("创建会话")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isPhone, state.result == nil, state.failedTaskID == nil, state.pending == nil {
+                    Button {
+                        Task { await state.submit(connection) }
+                    } label: {
+                        Text("创建任务会话").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                            .foregroundStyle(Color(uiColor: .systemBackground))
+                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 15))
+                    }
+                    .buttonStyle(.corptieInline).disabled(!canCreate).opacity(canCreate ? 1 : 0.45)
+                    .accessibilityIdentifier("task-create-submit")
+                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                }
+            }
+            .navigationTitle(isPhone ? "新建任务会话" : "创建会话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -281,9 +306,17 @@ struct PadConversationCreationPage: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Button(action: close) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
-                .buttonStyle(.corptieInline)
-                .accessibilityLabel("返回").disabled(busy || (sendingTo != nil && !configurationFailed))
+            HStack {
+                Button(action: close) { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel("返回").disabled(busy || (sendingTo != nil && !configurationFailed))
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Spacer()
+                    Text(projectID == nil ? "新建聊天" : "新建任务会话").font(.headline)
+                    Spacer()
+                    Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+                }
+            }
             ScrollView {
                 VStack {
                     if submitted {

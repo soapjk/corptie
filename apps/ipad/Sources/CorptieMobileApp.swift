@@ -541,10 +541,16 @@ struct WorkspaceView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .accessibilityIdentifier("compact-workspace")
+        .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                workspace.restoreMobileTask(connection, defaults: .standard)
+            }
+        }
         .onChange(of: compactPath, initial: true) { _, path in
             onCompactRootChange(path.isEmpty)
             if case .conversation(let id) = path.first {
-                workspace.rememberOpenedMobileTask(connection, sessionID: id)
+                workspace.rememberOpenedMobileTask(connection, sessionID: id,
+                    defaults: UIDevice.current.userInterfaceIdiom == .phone ? .standard : nil)
             }
         }
         .onChange(of: workspace.selection) { _, id in
@@ -558,7 +564,6 @@ struct WorkspaceView: View {
     }
 
     private func openCompactSession(_ id: String) {
-        workspace.rememberOpenedMobileTask(connection, sessionID: id)
         workspace.selection = id
         compactPath = [.conversation(id)]
     }
@@ -577,7 +582,7 @@ struct WorkspaceView: View {
             .accessibilityLabel("返回聊天")
             .accessibilityIdentifier("conversation-detail-back")
             Spacer(minLength: 0)
-            Text("Detail")
+            Text(UIDevice.current.userInterfaceIdiom == .phone ? "会话信息" : "Detail")
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
@@ -597,7 +602,14 @@ struct WorkspaceView: View {
             isChatExpanded: $isChatExpanded, showsPersistentSelection: showsPersistentSelection,
             onOpenSession: onOpenSession,
             openCreation: { showCreation($0) },
-            createTask: { showCreation($0.id) }, createChild:{task in
+            createTask: { project in
+                if UIDevice.current.userInterfaceIdiom == .phone,
+                   workspace.sessions.contains(where: { $0.projectId == project.id }) {
+                    openTaskCreation(project)
+                } else {
+                    showCreation(project.id)
+                }
+            }, createChild:{task in
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
                 if case .createChat = route { showCreation(nil) } else { entityRoute = route }
@@ -1219,63 +1231,126 @@ struct ConversationView: View {
         }
     }
 
-    private var conversationHeader: some View {
+    @ViewBuilder private var conversationHeader: some View {
         let session = workspace.sessionsByID[sessionID]
         let task = workspace.tasks.first(where: { $0.id == session?.taskId })
         let rawTitle = session?.title ?? task?.title ?? "会话"
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "会话" : rawTitle
-        return HStack(spacing: 8) {
-            if let onBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
+        if UIDevice.current.userInterfaceIdiom == .phone, let onBack, let onOpenDetail {
+            phoneConversationHeader(title: title, session: session, scheduled: task?.hasPendingScheduledWake == true,
+                                    back: onBack, showInfo: onOpenDetail)
+        } else {
+            HStack(spacing: 8) {
+                if let onBack {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel("返回项目")
+                    .accessibilityIdentifier("conversation-back")
+                }
+                Button {
+                    UIPasteboard.general.string = title
+                    UIAccessibility.post(notification: .announcement, argument: "标题已复制")
+                } label: {
+                    Text(title)
                         .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
-                .accessibilityLabel("返回项目")
-                .accessibilityIdentifier("conversation-back")
-            }
-            Button {
-                UIPasteboard.general.string = title
-                UIAccessibility.post(notification: .announcement, argument: "标题已复制")
-            } label: {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel("复制标题：\(title)")
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("conversation-task-title")
-            PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
-                              capabilities: workspace.capabilities,
-                              queuePaused: workspace.messageQueue.pausedGeneration != nil)
-                .layoutPriority(1)
-            Spacer(minLength: 0)
-            if task?.hasPendingScheduledWake == true {
-                ScheduledWakeIcon(isActive: scenePhase == .active)
-                    .accessibilityIdentifier("conversation-task-scheduled-wake")
-            }
-            if let onOpenDetail {
-                Button(action: onOpenDetail) {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                .accessibilityLabel("复制标题：\(title)")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("conversation-task-title")
+                PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
+                                  capabilities: workspace.capabilities,
+                                  queuePaused: workspace.messageQueue.pausedGeneration != nil)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                if task?.hasPendingScheduledWake == true {
+                    ScheduledWakeIcon(isActive: scenePhase == .active)
+                        .accessibilityIdentifier("conversation-task-scheduled-wake")
                 }
-                .buttonStyle(.corptieInline)
-                .accessibilityLabel("打开 Detail")
-                .accessibilityIdentifier("conversation-open-detail")
+                if let onOpenDetail {
+                    Button(action: onOpenDetail) {
+                        Image(systemName: "sidebar.right")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel("打开 Detail")
+                    .accessibilityIdentifier("conversation-open-detail")
+                }
             }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, onBack == nil ? 16 : 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, onBack == nil ? 16 : 4)
+    }
+
+    private func phoneConversationHeader(title: String, session: ClientSession?, scheduled: Bool,
+                                         back: @escaping () -> Void, showInfo: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: back) {
+                Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44).background(Color(uiColor: .secondarySystemBackground), in: Circle())
+            }
+            .buttonStyle(.corptieCircle)
+            .accessibilityLabel("返回工作台").accessibilityIdentifier("conversation-back")
+            VStack(spacing: 0) {
+                Button(action: showInfo) {
+                    HStack(spacing: 5) {
+                        Text(title).font(.headline).lineLimit(1)
+                            .minimumScaleFactor(0.75).truncationMode(.tail)
+                        if scheduled {
+                            ScheduledWakeIcon(isActive: scenePhase == .active)
+                                .accessibilityIdentifier("conversation-task-scheduled-wake")
+                        }
+                    }.frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.corptieInline)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("conversation-open-detail")
+                .accessibilityHint("打开会话信息")
+                .contextMenu { copyTitleButton(title) }
+                HStack(spacing: 5) {
+                    if let id = session?.projectId, let project = workspace.projects.first(where: { $0.id == id }) {
+                        Text(project.displayName).lineLimit(1)
+                        Text("·")
+                    }
+                    PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
+                                      capabilities: workspace.capabilities,
+                                      queuePaused: workspace.messageQueue.pausedGeneration != nil)
+                        .layoutPriority(1)
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            Menu {
+                Button("会话信息", systemImage: "info.circle", action: showInfo)
+                copyTitleButton(title)
+            } label: {
+                Image(systemName: "ellipsis").font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44).background(Color(uiColor: .secondarySystemBackground), in: Circle())
+            }
+            .corptieIconMenuStyle()
+            .accessibilityLabel("会话操作").accessibilityIdentifier("conversation-actions")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
+    private func copyTitleButton(_ title: String) -> some View {
+        Button("复制标题", systemImage: "doc.on.doc") {
+            UIPasteboard.general.string = title
+            UIAccessibility.post(notification: .announcement, argument: "标题已复制")
+        }
     }
 
     private var canStopCurrentSession: Bool {

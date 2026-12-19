@@ -8,6 +8,27 @@ import CorptieClientCore
 @testable import CorptieConversation
 
 @MainActor @Suite struct ResourceBrowserTests {
+    @Test func phoneGroupsUseChosenDateAndKeepVersionPinsAndUndatedResults() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+        func row(_ id: String, updated: String) throws -> ClientResourceSummary {
+            let fields: [String: Any] = [
+                "id": id, "type": "artifact", "title": id, "summary": "", "owner": ["type": "project"],
+                "projectName": "Work", "sourceTitle": "", "updatedAt": updated, "createdAt": "2026-12-17T09:00:00Z",
+                "revision": 4, "status": "active", "currentVersion": 4, "matchedVersion": 2,
+                "matchedHash": "pinned", "capabilities": ["read"]
+            ]
+            return try JSONDecoder().decode(ClientResourceSummary.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let rows = try [row("a", updated: "2026-12-19T09:00:00Z"), row("b", updated: "2026-12-18T16:30:00Z"),
+                        row("c", updated: "2026-12-18T10:00:00Z"), row("d", updated: "bad")]
+        let groups = ResourceCatalogDay.grouped(rows, sort: "updated", calendar: calendar)
+        #expect(groups.map { $0.rows.map(\.id) } == [["a", "b"], ["c"], ["d"]])
+        #expect(groups.first?.rows.first?.item.matchedVersion == 2)
+        #expect(groups.first?.rows.first?.item.matchedHash == "pinned")
+        #expect(groups.last?.id == nil)
+        #expect(ResourceCatalogDay.grouped(rows, sort: "created", calendar: calendar).count == 1)
+    }
     @Test func labelledToolbarActionsWrapAndRemainWithinNarrowReaders() {
         let sizes = [CGSize(width: 180, height: 28), .init(width: 156, height: 28),
             .init(width: 100, height: 28), .init(width: 108, height: 28),

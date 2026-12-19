@@ -65,11 +65,31 @@ private struct PadWorktreeLocalStateSheet: View {
     }
 }
 
+struct PhoneWorktreeGroups {
+    private(set) var roots: [ClientManagedWorktree] = []
+    private(set) var tasks: [ClientManagedWorktree] = []
+    private(set) var merged: [ClientManagedWorktree] = []
+
+    init(_ trees: [ClientManagedWorktree]) {
+        for tree in trees where tree.availability != "missing" {
+            if tree.isMaintenanceRoot {
+                roots.append(tree)
+            } else if tree.mergedIntoMain == true, !tree.pendingIntegration,
+                      tree.conflictFiles.isEmpty, tree.dirty != true, tree.operationState == nil {
+                merged.append(tree)
+            } else {
+                tasks.append(tree)
+            }
+        }
+    }
+}
 struct PadWorktreeManagementView: View {
     let repository: ClientControlItem
     let connection: PadConnection
     @Bindable var manager: PadWorktreeStore
     let openSession: (String) -> Void
+    var phoneStore: PadControlStore?
+    @State private var phoneWorktreeID: String?
     @State private var operationDraft: PadWorktreeOperationDraft?
     @State private var pendingDelete: ClientManagedWorktree?
     @State private var localStateWorktree: PadWorktreeLocalStateTarget?
@@ -94,26 +114,36 @@ struct PadWorktreeManagementView: View {
 
     var body: some View {
         Group {
-            if let detail = manager.detail {
-                GeometryReader { proxy in
-                    if proxy.size.width >= 760 {
-                        HStack(spacing: 0) {
-                            worktreeList(detail).frame(width: min(330, proxy.size.width * 0.36))
-                            Divider()
+            if let detail = manager.detail, phoneStore == nil || detail.repository.id == repository.id {
+                if let phoneStore {
+                    phoneIndex(detail, store: phoneStore)
+                } else {
+                    GeometryReader { proxy in
+                        if proxy.size.width >= 760 {
+                            HStack(spacing: 0) {
+                                worktreeList(detail).frame(width: min(330, proxy.size.width * 0.36))
+                                Divider()
+                                detailPane(detail)
+                            }
+                        } else {
                             detailPane(detail)
                         }
-                    } else {
-                        detailPane(detail)
                     }
                 }
             } else if manager.loading {
                 ProgressView("正在读取 Worktree…")
+            } else if let phoneStore {
+                List {
+                    phoneRepositoryPicker(phoneStore, path: nil)
+                    if let error = manager.errorMessage { Text(error).foregroundStyle(.red) }
+                }
             } else {
                 ContentUnavailableView("无法读取仓库", systemImage: "externaldrive.badge.exclamationmark",
                     description: Text(manager.errorMessage ?? "请稍后重试。"))
             }
         }
-        .navigationTitle(repository.name)
+        .navigationTitle(phoneStore == nil ? repository.name : "Worktree")
+        .navigationDestination(item: $phoneWorktreeID) { id in phoneDetail(id) }
         .onChange(of: manager.detail?.repository.id, initial: true) { _, id in
             #if canImport(UIKit)
             PadNotificationManager.shared.visibleOperationRepositoryID = id
@@ -125,7 +155,20 @@ struct PadWorktreeManagementView: View {
             #endif
         }
         .toolbar { toolbar }
-        .task(id: repository.id) { await manager.load(repository.id, connection: connection) }
+        .task(id: repository.id) {
+            let requested = manager.pendingNotificationWorktreeID
+            await manager.load(repository.id, connection: connection)
+            if phoneStore != nil, !Task.isCancelled, let requested, manager.selectedWorktreeID == requested,
+               manager.detail?.repository.id == repository.id {
+                phoneWorktreeID = requested
+            }
+        }
+        .onChange(of: manager.pendingNotificationWorktreeID) { _, id in
+            guard phoneStore != nil, let id, manager.detail?.repository.id == repository.id,
+                  manager.detail?.inventory.worktrees.contains(where: { $0.id == id }) == true else { return }
+            phoneWorktreeID = id
+            manager.pendingNotificationWorktreeID = nil
+        }
         .onChange(of: connection.automationNotificationScope) { _, _ in pendingBranchReview = nil }
         .onChange(of: repository.id) { _, _ in pendingBranchReview = nil }
         .sheet(item: $pendingBranchReview) { review in
@@ -314,6 +357,123 @@ struct PadWorktreeManagementView: View {
         }
     }
 
+    private func phoneRepositoryPicker(_ store: PadControlStore, path: String?) -> some View {
+        Menu {
+            ForEach(store.visibleItems(.repositories)) { item in
+                Button {
+                    store.selections[.repositories] = item.id
+                    store.routes[.worktrees] = PadControlSelection(kind: .repositories, id: item.id)
+                } label: {
+                    if item.id == repository.id { Label(item.name, systemImage: "checkmark") }
+                    else { Text(item.name) }
+                }
+            }
+            if store.cursors[.repositories] != nil {
+                Button("加载更多仓库") {
+                    Task { await store.refresh(.repositories, connection: connection, more: true) }
+                }.disabled(store.loading.contains(.repositories))
+            }
+            Button("刷新仓库列表", systemImage: "arrow.clockwise") {
+                Task { await store.refresh(.repositories, connection: connection) }
+            }.disabled(store.loading.contains(.repositories))
+        } label: {
+            HStack(spacing: 12) {
+                ObjectiveAvatarView(objectiveID: repository.id, name: repository.name, size: 38)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(repository.name).font(.headline).lineLimit(1)
+                    Text(path ?? "选择其他仓库").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                Image(systemName: "chevron.down").font(.caption)
+            }
+            .foregroundStyle(.primary).padding(.vertical, 5).contentShape(Rectangle())
+        }
+        .corptieIconMenuStyle()
+        .disabled(manager.planning || manager.jobBusy || !manager.busyWorktreeIDs.isEmpty)
+        .accessibilityLabel("选择仓库，当前为\(repository.name)")
+    }
+
+    private func phoneIndex(_ detail: ClientManagedRepositoryDetail, store: PadControlStore) -> some View {
+        let groups = PhoneWorktreeGroups(detail.inventory.worktrees)
+        return List {
+            Section {
+                phoneRepositoryPicker(store, path: detail.inventory.mainPath)
+                if let error = store.errors[.repositories] { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            phoneGroup("主工作树", groups.roots)
+            phoneGroup("任务工作树", groups.tasks)
+            phoneGroup("已合并", groups.merged)
+            if let job = manager.visibleJob { Section { jobCard(job) } }
+            Section { integrationActions(detail.inventory) }.listRowInsets(EdgeInsets())
+            if let service = manager.service { Section { serviceCard(service) } }
+        }
+        .refreshable { await manager.load(repository.id, connection: connection, force: true) }
+    }
+
+    @ViewBuilder private func phoneGroup(_ title: String, _ trees: [ClientManagedWorktree]) -> some View {
+        if !trees.isEmpty {
+            Section {
+                ForEach(trees) { tree in
+                    Button { phoneWorktreeID = tree.id } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: tree.isMaintenanceRoot ? "house" : "arrow.triangle.branch")
+                                .frame(width: 32, height: 32)
+                                .background(.primary.opacity(0.05), in: Circle())
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(tree.branchName ?? "游离 HEAD").font(.body.weight(.semibold))
+                                    .lineLimit(1).truncationMode(.middle)
+                                let link = tree.associations.first(where: \.active) ?? tree.associations.first
+                                Text(link?.taskTitle ?? link?.title ?? tree.path)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 0)
+                            if manager.busyWorktreeIDs.contains(tree.id) { ProgressView().controlSize(.small) }
+                            else if !tree.conflictFiles.isEmpty {
+                                statusPill("\(tree.conflictFiles.count) 个冲突", color: .red)
+                            } else if tree.dirty == true, !tree.changedFiles.isEmpty {
+                                statusPill("\(tree.changedFiles.count) 项修改", color: .orange)
+                            } else {
+                                statusPill(worktreeLabel(tree), color: worktreeColor(tree))
+                            }
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, 6).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.corptieRow)
+                    .accessibilityIdentifier("worktree.open.\(tree.id)")
+                }
+            } header: {
+                HStack { Text(title); Spacer(); Text("\(trees.count) 个") }
+            }
+        }
+    }
+
+    @ViewBuilder private func phoneDetail(_ id: String) -> some View {
+        if let detail = manager.detail, detail.repository.id == repository.id,
+           let tree = detail.inventory.worktrees.first(where: { $0.id == id && $0.availability != "missing" }) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    worktreeOverview(tree)
+                    if !tree.conflictFiles.isEmpty {
+                        Label("存在未解决的冲突", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red).font(.subheadline)
+                    }
+                    worktreeChanges(tree)
+                    worktreeAssociations(tree)
+                    if manager.selectedWorktreeID == id { worktreeActions(tree) }
+                }
+                .padding(16)
+            }
+            .navigationTitle("工作树详情")
+            .toolbar { toolbar }
+            .task(id: id) {
+                if manager.selectedWorktreeID != id { await manager.select(id, connection: connection) }
+            }
+        } else {
+            ContentUnavailableView("工作树已不可用", systemImage: "externaldrive.badge.exclamationmark")
+        }
+    }
     private func worktreeList(_ detail: ClientManagedRepositoryDetail) -> some View {
         List(selection: Binding(get: { manager.selectedWorktreeID }, set: { id in
             guard let id else { return }
@@ -479,7 +639,7 @@ struct PadWorktreeManagementView: View {
 
     @ViewBuilder private func worktreeAssociations(_ worktree: ClientManagedWorktree) -> some View {
         if !worktree.associations.isEmpty {
-            card("关联会话", systemImage: "link") {
+            card(phoneStore == nil ? "关联会话" : "关联任务会话", systemImage: "link") {
                 ForEach(Array(worktree.associations.enumerated()), id: \.offset) { _, association in
                     Button {
                         if let session = association.sessionId { openSession(session) }

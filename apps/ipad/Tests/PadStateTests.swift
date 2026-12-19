@@ -297,6 +297,24 @@ struct PadStateTests {
         #expect(!PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: 2, vertical: 160))
     }
 
+    @Test func phoneMessageSortIgnoresToolUpdatesAndKeepsDefaultOrderSelectable() throws {
+        let workspace = PadWorkspace()
+        let sessions = try JSONDecoder().decode([ClientSession].self, from: Data("""
+        [
+          {"id":"tool","title":"A","executionStatus":"running","updatedAt":"2026-11-23T12:00:00Z"},
+          {"id":"older","title":"C","executionStatus":"idle","updatedAt":"2026-11-23T11:59:00Z","lastMessageAt":"2026-11-21T11:00:00Z"},
+          {"id":"newer","title":"B","executionStatus":"idle","updatedAt":"2026-11-22T12:00:00Z","lastMessageAt":"2026-11-22T12:00:00Z"}
+        ]
+        """.utf8))
+        workspace.sessions = sessions
+        workspace.rebuildGroups()
+        #expect(workspace.orderedPhoneSessions(sessions, sort: .standard) == sessions)
+        #expect(workspace.orderedPhoneSessions(sessions, sort: .name).map(\.id) == ["tool", "newer", "older"])
+        #expect(workspace.orderedPhoneSessions(sessions, sort: .updated).map(\.id) == ["newer", "older", "tool"])
+        workspace.recordFormalMessageActivity(sessionID: "older", timestamp: "2026-11-23T11:55:00Z")
+        #expect(workspace.orderedPhoneSessions(sessions, sort: .updated).first?.id == "older")
+        #expect(workspace.phoneMessageTime(sessions[0]).isEmpty)
+    }
     @Test func previousMobileTaskTracksLastOpenedTaskAndItsCurrentBinding() throws {
         let connection = PadConnection()
         connection.serverID = "server"
