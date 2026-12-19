@@ -51,8 +51,8 @@ struct AdaptiveConversationColumnsTests {
                 let transcriptFrame = transcript.convert(transcript.bounds, to: host)
                 let insets = MainHeaderMetrics(available: width, sidebar: .shared)
                 #expect(abs(headerFrame.minX - insets.leading) < 2)
-                // SessionPageHostSwitcher wraps this harness's columns in horizontal padding.
-                // Measure the total distance from the window edge, including that outer gutter.
+                // MainHeaderInset reserves only the gap inside the columns. Include
+                // SessionPageHostSwitcher's outer padding to measure from the window edge.
                 let trailing = width - headerFrame.maxX + MainWindowPageLayoutMetrics.outerPadding
                 #expect(abs(trailing - insets.trailing) < 2)
                 #expect(abs(headerFrame.height - MainWindowPageLayoutMetrics.headerRowHeight) < 2)
@@ -91,6 +91,69 @@ struct AdaptiveConversationColumnsTests {
         func makeNSView(context: Context) -> NSView { view }
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
+
+    @MainActor @Test
+    func liveWindowResizeKeepsEditorAndRailAnchoredUntilFinalDockDecision() async throws {
+        _ = NSApplication.shared
+        let header = NSView(), transcript = NSView(), rail = NSView()
+        let visible = Visibility()
+        visible.isVisible = true
+        let host = NSHostingView(rootView: HeaderLayoutHarness(visibility: visible,
+            header: header, transcript: transcript, inspector: rail))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 760),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func settle() async throws {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(280))
+            window.layoutIfNeeded()
+        }
+        func viewport(of view: NSView) throws -> WindowResizeViewport {
+            var ancestor = view.superview
+            while let current = ancestor {
+                if let viewport = current as? WindowResizeViewport { return viewport }
+                ancestor = current.superview
+            }
+            throw TestFailure.missingViewport
+        }
+        try await settle()
+        let messages = try viewport(of: transcript)
+        let inspector = try viewport(of: rail)
+        let original = transcript.bounds.size
+        let originalRail = rail.bounds.size
+        #expect(original.width > 0 && originalRail.height > 0)
+        messages.viewWillStartLiveResize()
+        inspector.viewWillStartLiveResize()
+        for size in [NSSize(width: 920, height: 560), NSSize(width: 1600, height: 820),
+                     NSSize(width: 970, height: 630)] {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            #expect(transcript.bounds.size == original)
+            #expect(rail.bounds.size == originalRail)
+            let messageFrame = transcript.convert(transcript.bounds, to: nil)
+            let railFrame = rail.convert(rail.bounds, to: nil)
+            let viewportFrame = messages.convert(messages.bounds, to: nil)
+            #expect(abs(messageFrame.minY) < 2)
+            #expect(abs(railFrame.maxX - size.width) < 2)
+            #expect(abs(railFrame.maxY - (size.height - MainWindowPageLayoutMetrics.headerRowHeight)) < 2)
+            #expect(abs(viewportFrame.maxX - railFrame.minX) < 2)
+        }
+        messages.viewDidEndLiveResize()
+        inspector.viewDidEndLiveResize()
+        try await settle()
+        #expect(transcript.window === window)
+        #expect(abs(transcript.bounds.width - 970) < 2)
+        #expect(abs(transcript.bounds.height - (630 - MainWindowPageLayoutMetrics.headerRowHeight)) < 2)
+        #expect(rail.window == nil || rail.isHiddenOrHasHiddenAncestor)
+        window.setContentSize(NSSize(width: 1400, height: 760))
+        try await settle()
+        #expect(rail.window === window)
+        #expect(transcript.bounds.size == original)
+    }
+
+    private enum TestFailure: Error { case missingViewport }
 
     @MainActor @Test
     func detailOverlayKeepsTranscriptMountedAcrossWindowResizes() async throws {
@@ -340,9 +403,16 @@ struct AdaptiveConversationColumnsTests {
         #expect(visibleRail.railAlphaValue == 1)
         #expect(visibleRail.modelFrameIsStable)
         let narrow = Columns.minimumDockedWidth - 1
+        // Sample a rendered frame as in the reversal test. A fixed wakeup
+        // can miss the entire slide when the main actor is busy.
+        host.wantsLayer = true
+        host.layer?.speed = 0.1
         window.setContentSize(NSSize(width: narrow, height: 600))
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(60))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while visibleRail.slideOffset < 10 && inspector.window === window && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(8))
+        }
         host.layoutSubtreeIfNeeded()
         #expect(abs(transcript.frame.width - narrow) < 2,
             "The transcript column must widen synchronously, without a width animation")
@@ -353,11 +423,13 @@ struct AdaptiveConversationColumnsTests {
             "The slide must be a layer animation, not a per-frame constraint write")
         #expect(slidingRail.modelFrameIsStable,
             "The hosting view's model frame must not change during the slide")
-        #expect(slidingRail.slideOffset > 0,
+        #expect(slidingRail.slideOffset > 0 && slidingRail.slideOffset < DetailRailGeometry.viewportWidth,
             "Hiding moves the rail horizontally out to the right")
         #expect(slidingRail.railAlphaValue == 1,
             "The rail must not fade; opacity stays at full alpha for the whole slide")
-        try await Task.sleep(for: .milliseconds(350))
+        while inspector.window != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         host.layoutSubtreeIfNeeded()
         #expect(inspector.window == nil)
     }

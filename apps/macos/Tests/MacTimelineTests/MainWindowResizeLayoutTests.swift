@@ -7,7 +7,7 @@ import XCTest
 @Suite(.serialized)
 struct MainWindowResizeLayoutTests {
     @Test
-    func liveResizeKeepsMessageReflowNativeAndOnlyHoldsTheSidebarPane() throws {
+    func liveResizeKeepsTheShellNativeAndClipsTheMountedViews() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -16,17 +16,12 @@ struct MainWindowResizeLayoutTests {
         let runtime = try String(contentsOf: root.appendingPathComponent("Application/MainWindowRuntime.swift"), encoding: .utf8)
         let split = try String(contentsOf: root.appendingPathComponent("ConsoleWindowSplitView.swift"), encoding: .utf8)
 
-        // WINDOW level: the whole hosting view must keep following every native
-        // size. Freezing it would stop the transcript from receiving new widths,
-        // so message text and the composer could no longer re-wrap on a drag.
+        // Native clip geometry follows each window size. Hosted content
+        // catches up at a pause and the final mouse-up.
         #expect(!runtime.contains("bitmapImageRepForCachingDisplay"))
         #expect(!runtime.contains("scaleAxesIndependently"))
         #expect(runtime.contains("hostingView.autoresizingMask = [.width, .height]"))
-        // PANE level: only the width-stable sidebar/worker/cards column is
-        // held. Its UI does not change during a window resize, so the correct
-        // fix is to keep AppKit from handing SwiftUI a new size proposal —
-        // never to rasterise it. A bitmap can go blank for layer-backed hosts
-        // and hiding the host drops hit testing for the whole gesture.
+        // Reuse the actual views throughout the drag to preserve focus.
         #expect(!split.contains("cacheDisplay"))
         #expect(!split.contains("bitmapImageRepForCachingDisplay"))
         #expect(!split.contains("NSImageView"))
@@ -226,23 +221,138 @@ struct MainWindowResizeLayoutTests {
 
     @MainActor
     @Test
-    func liveResizeFollowsEveryNativeSizeWithoutWaitingForAFrameScheduler() {
+    func liveResizeOnlyMovesAnchorsAndAppliesTheFinalSizeOnce() {
+        final class SizeProbe: NSView {
+            var changes = 0
+            override func setFrameSize(_ size: NSSize) {
+                if frame.size != size { changes += 1 }
+                super.setFrameSize(size)
+            }
+        }
+        for edge in [WindowResizeViewport.Edge.top, .bottom] {
+            let host = SizeProbe()
+            let viewport = WindowResizeViewport(hostedView: host, pinnedTo: edge)
+            let start = NSSize(width: 900, height: 640)
+            viewport.frame.size = start
+            #expect(host.frame == viewport.bounds)
+            host.changes = 0
+            viewport.viewWillStartLiveResize()
+            viewport.viewWillStartLiveResize()
+            #expect(viewport.holdsLayout)
+            for size in [NSSize(width: 610, height: 640), NSSize(width: 610, height: 490),
+                         NSSize(width: 1250, height: 820), NSSize(width: 760, height: 535)] {
+                viewport.frame.size = size
+                viewport.layoutSubtreeIfNeeded()
+                #expect(viewport.bounds.size == size)
+                #expect(host.frame.size == start)
+                #expect(host.frame.minX == 0)
+                if edge == .top {
+                    #expect(host.frame.maxY == viewport.bounds.maxY)
+                } else {
+                    #expect(host.frame.minY == viewport.bounds.minY)
+                }
+                #expect(host.superview === viewport)
+                #expect(!host.isHidden)
+            }
+            #expect(host.changes == 0)
+            viewport.viewDidEndLiveResize()
+            viewport.viewDidEndLiveResize()
+            #expect(!viewport.holdsLayout)
+            #expect(host.frame == viewport.bounds)
+            #expect(host.changes == 1)
+            viewport.frame.size = start
+            #expect(host.frame == viewport.bounds)
+        }
+    }
+
+    @MainActor
+    @Test
+    func emptyAndDetachedViewportsNeverKeepAStaleSize() {
+        _ = NSApplication.shared
+        let host = NSView()
+        let viewport = WindowResizeViewport(hostedView: host, pinnedTo: .bottom)
+        viewport.viewWillStartLiveResize()
+        #expect(!viewport.holdsLayout)
+        viewport.frame.size = NSSize(width: 840, height: 650)
+        #expect(host.frame == viewport.bounds)
+        viewport.viewDidEndLiveResize()
+
+        let window = NSWindow(contentRect: viewport.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = viewport
+        viewport.viewWillStartLiveResize()
+        #expect(viewport.holdsLayout)
+        window.setContentSize(NSSize(width: 720, height: 510))
+        window.contentView = nil
+        #expect(!viewport.holdsLayout)
+        viewport.frame.size = NSSize(width: 930, height: 660)
+        #expect(host.frame == viewport.bounds)
+        window.close()
+    }
+
+    @MainActor
+    @Test
+    func liveResizeFollowsEveryNativeSizeAndCoalescesTheInnerLayout() {
         let state = MainWindowResizeState()
         let view = MainWindowSurfaceContainer(rootView: Text("Native layout"), resizeState: state)
-        view.frame.size = NSSize(width: 980, height: 620)
+        let original = NSSize(width: 980, height: 620)
+        view.frame.size = original
         view.viewWillStartLiveResize()
         #expect(state.isLiveResize)
         for index in 0..<180 {
-            view.frame.size = NSSize(width: 1_100 + index, height: 700 + index % 50)
-            // No RunLoop wait, display-link tick or forced recursive layout.
-            #expect(view.renderedContentSize == view.bounds.size)
-            #expect(view.presentedContentFrame == view.bounds)
+            let target = NSSize(width: 1_100 + index, height: 700 + index % 50)
+            view.frame.size = target
+            #expect(view.bounds.size == target)
+            #expect(view.renderedContentSize == original)
+            #expect(view.presentedContentFrame.maxY == view.bounds.maxY)
             #expect(view.contentUsesIdentityTransform)
         }
-        let finalSize = view.renderedContentSize
         view.viewDidEndLiveResize()
         #expect(!state.isLiveResize)
-        #expect(view.renderedContentSize == finalSize)
+        #expect(view.presentedContentFrame == view.bounds)
+    }
+
+    @MainActor
+    @Test
+    func pauseCatchesUpThenResumedDragAndDetachUseTheNewestSize() {
+        _ = NSApplication.shared
+        let state = MainWindowResizeState()
+        let view = MainWindowSurfaceContainer(rootView: Text("Pause"), resizeState: state)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 850, height: 620),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        view.viewWillStartLiveResize()
+        let initial = view.renderedContentSize
+        let paused = NSSize(width: 730, height: 510)
+        window.setContentSize(NSSize(width: 780, height: 575))
+        window.setContentSize(paused)
+        window.layoutIfNeeded()
+        #expect(view.bounds.size == paused)
+        #expect(view.renderedContentSize == initial)
+        // A held mouse runs AppKit's tracking loop, not an idle async task.
+        let deadline = Date(timeIntervalSinceNow: 0.22)
+        while view.renderedContentSize != paused, Date() < deadline {
+            if !RunLoop.main.run(mode: .eventTracking, before: deadline) { break }
+        }
+        #expect(view.presentedContentFrame == view.bounds)
+        #expect(view.holdsLayout)
+        #expect(state.isLiveResize)
+        let finalSize = NSSize(width: 1160, height: 770)
+        window.setContentSize(finalSize)
+        #expect(view.bounds.size == finalSize)
+        #expect(view.renderedContentSize == paused)
+        view.viewDidEndLiveResize()
+        #expect(view.presentedContentFrame == view.bounds)
+        view.viewWillStartLiveResize()
+        window.setContentSize(NSSize(width: 790, height: 550))
+        window.contentView = nil
+        #expect(!state.isLiveResize)
+        #expect(!view.holdsLayout)
+        view.frame.size = NSSize(width: 980, height: 640)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.18))
+        #expect(view.presentedContentFrame == view.bounds)
     }
 
     @MainActor
@@ -261,7 +371,7 @@ struct MainWindowResizeLayoutTests {
 
     @MainActor
     @Test
-    func overlappingNativeResizeNotificationsOnlyControlAnimationSuppression() {
+    func overlappingFullScreenTransitionKeepsImmediateWindowGeometry() {
         _ = NSApplication.shared
         let state = MainWindowResizeState()
         let view = MainWindowSurfaceContainer(rootView: Text("Native transitions"), resizeState: state)
