@@ -61,10 +61,13 @@ public struct ProjectGitCreationFields: View {
     private let api: @MainActor () async throws -> ClientProjectGitAPI
     @State private var failure: String?
     @State private var attempt = 0
+    @State private var showingBranches = false
+    private let compact: Bool
 
     public init(source: ProjectGitCreationState.Source, state: Binding<ProjectGitCreationState>,
-                api: @escaping @MainActor () async throws -> ClientProjectGitAPI) {
+                compact: Bool = false, api: @escaping @MainActor () async throws -> ClientProjectGitAPI) {
         self.source = source
+        self.compact = compact
         _state = state
         self.api = api
     }
@@ -74,22 +77,35 @@ public struct ProjectGitCreationFields: View {
             if let failure {
                 Text(failure).foregroundStyle(.red).textSelection(.enabled)
                 Button { reload() } label: { Text("重新读取分支", bundle: .module) }
+                    .buttonStyle(.corptieAction)
             } else if state.source != source {
                 ProgressView { Text("正在读取仓库…", bundle: .module) }.controlSize(.small)
             } else if state.legacy {
                 Text("此主机尚不支持维护分支，将沿用原有创建方式。", bundle: .module)
                     .font(.caption).foregroundStyle(.secondary)
             } else if let draft = Binding($state.draft), draft.wrappedValue.options.git {
-                HStack {
-                    Text("维护分支", bundle: .module).font(.headline)
-                    Spacer()
-                    Button { reload() } label: { Text("重新读取分支", bundle: .module) }
-                        .font(.caption)
-                }
-                if draft.wrappedValue.usesInitialBranch {
-                    Text("空仓库将使用初始分支。", bundle: .module).font(.caption)
+                if compact {
+                    let branch = state.maintenance(for: source)?.branch
+                    Button { showingBranches = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.triangle.branch")
+                            if let branch {
+                                Text(verbatim: branch).lineLimit(1).truncationMode(.middle)
+                            } else if draft.wrappedValue.usesInitialBranch {
+                                Text("初始分支", bundle: .module)
+                            } else {
+                                Text("选择分支", bundle: .module)
+                            }
+                            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                        }.frame(height: 25)
+                    }
+                    .buttonStyle(.corptieAttribute)
+                    .help(branch ?? String(localized: "维护分支", bundle: .module))
+                    .conversationCard(isPresented: $showingBranches) {
+                        editor(draft).frame(width: 390).padding(16)
+                    }
                 } else {
-                    ProjectMaintenanceFields(draft: draft, location: source.location, api: api)
+                    editor(draft)
                 }
             }
         }
@@ -114,12 +130,29 @@ public struct ProjectGitCreationFields: View {
         }
     }
 
+    private func editor(_ draft: Binding<ClientProjectMaintenanceDraft>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("维护分支", bundle: .module).font(.headline)
+                Spacer()
+                Button { reload() } label: { Text("重新读取分支", bundle: .module) }
+                    .font(.caption).buttonStyle(.corptieInline)
+            }
+            if draft.wrappedValue.usesInitialBranch {
+                Text("空仓库将使用初始分支。", bundle: .module).font(.caption)
+            } else {
+                ProjectMaintenanceFields(draft: draft, location: source.location, api: api)
+            }
+        }
+    }
+
     private struct LoadID: Equatable {
         let source: ProjectGitCreationState.Source
         let attempt: Int
     }
 
     private func reload() {
+        showingBranches = false
         state = .init()
         attempt += 1
     }
