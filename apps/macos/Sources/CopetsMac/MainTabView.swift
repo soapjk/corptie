@@ -24,7 +24,7 @@ enum MainWindowPageLayoutMetrics {
     static let columnSpacing: CGFloat = 6
     /// Shared first-row centre for the sidebar controls and conversation title/actions.
     static let headerPrimaryRowHeight: CGFloat = 28
-    /// The conversation accessory stays compact; the sidebar sizes its two rows naturally.
+    /// The conversation accessory has its own height. The sidebar grows only during search.
     static let headerRowHeight: CGFloat = 52
     static let sidebarHeaderRowSpacing: CGFloat = 4
     static let sidebarActionHeight: CGFloat = 34
@@ -487,143 +487,6 @@ private struct MainWindowChromeControls: View {
     }
 }
 
-/// The same AppKit hit target stays above the split in either state.
-struct MainWindowSidebarToggleButton: NSViewRepresentable {
-    @ObservedObject var sidebar: MainSidebar
-
-    func makeNSView(context: Context) -> MainWindowSidebarNSButton {
-        MainWindowSidebarNSButton(shared: sidebar)
-    }
-
-    // The intrinsic AppKit button height can extend into the window resize edge.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MainWindowSidebarNSButton, context: Context) -> CGSize? {
-        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 26, height: 24))
-    }
-
-    func updateNSView(_ button: MainWindowSidebarNSButton, context: Context) {
-        button.refreshAppearance()
-    }
-}
-
-@MainActor
-enum MainWindowSidebarButtonAppearance {
-    private static let symbolConfiguration = NSImage.SymbolConfiguration(
-        pointSize: 12,
-        weight: .light
-    )
-
-    static func image(isVisible: Bool) -> NSImage? {
-        if isVisible {
-            return NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: nil)?
-                .withSymbolConfiguration(symbolConfiguration)
-        }
-        return collapsedImage
-    }
-
-    /// SF Symbols does not provide a `sidebar.left.slash` variant. Compose it
-    /// once so the closed state retains the familiar sidebar silhouette while
-    /// remaining a cheap image swap during tab changes and repeated toggles.
-    private static let collapsedImage: NSImage? = {
-        guard let sidebar = NSImage(
-            systemSymbolName: "sidebar.left",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(symbolConfiguration),
-        let slash = NSImage(
-            systemSymbolName: "line.diagonal",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 10, weight: .light)
-        ) else {
-            return nil
-        }
-
-        let image = NSImage(size: sidebar.size, flipped: false) { bounds in
-            sidebar.draw(in: bounds)
-            slash.draw(in: bounds.insetBy(dx: 1, dy: 0))
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
-}
-
-@MainActor
-final class MainWindowSidebarNSButton: NSButton {
-    private var visible: () -> Bool
-    private var toggle: () -> Void
-
-    convenience init(shared: MainSidebar) {
-        self.init(visible: { !shared.requestedCollapse }, toggle: {
-            shared.controller?.setProjectColumnCollapsed(!shared.requestedCollapse)
-        })
-    }
-
-    convenience init(sidebarState: TabSidebarState) {
-        self.init(visible: { sidebarState.isVisible }, toggle: { sidebarState.toggle() })
-    }
-
-    private init(visible: @escaping () -> Bool, toggle: @escaping () -> Void) {
-        self.visible = visible
-        self.toggle = toggle
-        super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
-        target = self
-        action = #selector(toggleSidebar)
-        isBordered = false
-        imagePosition = .imageOnly
-        focusRingType = .none
-        setAccessibilityIdentifier("main-window.sidebar")
-        setAccessibilityLabel(L10n("Sidebar"))
-        refreshAppearance()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func bind(to sidebarState: TabSidebarState) {
-        visible = { sidebarState.isVisible }
-        toggle = { sidebarState.toggle() }
-        refreshAppearance()
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        guard super.becomeFirstResponder() else { return false }
-        needsDisplay = true
-        return true
-    }
-
-    override func resignFirstResponder() -> Bool {
-        guard super.resignFirstResponder() else { return false }
-        needsDisplay = true
-        return true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // Match the inline toolbar buttons without an external AppKit focus ring.
-        if isEnabled, window?.firstResponder === self {
-            NSColor.labelColor.withAlphaComponent(0.12).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
-        }
-        super.draw(dirtyRect)
-    }
-
-    @objc private func toggleSidebar() {
-        toggle()
-        // Keep the control truthful in the same event turn. SwiftUI will also
-        // call updateNSView after the observable state publication.
-        refreshAppearance()
-    }
-
-    func refreshAppearance() {
-        let isVisible = visible()
-        image = MainWindowSidebarButtonAppearance.image(isVisible: isVisible)
-        contentTintColor = WorkbenchStyle.sidebarControlTint
-        toolTip = L10n(isVisible ? "Hide Sidebar" : "Show Sidebar")
-        setAccessibilityValue(L10n(isVisible ? "Expanded" : "Collapsed"))
-    }
-}
-
 /// The main-window notification renderer is intentionally a leaf view.
 ///
 /// Only a visible status item takes space in the header.
@@ -669,7 +532,7 @@ private struct MainWindowBackgroundTaskOverlay: View {
 }
 
 // 跨 Tab 导航路由器：让「控制台 → 打开对话」能切到 Sessions Tab 并选中对应会话。
-// 同时持有侧栏可见性状态，供各 NavigationSplitView 页面共享（自定义左上角开关按钮控制）。
+// 同时持有各常驻页面的导航与激活状态。
 enum SessionNavigationSource: Equatable {
     case userSelection
     case createdSession
@@ -704,6 +567,11 @@ final class AppTabRouter: ObservableObject {
     @Published var pendingSettingsTab: SettingsTab?
     @Published var pendingQuota: ProviderQuotaDestination?
 
+    func openAccount() {
+        pendingSettingsTab = .account
+        selectTab(.settings)
+    }
+
     func openProviderQuota(_ providerID: String?, hostID: String = "local") {
         pendingQuota = ProviderQuotaDestination(hostID: hostID, providerID: providerID)
         pendingSettingsTab = .provider
@@ -736,6 +604,12 @@ final class AppTabRouter: ObservableObject {
 
     func selectFromNavigationRail(_ tab: AppTab) {
         guard tab == .worktrees, let session = BackendClient.shared.selectedSession else {
+            selectTab(tab)
+            return
+        }
+        // The repository management client talks only to this Mac.
+        guard !ClientWorkspaceScope.isScoped(session.id), AppStateStore.shared.deviceProjects.includesLocal else {
+            pendingWorktreeNavigation = nil
             selectTab(tab)
             return
         }

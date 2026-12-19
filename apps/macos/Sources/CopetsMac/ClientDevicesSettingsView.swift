@@ -138,7 +138,6 @@ struct ClientDevicesSettingsView: View {
     }
 
     @State private var showSharing = false
-    @State private var showAccount = false
     @State private var hosts: [SSHConnectionResource] = []
     private struct ShareTarget: Identifiable {
         let device: ClientDeviceInventory.Device
@@ -207,10 +206,18 @@ struct ClientDevicesSettingsView: View {
                             else if inventory?.state == "ready" { await generateInvite() }
                         }
                     }
-                    Button("通过 Cloud 账号连接…") { showAccount = true }
+                    Button("通过 Cloud 账号连接…") {
+                        if cloud.signedIn { showSharing = true }
+                        else { AppTabRouter.shared.openAccount() }
+                    }
                 }
                 .corptieMenuStyle()
-                .sheet(isPresented: $showHostSetup, onDismiss: { Task { await loadHosts() } }) {
+                .sheet(isPresented: $showHostSetup, onDismiss: {
+                    Task {
+                        await loadHosts()
+                        await AppStateStore.shared.deviceProjects.discover(loadProjects: false)
+                    }
+                }) {
                     SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true, initialConnection: selectedSSHConnection)
                 }
                 if let hostError { Text(hostError).foregroundStyle(.secondary) }
@@ -282,7 +289,7 @@ struct ClientDevicesSettingsView: View {
                         )).disabled(cloud.busy || cloud.restoring)
                         Text(cloud.status).font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Button("登录 Corptie Cloud…") { Task { await cloud.signIn() } }
+                        Button("前往我的账号") { AppTabRouter.shared.openAccount() }
                             .buttonStyle(.corptieAction)
                             .disabled(cloud.busy || cloud.restoring)
                     }
@@ -292,10 +299,8 @@ struct ClientDevicesSettingsView: View {
                     try await ClientSessionAPI(transport: DesktopSessionSync.authenticatedTransport())
                 }
             }
-            DisclosureGroup("Cloud 账号与设备", isExpanded: $showAccount) {
-                cloudAccount
-                MacCredentialMigrationSection()
-            }
+            if cloud.signedIn { cloudDevices }
+            MacCredentialMigrationSection()
         }
         .formStyle(.grouped)
         .task(id: backendClient.settings?.dataRoot) {
@@ -418,57 +423,27 @@ struct ClientDevicesSettingsView: View {
         } catch { hostError = error.localizedDescription }
     }
 
-    @ViewBuilder private var cloudAccount: some View {
-        Section {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(cloud.signedIn ? "已登录 Corptie Cloud" : "尚未登录 Corptie Cloud")
-                        .font(.headline)
-                    Text(cloud.status)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            } icon: {
-                Image(systemName: cloud.connected ? "checkmark.icloud.fill" : "person.crop.circle")
-                    .foregroundStyle(cloud.connected ? .green : .secondary)
-            }
-            .accessibilityElement(children: .combine)
-            if cloud.restoring {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("正在恢复账号…").foregroundStyle(.secondary)
-                }
-            }
+    private var cloudDevices: some View {
+        Section("Cloud 设备") {
             HStack {
-                if cloud.signedIn {
-                    Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
-                        .buttonStyle(.corptieAction)
-                        .disabled(cloud.busy || cloud.restoring)
-                    Button("退出账号", role: .destructive) { Task { await cloud.signOut() } }
-                        .buttonStyle(.corptieAction)
-                } else {
-                    Button("登录 Corptie Cloud") { Task { await cloud.signIn() } }
-                        .buttonStyle(.corptiePrimary)
-                        .disabled(cloud.restoring)
-                }
-                if cloud.busy { ProgressView().controlSize(.small) }
+                Text(cloud.status).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if cloud.busy || cloud.restoring { ProgressView().controlSize(.small) }
+                Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
+                    .buttonStyle(.corptieAction)
+                    .disabled(cloud.busy || cloud.restoring)
             }
-            if cloud.signedIn {
-                let activeDevices = cloud.devices.filter { $0.revokedAt == nil }
-                if activeDevices.isEmpty {
-                    Text("暂无已注册设备").foregroundStyle(.secondary)
-                } else {
-                    ForEach(activeDevices) { device in
-                        CloudDeviceRow(device: device, isCurrentDevice: device.id == cloud.currentDeviceID,
-                            hasDuplicateName: activeDevices.filter {
-                                $0.kind == device.kind && $0.displayName == device.displayName
-                            }.count > 1,
-                            busy: cloud.busy || cloud.restoring, remove: { cloudRevocation = device })
-                    }
+            let activeDevices = cloud.devices.filter { $0.revokedAt == nil }
+            if activeDevices.isEmpty {
+                Text("暂无已注册设备").foregroundStyle(.secondary)
+            } else {
+                ForEach(activeDevices) { device in
+                    CloudDeviceRow(device: device, isCurrentDevice: device.id == cloud.currentDeviceID,
+                        hasDuplicateName: activeDevices.contains {
+                            $0.id != device.id && $0.kind == device.kind && $0.displayName == device.displayName
+                        }, busy: cloud.busy || cloud.restoring, remove: { cloudRevocation = device })
                 }
             }
-        } header: {
-            Text("Corptie 账号")
         }
     }
 

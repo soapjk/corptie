@@ -675,7 +675,6 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     /// Test seam: `NSWindow.inLiveResize` is not settable outside AppKit.
     var liveResizeOverride: Bool?
     private let widthDefaults: UserDefaults
-    private let projectRestoreHandle = ProjectColumnRestoreHandle(frame: .zero)
     private var collapseObservation: NSKeyValueObservation?
     private var projectColumnAnimationGeneration = 0
     private(set) var projectColumnAnimationTarget: Bool?
@@ -720,17 +719,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         // whole window wide when only messages are visible.
         detail.minimumThickness = MainWindowMinimumSizePolicy.transcriptMinimumWidth
         addSplitViewItem(detail)
-        projectRestoreHandle.translatesAutoresizingMaskIntoConstraints = false
-        projectRestoreHandle.expand = { [weak self] in self?.setProjectColumnCollapsed(false) }
-        detailController.view.addSubview(projectRestoreHandle, positioned: .above, relativeTo: nil)
-        NSLayoutConstraint.activate([
-            projectRestoreHandle.leadingAnchor.constraint(equalTo: detailController.view.leadingAnchor, constant: 8),
-            projectRestoreHandle.topAnchor.constraint(equalTo: detailController.view.topAnchor, constant: 4),
-            projectRestoreHandle.widthAnchor.constraint(equalToConstant: 32),
-            projectRestoreHandle.heightAnchor.constraint(equalToConstant: 36)
-        ])
         if let sharedSidebar {
-            projectRestoreHandle.removeFromSuperview()
             heldProjectWidth = sharedSidebar.width
             sidebar.isCollapsed = sharedSidebar.collapsed
         }
@@ -738,8 +727,6 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             let collapsed = change.newValue ?? false
             MainActor.assumeIsolated {
                 self?.sharedSidebar?.synchronize(collapsed)
-                self?.projectRestoreHandle.isHidden = !collapsed
-                self?.projectRestoreHandle.resetHover()
                 self?.updateWindowMinimumSize()
             }
         }

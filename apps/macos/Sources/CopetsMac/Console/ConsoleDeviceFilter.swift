@@ -1,101 +1,129 @@
+import Combine
 import SwiftUI
 import CorptieConversation
+import CorptieClientCore
 
-/// The selection only controls visibility. It never changes the execution route.
+/// Only the active sidebar header owns discovery. Other pages consume the
+/// shared directory without subscribing to individual session changes.
 struct ConsoleDeviceFilter: View {
     @ObservedObject var directory: DesktopProjectDirectory
-    @State private var presented = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovered: String?
+    var loadProjects = true
+    @State private var online = BackendClient.shared.isOnline
 
-    private var title: String {
-        guard let ids = directory.selection.ids else { return "全部设备" }
-        if ids.count > 1 { return "\(ids.count) 台设备" }
-        return directory.visibleHosts.first?.label ?? "本机"
+    private var options: [GlobalDeviceOption] {
+        var options = [GlobalDeviceOption(id: DesktopProjectDirectory.localID, name: L10n("本机"),
+            detail: directory.discoveryError ?? (directory.discovering ? L10n("正在加载设备…") : nil))]
+        for host in directory.hosts {
+            let page = directory.pages[host.id]
+            let detail: String?
+            if page?.loading == true { detail = L10n("正在加载…") }
+            else if let error = page?.error ?? directory.pages[DesktopProjectDirectory.chatsKey(host.id)]?.error {
+                detail = error
+            } else if host.requiresExplicitConnection && directory.connection(to: host) == nil {
+                detail = L10n("需手动连接")
+            } else { detail = nil }
+            options.append(.init(id: host.id, name: host.label, symbol: "network", detail: detail))
+        }
+        return options
     }
 
     var body: some View {
-        if !directory.hosts.isEmpty || directory.discoveryError != nil {
-            Button { presented.toggle() } label: {
-                HStack(spacing: 5) {
-                    Text(title).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .light))
-                        .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
-                        .rotationEffect(.degrees(presented ? 180 : 0))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: presented)
-                }
-                .padding(.horizontal, 5).frame(height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieInline)
-            .accessibilityLabel("筛选设备").accessibilityValue(title)
-            .accessibilityIdentifier("project-outline-devices")
-            .help(title)
-            .conversationCard(isPresented: $presented, alignLeading: true) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Button("全部设备") { directory.selectDevices(nil) }.buttonStyle(.corptieInline)
-                        Spacer()
-                        Button { Task { await directory.discover() } } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 12, weight: .light))
-                                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
-                                .frame(width: 24, height: 24)
-                        }.buttonStyle(.corptieInline).accessibilityLabel("刷新设备")
-                    }
-                    Divider()
-                    ScrollView {
-                        VStack(spacing: 2) {
-                            row(SidebarDeviceSelection.local, label: "本机")
-                            ForEach(directory.hosts) { host in
-                                row(host.id, label: host.label)
-                            }
-                        }
-                    }.frame(height: min(320, CGFloat(directory.hosts.count + 1) * 32))
-                    if let error = directory.discoveryError {
-                        Text(error).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(12).frame(width: 252)
-                .modifier(DeviceFilterEntrance())
-            }
+        GlobalDeviceSelector(devices: options, selection: Binding(
+            get: { directory.selection.ids },
+            set: { directory.selectDevices($0, loadProjects: loadProjects) }
+        ), compact: true, refresh: {
+            Task { await directory.discover(loadProjects: loadProjects) }
+        })
+        .accessibilityIdentifier("project-outline-devices")
+        .onReceive(BackendClient.shared.$isOnline.removeDuplicates()) { online = $0 }
+        .onChange(of: online, initial: true) { wasOnline, online in
+            guard online else { return }
+            // Discovery belongs to the directory and survives a tab switch.
+            Task { await directory.discover(loadProjects: loadProjects, refresh: !wasOnline) }
         }
-    }
-
-    private func row(_ id: String, label: String) -> some View {
-        let selection = directory.selection.ids ?? directory.availableIDs
-        return HStack(spacing: 6) {
-            Toggle(isOn: Binding(get: { selection.contains(id) }, set: { enabled in
-                var next = selection
-                if enabled { next.insert(id) } else { next.remove(id) }
-                if !next.isEmpty { directory.selectDevices(next) }
-            })) {
-                Text(label).lineLimit(1).truncationMode(.middle)
-            }.toggleStyle(.checkbox).disabled(selection == [id]).help(label)
-            Spacer(minLength: 0)
-            if directory.pages[id]?.loading == true {
-                ProgressView().controlSize(.small)
-            } else if let error = directory.pages[id]?.error {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).help(error)
-            }
-            Button("仅此") { directory.selectDevices([id]) }
-                .buttonStyle(.corptieInline)
-                .foregroundStyle(hovered == id ? Color.primary : Color.secondary)
-                .accessibilityLabel("仅显示" + label)
-        }
-        .frame(height: 30).contentShape(Rectangle())
-        .onHover { inside in hovered = inside ? id : nil }
     }
 }
 
-private struct DeviceFilterEntrance: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var visible = false
+/// The workspace relay has no management route for these inventories.
+struct DesktopLocalInventoryNotice: View {
+    let coverage: DesktopDeviceCoverage
+    let title: String
 
-    func body(content: Content) -> some View {
-        content
-            .opacity(visible || reduceMotion ? 1 : 0)
-            .scaleEffect(visible || reduceMotion ? 1 : 0.97, anchor: .topLeading)
-            .onAppear { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { visible = true } }
+    var body: some View {
+        if coverage.remote {
+            if coverage.local {
+                Label(L10nFormat("%@仅支持本机，未列出远端设备。", title), systemImage: "info.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            } else {
+                ContentUnavailableView(L10nFormat("所选设备不支持%@", title), systemImage: "desktopcomputer",
+                    description: Text(L10n("请在标题栏的设备筛选中选择本机。")))
+            }
+        }
+    }
+}
+
+struct DesktopDeviceConnection: View {
+    let host: ProjectDevice
+    let directory: DesktopProjectDirectory
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProjectDeviceBadge(name: host.label)
+            let page = directory.pages[host.id]
+            if page?.loading == true {
+                ProgressView().controlSize(.small)
+            } else {
+                Button(L10n(page?.error == nil ? "连接设备" : "重试连接")) {
+                    Task { await directory.load(host.id, connect: true) }
+                }
+                .buttonStyle(.corptieLink)
+                .help(page?.error ?? host.label)
+            }
+        }
+    }
+}
+
+struct DesktopArchiveHeading: View {
+    let host: ProjectDevice
+    let directory: DesktopProjectDirectory
+
+    var body: some View {
+        let key = DesktopProjectDirectory.archiveKey(host.id)
+        if directory.connection(to: host) == nil {
+            DesktopDeviceConnection(host: host, directory: directory)
+        } else {
+            HStack(spacing: 6) {
+                ProjectDeviceBadge(name: host.label)
+                Text(L10n("归档 · 只读")).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if directory.pages[key]?.loading == true {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button { Task { await directory.load(key) } } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 24, height: 24)
+                    }.buttonStyle(.corptieInline).accessibilityLabel(L10n("刷新归档"))
+                }
+            }
+            .help(L10n("远端仅提供归档摘要，请在对应设备恢复或删除。"))
+            .onAppear {
+                if directory.pages[key] == nil { Task { await directory.load(key) } }
+            }
+        }
+    }
+}
+
+struct DesktopArchiveSummary: View {
+    let item: ClientSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(item.title).font(.body).lineLimit(1)
+            Text(item.summary?.isEmpty == false ? item.summary ?? "" : item.updatedAt)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help([item.title, item.summary, item.updatedAt].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityElement(children: .combine)
     }
 }

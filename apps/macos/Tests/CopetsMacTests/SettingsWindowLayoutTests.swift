@@ -7,7 +7,10 @@ import Testing
 struct SettingsWindowLayoutTests {
     @Test
     func categoriesUseTheSharedResizableColumn() throws {
-        #expect(SettingsTab.allCases.count == 10)
+        #expect(SettingsTab.allCases.count == 11)
+        #expect(SettingsTab.allCases.first == .account)
+        #expect(SettingsTab.account.isEmbeddedManagementPage)
+        #expect(!SettingsTab.account.hasSharedSettings)
         let suite = "SettingsWindowLayoutTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -80,6 +83,7 @@ struct SettingsWindowLayoutTests {
     @Test
     func everyExistingSettingsRouteRemainsDeclared() throws {
         #expect(Set(SettingsTab.allCases) == [
+            .account,
             .general,
             .provider,
             .appearance,
@@ -99,9 +103,21 @@ struct SettingsWindowLayoutTests {
             .appendingPathComponent("Sources/CopetsMac/Settings/SettingsView.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
 
-        for route in ["general", "provider", "appearance", "notifications", "proxy", "gateway", "devices", "roles", "memory", "archivedSessions"] {
+        for route in ["account", "general", "provider", "appearance", "notifications", "proxy", "gateway", "devices", "roles", "memory", "archivedSessions"] {
             #expect(contents.contains("case .\(route):"))
         }
+        #expect(contents.contains("AccountIdentityLabel(signedIn: cloud.signedIn, style: .settings"))
+        #expect(contents.contains("DesktopAccountPage { selectedTab = .devices }"))
+        #expect(contents.contains("CorptieAccountView(signedIn: cloud.signedIn"))
+        #expect(contents.contains("notice: cloud.accountNotice"))
+        #expect(contents.contains("retry: retryRestore"))
+        let mac = source.deletingLastPathComponent().deletingLastPathComponent()
+        let devices = try String(contentsOf: mac.appendingPathComponent("ClientDevicesSettingsView.swift"), encoding: .utf8)
+        #expect(devices.contains("AppTabRouter.shared.openAccount()"))
+        #expect(!devices.contains("cloud.signIn()") && !devices.contains("cloud.signOut()"))
+        #expect(devices.contains("cloud.refreshDeviceDirectory()"))
+        #expect(devices.contains("cloudRevocation = device"))
+        #expect(contents.contains("deviceFilter: selectedTab == .archivedSessions"))
         #expect(contents.contains("AppearanceSettingsView()"))
         let appearance = try String(contentsOf: source.deletingLastPathComponent().appendingPathComponent("AppearanceSettingsView.swift"), encoding: .utf8)
         #expect(appearance.contains("LocalWallpaperSettingsView()"))

@@ -45,36 +45,20 @@ struct MainWindowAndSidebarStateTests {
     }
 
     @Test
-    func sessionSidebarNativeButtonRemainsOperableAcrossRepeatedCloseOpenCycles() {
-        _ = NSApplication.shared
-        let state = TabSidebarState(tab: .console)
-        state.visibility = .all
-        let button = MainWindowSidebarNSButton(sidebarState: state)
-
-        #expect(!button.isHidden)
-        #expect(button.isEnabled)
-        #expect(!button.isBordered)
-        #expect(button.contentTintColor == WorkbenchStyle.sidebarControlTint)
-        #expect(button.accessibilityIdentifier() == "main-window.sidebar")
-        #expect(button.accessibilityValue() as? String == L10n("Expanded"))
-
-        for _ in 0..<3 {
-            button.performClick(nil)
-            #expect(!state.isVisible)
-            #expect(!button.isHidden)
-            #expect(button.isEnabled)
-            #expect(!button.isBordered)
-            #expect(button.contentTintColor == WorkbenchStyle.sidebarControlTint)
-            #expect(button.accessibilityValue() as? String == L10n("Collapsed"))
-
-            button.performClick(nil)
-            #expect(state.isVisible)
-            #expect(!button.isHidden)
-            #expect(button.isEnabled)
-            #expect(!button.isBordered)
-            #expect(button.contentTintColor == WorkbenchStyle.sidebarControlTint)
-            #expect(button.accessibilityValue() as? String == L10n("Expanded"))
-        }
+    func accountUsesSettingsWithoutReplacingWorkbenchNavigation() {
+        let router = AppTabRouter()
+        let workbench = router.sidebarState(for: .console)
+        router.openAccount()
+        #expect(router.selectedTab == .settings)
+        #expect(router.pendingSettingsTab == .account)
+        #expect(router.pendingSessionId == nil)
+        #expect(router.pendingQuota == nil)
+        #expect(!workbench.isSelected)
+        router.pendingSettingsTab = nil
+        router.selectTab(.console)
+        #expect(router.sidebarState(for: .console) === workbench)
+        #expect(workbench.isSelected)
+        #expect(router.pendingSettingsTab == nil)
     }
 
     @Test
@@ -96,44 +80,6 @@ struct MainWindowAndSidebarStateTests {
             #expect(rgb.redComponent == rgb.greenComponent && rgb.greenComponent == rgb.blueComponent)
             #expect(rgb.alphaComponent == 1)
         }
-    }
-
-    @Test
-    func sidebarButtonUsesQuietStateSpecificSymbols() throws {
-        let expanded = try #require(
-            MainWindowSidebarButtonAppearance.image(isVisible: true)
-        )
-        let collapsed = try #require(
-            MainWindowSidebarButtonAppearance.image(isVisible: false)
-        )
-
-        #expect(expanded.isTemplate)
-        #expect(collapsed.isTemplate)
-        #expect(expanded.tiffRepresentation != collapsed.tiffRepresentation)
-    }
-
-    @Test
-    func nativeSidebarButtonRebindsWithoutOverwritingAnotherTabsState() {
-        _ = NSApplication.shared
-        let sessions = TabSidebarState(tab: .automations)
-        let console = TabSidebarState(tab: .console)
-        sessions.visibility = .all
-        console.visibility = .all
-        let button = MainWindowSidebarNSButton(sidebarState: sessions)
-
-        button.performClick(nil)
-        #expect(!sessions.isVisible)
-        #expect(console.isVisible)
-
-        button.bind(to: console)
-        button.performClick(nil)
-        #expect(!sessions.isVisible)
-        #expect(!console.isVisible)
-
-        button.bind(to: sessions)
-        button.performClick(nil)
-        #expect(sessions.isVisible)
-        #expect(!console.isVisible)
     }
 
     @Test
@@ -186,7 +132,7 @@ struct MainWindowAndSidebarStateTests {
         #expect(mainTab.contains("systemName: windowState.isPinned ? \"pin.fill\" : \"pin\""))
         #expect(mainTab.contains("isActive: windowState.isPinned"))
         #expect(!mainTab.contains("MainWindowSidebarToggleButton(sidebarState: sidebarState)"))
-        #expect(mainTab.contains("setAccessibilityValue(L10n(isVisible ? \"Expanded\" : \"Collapsed\"))"))
+        #expect(!mainTab.contains("MainWindowSidebarNSButton"))
         #expect(mainTab.contains(".environmentObject(router.sidebarState(for: tab))"))
 
         #expect(mainTab.contains("sharedSidebar: MainSidebar.shared"))

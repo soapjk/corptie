@@ -2,6 +2,7 @@ import AppKit
 import AuthenticationServices
 import Combine
 import CorptieClientCore
+import CorptieConversation
 import CorptieClientSecurity
 import Foundation
 import OSLog
@@ -75,6 +76,9 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
     static let shared = CloudRemoteAccessController()
 
     @Published private(set) var signedIn = false
+    @Published private(set) var needsLogin = false
+    @Published private(set) var accountNotice: String?
+    var canRetryRestore: Bool { !restored && !restoring && accountNotice != nil }
     @Published private(set) var enabled = false
     @Published private(set) var connected = false
     @Published private(set) var busy = false
@@ -103,38 +107,91 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         super.init()
     }
 
+    private func install(_ current: CloudCredential, generation: Int?, configuration: CloudOAuthConfiguration) throws {
+        guard credentialGeneration != generation || credential?.identity.id != current.identity.id || !signedIn else { return }
+        let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken)
+        if let previous = currentDeviceID, previous != current.identity.id {
+            stopAgent()
+            AccountProfileStore.shared.disconnect()
+            devices = []
+            directoryPolicy.invalidate()
+            removedCloudDeviceIDs.removeAll()
+            cloudAuthGeneration = UUID()
+        }
+        credentialGeneration = generation
+        credential = current
+        currentDeviceID = current.identity.id
+        signedIn = true
+        needsLogin = false
+        accountNotice = nil
+        AccountProfileStore.shared.connect(client: client, deviceID: current.identity.id)
+    }
+
+    /// Transient network errors keep the current profile and saved login.
+    @discardableResult
+    private func requireLoginIfExpired(_ error: Error) -> Bool {
+        guard CloudDirectoryRefreshPolicy.requiresReauthentication(error, credentialStage: true) else { return false }
+        if needsLogin { return true }
+        operationGeneration = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        cloudAuthGeneration = UUID()
+        stopAgent()
+        AccountProfileStore.shared.disconnect()
+        directoryPolicy.invalidate()
+        devices = []
+        credential = nil
+        credentialGeneration = nil
+        currentDeviceID = nil
+        removedCloudDeviceIDs.removeAll()
+        signedIn = false
+        needsLogin = true
+        status = "Cloud 登录授权已失效，请重新登录；本机凭据未清除。"
+        accountNotice = status
+        return true
+    }
+
     func restore() async {
         guard !restored, !restoring else { return }
         let generation = operationGeneration
         restored = true
         restoring = true
+        accountNotice = nil
         defer { restoring = false }
         do {
             let configuration = try Self.configuration()
             let stored = try await vault.state(configuration: configuration)
             guard generation == operationGeneration else { return }
             guard let saved = stored.credential else { return }
-            credentialGeneration = stored.generation
-            credential = saved
-            currentDeviceID = saved.identity.id
-            signedIn = true
+            if saved.tokens.isNearExpiry {
+                // The relay already refreshes and retries on network loss.
+                // Do not start an independent refresh or connect an expired token.
+                if enabled {
+                    currentDeviceID = saved.identity.id
+                    credential = saved
+                    signedIn = true
+                    startAgent()
+                    return
+                }
+                _ = try await validCredential(configuration, savedState: stored)
+                guard generation == operationGeneration else { return }
+            } else {
+                try install(saved, generation: stored.generation, configuration: configuration)
+            }
             if enabled { startAgent() }
             else { status = "已登录；远程连接已关闭" }
         } catch {
-            guard generation == operationGeneration else { return }
-            if signedIn && enabled {
-                status = "设备注册未完成，正在自动重试…"
-                startAgent()
-            } else {
-                restored = false
-                status = "Cloud 凭据不可用，请检查本地存储或重新登录"
-            }
+            guard generation == operationGeneration, !requireLoginIfExpired(error) else { return }
+            restored = false
+            status = "暂时无法恢复 Cloud 登录，请检查网络或本地凭据存储后重试。"
+            accountNotice = status
         }
     }
 
     func signIn() async {
-        guard !busy else { return }
+        guard !busy, !restoring else { return }
         busy = true
+        accountNotice = nil
         defer { busy = false }
         do {
             let configuration = try Self.configuration()
@@ -153,14 +210,11 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             )
             let next = CloudCredential(tokens: tokens, identity: identity)
             guard generation == operationGeneration else { return }
-            credentialGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: expected)
+            let savedGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: expected)
             guard generation == operationGeneration else { return }
-            cloudAuthGeneration = UUID()
-            removedCloudDeviceIDs.removeAll()
-            credential = next
-            directoryPolicy.invalidate()
-            currentDeviceID = next.identity.id
-            signedIn = true
+            stopAgent()
+            restored = true
+            try install(next, generation: savedGeneration, configuration: configuration)
             enabled = true
             CorptieAppEnvironment.userDefaults.set(true, forKey: "cloudRemoteAccessEnabled")
             try await registerAndLoad(next, configuration: configuration)
@@ -168,12 +222,15 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             startAgent()
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
             status = "Cloud 登录已取消"
+            accountNotice = status
         } catch {
             if signedIn && enabled {
+                if requireLoginIfExpired(error) { return }
                 status = "账号已登录，设备注册未完成，正在自动重试…"
                 startAgent()
             } else {
                 status = "Cloud 登录未完成，请重试"
+                accountNotice = status
             }
         }
     }
@@ -197,6 +254,25 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         try await registerAndLoad(current, configuration: configuration)
     }
 
+    func loadAccountDevicesIfNeeded() async {
+        // Reading the account overview must never enable or register a relay.
+        guard signedIn, !enabled, !busy, devices.isEmpty else { return }
+        let auth = cloudAuthGeneration
+        do {
+            let configuration = try Self.configuration()
+            let current = try await validCredential(configuration)
+            let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken)
+            let list = try await client.list()
+            guard !Task.isCancelled, auth == cloudAuthGeneration, !enabled else { return }
+            accountNotice = nil
+            devices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, auth == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
+            accountNotice = "设备概览暂时不可用，请在设备接入页刷新。"
+        }
+    }
+
     func refreshDeviceDirectory() async {
         guard !busy, signedIn else { return }
         let generation = cloudAuthGeneration
@@ -206,7 +282,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             try await refreshDevices()
         } catch is CancellationError {
         } catch {
-            guard generation == cloudAuthGeneration else { return }
+            guard generation == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
             status = "设备列表暂未刷新，请稍后重试；现有连接和凭据已保留。"
         }
     }
@@ -234,12 +310,12 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                 // Also reconcile the local mobile-device allowlist through the existing path.
                 try await registerAndLoad(current, configuration: configuration)
             } catch {
-                guard generation == cloudAuthGeneration else { return }
+                guard generation == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
                 status = "设备已移除；设备列表暂未刷新，请稍后刷新核对。"
             }
         } catch is CancellationError {
         } catch {
-            guard generation == cloudAuthGeneration else { return }
+            guard generation == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
             status = CloudDeviceManagement.failureMessage(error)
         }
     }
@@ -253,6 +329,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         cloudAuthGeneration = UUID()
         removedCloudDeviceIDs.removeAll()
         stopAgent()
+        AccountProfileStore.shared.disconnect()
         var serverRevoked = false
         if let configuration = try? Self.configuration(),
            let current = credential,
@@ -262,10 +339,16 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         do {
             try await vault.remove(configuration: Self.configuration())
         }
-        catch { status = "无法清除本机 Cloud 凭据"; return }
+        catch {
+            status = "无法清除本机 Cloud 凭据，请重试退出。"
+            accountNotice = status
+            return
+        }
         credential = nil
+        credentialGeneration = nil
         directoryPolicy.invalidate()
         signedIn = false
+        needsLogin = false
         enabled = false
         connected = false
         devices = []
@@ -274,10 +357,12 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         status = serverRevoked
             ? "已退出 Corptie Cloud，并撤销此 Mac 的登录"
             : "已退出本机 Cloud 登录；离线时无法确认服务端撤销状态"
+        accountNotice = serverRevoked ? nil : status
     }
 
     private func startAgent() {
         guard enabled, signedIn, agentTask == nil else { return }
+        let auth = cloudAuthGeneration
         agentTask = Task { [weak self] in
             guard let self else { return }
             var delay = 1
@@ -287,6 +372,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                 do {
                     let configuration = try Self.configuration()
                     let current = try await self.validCredential(configuration)
+                    try Task.checkCancellation()
                     if self.directoryPolicy.requiresRegistration(current.identity.id) {
                         stage = "directory-registration"
                         try await self.registerAndLoad(current, configuration: configuration)
@@ -306,6 +392,10 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                         localAccessToken: localAccessToken,
                         deviceKey: key
                     )
+                    guard !Task.isCancelled, auth == self.cloudAuthGeneration else {
+                        await next.close()
+                        return
+                    }
                     self.agent = next
                     self.connected = true
                     self.status = "远程连接在线 · 通信内容端到端加密"
@@ -316,23 +406,23 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                     try await next.run()
                 } catch is CancellationError { break }
                 catch {
+                    guard !Task.isCancelled, auth == self.cloudAuthGeneration else { return }
                     Self.connectionLog.error("Mac relay recovery: stage=\(stage, privacy: .public) reason=\(ConnectionDiagnostic.failure(error), privacy: .public) elapsed=\(String(describing: started.duration(to: .now)), privacy: .public) retrySeconds=\(delay)")
                     self.connected = false
                     self.agent = nil
                     if error is LocalCredentialError {
                         self.status = "本地登录凭据无法保存或读取，请检查存储后重新登录"
+                        self.accountNotice = self.status
+                        self.restored = false
                         break
                     }
-                    if CloudDirectoryRefreshPolicy.requiresReauthentication(error, credentialStage: stage == "credential") {
-                        self.directoryPolicy.invalidate()
-                        self.status = "Cloud 登录授权已失效，请重新登录；本机凭据未清除。"
-                        break
-                    }
+                    if stage != "local-admin", self.requireLoginIfExpired(error) { return }
                     self.status = "Cloud 连接中断，正在自动重连…"
                     do { try await Task.sleep(for: .seconds(delay)) } catch { break }
                     delay = min(delay * 2, 30)
                 }
             }
+            guard !Task.isCancelled, auth == self.cloudAuthGeneration else { return }
             self.connected = false
             self.agent = nil
             self.agentTask = nil
@@ -361,27 +451,36 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                 try await self.registerAndLoad(current, configuration: configuration)
             } catch is CancellationError { }
             catch {
+                guard !Task.isCancelled, self.directoryGeneration == generation,
+                      self.credential == current, !self.requireLoginIfExpired(error) else { return }
                 Self.connectionLog.error("Directory refresh deferred: reason=\(ConnectionDiagnostic.failure(error), privacy: .public)")
             }
         }
     }
 
-    private func validCredential(_ configuration: CloudOAuthConfiguration) async throws -> CloudCredential {
+    private func validCredential(_ configuration: CloudOAuthConfiguration,
+                                 savedState: MacAppCredentialStore.CloudState? = nil) async throws -> CloudCredential {
         let generation = operationGeneration
         if let refreshTask {
             let value = try await refreshTask.value
             guard generation == operationGeneration, let credential = value.credential else { throw CancellationError() }
             return credential
         }
-        let stored = try await vault.state(configuration: configuration)
-        guard generation == operationGeneration, let current = stored.credential else { throw ClientConnectionError.invalidCredential }
+        let stored: MacAppCredentialStore.CloudState
+        if let savedState { stored = savedState }
+        else { stored = try await vault.state(configuration: configuration) }
+        guard generation == operationGeneration else { throw CancellationError() }
+        guard let current = stored.credential else { throw ClientConnectionError.invalidCredential }
         // Actor reentrancy while reading the file may have installed a refresh.
         if let refreshTask {
             let value = try await refreshTask.value
             guard generation == operationGeneration, let next = value.credential else { throw CancellationError() }
             return next
         }
-        if !current.tokens.isNearExpiry { credential = current; credentialGeneration = stored.generation; return current }
+        if !current.tokens.isNearExpiry {
+            try install(current, generation: stored.generation, configuration: configuration)
+            return current
+        }
         let vault = self.vault
         let task = Task<MacAppCredentialStore.CloudState, Error> {
             let tokens = try await CloudOAuthTokenClient(configuration: configuration).refresh(current.tokens)
@@ -394,7 +493,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         defer { if generation == operationGeneration { refreshTask = nil } }
         let result = try await task.value
         guard generation == operationGeneration, let next = result.credential else { throw CancellationError() }
-        credential = next; credentialGeneration = result.generation
+        try install(next, generation: result.generation, configuration: configuration)
         return next
     }
 
@@ -446,6 +545,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         guard generation == cloudAuthGeneration, directory == directoryGeneration,
               credential?.identity.id == current.identity.id else { throw CancellationError() }
         devices = refreshedDevices.filter { !removedCloudDeviceIDs.contains($0.id) }
+        accountNotice = nil
         directoryPolicy.reconciled(current.identity.id)
     }
 

@@ -250,7 +250,7 @@ struct UnifiedConversationCreateView: View {
     @ObservedObject private var backend = BackendClient.shared
     @ObservedObject private var localCatalog = BackendClient.shared.modelCatalog
     private var catalog: ProviderCatalogStore? { draftState.catalog(local: localCatalog, directory: directory) }
-    private var directory: DesktopProjectDirectory { backend.appState.deviceProjects }
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     @ObservedObject private var draftState: UnifiedCreationDraft
     @State private var screenshot = ComposerScreenshot()
     var onSent: (TaskSession, String) -> Void
@@ -305,6 +305,9 @@ struct UnifiedConversationCreateView: View {
     }
     private var selectedProvider: AgentProviderDescriptor? { providers.first { $0.id == providerID } }
     private var validation: String? {
+        if !directory.allowsCreation(in: projectID) {
+            return L10n("请在所选设备中选择可用项目，或切换设备范围。")
+        }
         if catalog == nil {
             return draftState.projectCatalog == nil ? L10n("正在读取远端配置…") : ProjectAccessIssue.denied.message
         }
@@ -357,7 +360,9 @@ struct UnifiedConversationCreateView: View {
         .overlay(alignment: .topTrailing) {
             if !submissionStarted { MainWindowTaskSurfaceView().padding(.trailing, 12) }
         }
-        .task(id: draftState.optionsRevision) { await loadProjectOptions() }
+        .task(id: directory.allowsCreation(in: projectID) ? draftState.optionsRevision : nil) {
+            if directory.allowsCreation(in: projectID) { await loadProjectOptions() }
+        }
         .onAppear { draftState.isPresented = true; completeVisibleCreation() }
         .onDisappear {
             draftState.isPresented = false

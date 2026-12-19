@@ -155,7 +155,12 @@ struct LiveSessionTerminal: Decodable, Sendable {
 
 @MainActor
 final class AppStateStore: ObservableObject {
-    static let shared = AppStateStore()
+    static let shared = AppStateStore(deviceDefaults: CorptieAppEnvironment.userDefaults)
+    private let deviceDefaults: UserDefaults?
+
+    init(deviceDefaults: UserDefaults? = nil) {
+        self.deviceDefaults = deviceDefaults
+    }
 
     @Published private(set) var liveTerminals: [String: LiveSessionTerminal] = [:]
     @Published private(set) var liveStateSyncPending = false
@@ -217,7 +222,7 @@ final class AppStateStore: ObservableObject {
         cachedSessions = sorted
         return sorted
     }
-    lazy var deviceProjects = DesktopProjectDirectory { [weak self] in
+    lazy var deviceProjects = DesktopProjectDirectory(defaults: deviceDefaults) { [weak self] in
         guard let self else { return }
         cachedActiveSessions = nil
         var next = commitToken

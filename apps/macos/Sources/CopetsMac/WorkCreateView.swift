@@ -26,6 +26,7 @@ struct ProjectCreateView: View {
     @State private var creationError: String?
 
     @ObservedObject private var client = EntityAPIClient.shared
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     @Environment(\.dismiss) private var dismiss
 
     @State private var editedName: String?
@@ -86,9 +87,11 @@ struct ProjectCreateView: View {
     var body: some View {
         projectForm
             .task(id: attempt) {
-                guard let remoteHost else { return }
+                guard let remoteHost, directory.includesDevice(remoteHost) else { return }
                 do {
-                    let connection = try await remoteHost.connect()
+                    let connection: BackendTransport
+                    if let cached = directory.connection(to: remoteHost) { connection = cached }
+                    else { connection = try await remoteHost.connect() }
                     try Task.checkCancellation()
                     let result = try await ClientSessionAPI(transport: connection).projectCreationOptions()
                     try Task.checkCancellation()
@@ -167,9 +170,11 @@ struct ProjectCreateView: View {
     private var attributes: some View {
         HStack(spacing: 8) {
             ProjectDeviceMenu(selection: remoteHost) { host in
-                if host?.id != remoteHost?.id { changeDevice(host) }
+                if host != remoteHost { changeDevice(host) }
             }
-            if remoteHost == nil {
+            if !includesDestination {
+                Text(L10n("请选择范围内的设备")).font(.caption).foregroundStyle(.secondary)
+            } else if remoteHost == nil {
                 ProjectResourcesEditor(
                     workspaceId: Binding(get: { workspaceId }, set: { next in
                         if next != workspaceId { gitState = .init(); creationError = nil }
@@ -181,7 +186,7 @@ struct ProjectCreateView: View {
             } else {
                 remoteResources
             }
-            if let gitSource {
+            if includesDestination, let gitSource {
                 ProjectGitCreationFields(source: gitSource, state: $gitState, compact: true) {
                     if remoteHost != nil {
                         guard let route else { throw ClientConnectionError.invalidCredential }
@@ -291,8 +296,8 @@ struct ProjectCreateView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     projectIdentity.padding(.bottom, 20)
                     attributes
-                    resourceDetails.font(.caption)
-                    if remoteHost == nil && showAdvanced {
+                    if includesDestination { resourceDetails.font(.caption) }
+                    if directory.includesLocal && remoteHost == nil && showAdvanced {
                         Divider()
                         advanced
                     }
@@ -310,7 +315,7 @@ struct ProjectCreateView: View {
             }
             Divider()
             HStack(spacing: 16) {
-                if remoteHost == nil {
+                if directory.includesLocal && remoteHost == nil {
                     Button { showAdvanced.toggle() } label: {
                         Label(L10n("高级选项"), systemImage: "slider.horizontal.3")
                     }
@@ -370,8 +375,13 @@ struct ProjectCreateView: View {
         }
     }
 
+    private var includesDestination: Bool {
+        guard let remoteHost else { return directory.includesLocal }
+        return directory.includesDevice(remoteHost)
+    }
+
     private var canCreate: Bool {
-        !isCreating && (usesDefaultName || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty
+        includesDestination && !isCreating && (usesDefaultName || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty
             && workspaceSupportsExecution && gitState.isReady(for: gitSource)
     }
 

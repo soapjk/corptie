@@ -57,9 +57,26 @@ struct ProjectAccessNotice: View {
     }
 }
 
-enum ProjectDevice: Identifiable {
+enum ProjectDevice: Identifiable, Equatable {
     case shared(ClientSharedHost)
     case configured(SSHConnectionResource)
+
+    var requiresExplicitConnection: Bool {
+        if case .configured = self { return true }
+        return false
+    }
+
+    /// A rename keeps the saved selection and connection. Re-enrolment can
+    /// retain the device ID but grant access under a different principal.
+    func hasSameAccess(as other: Self) -> Bool {
+        switch (self, other) {
+        case (.shared(let lhs), .shared(let rhs)):
+            lhs.hostId == rhs.hostId && lhs.principalId == rhs.principalId && lhs.scope == rhs.scope
+        case (.configured(let lhs), .configured(let rhs)):
+            lhs.id == rhs.id && lhs.hostIdentity == rhs.hostIdentity
+        default: false
+        }
+    }
 
     var id: String {
         switch self {
@@ -137,47 +154,31 @@ struct RemoteProjectTarget {
 
 struct ProjectDeviceMenu: View {
     let selection: ProjectDevice?
-    var allowsLocal = true
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     let choose: (ProjectDevice?) -> Void
-    @State private var hosts: [ProjectDevice] = []
-    @State private var attempt = 0
-    @State private var loading = true
-    @State private var failure: String?
-
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
                 Menu {
-                    if allowsLocal { Button(L10n("本机")) { choose(nil) } }
-                    ForEach(hosts) { host in Button(host.label) { choose(host) } }
-                    if !loading && hosts.isEmpty && failure == nil {
+                    if directory.includesLocal { Button(L10n("本机")) { choose(nil) } }
+                    ForEach(directory.visibleHosts) { host in Button(host.label) { choose(host) } }
+                    if !directory.discovering && directory.visibleHosts.isEmpty && directory.discoveryError == nil {
                         Text(L10n("暂无可用的远端设备"))
                     }
                     Divider()
-                    Button(L10n("刷新")) { attempt += 1 }
+                    Button(L10n("刷新")) { Task { await directory.discover(loadProjects: false) } }
                 } label: {
-                    Label(selection?.label ?? L10n(allowsLocal ? "本机" : "选择远端设备"),
+                    Label(selection?.label ?? L10n(directory.includesLocal ? "本机" : "选择远端设备"),
                           systemImage: selection == nil ? "desktopcomputer" : "network")
                         .lineLimit(1).frame(height: 25)
                 }
                 .corptieMenuStyle()
                 .help(L10n("所在设备"))
-                if loading { ProgressView().controlSize(.small) }
+                if directory.discovering { ProgressView().controlSize(.small) }
             }
-            if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
+            if let failure = directory.discoveryError { Text(failure).foregroundStyle(.red).font(.caption) }
         }
-        .task(id: attempt) {
-            loading = true
-            failure = nil
-            do {
-                let result = try await ProjectDevice.available()
-                try Task.checkCancellation()
-                hosts = result
-            } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
-            }
-            if !Task.isCancelled { loading = false }
-        }
+        .task { await directory.discover(loadProjects: false, refresh: false) }
     }
 }
 
@@ -259,22 +260,21 @@ struct DesktopProjectPicker: View {
     let projectName: String?
     @ObservedObject private var client = EntityAPIClient.shared
     @State private var presented = false
-    @State private var hosts: [ProjectDevice] = []
-    @State private var failure: String?
-    @State private var attempt = 0
-
-    private let directory = AppStateStore.shared.deviceProjects
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     private var selected: RemoteProjectTarget? { directory.target(draft.projectID) }
 
     private var devices: [DeviceProjectGroup<BackendTransport>] {
-        let local = DeviceProjectGroup<BackendTransport>(id: "local", name: L10n("本机"),
-            local: client.projects.map {
+        var groups: [DeviceProjectGroup<BackendTransport>] = []
+        if directory.includesLocal {
+            groups.append(.init(id: "local", name: L10n("本机"), local: client.projects.map {
                 .init(id: $0.id, name: $0.name, maintenanceBranch: $0.maintenanceBranch)
             }) { id in
-            presented = false
-            draft.selectProject(id)
+                guard directory.includesLocal else { return }
+                presented = false
+                draft.selectProject(id)
+            })
         }
-        return [local] + hosts.map { host in
+        return groups + directory.visibleHosts.map { host in
             DeviceProjectGroup<BackendTransport>(id: host.id, name: host.label,
                 gitAPI: { ClientProjectGitAPI(transport: $0) },
                 onGitResult: { event, updated in
@@ -286,10 +286,13 @@ struct DesktopProjectPicker: View {
                     OperationNotificationManager.shared.complete(event)
                 }) { previous, cursor in
                 let route: BackendTransport
-                if let previous { route = previous } else { route = try await host.connect() }
+                guard directory.includesDevice(host) else { throw CancellationError() }
+                if let cached = previous ?? directory.connection(to: host) { route = cached }
+                else { route = try await host.connect() }
                 try Task.checkCancellation()
                 return (route, try await ClientInventory(transport: route).projects(cursor: cursor))
             } choose: { route, item in
+                guard directory.includesDevice(host) else { return }
                 presented = false
                 do {
                     let project = try directory.insert(.init(host: host, transport: route, id: item.id,
@@ -307,22 +310,28 @@ struct DesktopProjectPicker: View {
             ConversationProjectPicker(devices: devices,
                 selectedDevice: selected?.host.id ?? "local",
                 selectedProject: selected?.id ?? draft.projectID,
-                localize: L10n, localFailure: client.projectsLoadError,
+                localize: L10n, localFailure: directory.includesLocal ? client.projectsLoadError : nil,
                 retryLocal: { Task { await client.refreshProjects() } },
-                discoveryFailure: failure, retryDiscovery: { attempt += 1 },
+                discoveryFailure: directory.discoveryError,
+                retryDiscovery: { Task { await directory.discover(loadProjects: false) } },
                 create: { presented = false; draft.editingProject = true },
-                chat: { presented = false; draft.selectProject(nil) })
+                chat: {
+                    presented = false
+                    guard directory.includesLocal else {
+                        draft.error = L10n("无项目聊天仅支持本机，请选择远端项目或在设备筛选中加入本机。")
+                        return
+                    }
+                    draft.selectProject(nil)
+                })
                 .disabled(draft.submissionStarted || draft.busy)
         }
-        .task(id: presented ? attempt : nil) {
-            failure = nil
-            guard presented else { hosts = []; return }
-            do {
-                let result = try await ProjectDevice.available()
-                if !Task.isCancelled { hosts = result }
-            } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
-            }
+        .task(id: presented) {
+            if presented { await directory.discover(loadProjects: false, refresh: false) }
+        }
+        .onChange(of: directory.hosts) { previous, current in
+            if presented && previous.contains(where: { old in
+                !current.contains { $0.hasSameAccess(as: old) }
+            }) { presented = false }
         }
     }
 }

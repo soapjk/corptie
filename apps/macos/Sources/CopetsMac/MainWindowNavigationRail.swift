@@ -23,7 +23,12 @@ final class MainSidebar: ObservableObject {
         if animationTarget != target { animationTarget = target }
     }
 
-    @Published var controlsInset: CGFloat = 78
+    struct WindowControls: Equatable {
+        var inset: CGFloat = 78
+        var centerY: CGFloat = MainWindowLayoutMetrics.titlebarHeight / 2
+    }
+
+    @Published var controls = WindowControls()
     @Published private(set) var width: CGFloat
     weak var controller: (any ProjectColumnControlling)?
 
@@ -31,11 +36,12 @@ final class MainSidebar: ObservableObject {
         self.defaults = defaults
         collapsed = defaults.bool(forKey: Self.collapsedKey)
         let stored = defaults.double(forKey: "console.nativeSidebar.listWidth.v2")
-        width = stored > 0 ? min(900, max(189, stored)) : MainWindowMinimumSizePolicy.projectColumnDefaultWidth
+        width = stored > 0 ? min(900, max(MainWindowMinimumSizePolicy.projectColumnMinimumWidth, stored))
+            : MainWindowMinimumSizePolicy.projectColumnDefaultWidth
     }
 
     func settle(width: CGFloat) {
-        if width >= 189, width != self.width { self.width = width }
+        if width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth, width != self.width { self.width = width }
     }
 
     func synchronize(_ value: Bool) {
@@ -105,22 +111,12 @@ struct MainWindowNavigationRail: View {
 }
 
 struct MainSidebarHeading: View {
-    @State private var hoveringToggle = false
     @ObservedObject private var sidebar = MainSidebar.shared
     @Binding var selection: AppTab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 6) {
-            MainWindowSidebarToggleButton(sidebar: sidebar)
-                .frame(width: 26, height: 24)
-                .background {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.primary.opacity(hoveringToggle ? 0.06 : 0))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hoveringToggle)
-                        .allowsHitTesting(false)
-                }
-                .onHover { hoveringToggle = $0 }
+        Group {
             if sidebar.showsTabMenu {
                 Menu {
                     ForEach(AppTab.allCases) { tab in
@@ -148,8 +144,9 @@ struct MainSidebarHeading: View {
         }
         .animation(reduceMotion || !sidebar.showsTabMenu ? nil : .easeOut(duration: 0.1),
                    value: sidebar.showsTabMenu)
-        .padding(.leading, sidebar.controlsInset)
+        .padding(.leading, sidebar.controls.inset)
         .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+        .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
     }
 }
 
