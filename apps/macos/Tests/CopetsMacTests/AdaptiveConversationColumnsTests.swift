@@ -92,6 +92,15 @@ struct AdaptiveConversationColumnsTests {
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
 
+    @MainActor private func viewport(of view: NSView) throws -> WindowResizeViewport {
+        var ancestor = view.superview
+        while let current = ancestor {
+            if let viewport = current as? WindowResizeViewport { return viewport }
+            ancestor = current.superview
+        }
+        throw TestFailure.missingViewport
+    }
+
     @MainActor @Test
     func liveWindowResizeKeepsEditorAndRailAnchoredUntilFinalDockDecision() async throws {
         _ = NSApplication.shared
@@ -109,14 +118,6 @@ struct AdaptiveConversationColumnsTests {
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(280))
             window.layoutIfNeeded()
-        }
-        func viewport(of view: NSView) throws -> WindowResizeViewport {
-            var ancestor = view.superview
-            while let current = ancestor {
-                if let viewport = current as? WindowResizeViewport { return viewport }
-                ancestor = current.superview
-            }
-            throw TestFailure.missingViewport
         }
         try await settle()
         let messages = try viewport(of: transcript)
@@ -154,6 +155,70 @@ struct AdaptiveConversationColumnsTests {
     }
 
     private enum TestFailure: Error { case missingViewport }
+
+    @MainActor @Test
+    func sampledWindowResizeTracksRailAcrossBothThresholdsBeforeRelease() async throws {
+        final class DragWindow: NSWindow {
+            var dragging = false
+            override var inLiveResize: Bool { dragging }
+        }
+        _ = NSApplication.shared
+        let visible = Visibility()
+        visible.isVisible = true
+        let transcript = NSView(), rail = NSView()
+        let surface = MainWindowSurfaceContainer(rootView: HeaderLayoutHarness(visibility: visible,
+            header: NSView(), transcript: transcript, inspector: rail), resizeState: MainWindowResizeState())
+        let window = DragWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 760),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = surface
+        defer { window.contentView = nil; window.close() }
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        window.layoutIfNeeded()
+        #expect(rail.window === window)
+        let parent = transcript.superview
+        let messages = try viewport(of: transcript)
+        let inspector = try viewport(of: rail)
+        let originalRail = rail.bounds.size
+        window.dragging = true
+        surface.viewWillStartLiveResize()
+        messages.viewWillStartLiveResize()
+        inspector.viewWillStartLiveResize()
+        #expect(!messages.holdsLayout && inspector.holdsLayout)
+        func sample(_ size: NSSize) {
+            window.setContentSize(size)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.23))
+            window.layoutIfNeeded()
+        }
+        for width: CGFloat in [950, 1280] {
+            sample(NSSize(width: width, height: 640))
+            try await Task.sleep(for: .milliseconds(160))
+            window.layoutIfNeeded()
+            let narrow = width == 950
+            let reserved = narrow ? 0 : ConversationDetailWidgetMetrics.railWidth
+            #expect(abs(transcript.bounds.width - (width - reserved)) < 2)
+            #expect(abs(transcript.bounds.height - (640 - MainWindowPageLayoutMetrics.headerRowHeight)) < 2)
+            #expect(rail.window === window)
+            #expect(rail.isHiddenOrHasHiddenAncestor == narrow)
+            #expect(rail.bounds.size == originalRail)
+            if !narrow {
+                let frame = rail.convert(rail.bounds, to: nil)
+                #expect(abs(frame.maxX - width) < 2)
+                #expect(abs(frame.maxY - (640 - MainWindowPageLayoutMetrics.headerRowHeight)) < 2)
+            }
+            #expect(transcript.superview === parent)
+            #expect(visible.isVisible)
+        }
+        window.dragging = false
+        messages.viewDidEndLiveResize()
+        inspector.viewDidEndLiveResize()
+        surface.viewDidEndLiveResize()
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        window.layoutIfNeeded()
+        #expect(surface.presentedContentFrame == surface.bounds)
+        #expect(abs(rail.bounds.height - transcript.bounds.height) < 2)
+    }
 
     @MainActor @Test
     func detailOverlayKeepsTranscriptMountedAcrossWindowResizes() async throws {

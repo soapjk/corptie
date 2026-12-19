@@ -220,6 +220,8 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         var sync = [Double](), cpu = [Double](), publications = [Double]()
         var widths = Set<Int>()
+        var widthChanges = 0
+        var lastWidth = detail.bounds.width
         for frame in -12..<72 {
             #if DEBUG || CORPTIE_RESIZE_PROFILE
             if frame == 0 {
@@ -260,6 +262,11 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
                 if publish { publications.append(used) }
             }
             widths.insert(Int(detail.bounds.width))
+            if lastWidth != detail.bounds.width {
+                widthChanges += 1
+                lastWidth = detail.bounds.width
+            }
+            XCTAssertEqual(window.contentView?.bounds.size, size)
             XCTAssertEqual(sidebar.bounds.size, held)
             XCTAssertEqual(detail.bounds.height, page.bounds.height, accuracy: 1)
         }
@@ -309,8 +316,11 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
             print("MAIN-RESIZE immediate=\(immediate) added=\(added) removed=\(removed)")
         }
         #endif
-        if scenario == .heightOnly || window.contentView is WindowResizeViewport {
+        if scenario == .heightOnly {
             XCTAssertEqual(widths.count, 1)
+        } else if window.contentView is WindowResizeViewport {
+            XCTAssertGreaterThan(widthChanges, 1)
+            XCTAssertLessThan(widthChanges, cpu.count / 2)
         } else {
             XCTAssertGreaterThan(widths.count, 10)
         }

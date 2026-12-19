@@ -312,8 +312,15 @@ enum MainTabScrollIndicators {
 
 final class MainTabHostingView<Content: View>: NSHostingView<Content> {
     override func layout() {
+        #if CORPTIE_RESIZE_PROFILE
+        profileResize(.pageLayout) { super.layout() }
+        if !inLiveResize {
+            profileResize(.indicators) { MainTabScrollIndicators.configure(in: self) }
+        }
+        #else
         super.layout()
         if !inLiveResize { MainTabScrollIndicators.configure(in: self) }
+        #endif
     }
 
     override func viewDidEndLiveResize() {

@@ -300,6 +300,9 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
 /// title bar, so NSWindow's default empty-title-bar handler never sees it.
 @MainActor
 class MainWindow: NSWindow {
+    #if CORPTIE_RESIZE_PROFILE
+    weak var resizeProfiler: (any WindowResizeProfiling)?
+    #endif
     weak var compactWindowControls: CompactWindowControlsView?
 
     /// Every live-resize layout pass makes AppKit rebuild the whole window's
@@ -559,13 +562,43 @@ enum MainWindowResizeTrace {
 
 }
 
+#if CORPTIE_RESIZE_PROFILE
+// Only the isolated benchmark window collects these synchronous scopes.
+enum WindowResizePhase: Int, CaseIterable {
+    case rootSize, rootLayout, splitSize, splitLayout, pageLayout, indicators
+}
+
+@MainActor
+protocol WindowResizeProfiling: AnyObject {
+    func measureWindowResize(_ phase: WindowResizePhase, _ work: () -> Void)
+}
+
+extension NSView {
+    func profileResize(_ phase: WindowResizePhase, _ work: () -> Void) {
+        guard let observer = (window as? MainWindow)?.resizeProfiler else { return work() }
+        observer.measureWindowResize(phase, work)
+    }
+}
+
+private final class ProfiledWindowHost<Content: View>: NSHostingView<Content> {
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return super.setFrameSize(newSize) }
+        profileResize(.rootSize) { super.setFrameSize(newSize) }
+    }
+
+    override func layout() {
+        profileResize(.rootLayout) { super.layout() }
+    }
+}
+#endif
+
 @MainActor
 final class MainWindowResizeState: ObservableObject {
     @Published fileprivate(set) var isLiveResize = false
 }
 
-/// AppKit moves and clips the viewport during a window drag. The mounted
-/// SwiftUI host keeps its layout, editor and responder chain until mouse-up.
+/// AppKit moves and clips the viewport during a window drag. Keep the
+/// mounted host, editor and responder chain intact between size updates.
 /// The native split divider has a separate lifecycle and still reflows live.
 @MainActor
 class WindowResizeViewport: NSView {
@@ -574,6 +607,7 @@ class WindowResizeViewport: NSView {
     let hostingView: NSView
     private let edge: Edge
     private(set) var holdsLayout = false
+    var followsWindowSamples: Bool { true }
 
     init(hostedView: NSView, pinnedTo edge: Edge) {
         self.hostingView = hostedView
@@ -591,6 +625,9 @@ class WindowResizeViewport: NSView {
 
     override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
+        // The window's outer viewport already limits size proposals. Nested
+        // hosts must consume those samples, even if AppKit calls them first.
+        if followsWindowSamples, let outer = window?.contentView as? WindowResizeViewport, outer !== self { return }
         guard !holdsLayout, !isHiddenOrHasHiddenAncestor,
               hostingView.frame.width > 0, hostingView.frame.height > 0 else { return }
         holdsLayout = true
@@ -617,9 +654,8 @@ class WindowResizeViewport: NSView {
     }
 }
 
-/// The native window always takes the requested frame. While the pointer
-/// moves, keep new size proposals out of the entire SwiftUI and split tree.
-/// A pause lets just the shell and the anchored viewports catch up.
+/// The native window takes every requested frame. Feed the latest bounds to
+/// the split and SwiftUI tree on a short pause or a bounded drag interval.
 @MainActor
 final class MainWindowSurfaceContainer<Content: View>: WindowResizeViewport {
     private enum ResizeReason: Hashable {
@@ -627,7 +663,15 @@ final class MainWindowSurfaceContainer<Content: View>: WindowResizeViewport {
         case fullScreenTransition
     }
 
-    private var pauseTimer: Timer?
+    // Once pinned, the timer already owns the deadline. Later drag events
+    // can return without consulting either the clock or the run loop.
+    private var pendingResize: (timer: Timer, movableUntil: Date?)?
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    var benchmarkFasterConversationResize = false
+    var pendingResizeDates: (fire: Date, movableUntil: Date?)? {
+        pendingResize.map { ($0.timer.fireDate, $0.movableUntil) }
+    }
+    #endif
     private let resizeState: MainWindowResizeState
     private var resizeReasons = Set<ResizeReason>()
     private var windowNotificationTokens: [NSObjectProtocol] = []
@@ -640,7 +684,11 @@ final class MainWindowSurfaceContainer<Content: View>: WindowResizeViewport {
     }
 
     init(rootView: Content, resizeState: MainWindowResizeState) {
+        #if CORPTIE_RESIZE_PROFILE
+        let host = ProfiledWindowHost(rootView: rootView)
+        #else
         let host = NSHostingView(rootView: rootView)
+        #endif
         host.sizingOptions = []
         self.resizeState = resizeState
         super.init(hostedView: host, pinnedTo: .top)
@@ -660,7 +708,7 @@ final class MainWindowSurfaceContainer<Content: View>: WindowResizeViewport {
         windowNotificationTokens.append(center.addObserver(
             forName: NSWindow.didResizeNotification, object: window, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.schedulePauseLayout() }
+            MainActor.assumeIsolated { self?.scheduleContentResize() }
         })
         for (name, reason, begins) in [
             (NSWindow.willEnterFullScreenNotification, ResizeReason.fullScreenTransition, true),
@@ -688,30 +736,51 @@ final class MainWindowSurfaceContainer<Content: View>: WindowResizeViewport {
         beginResize(for: .liveResize)
     }
 
-    private func schedulePauseLayout() {
+    private func scheduleContentResize() {
         guard holdsLayout else { return }
-        // Move one deadline during a drag. Always read the latest bounds
-        // when it fires, even if multiple native events were coalesced.
-        let deadline = Date(timeIntervalSinceNow: 0.12)
-        if let pauseTimer {
-            pauseTimer.fireDate = deadline
+        let pause: TimeInterval = 0.12
+        if let pendingResize {
+            guard let limit = pendingResize.movableUntil else { return }
+            let afterPause = Date(timeIntervalSinceNow: pause)
+            if afterPause < limit {
+                pendingResize.timer.fireDate = afterPause
+            } else {
+                self.pendingResize?.movableUntil = nil
+                pendingResize.timer.fireDate = limit
+            }
             return
         }
-        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+
+        let applied = renderedContentSize
+        let target = bounds.size
+        guard applied != target else { return }
+        let now = Date()
+        let timer = Timer(fire: now.addingTimeInterval(pause), interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.holdsLayout else { return }
-                self.pauseTimer = nil
-                if self.hostingView.frame != self.bounds { self.hostingView.frame = self.bounds }
+                guard let self else { return }
+                self.pendingResize = nil
+                guard self.holdsLayout else { return }
+                // Read the newest frame once. AppKit will propagate it in its
+                // normal layout pass without a forced layout or a root swap.
+                let frame = self.bounds
+                if self.hostingView.frame != frame { self.hostingView.frame = frame }
             }
         }
-        pauseTimer = timer
+        // Choose once per sample. A vertical drag keeps its original deadline
+        // even if the pointer subsequently changes direction.
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        let limit = benchmarkFasterConversationResize && applied.width != target.width ? 0.15 : 0.2
+        #else
+        let limit = 0.2
+        #endif
+        pendingResize = (timer, now.addingTimeInterval(limit))
         RunLoop.main.add(timer, forMode: .eventTracking)
         RunLoop.main.add(timer, forMode: .default)
     }
 
     override func resumeLayout() {
-        pauseTimer?.invalidate()
-        pauseTimer = nil
+        pendingResize?.timer.invalidate()
+        pendingResize = nil
         super.resumeLayout()
     }
 
