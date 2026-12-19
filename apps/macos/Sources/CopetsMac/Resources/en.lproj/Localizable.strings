@@ -1956,7 +1956,6 @@
 "Category" = "Category";
 "Changes on this page take effect immediately." = "Changes on this page take effect immediately.";
 "Actions on this page are applied immediately." = "Actions on this page are applied immediately.";
-"Save applies pending general, session defaults, proxy and trusted workspace settings. Other actions are saved separately." = "Save applies pending general, session defaults, proxy and trusted workspace settings. Other actions are saved separately.";
 "Discard unsaved settings?" = "Discard unsaved settings?";
 "Discard Changes" = "Discard Changes";
 "Only pending shared settings will be discarded. Immediate changes and separately saved regions are kept." = "Only pending shared settings will be discarded. Immediate changes and separately saved regions are kept.";
@@ -2075,7 +2074,6 @@
 "来源中的账号或凭证内容已变更，请点击“保存设置”确认。" = "The account or credential contents have changed. Click Save Settings to confirm.";
 "请在官方 CLI 或 App 中登录、退出或切换账号。Corptie 不提供登录流程；保存来源仅做本地检查，不会发送模型请求。" = "Sign in, sign out, or switch accounts in the official CLI or app. Corptie does not provide a sign-in flow. Saving the source only checks local data and sends no model requests.";
 "保存来源将确认使用其中的当前账号，并影响此引擎后续的新请求；不会中断正在执行的请求。" = "Saving confirms this source’s current account for future requests with this engine. Running requests are not interrupted.";
-"Save applies pending general, execution engine, session defaults, proxy and trusted workspace settings. Other actions are saved separately." = "Save applies pending general, execution engine, session defaults, proxy and trusted workspace settings. Other actions are saved separately.";
 
 "Manage MCP assignments, tool permissions, and credentials for this role." = "Manage MCP assignments, tool permissions, and credentials for this role.";
 
@@ -2236,7 +2234,7 @@
 "You have the latest official release." = "You have the latest official release.";
 "Your version is newer than the latest official release (%@)." = "Your version is newer than the latest official release (%@).";
 "Could not check GitHub for updates. Try again or visit the releases page." = "Could not check GitHub for updates. Try again or visit the releases page.";
-"This build supports manual checks only. Download and install updates from GitHub." = "This build supports manual checks only. Download and install updates from GitHub.";
+"Checks GitHub at launch and daily. Updates are installed manually." = "Checks GitHub at launch and daily. Updates are installed manually.";
 "The update feed or verification key is invalid." = "The update feed or verification key is invalid.";
 "The software updater could not start." = "The software updater could not start.";
 "Ready to check for updates." = "Ready to check for updates.";

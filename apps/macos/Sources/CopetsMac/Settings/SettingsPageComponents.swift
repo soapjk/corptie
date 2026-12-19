@@ -60,13 +60,4 @@ extension SettingsTab {
         default: false
         }
     }
-
-    @MainActor var saveExplanation: String {
-        switch self {
-        case .appearance, .notifications: L10n("Changes on this page take effect immediately.")
-        case .devices, .archivedSessions: L10n("Actions on this page are applied immediately.")
-        case .roles, .memory: L10n("Changes on this page take effect immediately.")
-        default: L10n("Save applies pending general, execution engine, session defaults, proxy and trusted workspace settings. Other actions are saved separately.")
-        }
-    }
 }

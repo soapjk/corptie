@@ -353,7 +353,7 @@ struct SettingsView: View {
     }
 
     /// Roles and Memory keep their own column shells, so they take the whole
-    /// detail column instead of the settings form (title + save bar) frame.
+    /// detail column instead of the settings form and its save bar.
     @ViewBuilder private var embeddedManagementPage: some View {
         switch selectedTab {
         case .roles:
@@ -367,10 +367,6 @@ struct SettingsView: View {
 
     private func settingsForm(compact: Bool, inset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(selectedTab.saveExplanation).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
-            }
-            Divider()
             if !draft.isLoaded && selectedTab.hasSharedSettings && selectedTab != .general {
                 settingsLoadingState
                 Spacer(minLength: 0)
@@ -430,8 +426,10 @@ struct SettingsView: View {
                 } else {
                     Text(L10n("No unsaved changes"))
                 }
+            } else if selectedTab == .devices || selectedTab == .archivedSessions {
+                Text(L10n("Actions on this page are applied immediately."))
             } else {
-                Text(selectedTab.saveExplanation)
+                Text(L10n("Changes on this page take effect immediately."))
             }
             if foundationDraft.isDirty {
                 Button(L10n("Background model has changes to save separately")) { selectedTab = .provider }
