@@ -5,6 +5,17 @@ import SwiftUI
 
 @MainActor
 final class ConsoleNativeSplitView: NSSplitView {
+    #if CORPTIE_RESIZE_PROFILE
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return super.setFrameSize(newSize) }
+        profileResize(.splitSize) { super.setFrameSize(newSize) }
+    }
+
+    override func layout() {
+        profileResize(.splitLayout) { super.layout() }
+    }
+    #endif
+
     // Column colors provide the boundary; keep the native divider's hit area.
     override func drawDivider(in rect: NSRect) {}
 
@@ -128,7 +139,7 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
         self.header = header
     }
 
-    /// Space the HStack keeps for the rail when docked: exactly the rail's
+    /// Space the transcript reserves for the rail when docked: exactly the rail's
     /// width, no overlap into the transcript. `WorkbenchStyle.lane` then centres
     /// the reading lane in `[0, width - railWidth]`, so the blank gutter on the
     /// leading edge equals the one before the rail. Reserving less would tilt
@@ -190,12 +201,12 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
             transcript()
                 .environment(\.detailColumnVisibility, visibility)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                // Use the committed width so transient threshold crossings
-                // cannot start a slide or remount the inspector during a drag.
-                .onGeometryChange(for: WidthBand.self) {
-                    Self.widthBand(for: $0.size.width + reserved)
-                } action: { band in
-                    updateDocking(for: band)
+                // Only react to widths that actually reach the transcript.
+                // During a drag its host retains this root across docking
+                // changes, so read the live state instead of capturing reserved.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    let band = Self.widthBand(for: width + (docked ? Self.dockedReservedWidth : 0))
+                    if band != measuredWidthBand { updateDocking(for: band) }
                 }
         } accessory: {
             header().environment(\.detailColumnVisibility, visibility)
@@ -373,6 +384,10 @@ private struct DetailRailSlide<Content: View>: NSViewRepresentable {
 }
 
 private final class DetailRailSlideView<Content: View>: WindowResizeViewport, DetailRailSlidePositioning {
+    // The rail has a fixed width. Move its viewport with the transcript's
+    // trailing edge, but keep the card stack top-aligned until mouse-up.
+    override var followsWindowSamples: Bool { false }
+
     /// Move the entire backdrop, including its exposed leading fade, offscreen.
     static var slideDistance: CGFloat { DetailRailGeometry.viewportWidth }
     private static var animationKey: String { "detail-rail-slide" }
@@ -653,8 +668,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     /// The newest sidebar/detail values offered while the window is being
     /// resized. A geometry frame must not rebuild either SwiftUI tree: the
     /// outline projection is O(total sessions) and the detail tree includes
-    /// the whole transcript. The outer panes track the window, while each
-    /// expensive conversation host receives one final size at release.
+    /// the whole transcript. Geometry can follow the window's samples without
+    /// replacing either root until the gesture ends.
     private var pendingSidebar: Sidebar?
     private var pendingDetail: Detail?
     /// Test seam: `NSWindow.inLiveResize` is not settable outside AppKit.

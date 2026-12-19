@@ -36,6 +36,28 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         XCTAssertNil(ConversationTextMeasurement.Source(NSAttributedString(attachment: NSTextAttachment())))
     }
 
+    func testBackgroundInlineFontsSurviveRepeatedWidthChanges() async throws {
+        _ = NSApplication.shared
+        let worker = ConversationMessageRenderer()
+        for index in 0..<32 {
+            let request = ConversationMessageRenderer.Request(sessionID: "resize", messageID: "line",
+                text: "Markdown fixture **\(index)-999** with https://example.com and `/private/tmp/example.swift`. ~~done~~",
+                style: .agent, typography: .codexReading)
+            let content = try await worker.prepare(request)
+            let snapshot = try await worker.layout(content, width: index.isMultiple(of: 2) ? 270 : 620, images: [])
+            let text = try XCTUnwrap(snapshot.fragments.first?.text?.value)
+            func font(_ token: String) throws -> NSFont {
+                let range = try XCTUnwrap(text.string.range(of: token))
+                let offset = NSRange(range, in: text.string).location
+                return try XCTUnwrap(text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont)
+            }
+            let base = try font("Markdown")
+            XCTAssertEqual(try font("done"), base)
+            XCTAssertEqual(try font("\(index)-999"), NSFont.systemFont(ofSize: base.pointSize, weight: .bold))
+            XCTAssertEqual(try font("/private/tmp"), NSFont.monospacedSystemFont(ofSize: base.pointSize, weight: .regular))
+        }
+    }
+
     func testBodyEffectsRespectCapsAndRejectInvalidBaselines() async throws {
         typealias Measure = ConversationTextMeasurement
         let text = MessageMarkdown.make(text: messages(.paragraph)[0].nativeText, style: .agent, typography: .codexReading)
@@ -652,6 +674,50 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
     // Sample the same 240 pt drag over 0.8 seconds at either input cadence.
     // These are CPU samples, not measurements of display presentation.
     private static let dragSteps = ProcessInfo.processInfo.environment["CORPTIE_RESIZE_HZ"] == "120" ? 96 : 48
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    private static let windowProbe = ProcessInfo.processInfo.environment["CORPTIE_MAIN_RESIZE_PROBE"]
+    #else
+    private static let windowProbe: String? = nil
+    #endif
+    private static let comparesCadence = windowProbe == "cadence-200" || windowProbe == "cadence-150"
+    #if CORPTIE_RESIZE_PROFILE
+    private static let attributesLayout = windowProbe == "layout-200" || windowProbe == "layout-150"
+    private static let loadedReply = windowProbe == "loaded-control" || windowProbe == "loaded-100"
+    private static let comparesReplyWidth = loadedReply || windowProbe == "reply-control" || windowProbe == "reply-100"
+
+    // Test-only, driven by actual window samples. No periodic work at rest.
+    @MainActor private final class ReplyWidthProbe {
+        private var next: Double
+        private(set) var edits = 0
+
+        init?(start: Double) {
+            let probe = ConversationResizeBenchmarkTests.windowProbe
+            guard probe == "reply-100" || probe == "loaded-100" else { return nil }
+            next = start + 0.100
+        }
+
+        func resize(_ timeline: TelegramTimelineTableView, at now: Double) {
+            guard now >= next else { return }
+            next = now + 0.100
+            edits += timeline.sampleVisibleReplyWidths()
+        }
+
+        func finish(_ timeline: TelegramTimelineTableView) {
+            if edits > 0 { _ = timeline.sampleVisibleReplyWidths(restore: true) }
+        }
+    }
+    #else
+    private static let attributesLayout = false
+    private static let loadedReply = false
+    private static let comparesReplyWidth = false
+    #endif
+
+    private func stats(_ samples: [Double]) -> String {
+        guard !samples.isEmpty else { return "-" }
+        let sorted = samples.sorted()
+        return [0.5, 0.95, 0.99].map { String(format: "%.2f", sorted[Int(ceil(Double(sorted.count) * $0)) - 1]) }
+            .joined(separator: "/")
+    }
 
     #if CORPTIE_RESIZE_PROFILE
     // Run in an offline Release test process with -Xswiftc -DCORPTIE_RESIZE_PROFILE.
@@ -762,7 +828,8 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         private(set) var updates: [Update] = [], steps: [Step] = []
         private(set) var prepared: [Double] = [], layout: [Double] = [], raster: [Double] = []
         private(set) var installs: [Double] = [], releaseWall: [Double] = []
-        private var roundTrip: [Double] = [], releaseCPU: [Double] = [], releaseWait: [Double] = []
+        private(set) var dispatches: [Double] = [], roundTrip: [Double] = []
+        private var releaseCPU: [Double] = [], releaseWait: [Double] = []
         private var liveWidth: [Double] = [], finalWidth: [Double] = [], teardown: [Double] = []
         var finalNativeWidthChanges: Int { finalWidth.count }
         private var releaseStart = 0.0
@@ -779,6 +846,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
             XCTAssertEqual(timeline.limitResizeWork, limitWork)
             timeline.resizeMeasurer = { [self] worker, requests, preview in
                 let start = CACurrentMediaTime()
+                if !releasing { dispatches.append(start) }
                 if waitingForBatch {
                     releaseWait.append((start - releaseStart) * 1000)
                     waitingForBatch = false
@@ -932,7 +1000,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         }
     }
 
-    private func messages(_ scenario: Scenario) -> [AppKitChatTimelineRow] {
+    private func messages(_ scenario: Scenario, paragraphSeparator: String = "\n\n") -> [AppKitChatTimelineRow] {
         func message(_ text: String, id: Int = 0, user: Bool = false) -> AppKitChatTimelineRow {
             AppKitChatTimelineRow(id: "message-\(id)", contentRevision: 1,
                 nativeText: text, copyText: text, nativeStyle: user ? .user : .agent,
@@ -940,7 +1008,7 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         }
         let sentence = "调整窗口宽度时，正文会自动换行。The next sentence wraps across lines. "
         let paragraph = String(repeating: sentence, count: 5)
-        let prose = Array(repeating: paragraph, count: 16).joined(separator: "\n\n")
+        let prose = Array(repeating: paragraph, count: 16).joined(separator: paragraphSeparator)
         switch scenario {
         case .empty: return []
         case .shortReply: return [message("已完成。")]
@@ -1421,6 +1489,247 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         stale.baseline = CGSize(width: 600, height: 200)
         cell.setContent(row, availableWidth: 660, onToggleExpansion: { _ in })
         XCTAssertEqual(cell.validatedRowEffect([.heightChanged(20)], plan: stale, row: row), .systemFitting)
+    }
+
+    func testContinuousWindowResizeRewrapsMountedReplyBeforeMouseUp() throws {
+        _ = NSApplication.shared
+        // Keep the host at its shipping cadence in the text-only comparison.
+        let fasterText = Self.windowProbe == "cadence-200-text-50"
+        let timedDrag = Self.comparesCadence || fasterText || Self.comparesReplyWidth
+        // Identical short paragraphs change line count at the same few widths.
+        // Join the same text for timing so more breaks change the total height.
+        let rows = messages(.longReply, paragraphSeparator: timedDrag ? "" : "\n\n")
+        let page = AppKitChatTimelineView(sessionID: "resize-sample", rows: rows,
+            scrollToBottomRevision: 0, contentRevision: 1, followsLatest: .constant(true),
+            onToggleExpansion: { _ in }, centersReadingLane: true)
+        let region = ConversationRegionStack(accessoryAtTop: true, accessoryHeight: 40) {
+            TelegramTimeline(input: page).environment(\.conversationSkin, .codexFlat)
+        } accessory: { Color.clear }
+        let surface = MainWindowSurfaceContainer(rootView: region, resizeState: MainWindowResizeState())
+        #if DEBUG || CORPTIE_RESIZE_PROFILE
+        surface.benchmarkFasterConversationResize = Self.windowProbe == "cadence-150"
+        #endif
+        let window = makeWindow(host: surface, width: 740)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let views = descendants(surface)
+        let timeline = try XCTUnwrap(views.compactMap { $0 as? TelegramTimelineTableView }.first)
+        let inner = try XCTUnwrap(views.compactMap { $0 as? WindowResizeViewport }.first {
+            $0 !== surface && timeline.isDescendant(of: $0)
+        })
+        finishPendingResize(timeline, in: window)
+        let cell = try XCTUnwrap(descendants(timeline).compactMap { $0 as? AppKitSharedMessageTextCell }.first)
+        let originalWidth = try XCTUnwrap(cell.measuredWidth)
+        let originalHeight = cell.bounds.height
+        let commits = timeline.resizeCommits
+        window.dragging = true
+        // Exercise child-first delivery as well as the benchmark's root-first order.
+        inner.viewWillStartLiveResize()
+        surface.viewWillStartLiveResize()
+        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        // This fixed prose has no attachments or streaming updates. Require a
+        // new text layout AND a height change, not just a timer or lane resize.
+        @MainActor final class DragSamples {
+            var delivered = 0
+            var maxWidthError: CGFloat = 0
+            var maxFrameMS = 0.0
+            var hostWidthsAtTurns: [CGFloat] = []
+            var observations: [(input: Double, time: Double, size: NSSize, layout: Int, height: CGFloat,
+                                target: CGFloat, measured: CGFloat?, placed: CGFloat, narrowing: Bool)] = []
+        }
+        let samples = DragSamples()
+        let initialLayout = cell.widthLayoutUpdateCount
+        let initialSize = surface.renderedContentSize
+        #if CORPTIE_RESIZE_PROFILE
+        let costs = timedDrag ? ResizeSamples(direct: timeline.useMeasuredRowChanges,
+                                              preview: timeline.allowsProsePreview,
+                                              limitWork: timeline.limitResizeWork) : nil
+        try costs?.begin(window, timeline: timeline)
+        #endif
+        if fasterText { timeline.textResizeInterval = .milliseconds(50) }
+        var turns: [(narrow: NSSize, wide: NSSize)] = []
+        #if CORPTIE_RESIZE_PROFILE
+        let dragCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let processCPU = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        #endif
+        let dragStart = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        let widthProbe = ReplyWidthProbe(start: dragStart)
+        #endif
+        func drag(from: CGFloat, by delta: CGFloat) throws -> NSSize {
+            let start = CACurrentMediaTime()
+            samples.delivered = 0
+            @MainActor func sendInput(_ index: Int) {
+                guard index > samples.delivered else { return }
+                samples.delivered = index
+                let size = NSSize(width: from + CGFloat(index) * delta, height: 640)
+                let now = CACurrentMediaTime()
+                if timedDrag {
+                    window.setFrame(NSRect(origin: .zero, size: size), display: false)
+                    samples.maxFrameMS = max(samples.maxFrameMS, (CACurrentMediaTime() - now) * 1000)
+                    #if CORPTIE_RESIZE_PROFILE
+                    widthProbe?.resize(timeline, at: now)
+                    #endif
+                } else {
+                    window.setContentSize(size)
+                }
+                window.layoutIfNeeded()
+                samples.maxWidthError = max(samples.maxWidthError, abs(surface.bounds.width - size.width))
+                guard timedDrag else { return }
+                window.displayIfNeeded()
+                CATransaction.flush()
+                samples.observations.append((now, CACurrentMediaTime(), surface.renderedContentSize,
+                                             cell.widthLayoutUpdateCount, cell.bounds.height, size.width,
+                                             cell.measuredWidth, cell.bounds.width, delta < 0))
+            }
+            if timedDrag {
+                // Drive input independently of the host's run-loop timer.
+                // A delayed event takes the latest position, never a catch-up burst.
+                let end = Date(timeIntervalSinceNow: 28 * 0.020)
+                let input = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+                input.schedule(deadline: .now(), repeating: .milliseconds(20))
+                input.setEventHandler {
+                    MainActor.assumeIsolated {
+                        sendInput(min(28, 1 + Int(((CACurrentMediaTime() - start) / 0.020).rounded())))
+                    }
+                }
+                input.activate()
+                while Date() < end && RunLoop.main.run(mode: .eventTracking, before: end) {}
+                input.cancel()
+                sendInput(28)
+            } else {
+                for step in 1...28 {
+                    sendInput(step)
+                    let next = Date(timeIntervalSinceNow: 0.020)
+                    while Date() < next && RunLoop.main.run(mode: .eventTracking, before: next) {}
+                }
+            }
+            window.layoutIfNeeded()
+            if timedDrag { samples.hostWidthsAtTurns.append(surface.renderedContentSize.width) }
+            return NSSize(width: try XCTUnwrap(cell.measuredWidth), height: cell.bounds.height)
+        }
+        let cycles = timedDrag ? 5 : 1
+        for _ in 0..<cycles {
+            let narrow = try drag(from: 740, by: -10)
+            let wide = try drag(from: 460, by: 10)
+            turns.append((narrow, wide))
+        }
+        let dragEnd = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        let liveCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - dragCPU
+        let liveProcess = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processCPU
+        // Exclude the final width and late completions after mouse-up.
+        costs?.release(at: dragEnd)
+        window.recording = nil
+        #endif
+        let widthLayouts = cell.widthLayoutUpdateCount - initialLayout
+        let dragCommits = timeline.resizeCommits - commits
+        let stayedMounted = cell.window === window
+        #if CORPTIE_RESIZE_PROFILE
+        widthProbe?.finish(timeline)
+        #endif
+        window.setContentSize(NSSize(width: 610, height: 640))
+        let release = CACurrentMediaTime()
+        window.dragging = false
+        inner.viewDidEndLiveResize()
+        surface.viewDidEndLiveResize()
+        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        finishPendingResize(timeline, in: window)
+        if timedDrag {
+            let settle = (CACurrentMediaTime() - release) * 1000
+            var lastHeight = originalHeight, lastLayout = initialLayout
+            var previousSize = initialSize, previousInput = dragStart
+            var maxInputGapMS = 0.0, hostChanges = 0
+            var wraps = [Double]()
+            var independent = 0, narrowingWraps = 0
+            var shrinkError = [Double](), growError = [Double]()
+            // The entire 460...740 pt path stays below the reading-width cap.
+            // Use the mounted reply's initial gutters, not duplicated layout rules.
+            let gutters = initialSize.width - originalWidth
+            for sample in samples.observations {
+                maxInputGapMS = max(maxInputGapMS, (sample.input - previousInput) * 1000)
+                previousInput = sample.input
+                let sameHost = sample.size == previousSize
+                if !sameHost { hostChanges += 1; previousSize = sample.size }
+                if Self.comparesReplyWidth, let measured = sample.measured {
+                    let error = Double(abs(measured + gutters - sample.target))
+                    if sample.narrowing { shrinkError.append(error) } else { growError.append(error) }
+                }
+                if sample.layout != lastLayout, sample.height != lastHeight {
+                    wraps.append((sample.time - dragStart) * 1000)
+                    if sample.narrowing { narrowingWraps += 1 }
+                    // Exclude a late async result from the regular host update.
+                    if sameHost, let measured = sample.measured, abs(measured - sample.placed) <= 1,
+                       measured + gutters < sample.size.width - 1 { independent += 1 }
+                    lastHeight = sample.height
+                    lastLayout = sample.layout
+                }
+            }
+            let first = try XCTUnwrap(wraps.first)
+            let last = try XCTUnwrap(wraps.last)
+            let intervals = zip(wraps.dropFirst(), wraps).map { $0 - $1 }
+            let longest = max(first, intervals.max() ?? 0, (dragEnd - dragStart) * 1000 - last)
+            XCTAssertFalse(intervals.isEmpty)
+            let inputs = samples.observations
+            let inputGaps = zip(inputs.dropFirst(), inputs).map { ($0.input - $1.input) * 1000 }
+            let widths = samples.hostWidthsAtTurns.map { String(Int($0)) }.joined(separator: "/")
+            print("REPLY-INPUT \(Self.windowProbe ?? "") p50/p95/p99_ms interval=\(stats(inputGaps)) "
+                + "handling=\(stats(inputs.map { ($0.time - $0.input) * 1000 })) hostWidthsAtTurns=\(widths)")
+            #if CORPTIE_RESIZE_PROFILE
+            if Self.comparesReplyWidth {
+                let seconds = dragEnd - dragStart
+                XCTAssertLessThan(initialSize.width, WorkbenchStyle.readingWidth)
+                XCTAssertEqual(shrinkError.count + growError.count, inputs.count)
+                XCTAssertEqual(timeline.textResizeInterval, .milliseconds(100))
+                XCTAssertFalse(surface.benchmarkFasterConversationResize)
+                if let widthProbe {
+                    XCTAssertGreaterThan(widthProbe.edits, 0)
+                    XCTAssertGreaterThan(independent, 0, "A narrower reply must rewrap before the host changes")
+                } else {
+                    XCTAssertEqual(independent, 0)
+                }
+                print("REPLY-WIDTH \(Self.windowProbe ?? "") edits=\(widthProbe?.edits ?? 0) independent=\(independent) "
+                    + "narrow=\(narrowingWraps) widen=\(wraps.count - narrowingWraps) "
+                    + "errorPointsP50P95P99 narrowError=\(stats(shrinkError)) widenError=\(stats(growError)) "
+                    + "mainMsPerS=\(Int(Double(liveCPU) / 1e6 / seconds)) processMsPerS=\(Int(Double(liveProcess) / 1e6 / seconds))")
+            }
+            if let costs {
+                let starts = costs.dispatches
+                let gaps = zip(starts.dropFirst(), starts).map { ($0 - $1) * 1000 }
+                let firstStart = try XCTUnwrap(starts.first)
+                let minGap = try XCTUnwrap(gaps.min())
+                XCTAssertFalse(costs.layout.isEmpty)
+                XCTAssertEqual(costs.updates.count, dragCommits)
+                print("REPLY-LIVE \(Self.windowProbe ?? "") textFloor=\(timeline.textResizeInterval) "
+                    + "started=\(starts.count) returned=\(costs.roundTrip.count) applied=\(costs.updates.count) "
+                    + "firstDispatchMs=\(String(format: "%.2f", (firstStart - dragStart) * 1000)) "
+                    + "minDispatchGapMs=\(String(format: "%.2f", minGap)) "
+                    + "p50/p95/p99_ms dispatchGap=\(stats(gaps)) workerRoundTrip=\(stats(costs.roundTrip)) "
+                    + "layoutCPU=\(stats(costs.layout)) previewCPU=\(stats(costs.raster)) "
+                    + "prepareCPU=\(stats(costs.prepared)) applyCPU=\(stats(costs.updates.map(\.cpu)))")
+            }
+            #endif
+            print("REPLY-RESIZE \(Self.windowProbe ?? "") dragMs=\(Int((dragEnd - dragStart) * 1000)) "
+                + "inputs=\(samples.observations.count) hostChanges=\(hostChanges) "
+                + "maxFrameMs=\(Int(samples.maxFrameMS)) maxInputGapMs=\(Int(maxInputGapMS)) "
+                + "widthLayouts=\(widthLayouts) wraps=\(wraps.count) "
+                + "intervalP50P95P99Ms=\(stats(intervals)) longestGapMs=\(String(format: "%.2f", longest)) "
+                + "firstMs=\(String(format: "%.2f", first)) settleMs=\(String(format: "%.2f", settle))")
+        }
+        // Keep XCTest reporting out of the measured drag, even on failure.
+        XCTAssertLessThanOrEqual(samples.maxWidthError, 1)
+        for (index, turn) in turns.enumerated() {
+            let (narrow, wide) = turn
+            XCTAssertLessThan(narrow.width, originalWidth)
+            XCTAssertGreaterThan(narrow.height, originalHeight)
+            XCTAssertGreaterThan(wide.width, narrow.width, "Turn \(index + 1) \(narrow) → \(wide)")
+            XCTAssertLessThan(wide.height, narrow.height, "Turn \(index + 1) \(narrow) → \(wide)")
+        }
+        XCTAssertGreaterThanOrEqual(dragCommits, 3 * cycles)
+        XCTAssertLessThan(dragCommits, 28 * cycles)
+        XCTAssertTrue(stayedMounted)
+        XCTAssertEqual(timeline.bounds.width, 610, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(cell.measuredWidth), cell.bounds.width, accuracy: 1)
+        XCTAssertTrue(timeline.isAtBottom)
     }
 
     func testLiveResizeSpacesTextMeasurementsAndAppliesLatestWidthOnRelease() throws {
@@ -2511,6 +2820,71 @@ extension ConversationResizeBenchmarkTests {
         override var inLiveResize: Bool { dragging }
     }
 
+    #if CORPTIE_RESIZE_PROFILE
+    @MainActor
+    private final class LayoutProfile: WindowResizeProfiling {
+        private var sampledAt: (wall: Double, cpu: UInt64)?
+        private(set) var handoffs = [Double]()
+        private(set) var handoffCPU = [Double]()
+        private(set) var roots = 0
+        private var accounted: UInt64 = 0
+        private var stageStart: UInt64 = 0
+        private var values = [Double]()
+        typealias Step = (refresh: Bool, main: Double, cpu: [Double])
+        private(set) var steps = [Step]()
+
+        func measureWindowResize(_ phase: WindowResizePhase, _ work: () -> Void) {
+            let before = accounted
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            if phase == .rootSize {
+                sampledAt = (CACurrentMediaTime(), start)
+                roots += 1
+            } else if phase == .splitSize, let sampledAt {
+                // Entry-to-entry latency overlaps the exclusive scopes below.
+                handoffs.append((CACurrentMediaTime() - sampledAt.wall) * 1000)
+                handoffCPU.append(Double(start - sampledAt.cpu) / 1e6)
+                self.sampledAt = nil
+            }
+            // A size setter can perform layout inline. Charge nested scopes
+            // once, leaving their caller only its exclusive thread CPU.
+            work()
+            let elapsed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            values[phase.rawValue] += Double(elapsed - (accounted - before)) / 1e6
+            accounted = before + elapsed
+        }
+
+        func begin(_ start: UInt64) {
+            stageStart = start
+            values = Array(repeating: 0, count: WindowResizePhase.allCases.count)
+        }
+
+        // Append the CPU outside instrumented views for this driver stage.
+        func boundary(_ end: UInt64 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) {
+            values.append(Double(end - stageStart - accounted) / 1e6)
+            stageStart = end
+            accounted = 0
+        }
+
+        func finish(_ end: UInt64, refresh: Bool, main: Double) {
+            boundary(end)
+            steps.append((refresh, main, values))
+        }
+
+        func report(_ label: String, _ group: [Step]) {
+            guard !group.isEmpty else { return }
+            let names = WindowResizePhase.allCases.map { String(describing: $0) }
+                + [label == "release" ? "otherResume" : "otherFrame", "otherLayout", "otherDisplay", "otherFlush", "otherLoop"]
+            let mean = group.reduce(0.0) { $0 + $1.main } / Double(group.count)
+            let fields = names.indices.map { i in
+                let ms = group.reduce(0.0) { $0 + $1.cpu[i] } / Double(group.count)
+                return "\(names[i])=\(String(format: "%.3f", ms))"
+            }
+            print("WINDOW-CPU \(label) n=\(group.count) meanMs=\(String(format: "%.3f", mean)) "
+                + fields.joined(separator: " "))
+        }
+    }
+    #endif
+
     private enum Probe: String, CaseIterable {
         case immediate, full, widthOnly, heightOnly, deferWidths, skipHeightUpdates
         case threeColumnsImmediate, threeColumns, hiddenSidebar, hiddenDetail, hiddenBoth, pausedLayers, empty
@@ -2518,7 +2892,7 @@ extension ConversationResizeBenchmarkTests {
         // A programmatic setFrame doesn't deliver AppKit's recursive live-resize
         // callbacks. Omit them only in the live-content controls and the older
         // text-isolation probes, which need actual width changes at the cells.
-        var holdContent: Bool {
+        var samplesContent: Bool {
             switch self {
             case .immediate, .threeColumnsImmediate, .deferWidths, .skipHeightUpdates, .empty: false
             default: true
@@ -2535,7 +2909,7 @@ extension ConversationResizeBenchmarkTests {
 
     // Run alone, offline. This measures CPU and layout, never screen presentation.
     func testMainWindowResizeIsolation() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["CORPTIE_MAIN_RESIZE_PROBE"] == "1")
+        try XCTSkipUnless(Self.windowProbe == "1" || Self.comparesCadence || Self.attributesLayout || Self.comparesReplyWidth)
         _ = NSApplication.shared
         let flags = ChatTimelineFeatureFlags.current
         guard CorptieAppEnvironment.isDevelopment, CorptieAppEnvironment.backendPort == 1,
@@ -2561,6 +2935,17 @@ extension ConversationResizeBenchmarkTests {
         client.start()
         defer { client.stop() }
         let id = try XCTUnwrap(client.selectedSession?.id)
+        if Self.loadedReply {
+            // Force a real wrapping reply at the visible tail of the full
+            // window, including its normal header, project list and composer.
+            var detail = ChatPerformanceFixture.make(configuration: .init(turnCount: 3, rawItemCount: 9)).detail
+            let last = try XCTUnwrap(detail.items.indices.last)
+            XCTAssertEqual(detail.items[last].presentationRole, "final_answer")
+            let prose = messages(.longReply, paragraphSeparator: "")[0].nativeText
+            detail.items[last].text = prose
+            detail.items[last].presentationText = prose
+            client.storeCachedDetail(detail, for: id, timelineRevision: 1)
+        }
         // The stock timeline fixture contains one chat and no projects. Populate
         // the actual Work column through the same state commit as live updates.
         let state = client.appState
@@ -2598,14 +2983,34 @@ extension ConversationResizeBenchmarkTests {
                 deletes: .init(sessions: sessions.map(\.id), tasks: tasks.map(\.id), projects: projectIDs, roles: [],
                     skills: [], repositories: [], integrationRuns: [])))
         }
-        for probe in Probe.allCases + [.threeColumns, .threeColumnsImmediate, .full, .immediate] {
+        // Use separate processes for cadence-200 and cadence-150 so peak RSS
+        // is independent. Run the same paths in both orders within each arm.
+        let probes: [Probe]
+        if Self.loadedReply {
+            probes = [.widthOnly, .widthOnly]
+        } else if Self.comparesReplyWidth {
+            probes = [.widthOnly, .threeColumns, .threeColumns, .widthOnly]
+        } else if Self.attributesLayout {
+            probes = [.threeColumns, .threeColumns]
+        } else if Self.comparesCadence {
+            probes = [.widthOnly, .full, .threeColumns, .heightOnly, .threeColumns, .full, .widthOnly]
+        } else {
+            probes = Probe.allCases + [.threeColumns, .threeColumnsImmediate, .full, .immediate]
+        }
+        for probe in probes {
             try autoreleasepool { try measureMainWindow(probe, sessionID: id) }
+        }
+        if Self.comparesCadence {
+            var usage = rusage()
+            if getrusage(RUSAGE_SELF, &usage) == 0 {
+                print("MAIN-RESIZE-PEAK \(Self.windowProbe ?? "") rssMiB=\(usage.ru_maxrss / 1_048_576)")
+            }
         }
     }
 
     private func measureMainWindow(_ probe: Probe, sessionID: String) throws {
         // Keep the wide probes above the automatic rail collapse threshold throughout the drag.
-        let initial = NSRect(x: 30, y: 60, width: probe.wide ? 1660 : 1140, height: 760)
+        let initial = NSRect(x: 30, y: 60, width: probe.wide ? 1660 : (Self.loadedReply ? 1020 : 1140), height: 760)
         let window = ProbeWindow(contentRect: initial, styleMask: [.titled, .resizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -2620,6 +3025,10 @@ extension ConversationResizeBenchmarkTests {
             let state = MainWindowResizeState()
             let surface = MainWindowSurfaceContainer(rootView: MainWindowContentView().environmentObject(state),
                                                      resizeState: state)
+            if Self.windowProbe == "cadence-150" || Self.windowProbe == "layout-150" {
+                XCTAssertEqual(AppTabRouter.shared.selectedTab, .console)
+                surface.benchmarkFasterConversationResize = true
+            }
             surface.frame = try XCTUnwrap(window.contentView).bounds
             window.contentView = surface
         }
@@ -2660,100 +3069,275 @@ extension ConversationResizeBenchmarkTests {
             if probe == .pausedLayers { try XCTUnwrap(host.layer).speed = 0 }
         }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+        var reply: AppKitSharedMessageTextCell?
+        if Self.loadedReply {
+            let list = try XCTUnwrap(table)
+            // The tail is row one after the bottom spacer in this reversed table.
+            list.scrollRowToVisible(1)
+            finishPendingResize(try XCTUnwrap(timeline), in: window)
+            let cells = descendants(list).compactMap { $0 as? AppKitSharedMessageTextCell }
+                .filter { !$0.visibleRect.isEmpty }
+            reply = try XCTUnwrap(cells.max { $0.bounds.height < $1.bounds.height })
+            XCTAssertGreaterThan(reply?.bounds.height ?? 0, 400, "Long reply missing: \(cells.map { $0.bounds.size })")
+        }
+        var lastReplyLayout = reply?.widthLayoutUpdateCount
+        var lastReplyHeight = reply?.bounds.height
+        var wrapTimes = [Double]()
         var restore: (() -> Void)?
         window.dragging = true
         if let table, !table.inLiveResize { restore = try simulateTableDrag(table) }
         host.viewWillStartLiveResize()
         let surface = host as? WindowResizeViewport
-        if !probe.holdContent { surface?.resumeLayout() }
+        if !probe.samplesContent { surface?.resumeLayout() }
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         let viewports = descendants(host).compactMap { $0 as? WindowResizeViewport }
             .filter { $0 !== host && !$0.isHiddenOrHasHiddenAncestor }
         let initialTimeline = timeline?.bounds.size
-        if probe.holdContent {
+        if probe.samplesContent {
             XCTAssertTrue(surface?.holdsLayout == true)
             XCTAssertTrue(viewports.contains { viewport in timeline?.isDescendant(of: viewport) == true })
             viewports.forEach { $0.viewWillStartLiveResize() }
-            XCTAssertTrue(viewports.allSatisfy { $0.holdsLayout })
+            XCTAssertFalse(viewports.contains { $0.holdsLayout && timeline?.isDescendant(of: $0) == true },
+                           "A second hold on the transcript would swallow every window sample")
+            if probe == .threeColumns {
+                XCTAssertTrue((rail as? WindowResizeViewport)?.holdsLayout == true)
+            }
         }
         if probe == .deferWidths { timeline?.resizeIsolation = .deferWidths }
         if probe == .skipHeightUpdates { timeline?.resizeIsolation = .skipHeightUpdates }
         let startCommits = timeline?.resizeCommits ?? 0
+        let startBatches = timeline?.measuredBatches ?? 0
         let startHeights = timeline?.heightInvalidations ?? 0
         let sidebar = descendants(host).first { $0.identifier?.rawValue == "console.sidebar.content" }
         let held = sidebar?.bounds.size
         let hz = Self.dragSteps == 96 ? 120 : 60
-        let steps = hz * 6 / 5
+        let steps = hz * (Self.loadedReply ? 28 : 6) / 5
+        let cycles = Self.loadedReply ? 5.0 : 2.0
         let budget = 1000.0 / Double(hz)
         var cpu = [Double](), sync = [Double](), wall = [Double](), rowChanges = 0, sidebarChanges = 0
         var rowEvaluations = 0
         var frames = [Double](), layouts = [Double](), displays = [Double](), flushes = [Double]()
         var timelineChanges = 0, missedSizes = 0
+        var lastTimeline = initialTimeline, lastSurface = surface?.hostingView.frame.size
+        var lastCommits = startCommits
+        var refreshCPU = [Double](), steadyCPU = [Double](), intervals = [Double]()
+        var lastChange = CACurrentMediaTime()
         ConsoleSessionRowProbe.onBody = { rowEvaluations += 1 }
         defer { ConsoleSessionRowProbe.onBody = nil }
         var lastRows = table?.rows(in: table?.visibleRect ?? .zero)
+        let paced = Self.comparesCadence || Self.attributesLayout || Self.comparesReplyWidth
+        #if CORPTIE_RESIZE_PROFILE
+        let profile = Self.attributesLayout ? LayoutProfile() : nil
+        let releaseProfile = Self.attributesLayout ? LayoutProfile() : nil
+        #endif
         let process = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
-        for step in 1...steps {
-            let wave = sin(Double(step) * 4 * .pi / Double(steps))
+        let mainStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let dragStart = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        let widthProbe = ReplyWidthProbe(start: dragStart)
+        #endif
+        var step = 0
+        while step < steps {
+            // Keep the comparison on the same 1.2 s trajectory. A slow turn
+            // coalesces input samples instead of stretching the next drag.
+            let elapsed = CACurrentMediaTime() - dragStart
+            if paced { step = max(step, Int(elapsed * Double(hz))) }
+            step = min(step + 1, steps)
+            let wave = sin(Double(step) * 2 * cycles * .pi / Double(steps))
             let width = initial.width + (probe == .heightOnly ? 0 : (170 * wave).rounded())
             let height = initial.height + (probe == .widthOnly ? 0 : (90 * wave).rounded())
-            let next = Date(timeIntervalSinceNow: 1.0 / Double(hz))
+            let next = Date(timeIntervalSinceNow: paced
+                ? Double(step) / Double(hz) - elapsed : 1.0 / Double(hz))
             let wallStart = CACurrentMediaTime()
             let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            #if CORPTIE_RESIZE_PROFILE
+            if let profile {
+                profile.begin(start)
+                window.resizeProfiler = profile
+            }
+            #endif
             window.setFrame(NSRect(x: initial.minX, y: initial.maxY - height, width: width, height: height), display: false)
             let afterFrame = CACurrentMediaTime()
+            #if CORPTIE_RESIZE_PROFILE
+            if let widthProbe, let timeline { widthProbe.resize(timeline, at: wallStart) }
+            profile?.boundary()
+            #endif
             window.layoutIfNeeded()
             let afterLayout = CACurrentMediaTime()
+            #if CORPTIE_RESIZE_PROFILE
+            profile?.boundary()
+            #endif
             window.displayIfNeeded()
             let afterDisplay = CACurrentMediaTime()
+            #if CORPTIE_RESIZE_PROFILE
+            profile?.boundary()
+            #endif
             CATransaction.flush()
             let afterFlush = CACurrentMediaTime()
-            sync.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            let syncEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            #if CORPTIE_RESIZE_PROFILE
+            profile?.boundary(syncEnd)
+            #endif
+            sync.append(Double(syncEnd - start) / 1e6)
             wall.append((afterFlush - wallStart) * 1000)
             frames.append((afterFrame - wallStart) * 1000)
             layouts.append((afterLayout - afterFrame) * 1000)
             displays.append((afterDisplay - afterLayout) * 1000)
             flushes.append((afterFlush - afterDisplay) * 1000)
             RunLoop.main.run(until: next)
-            cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+            let end = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            #if CORPTIE_RESIZE_PROFILE
+            if profile != nil { window.resizeProfiler = nil }
+            #endif
+            let used = Double(end - start) / 1e6
+            cpu.append(used)
+            if let reply, reply.widthLayoutUpdateCount != lastReplyLayout,
+               reply.bounds.height != lastReplyHeight {
+                wrapTimes.append((CACurrentMediaTime() - dragStart) * 1000)
+                lastReplyLayout = reply.widthLayoutUpdateCount
+                lastReplyHeight = reply.bounds.height
+            }
+            let currentTimeline = timeline?.bounds.size
+            let currentSurface = surface?.hostingView.frame.size
+            let currentCommits = timeline?.resizeCommits ?? 0
+            // The sampled host, native table and async text may update in
+            // separate turns. Keep every such turn in the refresh group.
+            let refreshed = currentSurface != lastSurface || currentTimeline != lastTimeline || currentCommits != lastCommits
+            #if CORPTIE_RESIZE_PROFILE
+            profile?.finish(end, refresh: refreshed, main: used)
+            #endif
+            if refreshed {
+                refreshCPU.append(used)
+            } else {
+                steadyCPU.append(used)
+            }
+            if currentTimeline != lastTimeline {
+                let now = CACurrentMediaTime()
+                intervals.append((now - lastChange) * 1000)
+                lastChange = now
+                timelineChanges += 1
+            }
+            lastTimeline = currentTimeline
+            lastSurface = currentSurface
+            lastCommits = currentCommits
             let rows = table?.rows(in: table?.visibleRect ?? .zero)
             if lastRows != rows { rowChanges += 1; lastRows = rows }
             if sidebar?.bounds.size != held { sidebarChanges += 1 }
-            if timeline?.bounds.size != initialTimeline { timelineChanges += 1 }
             if host.bounds.size != NSSize(width: width, height: height) { missedSizes += 1 }
         }
+        let duration = CACurrentMediaTime() - dragStart
+        let mainMS = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - mainStart) / 1e6
         let total = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - process) / 1e6
+        let batches = (timeline?.measuredBatches ?? 0) - startBatches
         let commits = (timeline?.resizeCommits ?? 0) - startCommits
         let heights = (timeline?.heightInvalidations ?? 0) - startHeights
+        #if CORPTIE_RESIZE_PROFILE
+        if let widthProbe, let timeline { widthProbe.finish(timeline) }
+        #endif
         XCTAssertEqual(missedSizes, 0, "Native surface must follow every window dimension")
-        if probe.holdContent {
-            XCTAssertEqual(timelineChanges, 0)
-            XCTAssertEqual(commits, 0)
-            XCTAssertEqual(heights, 0)
+        if probe.samplesContent {
+            XCTAssertGreaterThan(timelineChanges, 1, "The transcript must follow the drag before mouse-up")
+            XCTAssertLessThan(timelineChanges, cpu.count / 2, "Content must not reflow at pointer frequency")
+            if probe == .heightOnly {
+                XCTAssertEqual(commits, 0)
+                XCTAssertEqual(heights, 0)
+            }
         }
         // The measured sine wave ends exactly where it began. Finish at a
         // distinct size so the settle measurement includes a real relayout.
         let finalSize = NSSize(width: initial.width + (probe == .heightOnly ? 0 : 85),
                                height: initial.height + (probe == .widthOnly ? 0 : 45))
+        let beforeFinalSize = surface?.hostingView.frame.size
         window.setFrame(NSRect(origin: initial.origin, size: finalSize), display: false)
         window.layoutIfNeeded()
         window.displayIfNeeded()
         CATransaction.flush()
-        if probe.holdContent { XCTAssertEqual(timeline?.bounds.size, initialTimeline) }
+        if probe.samplesContent { XCTAssertEqual(surface?.hostingView.frame.size, beforeFinalSize) }
         timeline?.resizeIsolation = .normal
         restore?()
         let releaseStart = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        let resumeCPU = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        if let releaseProfile {
+            releaseProfile.begin(resumeCPU)
+            window.resizeProfiler = releaseProfile
+        }
+        #endif
         window.dragging = false
-        if probe.holdContent { viewports.forEach { $0.viewDidEndLiveResize() } }
+        if probe.samplesContent { viewports.forEach { $0.viewDidEndLiveResize() } }
         host.viewDidEndLiveResize()
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         let afterResume = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        releaseProfile?.boundary()
+        #endif
         window.layoutIfNeeded()
         let afterFinalLayout = CACurrentMediaTime()
+        #if CORPTIE_RESIZE_PROFILE
+        releaseProfile?.boundary()
+        #endif
         window.displayIfNeeded()
+        #if CORPTIE_RESIZE_PROFILE
+        releaseProfile?.boundary()
+        #endif
         CATransaction.flush()
         let releaseEnd = CACurrentMediaTime()
         let releaseMS = (releaseEnd - releaseStart) * 1000
+        #if CORPTIE_RESIZE_PROFILE
+        if let releaseProfile {
+            let end = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            window.resizeProfiler = nil
+            releaseProfile.boundary(end)
+            releaseProfile.finish(end, refresh: true, main: Double(end - resumeCPU) / 1e6)
+        }
+        #endif
+        if paced, let timeline {
+            finishPendingResize(timeline, in: window)
+            let settledMS = (CACurrentMediaTime() - releaseStart) * 1000
+            print("MAIN-RESIZE-COST \(Self.windowProbe ?? "") \(probe.rawValue) "
+                + "dragMs=\(Int(duration * 1000)) coalescedInputs=\(steps - cpu.count) "
+                + "mainMsPerS=\(Int(mainMS / duration)) processMsPerS=\(Int(total / duration)) "
+                + "batches=\(batches) settleMs=\(String(format: "%.2f", settledMS))")
+        }
+        #if CORPTIE_RESIZE_PROFILE
+        if Self.comparesReplyWidth {
+            print("WINDOW-WIDTH \(Self.windowProbe ?? "") \(probe.rawValue) edits=\(widthProbe?.edits ?? 0) "
+                + "missedSizes=\(missedSizes) sidebarChanges=\(sidebarChanges)")
+            XCTAssertEqual(sidebarChanges, 0)
+            if let reply {
+                // AppKit can fit a row before an explicit height invalidation.
+                // Require repeated layout AND height changes of the mounted reply.
+                XCTAssertTrue(reply.window === window)
+                XCTAssertGreaterThan(wrapTimes.count, 1)
+                if let widthProbe { XCTAssertGreaterThan(widthProbe.edits, 0) }
+                let gaps = zip(wrapTimes.dropFirst(), wrapTimes).map { $0 - $1 }
+                let longest = max(wrapTimes.first ?? 0, gaps.max() ?? 0, duration * 1000 - (wrapTimes.last ?? 0))
+                print("WINDOW-WRAPS \(Self.windowProbe ?? "") count=\(wrapTimes.count) intervals=\(stats(gaps)) "
+                    + "longestMs=\(Int(longest)) explicitInvalidations=\(heights) height=\(Int(reply.bounds.height))")
+            }
+            if probe == .threeColumns {
+                XCTAssertEqual(widthProbe?.edits ?? 0, 0)
+                XCTAssertEqual(batches, 0)
+                XCTAssertEqual(commits, 0)
+                XCTAssertEqual(heights, 0)
+            }
+        }
+        if let profile, let releaseProfile {
+            XCTAssertGreaterThan(profile.handoffs.count, 1)
+            XCTAssertEqual(profile.steps.count, cpu.count)
+            XCTAssertTrue(profile.steps.allSatisfy { abs($0.cpu.reduce(0, +) - $0.main) < 0.001 })
+            XCTAssertEqual(batches, 0)
+            XCTAssertEqual(commits, 0)
+            XCTAssertEqual(heights, 0)
+            print("WINDOW-HANDOFF \(Self.windowProbe ?? "") roots=\(profile.roots) paired=\(profile.handoffs.count) "
+                + "entryWallP50P95P99Ms=\(stats(profile.handoffs)) entryCPUP50P95P99Ms=\(stats(profile.handoffCPU))")
+            profile.report("refresh", profile.steps.filter { $0.refresh })
+            profile.report("steady", profile.steps.filter { !$0.refresh })
+            profile.report("over5ms", profile.steps.filter { $0.main > 5 })
+            profile.report("overBudget", profile.steps.filter { $0.main > budget })
+            releaseProfile.report("release", releaseProfile.steps)
+        }
+        #endif
         let settle = [afterResume - releaseStart, afterFinalLayout - afterResume, releaseEnd - afterFinalLayout]
             .map { String(format: "%.2f", $0 * 1000) }.joined(separator: "/")
         XCTAssertEqual(host.bounds.size, finalSize)
@@ -2765,12 +3349,11 @@ extension ConversationResizeBenchmarkTests {
             XCTAssertEqual(outline?.isHiddenOrHasHiddenAncestor, probe == .hiddenSidebar || probe == .hiddenBoth)
             XCTAssertEqual(rail?.subviews.first?.isHiddenOrHasHiddenAncestor, probe == .hiddenDetail || probe == .hiddenBoth)
         }
-        func stats(_ samples: [Double]) -> String {
-            let sorted = samples.sorted()
-            return [0.5, 0.95, 0.99].map { String(format: "%.2f", sorted[Int(ceil(Double(sorted.count) * $0)) - 1]) }
-                .joined(separator: "/")
+        if probe.samplesContent {
+            print("MAIN-RESIZE-SAMPLES \(probe.rawValue) p50/p95/p99_ms interval=\(stats(intervals)) "
+                + "refreshN=\(refreshCPU.count) refreshCPU=\(stats(refreshCPU)) steadyCPU=\(stats(steadyCPU))")
         }
-        print("MAIN-RESIZE \(probe.rawValue) hz=\(hz) n=\(steps) rows=\(table?.numberOfRows ?? 0) rangeChanges=\(rowChanges) "
+        print("MAIN-RESIZE \(probe.rawValue) hz=\(hz) n=\(cpu.count) rows=\(table?.numberOfRows ?? 0) rangeChanges=\(rowChanges) "
             + "outline=\(outline?.numberOfRows ?? 0) sidebarBodies=\(rowEvaluations) "
             + "sidebarChanges=\(sidebarChanges) commits=\(commits) heights=\(heights) "
             + "sync=\(stats(sync)) main=\(stats(cpu)) wall=\(stats(wall)) "
@@ -2779,7 +3362,7 @@ extension ConversationResizeBenchmarkTests {
             + "resumeLayoutPaintMs=\(settle) mainOverBudget=\(cpu.filter { $0 > budget }.count) processMs=\(Int(total))")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         window.layoutIfNeeded()
-        if probe.holdContent {
+        if probe.samplesContent {
             XCTAssertFalse(viewports.contains { $0.holdsLayout })
             XCTAssertNotEqual(timeline?.bounds.size, initialTimeline)
             XCTAssertEqual(BackendClient.shared.selectedSession?.id, sessionID)

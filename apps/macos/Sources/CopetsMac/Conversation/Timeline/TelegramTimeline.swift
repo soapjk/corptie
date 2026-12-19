@@ -886,6 +886,21 @@ final class TelegramTimelineTableView: TableView {
     var resizeIsolation: ResizeIsolation = .normal
     #endif
     #if CORPTIE_RESIZE_PROFILE
+    // Opt-in drag probe. The enclosing host may still be wider than the
+    // window. Don't extend a reply into space its ancestors still clip.
+    func sampleVisibleReplyWidths(restore: Bool = false) -> Int {
+        guard let list = documentView as? NSTableView else { return 0 }
+        let visible = list.visibleRect
+        guard restore || (resizeActive && isResizing && !inputOwnsProse && !visible.isEmpty) else { return 0 }
+        var changes = 0
+        list.enumerateAvailableRowViews { row, index in
+            guard restore || row.frame.intersects(visible),
+                  let cell = list.view(atColumn: 0, row: index, makeIfNecessary: false) as? TelegramMessageCell else { return }
+            if cell.sampleReplyWidth(restore ? nil : visible.width) { changes += 1 }
+        }
+        return changes
+    }
+
     var useMeasuredRowChanges = true
     var limitResizeWork = true
     fileprivate(set) var skippedLaneFrames = 0
@@ -1752,6 +1767,23 @@ fileprivate final class TelegramMessageCell: NSTableCellView {
         defersLaneUntilVisible = false
         updateLane(lane, width: width, model: model)
     }
+
+    #if CORPTIE_RESIZE_PROFILE
+    fileprivate func sampleReplyWidth(_ visibleWidth: CGFloat?) -> Bool {
+        guard !fixedSpan, !defersLaneUntilVisible, let model, model.mountedCell === self,
+              model.row.contentSurfaceRole == .assistant,
+              let text = content as? AppKitSharedMessageTextCell,
+              !text.canClipTableToLane, !text.hasDeferredTables else { return false }
+        let width = bounds.width
+        guard width > 0 else { return false }
+        let lane = model.readingLane(viewportWidth: min(width, visibleWidth ?? width))
+        guard lane.width != laneWidth else { return false }
+        // Constraints remain relative to the real cell. Reuse requestResize
+        // and its single worker, cancellation and reading-position handling.
+        updateLane(lane, width: width, model: model)
+        return true
+    }
+    #endif
 
     private func updateLane(_ lane: CGRect, width: CGFloat, model: TelegramTimelineItem) {
         guard let content else { return }

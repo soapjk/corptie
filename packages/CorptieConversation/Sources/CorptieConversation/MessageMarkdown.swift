@@ -462,18 +462,19 @@ public enum MessageMarkdown {
             let isStrong = intent & 2 != 0
             let isEmphasized = intent & 1 != 0
             let isStrikethrough = intent & 64 != 0
-            let font: MessageFont
+            // The entire line already has effectiveFont. Keep it for plain
+            // runs and when a native font override is unavailable. Passing
+            // a nil value to addAttribute raises an Objective-C exception.
+            var replacement: MessageFont?
             if isCode {
-                font = .monospacedSystemFont(ofSize: effectiveFont.pointSize, weight: isStrong ? .bold : .regular)
+                replacement = .monospacedSystemFont(ofSize: effectiveFont.pointSize, weight: isStrong ? .bold : .regular)
             } else {
-                let weighted = isStrong
-                    ? MessageFont.systemFont(ofSize: effectiveFont.pointSize, weight: .bold)
-                    : effectiveFont
-                font = isEmphasized
-                    ? italic(weighted)
-                    : weighted
+                if isStrong { replacement = .systemFont(ofSize: effectiveFont.pointSize, weight: .bold) }
+                if isEmphasized { replacement = italic(replacement ?? effectiveFont) }
             }
-            attributed.addAttribute(.font, value: font, range: range)
+            if let replacement {
+                attributed.addAttribute(.font, value: replacement, range: range)
+            }
             if isStrikethrough {
                 attributed.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
             }

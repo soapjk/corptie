@@ -17,7 +17,7 @@ struct MainWindowResizeLayoutTests {
         let split = try String(contentsOf: root.appendingPathComponent("ConsoleWindowSplitView.swift"), encoding: .utf8)
 
         // Native clip geometry follows each window size. Hosted content
-        // catches up at a pause and the final mouse-up.
+        // catches up during a drag, at a pause and at the final mouse-up.
         #expect(!runtime.contains("bitmapImageRepForCachingDisplay"))
         #expect(!runtime.contains("scaleAxesIndependently"))
         #expect(runtime.contains("hostingView.autoresizingMask = [.width, .height]"))
@@ -310,6 +310,93 @@ struct MainWindowResizeLayoutTests {
         view.viewDidEndLiveResize()
         #expect(!state.isLiveResize)
         #expect(view.presentedContentFrame == view.bounds)
+    }
+
+    #if DEBUG || CORPTIE_RESIZE_PROFILE
+    @MainActor
+    @Test
+    func firstDirtySizeSetsOneDeadlineUntilRelease() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = MainWindowSurfaceContainer(rootView: Text("Sampling"), resizeState: MainWindowResizeState())
+        let parent = try #require(window.contentView)
+        view.frame = parent.bounds
+        parent.addSubview(view)
+        // Drive one notification at a time, independent of window server timing.
+        func resize(_ size: NSSize) {
+            view.frame.size = size
+            NotificationCenter.default.post(name: NSWindow.didResizeNotification, object: window)
+        }
+        for (candidate, dx, dy, limit) in [(false, 30, 0, 0.20), (true, 0, 20, 0.20),
+                                           (true, 30, 0, 0.15), (true, 30, 20, 0.15)] {
+            view.benchmarkFasterConversationResize = candidate
+            view.viewWillStartLiveResize()
+            let initial = view.bounds.size
+            resize(initial)
+            #expect(view.pendingResizeDates?.fire == nil)
+            resize(NSSize(width: initial.width + CGFloat(dx), height: initial.height + CGFloat(dy)))
+            let first = try #require(view.pendingResizeDates)
+            let deadline = try #require(first.movableUntil)
+            #expect(abs(deadline.timeIntervalSince(first.fire) - (limit - 0.12)) < 0.001)
+            resize(NSSize(width: initial.width - 10, height: initial.height))
+            let reversed = try #require(view.pendingResizeDates)
+            #expect((reversed.movableUntil ?? reversed.fire) == deadline)
+            resize(initial)
+            view.viewDidEndLiveResize()
+            #expect(view.pendingResizeDates?.fire == nil)
+            #expect(view.presentedContentFrame == view.bounds)
+        }
+    }
+    #endif
+
+    @MainActor
+    @Test
+    func continuousLiveResizeSamplesTheLatestBoundsInTrackingMode() {
+        _ = NSApplication.shared
+        let state = MainWindowResizeState()
+        let view = MainWindowSurfaceContainer(rootView: Text("Continuous"), resizeState: state)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        view.viewWillStartLiveResize()
+        var previous = view.renderedContentSize
+        // The input never pauses for 120 ms. A trailing-only timer would
+        // leave the host at its initial size in both directions.
+        for direction in [1, -1] {
+            var samples = 0
+            for step in 1...22 {
+                let target = NSSize(width: 900 + direction * step * 9, height: 640 + direction * step * 3)
+                #if DEBUG || CORPTIE_RESIZE_PROFILE
+                let previousSchedule = view.pendingResizeDates
+                #endif
+                window.setContentSize(target)
+                #if DEBUG || CORPTIE_RESIZE_PROFILE
+                if let previousSchedule, previousSchedule.movableUntil == nil {
+                    #expect(view.pendingResizeDates?.fire == previousSchedule.fire)
+                }
+                #endif
+                #expect(view.bounds.size == target)
+                let next = Date(timeIntervalSinceNow: 0.024)
+                while Date() < next && RunLoop.main.run(mode: .eventTracking, before: next) {}
+                if view.renderedContentSize != previous {
+                    samples += 1
+                    #expect(view.renderedContentSize == target)
+                    previous = view.renderedContentSize
+                }
+                #expect(view.presentedContentFrame.maxY == view.bounds.maxY)
+            }
+            #expect(samples >= 2 && samples < 11)
+            #expect(state.isLiveResize && view.holdsLayout)
+        }
+        window.setContentSize(NSSize(width: 890, height: 635))
+        view.viewDidEndLiveResize()
+        #expect(view.presentedContentFrame == view.bounds)
+        #expect(!state.isLiveResize)
     }
 
     @MainActor
