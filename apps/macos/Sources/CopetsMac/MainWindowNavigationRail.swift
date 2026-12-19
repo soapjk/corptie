@@ -13,6 +13,16 @@ final class MainSidebar: ObservableObject {
     static let tabKey = "main.sidebar.tab"
     private let defaults: UserDefaults
     @Published private(set) var collapsed: Bool
+    // Keep the fixed window controls outside the sliding pane. The menu can
+    // occupy the same space as the device filter only after the pane leaves.
+    @Published private(set) var animationTarget: Bool?
+    var requestedCollapse: Bool { animationTarget ?? collapsed }
+    var showsTabMenu: Bool { collapsed && animationTarget == nil }
+
+    func setAnimationTarget(_ target: Bool?) {
+        if animationTarget != target { animationTarget = target }
+    }
+
     @Published var controlsInset: CGFloat = 78
     @Published private(set) var width: CGFloat
     weak var controller: (any ProjectColumnControlling)?
@@ -35,33 +45,38 @@ final class MainSidebar: ObservableObject {
     }
 
 }
+enum SidebarMotion {
+    static let slide: TimeInterval = 0.22
+    static let disclosure: TimeInterval = 0.2
+    static let reveal: TimeInterval = 0.18
+    static let search = Animation.easeOut(duration: 0.15)
+    static let glide = Animation.timingCurve(0.25, 0.08, 0.22, 1, duration: slide)
+}
+
 struct MainWindowNavigationRail: View {
     static let height: CGFloat = 46
     static let bottomInset: CGFloat = 12
     static let clearance = height + bottomInset + 6
     @Binding var selection: AppTab
-    @State private var pressed: AppTab?
+    @Namespace private var tabHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 3) {
             ForEach(AppTab.allCases) { tab in
                 Button {
-                    if !reduceMotion {
-                        withAnimation(.easeOut(duration: 0.08)) { pressed = tab } completion: {
-                            guard pressed == tab else { return }
-                            withAnimation(.easeOut(duration: 0.13)) { pressed = nil }
-                        }
-                    }
                     selection = tab
                 } label: {
                     Image(systemName: tab == .console ? "house" : tab.systemImage)
-                        .font(.system(size: 16, weight: selection == tab ? .semibold : .regular))
-                        .scaleEffect(pressed == tab ? 0.86 : (selection == tab ? 1.09 : 1))
+                        .font(.system(size: 15, weight: .light))
                         .frame(maxWidth: .infinity, minHeight: 32)
-                        .foregroundStyle(selection == tab ? Color.primary : Color.secondary)
-                        .background(selection == tab ? Color.primary.opacity(0.08) : .clear,
-                                    in: Capsule())
+                        .foregroundStyle(selection == tab ? Color.primary : Color(nsColor: WorkbenchStyle.sidebarControlTint))
+                        .background {
+                            if selection == tab {
+                                Capsule().fill(Color.primary.opacity(0.08))
+                                    .matchedGeometryEffect(id: "selection", in: tabHighlight)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieContainer)
@@ -71,6 +86,7 @@ struct MainWindowNavigationRail: View {
                 .accessibilityIdentifier(tab.navigationAccessibilityIdentifier)
             }
         }
+        .animation(reduceMotion ? nil : SidebarMotion.glide, value: selection)
         .padding(.horizontal, 6)
         .frame(maxWidth: 320)
         .frame(height: Self.height)
@@ -89,14 +105,23 @@ struct MainWindowNavigationRail: View {
 }
 
 struct MainSidebarHeading: View {
+    @State private var hoveringToggle = false
     @ObservedObject private var sidebar = MainSidebar.shared
     @Binding var selection: AppTab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 6) {
             MainWindowSidebarToggleButton(sidebar: sidebar)
                 .frame(width: 26, height: 24)
-            if sidebar.collapsed {
+                .background {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color.primary.opacity(hoveringToggle ? 0.06 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hoveringToggle)
+                        .allowsHitTesting(false)
+                }
+                .onHover { hoveringToggle = $0 }
+            if sidebar.showsTabMenu {
                 Menu {
                     ForEach(AppTab.allCases) { tab in
                         Button { selection = tab } label: {
@@ -106,6 +131,8 @@ struct MainSidebarHeading: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: selection == .console ? "house" : selection.systemImage)
+                            .font(.system(size: 13, weight: .light))
+                            .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
                         Text(selection.title).lineLimit(1)
                         Image(systemName: "chevron.down").font(.system(size: 9))
                     }
@@ -116,8 +143,11 @@ struct MainSidebarHeading: View {
                 .corptieIconMenuStyle()
                 .menuIndicator(.hidden)
                 .accessibilityIdentifier("main-window.tab-menu")
+                .transition(.opacity)
             }
         }
+        .animation(reduceMotion || !sidebar.showsTabMenu ? nil : .easeOut(duration: 0.1),
+                   value: sidebar.showsTabMenu)
         .padding(.leading, sidebar.controlsInset)
         .frame(height: MainWindowLayoutMetrics.titlebarHeight)
     }
@@ -149,7 +179,7 @@ struct MainHeaderMetrics {
     let compact: Bool
 
     @MainActor init(available: CGFloat, sidebar: MainSidebar) {
-        leading = sidebar.collapsed ? max(228, min(sidebar.width + 1, available - 360)) : 0
+        leading = sidebar.requestedCollapse ? max(228, min(sidebar.width + 1, available - 360)) : 0
         trailing = MainWindowLayoutMetrics.titlebarTrailingInset
         compact = available - leading - trailing < 275
     }
@@ -165,6 +195,7 @@ struct MainHeaderInset: ViewModifier {
                 .environment(\.compactMainHeader, metrics.compact)
                 .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600)
                 .padding(.leading, metrics.leading)
+                .animation(sidebar.animationTarget == nil ? nil : SidebarMotion.glide, value: sidebar.requestedCollapse)
                 .padding(.trailing, metrics.trailing - outerInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

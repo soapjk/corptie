@@ -154,6 +154,7 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     var processingProjectIDs: Set<String> = []
     var expandedProjects: Set<String> = []
     var expandedDevices: Set<String> = []
+    var deviceSelection: Set<String>? = nil
 }
 
 struct ConsoleNativeOutline<Row: Identifiable, Content: View>: View, Equatable where Row.ID == String {
@@ -219,11 +220,17 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 structure: $0.structureRevision, data: $0.dataRevision, collapsible: $0.allowsCollapse) }
             if !initial, let stamp = parent.presentation, stamp == lastPresentation,
                shape == lastShape, lastDarkAppearance == parent.darkAppearance { return }
-            let animatesChatRows = !initial && !parent.reduceMotion
+            let animated = !initial && !parent.reduceMotion && !ConsoleNativeSplitView.isResizing(outline)
+            let filtering = animated && parent.presentation?.deviceSelection != lastPresentation?.deviceSelection
+            let formerPositions = filtering ? visiblePositions(in: outline) : [:]
+            let historyChanges = (parent.presentation?.fullyExpandedProjectIDs ?? [])
+                .symmetricDifference(lastPresentation?.fullyExpandedProjectIDs ?? [])
+            let animatesChatRows = animated
                 && roots.first(where: { $0.id == "assistant" })?.group?.chatPreviewExpanded
                     != parent.groups.first(where: { $0.id == "assistant" })?.chatPreviewExpanded
             lastPresentation = parent.presentation; lastShape = shape; lastDarkAppearance = parent.darkAppearance
             let oldRoots = Dictionary(uniqueKeysWithValues: roots.map { ($0.id, $0) })
+            let oldStructure = historyChanges.isEmpty ? [:] : oldRoots.compactMapValues { $0.group?.structureRevision }
             let rootIDsChanged = roots.map(\.id) != parent.groups.map(\.id)
             var changedChildren: [Node] = []
             var previousChildren: [String: [String]] = [:]
@@ -250,22 +257,26 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 for node in changedChildren where outline.isItemExpanded(node) {
                     let before = previousChildren[node.id] ?? []
                     let after = node.children.map(\.id)
-                // A flat chat section can apply membership changes without
-                    // detaching surviving hosting views. Nested groups can also
-                    // change descendants and still need their subtree refresh.
-                    guard node.id == "assistant" else {
+                    // Reveal rows incrementally when the user opens a short history.
+                    // Other hierarchy updates may change descendants of retained rows.
+                    let revealingHistory = historyChanges.contains(node.id)
+                        && abs(after.count - before.count) <= 20
+                        && node.group?.structureRevision == oldStructure[node.id]
+                    guard node.id == "assistant" || revealingHistory else {
                         outline.reloadItem(node, reloadChildren: true)
                         continue
                     }
                     let oldIDs = Set(before), newIDs = Set(after)
                     if before.filter({ newIDs.contains($0) }) == after.filter({ oldIDs.contains($0) }) {
-                            NSAnimationContext.runAnimationGroup { context in
-                            context.duration = animatesChatRows ? 0.18 : 0
+                        let animate = animated && (revealingHistory || animatesChatRows)
+                            && oldIDs.symmetricDifference(newIDs).count <= 20
+                        NSAnimationContext.runAnimationGroup { context in
+                            context.duration = animate ? SidebarMotion.reveal : 0
                             outline.beginUpdates()
                             outline.removeItems(at: IndexSet(before.indices.filter { !newIDs.contains(before[$0]) }),
-                                inParent: node, withAnimation: animatesChatRows ? .slideUp : [])
+                                inParent: node, withAnimation: animate ? .slideUp : [])
                             outline.insertItems(at: IndexSet(after.indices.filter { !oldIDs.contains(after[$0]) }),
-                                inParent: node, withAnimation: animatesChatRows ? .slideDown : [])
+                                inParent: node, withAnimation: animate ? .slideDown : [])
                             outline.endUpdates()
                         }
                     } else {
@@ -280,9 +291,12 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 if outline.isItemExpanded(node) != expanded {
                     // Limit disclosure animation to small branches to keep large lists responsive.
                     if expanded { synchronizeChildren(node) }
-                    let animateGroup = node.children.count <= 20 && !initial && !rootIDsChanged && !parent.reduceMotion
-                    let target = animateGroup ? outline.animator() : outline
-                    if expanded { target.expandItem(node) } else { target.collapseItem(node) }
+                    let animateGroup = animated && !rootIDsChanged && node.children.count <= 20
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = animateGroup ? SidebarMotion.disclosure : 0
+                        let target = animateGroup ? outline.animator() : outline
+                        if expanded { target.expandItem(node) } else { target.collapseItem(node) }
+                    }
                 }
                 if expanded {
                     synchronizeChildren(node)
@@ -296,9 +310,32 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             guard visible.location != NSNotFound else { return }
             for index in visible.location..<min(outline.numberOfRows, NSMaxRange(visible)) {
                 guard let node = outline.item(atRow: index) as? Node,
-                      let host = outline.view(atColumn: 0, row: index, makeIfNecessary: false) as? NSHostingView<AnyView> else { continue }
+                      let host = outline.view(atColumn: 0, row: index, makeIfNecessary: filtering) as? NSHostingView<AnyView> else { continue }
                 host.rootView = content(for: node)
+                if filtering, let layer = host.layer {
+                    let y = outline.rect(ofRow: index).minY - outline.visibleRect.minY
+                    let offset = formerPositions[node.id].map { $0 - y }
+                    let motion = CABasicAnimation(keyPath: offset == nil ? "opacity" : "transform.translation.y")
+                    motion.fromValue = offset.map { min(48, max(-48, $0)) } ?? 0
+                    motion.toValue = offset == nil ? 1 : 0
+                    motion.duration = SidebarMotion.disclosure
+                    motion.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    layer.add(motion, forKey: "sidebar.filter")
+                }
             }
+        }
+
+        // Animate only live rows in the viewport. The outline owns the final
+        // geometry and hit testing, even during rapid device changes.
+        private func visiblePositions(in outline: NSOutlineView) -> [String: CGFloat] {
+            let visible = outline.rows(in: outline.visibleRect)
+            guard visible.location != NSNotFound else { return [:] }
+            var positions: [String: CGFloat] = [:]
+            for index in visible.location..<min(outline.numberOfRows, NSMaxRange(visible)) {
+                guard let node = outline.item(atRow: index) as? Node else { continue }
+                positions[node.id] = outline.rect(ofRow: index).minY - outline.visibleRect.minY
+            }
+            return positions
         }
 
         func content(for node: Node) -> AnyView {
@@ -439,6 +476,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
             let identifier = NSUserInterfaceItemIdentifier(node.group == nil ? "row" : "header")
             let content = content(for: node)
             if let host = outlineView.makeView(withIdentifier: identifier, owner: nil) as? ConsoleOutlineHostingView {
+                host.layer?.removeAnimation(forKey: "sidebar.filter")
                 host.rootView = content
                 return host
             }
@@ -514,6 +552,21 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
     }
 }
 
+struct ConsoleDisclosureChevron: View {
+    let isExpanded: Bool
+    var pointsDown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: pointsDown ? "chevron.down" : "chevron.right")
+            .font(.system(size: 10, weight: .regular))
+            .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
+            .rotationEffect(.degrees(isExpanded ? (pointsDown ? 180 : 90) : 0))
+            .animation(reduceMotion ? nil : .easeOut(duration: SidebarMotion.reveal), value: isExpanded)
+            .accessibilityHidden(true)
+    }
+}
+
 /// One disclosure control for task children and session children.
 struct ConsoleRowDisclosureButton: View {
     let isExpanded: Bool
@@ -526,7 +579,7 @@ struct ConsoleRowDisclosureButton: View {
                 if let summary {
                     Text(summary).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                Image(systemName: "chevron.right").rotationEffect(.degrees(isExpanded ? 90 : 0))
+                ConsoleDisclosureChevron(isExpanded: isExpanded)
             }
             .frame(minWidth: 24, minHeight: 24)
             .contentShape(Rectangle())

@@ -82,8 +82,8 @@ struct MainWindowAndSidebarStateTests {
         // High-contrast names are match keys, not independently constructible appearances.
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let cases: [(NSAppearance.Name, CGFloat)] = [
-            (.aqua, highContrast ? 0 : 73 / 255),
-            (.darkAqua, highContrast ? 1 : 215 / 255)
+            (.aqua, highContrast ? 0 : 119 / 255),
+            (.darkAqua, highContrast ? 1 : 174 / 255)
         ]
         for (name, white) in cases {
             let appearance = try #require(NSAppearance(named: name))
@@ -189,19 +189,18 @@ struct MainWindowAndSidebarStateTests {
         #expect(mainTab.contains("setAccessibilityValue(L10n(isVisible ? \"Expanded\" : \"Collapsed\"))"))
         #expect(mainTab.contains(".environmentObject(router.sidebarState(for: tab))"))
 
-        for fileName in ["WarRoomView.swift", "WorktreeManagementView.swift"] {
-            let contents = try String(
-                contentsOf: sourceRoot.appendingPathComponent(fileName),
-                encoding: .utf8
-            )
-            #expect(contents.contains("NavigationSplitView(columnVisibility: $sidebarState.visibility)"))
-        }
+        #expect(mainTab.contains("sharedSidebar: MainSidebar.shared"))
+        #expect(mainTab.contains("MainSidebarHeading(selection: selection)"))
+        let warRoom = try String(contentsOf: sourceRoot.appendingPathComponent("WarRoomView.swift"), encoding: .utf8)
+        #expect(warRoom.contains("NavigationSplitView(columnVisibility: $sidebarState.visibility)"))
+        let worktrees = try String(contentsOf: sourceRoot.appendingPathComponent("WorktreeManagementView.swift"), encoding: .utf8)
+        #expect(worktrees.contains(".mainSidebar(.worktrees, configuration:"))
 
         let unifiedConsole = try String(
             contentsOf: sourceRoot.appendingPathComponent("UnifiedConsoleView.swift"),
             encoding: .utf8
         )
-        #expect(unifiedConsole.contains("HStack(spacing: 0)"))
+        #expect(unifiedConsole.contains(".mainSidebar(.console, configuration: sidebarConfiguration)"))
         #expect(unifiedConsole.contains("unifiedProjectOutlineSidebar"))
         #expect(unifiedConsole.contains("cardWorkspaceSidebar"))
 
@@ -209,7 +208,9 @@ struct MainWindowAndSidebarStateTests {
             contentsOf: sourceRoot.appendingPathComponent("RoleManagementView.swift"),
             encoding: .utf8
         )
-        #expect(roles.contains("if sidebarState.isVisible && layoutMode == .split"))
+        #expect(roles.contains("sidebarVisible: sidebarState.isVisible"))
+        let inlineCondition = roles.filter { !$0.isWhitespace }
+        #expect(inlineCondition.contains("canInlineSkills:RolesSkillsLayoutMetrics.mode(for:geometry.size.width)==.split&&sidebarState.isVisible"))
 
         #expect(!mainTab.contains("sessionDSH"))
         #expect(!mainTab.contains("SessionDSHView"))

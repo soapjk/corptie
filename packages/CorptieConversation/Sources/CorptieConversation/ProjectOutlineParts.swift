@@ -29,6 +29,8 @@ public struct ProjectOutlineSessionRow<Trailing: View>: View {
     private let title: String
     private let titleFont: Font
     private let indicator: TaskActivityIndicator?
+    private let hidesIndicator: Bool
+    private let titleAccessory: AnyView?
     private let isUnread: Bool
     private let unreadLabel: String
     private let trailing: Trailing
@@ -37,11 +39,14 @@ public struct ProjectOutlineSessionRow<Trailing: View>: View {
                 isActive: Bool, activityLabel: String? = nil,
                 isUnread: Bool, unreadLabel: String = "未读会话",
                 titleFont: Font = .subheadline.weight(.semibold),
+                hidesIdleIndicator: Bool = false, runningColor: Color? = nil, titleAccessory: AnyView? = nil,
                 @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.title = title
         self.titleFont = titleFont
+        self.hidesIndicator = hidesIdleIndicator && activity == .idle
+        self.titleAccessory = titleAccessory
         self.indicator = activity.map {
-            TaskActivityIndicator(activity: $0, lifecycleState: lifecycleState, label: activityLabel, isActive: isActive)
+            TaskActivityIndicator(activity: $0, lifecycleState: lifecycleState, label: activityLabel, isActive: isActive, runningColor: runningColor)
         }
         self.isUnread = isUnread
         self.unreadLabel = unreadLabel
@@ -50,8 +55,9 @@ public struct ProjectOutlineSessionRow<Trailing: View>: View {
 
     public var body: some View {
         HStack(spacing: ProjectOutlineMetrics.rowSpacing) {
-            if let indicator { indicator }
+            if let indicator { indicator.opacity(hidesIndicator ? 0 : 1) }
             Text(title).font(titleFont).lineLimit(1)
+            titleAccessory
             Spacer(minLength: 0)
             trailing
             if isUnread {

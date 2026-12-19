@@ -337,6 +337,8 @@ final class SessionIndexStore: ObservableObject {
             if old?.title != new?.title || old?.updatedAt != new?.updatedAt
                 || old?.resolvedSessionKind != new?.resolvedSessionKind
                 || old?.isVisibleInSessionList != new?.isVisibleInSessionList
+                || old?.needsSidebarAttention != new?.needsSidebarAttention
+                || old?.executionTaskStatus != new?.executionTaskStatus
                 || old?.parentLogicalSessionId != new?.parentLogicalSessionId
                 || old?.logicalSessionId != new?.logicalSessionId
                 || old?.external?.logicalSessionId != new?.external?.logicalSessionId

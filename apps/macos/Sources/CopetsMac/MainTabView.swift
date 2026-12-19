@@ -27,6 +27,7 @@ enum MainWindowPageLayoutMetrics {
     /// The conversation accessory stays compact; the sidebar sizes its two rows naturally.
     static let headerRowHeight: CGFloat = 52
     static let sidebarHeaderRowSpacing: CGFloat = 4
+    static let sidebarActionHeight: CGFloat = 34
     static let cardCornerRadius: CGFloat = 10
     static let cardShadowOpacity = 0.09
     static let cardShadowRadius: CGFloat = 4
@@ -495,8 +496,8 @@ struct MainWindowSidebarToggleButton: NSViewRepresentable {
 @MainActor
 enum MainWindowSidebarButtonAppearance {
     private static let symbolConfiguration = NSImage.SymbolConfiguration(
-        pointSize: 13,
-        weight: .medium
+        pointSize: 12,
+        weight: .light
     )
 
     static func image(isVisible: Bool) -> NSImage? {
@@ -519,7 +520,7 @@ enum MainWindowSidebarButtonAppearance {
             systemSymbolName: "line.diagonal",
             accessibilityDescription: nil
         )?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            NSImage.SymbolConfiguration(pointSize: 10, weight: .light)
         ) else {
             return nil
         }
@@ -540,8 +541,8 @@ final class MainWindowSidebarNSButton: NSButton {
     private var toggle: () -> Void
 
     convenience init(shared: MainSidebar) {
-        self.init(visible: { !shared.collapsed }, toggle: {
-            shared.controller?.setProjectColumnCollapsed(!shared.collapsed)
+        self.init(visible: { !shared.requestedCollapse }, toggle: {
+            shared.controller?.setProjectColumnCollapsed(!shared.requestedCollapse)
         })
     }
 

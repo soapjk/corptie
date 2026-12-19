@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import CorptieConversation
+import CorptieClientCore
 import SwiftUI
 import Testing
 @testable import CorptieMac
@@ -490,14 +491,17 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains("consoleSidebarHeader"))
         #expect(source.contains("primary: AnyView(outlineCreationMenu)"))
         #expect(controls.contains("SidebarEditor(field: search"))
-        #expect(!controls.contains("searchToggleButton"))
-        let creationPosition = try #require(controls.range(of: "configuration?.primary"))
-        let toolbarPosition = try #require(controls.range(of: "            toolbar\n"))
-        #expect(creationPosition.lowerBound < toolbarPosition.lowerBound)
+        #expect(controls.contains("project-outline-search-toggle"))
+        #expect(controls.contains("configuration?.deviceFilter"))
+        #expect(controls.contains("if showsSearch {"))
+        #expect(controls.contains("configuration?.primary?.padding"))
+        #expect(controls.contains("if let cancel"))
+        #expect(!source.contains("var taskArchiveToggle:"))
         #expect(controls.contains("ConsoleToolbarGlyph.search"))
         #expect(controls.contains(".onTapGesture { search.window?.makeFirstResponder(search) }"))
         #expect(controls.contains(".frame(height: MainWindowLayoutMetrics.titlebarHeight)"))
-        #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)"))
+        #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.sidebarActionHeight)"))
+        #expect(controls.contains("SidebarMotion.search, value: showsSearch"))
         #expect(!controls.contains("isSearching"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
         #expect(source.contains("Picker(\"排序方式\", selection:"))
@@ -550,12 +554,20 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleToolbarFitsSearchAndThreeActionsInOneRow() async throws {
+    func consoleHeaderPlacesCreateBelowSearchAndOptions() async throws {
         _ = NSApplication.shared
+        let devices = DesktopProjectDirectory()
+        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let remote = ClientSharedHost(hostId: UUID(), name: "Build server", scope: "workspace", principalId: UUID())
+        _ = try devices.insert(.init(host: .shared(remote), transport: try base.workspaceTransport(to: remote),
+                                     id: "demo", name: "Demo"))
+        var configuration = UnifiedConsoleView().sidebarConfiguration
+        configuration.deviceFilter = AnyView(ConsoleDeviceFilter(directory: devices))
         let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
-            configuration: UnifiedConsoleView().sidebarConfiguration, search: NSTextField()).toolbar
+            configuration: configuration, search: NSTextField())
             .environment(\.accessibilityEnabled, true))
-        let height = MainWindowPageLayoutMetrics.headerPrimaryRowHeight
+        let height = host.fittingSize.height
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 540, height: height),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -564,10 +576,12 @@ struct UnifiedConsoleControlSurfaceTests {
         defer { window.contentView = nil; window.close() }
 
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        var searchButton: NSObject?
         func collectSwiftUIFrames(_ node: NSObject, into frames: inout [String: NSRect]) {
             if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
                let id = node.value(forKey: "accessibilityIdentifier") as? String,
                id.hasPrefix("project-outline-"), let frame = (node as AnyObject).accessibilityFrame?() {
+                if id == "project-outline-search-toggle" { searchButton = node }
                 frames[id] = frame
                 return
             }
@@ -583,7 +597,7 @@ struct UnifiedConsoleControlSurfaceTests {
             (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
-        var previousSearchWidth: CGFloat = 0
+        var previousCreateWidth: CGFloat = 0
         for (width, appearance) in cases {
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(.init(width: width, height: height))
@@ -599,27 +613,35 @@ struct UnifiedConsoleControlSurfaceTests {
             var frames: [String: NSRect] = [:]
             collectSwiftUIFrames(host, into: &frames)
             #expect(frames["project-outline-collapse"] == nil)
-            // SwiftUI can expose a plain TextField directly as a native field.
-            if let field = views.compactMap({ $0 as? NSTextField }).first(where: \.isEditable) {
-                frames["project-outline-search"] = window.convertToScreen(field.convert(field.bounds, to: nil))
-            }
+            let editor = views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+            #expect(editor == nil)
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
-            #expect(row.width == width)
-            var previousEdge = row.minX
-            for name in ["search", "sort", "view", "archive"] {
-                let identifier = "project-outline-\(name)"
-                let frame = try #require(frames[identifier], "Missing \(identifier) at \(width) pt: \(frames)")
-                #expect(frame.minX >= previousEdge && frame.maxX <= row.maxX)
-                #expect(abs(frame.midY - row.midY) < 1)
-                if name == "search" {
-                    #expect(frame.width > previousSearchWidth && frame.height > 0)
-                    previousSearchWidth = frame.width
-                } else {
-                    #expect(frame.size == NSSize(width: height, height: height))
-                }
-                previousEdge = frame.maxX
-            }
+            let device = try #require(frames["project-outline-devices"])
+            let search = try #require(frames["project-outline-search-toggle"])
+            #expect(device.width > 20 && device.maxX <= search.minX)
+            let options = try #require(frames["project-outline-view"])
+            let create = try #require(frames["project-outline-create"])
+            #expect(search.maxX <= options.minX && options.maxX <= row.maxX)
+            #expect(abs(search.midY - options.midY) < 1)
+            #expect(create.maxY <= search.minY)
+            #expect(create.width > previousCreateWidth && create.width >= width - 24)
+            #expect(create.height == 34)
+            previousCreateWidth = create.width
         }
+
+        let button = try #require(searchButton)
+        let pressed = (button as AnyObject).accessibilityPerformPress?()
+        #expect(pressed == true)
+        try await Task.sleep(for: .milliseconds(220))
+        let fields = descendants(host).compactMap { $0 as? NSTextField }
+        let editor = try #require(fields.first { $0.isEditable })
+        #expect(host.fittingSize.height == height)
+        let handled = editor.delegate?.control?(editor, textView: NSTextView(),
+                                                 doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        #expect(handled == true)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(!descendants(host).contains { $0 === editor })
+        #expect(host.fittingSize.height == height)
     }
 
     @Test
@@ -1098,7 +1120,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(source.contains("navigationModeOption(.taskCards, title: \"卡片 · 实验\")"))
         #expect(source.contains(".corptieIconMenuStyle()"))
         #expect(!source.contains(".overlay(alignment: .bottomLeading)"))
-        #expect(source.contains(".accessibilityValue(navigationMode.accessibilityValue)"))
+        #expect(source.contains(".accessibilityValue(navigationMode.accessibilityValue +"))
     }
 
     @Test @MainActor
@@ -1307,8 +1329,8 @@ struct UnifiedConsoleControlSurfaceTests {
         let header = source[headerStart.lowerBound..<headerEnd.lowerBound]
 
         #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded, isProcessing: isWorking,"))
-        #expect(source.contains("if !isExpanded && !isProcessing && hasUnread"))
-        #expect(source.contains("UnreadSessionDot(label: L10n(\"Unread Session\"), color: .green)"))
+        #expect(source.contains("if !isExpanded {"))
+        #expect(source.contains("UnreadSessionDot(label: L10n(\"Unread Session\"), color: .blue)"))
     }
 
     @Test
@@ -1415,12 +1437,15 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(row.contains("if let projectName"))
         #expect(row.contains(".frame(height: inProjectOutline && !inCard ? layout.height : nil)"))
         #expect(ConsoleSessionItemLayout.chat.height == ConsoleSessionItemLayout.compact.height)
-        #expect(row.contains("isUnread: isUnread, unreadLabel: L10n(\"Unread Session\")"))
+        #expect(row.contains("if isUnread { UnreadSessionDot(label: L10n(\"Unread Session\"), color: .blue)"))
         let shared = try sharedSource(named: "ProjectOutlineParts.swift")
         #expect(shared.contains("UnreadSessionDot(label: unreadLabel)"))
         #expect(shared.contains(".frame(width: ProjectOutlineMetrics.unreadDotDiameter, height: ProjectOutlineMetrics.unreadDotDiameter)"))
         #expect(ProjectOutlineMetrics.unreadDotDiameter == 8)
-        #expect(row.contains("SessionBranchLabel(path:"))
+        #expect(!row.contains("SessionBranchLabel(path:"))
+        #expect(row.contains("hidesIdleIndicator: true"))
+        #expect(ConsoleSessionItemLayout.chat.height == 32)
+        #expect(ConsoleSessionItemLayout.listedTask.height == ConsoleSessionItemLayout.chat.height)
         #expect(!row.contains("CompactSessionRow("))
     }
 
@@ -1430,7 +1455,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let row = try source(named: "Console/ConsoleSessionRows.swift")
 
         #expect(host.contains("isUnread: session.map(isSessionUnread) ?? false"))
-        #expect(row.contains("isUnread: isUnread, unreadLabel: L10n(\"Unread Session\")"))
+        #expect(row.contains("if isUnread { UnreadSessionDot(label: L10n(\"Unread Session\"), color: .blue)"))
         let shared = try sharedSource(named: "ProjectOutlineParts.swift")
         #expect(shared.contains("if isUnread"))
         #expect(shared.contains("UnreadSessionDot(label: unreadLabel)"))

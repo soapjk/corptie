@@ -10,6 +10,7 @@ struct MainSidebarConfiguration {
     var primary: AnyView?
     var tools: AnyView?
     var searchLabel: String?
+    var deviceFilter: AnyView?
 }
 
 @MainActor
@@ -199,20 +200,78 @@ struct MainSidebarHeader: View {
     let configuration: MainSidebarConfiguration?
     let search: NSTextField
 
+    @State private var searching = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsSearch: Bool {
+        searching || !(configuration?.text ?? "").isEmpty
+    }
+
+    private func closeSearch() {
+        configuration?.text = ""
+        search.window?.makeFirstResponder(nil)
+        searching = false
+    }
+
     var body: some View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
             HStack(spacing: 4) {
-                Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
-                    .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                configuration?.primary
+                if tab == .console {
+                    configuration?.deviceFilter
+                    Spacer(minLength: 0)
+                    Button {
+                        if showsSearch { closeSearch() } else { searching = true }
+                    } label: {
+                        if showsSearch {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .light))
+                                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
+                                .frame(width: 28, height: 28).contentShape(Rectangle())
+                        } else {
+                            ConsoleToolbarGlyph.search
+                        }
+                    }
+                    .buttonStyle(.corptieInline)
+                    .keyboardShortcut("f", modifiers: .command)
+                    .accessibilityIdentifier("project-outline-search-toggle")
+                    .accessibilityLabel(showsSearch ? "关闭搜索" : "搜索项目和会话记录")
+                    configuration?.tools
+                } else {
+                    Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
+                        .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    configuration?.primary
+                }
             }
             .padding(.leading, sidebar.controlsInset + 32)
             .padding(.trailing, 6)
             .frame(height: MainWindowLayoutMetrics.titlebarHeight)
-            toolbar
+            // Only the moving titlebar controls share space with the fixed window controls.
+            .opacity(sidebar.animationTarget == nil ? 1 : 0)
+            .allowsHitTesting(sidebar.animationTarget == nil)
+            .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
+                       value: sidebar.animationTarget)
+            if tab == .console {
+                ZStack {
+                    if showsSearch {
+                        toolbar.transition(.opacity.combined(with: .offset(y: 3)))
+                    } else {
+                        configuration?.primary?.padding(.horizontal, 10)
+                            .transition(.opacity.combined(with: .offset(y: -3)))
+                    }
+                }
+                .frame(height: MainWindowPageLayoutMetrics.sidebarActionHeight)
+                .animation(reduceMotion ? nil : SidebarMotion.search, value: showsSearch)
+            } else {
+                toolbar
+            }
         }
         .padding(.bottom, 6)
+    }
+
+    private var cancelSearchAction: (() -> Void)? {
+        guard tab == .console else { return nil }
+        return { closeSearch() }
     }
 
     var toolbar: some View {
@@ -225,7 +284,13 @@ struct MainSidebarHeader: View {
                 } else {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 }
-                SidebarEditor(field: search, configuration: configuration)
+                SidebarEditor(field: search, configuration: configuration,
+                              cancel: cancelSearchAction)
+                    .onAppear {
+                        if tab == .console && searching {
+                            DispatchQueue.main.async { search.window?.makeFirstResponder(search) }
+                        }
+                    }
                     .frame(minWidth: 0, maxWidth: .infinity)
                 if let configuration, !configuration.text.isEmpty {
                     Button {
@@ -237,13 +302,16 @@ struct MainSidebarHeader: View {
             }
             .padding(.leading, tab == .console ? 0 : 7)
             .padding(.trailing, 7)
-            .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
-            .background(Color(nsColor: .quaternaryLabelColor).opacity(0.4),
-                        in: RoundedRectangle(cornerRadius: 8))
-            configuration?.tools
+            .frame(height: tab == .console ? MainWindowPageLayoutMetrics.sidebarActionHeight
+                                           : MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+            .background {
+                RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .quaternaryLabelColor).opacity(0.4))
+            }
+            if tab != .console { configuration?.tools }
         }
         .platformProjectOutlineToolbarDensity(.titlebar)
-        .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+        .frame(height: tab == .console ? MainWindowPageLayoutMetrics.sidebarActionHeight
+                                       : MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
         .padding(.horizontal, 10)
     }
 }
@@ -252,6 +320,8 @@ private struct SidebarEditor: NSViewRepresentable {
     let field: NSTextField
     let configuration: MainSidebarConfiguration?
 
+    var cancel: (() -> Void)?
+
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSTextField {
         field.delegate = context.coordinator
@@ -259,6 +329,7 @@ private struct SidebarEditor: NSViewRepresentable {
     }
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.configuration = configuration
+        context.coordinator.cancel = cancel
         field.isEnabled = configuration != nil
         field.placeholderString = configuration?.placeholder
         field.setAccessibilityIdentifier(configuration?.identifier)
@@ -274,6 +345,7 @@ private struct SidebarEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var configuration: MainSidebarConfiguration?
+        var cancel: (() -> Void)?
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField,
                   (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
@@ -285,6 +357,7 @@ private struct SidebarEditor: NSViewRepresentable {
                 return true
             }
             if selector == #selector(NSResponder.cancelOperation(_:)) {
+                if let cancel { cancel(); return true }
                 configuration?.text = ""
                 control.window?.makeFirstResponder(nil)
                 return true

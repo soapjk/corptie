@@ -24,6 +24,19 @@ private actor RemoteRequests {
             (Data(value.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
         }
         if denied { return try json(#"{"code":"HOST_ACCESS_DENIED"}"#, status: 403) }
+        if path == "/client/v1/sessions" {
+            return try json("""
+            {"schemaVersion":1,"items":[
+             {"id":"a","logicalSessionId":"logical:shared","title":"Chat","sessionKind":"assistantChat",
+              "lastAgentMessageSequence":4,"lastReadMessageSequence":2,"executionStatus":"complete","updatedAt":"now"},
+             {"id":"b","logicalSessionId":"logical:project","title":"Project Chat","sessionKind":"projectChat",
+              "projectId":"p","executionStatus":"running","updatedAt":"now"},
+             {"id":"c","logicalSessionId":"logical:wrong","title":"Unclassified","sessionKind":"assistantChat",
+              "projectId":"p","executionStatus":"running","updatedAt":"now"},
+             {"id":"d","title":"Missing owner","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"}
+            ],"hasMore":false}
+            """)
+        }
         if path == "/client/v1/projects/p/avatar" {
             let png = try XCTUnwrap(Data(base64Encoded:
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
@@ -135,6 +148,64 @@ private actor RemoteRequests {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
+    func testDeviceFilterSupportsMultipleHostsAndNeverHidesEverything() {
+        var filter = SidebarDeviceSelection()
+        let local = SidebarDeviceSelection.local
+        let available: Set<String> = [local, "a", "b"]
+        XCTAssertTrue(filter.includes(local))
+        filter.select(["a", "b"], available: available)
+        XCTAssertFalse(filter.includes(local))
+        XCTAssertTrue(filter.includes("a"))
+        XCTAssertTrue(filter.includes("b"))
+        filter.select(filter.ids, available: [local, "a"])
+        XCTAssertEqual(filter.ids, ["a"])
+        filter.select(filter.ids, available: [local, "b"])
+        XCTAssertEqual(filter.ids, [local])
+        filter.select(available, available: available)
+        XCTAssertNil(filter.ids)
+    }
+
+    @MainActor func testRemoteChatsKeepTheirDeviceAndSurviveProjectRefresh() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(XCTUnwrap(URL(string: "http://127.0.0.1"))),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let store = AppStateStore()
+        let directory = store.deviceProjects
+        let hosts = ["A", "B"].map { ClientSharedHost(hostId: UUID(), name: $0, scope: "workspace", principalId: UUID()) }
+        var ids = [String]()
+        for host in hosts {
+            let route = try base.workspaceTransport(to: host)
+            let scope = try XCTUnwrap(route.workspaceScope)
+            let project = try directory.insert(.init(host: .shared(host), transport: route, id: "p", name: "Demo"))
+            await directory.load(DesktopProjectDirectory.chatsKey(host.id.uuidString))
+            await directory.load(project.id)
+            let id = scope.scopedID("logical:shared")
+            ids.append(id)
+            var chat = try XCTUnwrap(store.session(id))
+            XCTAssertEqual(directory.deviceName(for: id), host.name)
+            XCTAssertTrue(try directory.route(for: id) === route)
+            XCTAssertEqual(chat.lastAgentMessageSequence, 4)
+            chat.lastReadMessageSequence = 4
+            directory.accept(chat)
+            await directory.load(DesktopProjectDirectory.chatsKey(host.id.uuidString))
+            XCTAssertEqual(store.session(id)?.lastReadMessageSequence, 4)
+            XCTAssertEqual(store.session(scope.scopedID("logical:project"))?.projectId, project.id)
+            XCTAssertNil(store.session(scope.scopedID("logical:wrong")))
+            XCTAssertNotNil(store.session(scope.scopedID("logical:saved")))
+        }
+        XCTAssertNotEqual(ids[0], ids[1])
+        XCTAssertEqual(store.activeSessions.count, 6)
+        directory.selectDevices([SidebarDeviceSelection.local, hosts[0].id.uuidString])
+        XCTAssertTrue(directory.includes("session:local"))
+        XCTAssertTrue(directory.includes(ids[0]))
+        XCTAssertFalse(directory.includes(ids[1]))
+        XCTAssertNil(directory.deviceName(for: "session:local"))
+        directory.selectDevices([SidebarDeviceSelection.local])
+        XCTAssertFalse(directory.includes(ids[0]))
+        XCTAssertNotNil(try directory.route(for: ids[0]))
+        XCTAssertThrowsError(try directory.route(for: "session:local"))
+    }
+
     @MainActor func testRemoteComposerUsesTargetActionsRoleUsageAndVersionedSettings() async throws {
         let log = RemoteRequests()
         let baseURL = try XCTUnwrap(URL(string: "http://127.0.0.1"))
