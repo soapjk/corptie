@@ -81,7 +81,9 @@ final class ScheduledTaskController: ObservableObject {
     }
 
     private func refreshVisibleOverview() async {
-        if AppTabRouter.shared.selectedTab == .automations { await loadAutomations() }
+        if AppTabRouter.shared.selectedTab == .automations, AppStateStore.shared.deviceProjects.includesLocal {
+            await loadAutomations()
+        }
     }
 
     func loadScheduledTasks(

@@ -12,7 +12,7 @@ extension UnifiedConsoleView {
                 assistantSessionList
             }
 
-            if isShowingWorkerArchive,
+            if isShowingWorkerArchive, deviceProjects.includesLocal,
                backendClient.archivedSessionsHasMore
                 || backendClient.isLoadingMoreArchivedSessions
                 || backendClient.archivedSessionsLoadError != nil {
@@ -25,7 +25,7 @@ extension UnifiedConsoleView {
         VStack(spacing: 0) {
             projectOutlineList
 
-            if isShowingWorkerArchive,
+            if isShowingWorkerArchive, deviceProjects.includesLocal,
                backendClient.archivedSessionsHasMore
                 || backendClient.isLoadingMoreArchivedSessions
                 || backendClient.archivedSessionsLoadError != nil {
@@ -127,6 +127,8 @@ extension UnifiedConsoleView {
             outlineShowAllTasksButton(projectID: projectID, hiddenCount: count)
         case .devicePage(let id):
             devicePageControl(id)
+        case .deviceArchive(_, let item):
+            DesktopArchiveSummary(item: item)
         case .moreChats:
             chatPreviewToggleButton
         }
@@ -134,6 +136,9 @@ extension UnifiedConsoleView {
 
     var navigationOutlineGroups: [ConsoleNativeOutlineGroup<ConsoleNativeOutlineEntry>] {
         let groups = nativeOutlineGroups
+        if isShowingWorkerArchive && !deviceProjects.includesLocal {
+            return groups.filter { $0.id.hasPrefix("device-group:") }
+        }
         guard navigationMode == .sessionList else { return groups }
         let projectGroups = groups.dropFirst(2).prefix { !$0.id.hasPrefix("device-group:") }
         let deviceGroups = groups.dropFirst(2 + projectGroups.count)
@@ -304,11 +309,31 @@ extension UnifiedConsoleView {
                         isSection: true, showsDisclosureIndicator: false, dataRevision: Int(truncatingIfNeeded: deviceProjects.revision)))
                 }
             }
-            if let error = deviceProjects.discoveryError {
-                groups.append(.init(id: "device-group:retry", header: AnyView(Button(L10n("重试加载设备")) {
-                    Task { await deviceProjects.discover() }
-                }.buttonStyle(.corptieLink).help(error)), isSection: true, showsDisclosureIndicator: false))
+        } else {
+            for host in deviceProjects.visibleHosts {
+                let key = DesktopProjectDirectory.archiveKey(host.id)
+                var rows = (deviceProjects.archives[host.id] ?? []).compactMap { item -> ConsoleNativeOutlineEntry? in
+                    guard item.sessionKind == SessionKind.worker.rawValue else { return nil }
+                    return .deviceArchive(host.id, item)
+                }
+                if rows.isEmpty, deviceProjects.pages[key]?.loaded == true {
+                    rows.append(.empty(key, L10n("No Archived Sessions")))
+                }
+                if let page = deviceProjects.pages[key], !page.loading, page.error != nil || page.cursor != nil {
+                    rows.append(.devicePage(key))
+                }
+                let revision = Int(truncatingIfNeeded: deviceProjects.revision)
+                groups.append(.init(id: "device-group:" + key,
+                    header: AnyView(DesktopArchiveHeading(host: host, directory: deviceProjects)),
+                    rows: rows, isExpanded: true, usesSectionStyle: true, allowsCollapse: false,
+                    showsDisclosureIndicator: false, structureRevision: revision, dataRevision: revision,
+                    rowHeight: { _ in 44 }))
             }
+        }
+        if let error = deviceProjects.discoveryError {
+            groups.append(.init(id: "device-group:retry", header: AnyView(Button(L10n("重试加载设备")) {
+                Task { await deviceProjects.discover() }
+            }.buttonStyle(.corptieLink).help(error)), isSection: true, showsDisclosureIndicator: false))
         }
         return groups
     }
@@ -329,14 +354,19 @@ extension UnifiedConsoleView {
         return page.loading || page.error != nil || page.cursor != nil
     }
 
-    func deviceHeading(_ host: ProjectDevice, key: String) -> some View {
-        HStack(spacing: 5) {
-            ProjectDeviceBadge(name: host.label)
-            if deviceProjects.pages[key] == nil {
-                Button("连接设备") { Task { await deviceProjects.load(host.id) } }.buttonStyle(.corptieLink)
-            } else {
+    @ViewBuilder func deviceHeading(_ host: ProjectDevice, key: String) -> some View {
+        if key == host.id, deviceProjects.connection(to: host) == nil,
+           host.requiresExplicitConnection || deviceProjects.pages[key] == nil {
+            DesktopDeviceConnection(host: host, directory: deviceProjects)
+        } else {
+            HStack(spacing: 5) {
+                ProjectDeviceBadge(name: host.label)
                 Text(key == host.id ? "项目" : "聊天").font(.caption).foregroundStyle(.secondary)
-                devicePageControl(key)
+                if deviceProjects.pages[key] == nil {
+                    Button(L10n("加载项目")) { Task { await deviceProjects.load(key) } }.buttonStyle(.corptieLink)
+                } else {
+                    devicePageControl(key)
+                }
             }
         }
     }
@@ -628,6 +658,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     case more(String, Int)
     case moreChats
     case devicePage(String)
+    case deviceArchive(String, ClientSession)
 
     @MainActor static func sortedRoots(_ rows: [Self], by sort: ProjectOutlineSort, taskActivity: [String: String],
                                        discussion: (String) -> TaskSession?) -> [Self] {
@@ -673,7 +704,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         case .session(let row): ConsoleSessionItemLayout.resolve(kind: row.session.resolvedSessionKind, showsProject: false).height
         case .task: ConsoleSessionItemLayout.groupedTask.height
         case .projectChat: ConsoleSessionItemLayout.compact.height
-        case .childPage, .pendingChild, .empty, .more, .moreChats, .devicePage: nil
+        case .childPage, .pendingChild, .empty, .more, .moreChats, .devicePage, .deviceArchive: nil
         }
     }
 
@@ -687,6 +718,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
         case .empty(let id, _): "empty:" + id
         case .more(let projectID, _): "more:" + projectID
         case .devicePage(let id): "device-page:" + id
+        case .deviceArchive(let host, let item): "device-archive:" + host + ":" + item.id
         case .moreChats: "more-chats"
         }
     }

@@ -15,6 +15,7 @@ enum SettingsPageLayout {
 }
 
 enum SettingsTab: Hashable, CaseIterable {
+    case account
     case general
     case provider
     case appearance
@@ -26,14 +27,14 @@ enum SettingsTab: Hashable, CaseIterable {
     case memory
     case archivedSessions
 
-    /// Roles and Memory are management surfaces with their own column layouts.
-    /// They own the whole detail column instead of the settings form shell.
+    /// These pages own their scrolling and don't use the settings save bar.
     var isEmbeddedManagementPage: Bool {
-        self == .roles || self == .memory
+        self == .account || self == .roles || self == .memory
     }
 
     var titleKey: String {
         switch self {
+        case .account: "我的账号"
         case .general: "General"
         case .provider: "Provider"
         case .appearance: "外观"
@@ -49,6 +50,7 @@ enum SettingsTab: Hashable, CaseIterable {
 
     var systemImage: String {
         switch self {
+        case .account: "person.crop.circle"
         case .general: "gearshape"
         case .provider: "cpu"
         case .appearance: "paintpalette"
@@ -60,6 +62,48 @@ enum SettingsTab: Hashable, CaseIterable {
         case .memory: "brain.head.profile"
         case .archivedSessions: "archivebox"
         }
+    }
+}
+
+private struct DesktopSettingsAccountButton: View {
+    let selected: Bool
+    let open: () -> Void
+    @ObservedObject private var cloud = CloudRemoteAccessController.shared
+
+    var body: some View {
+        Button(action: open) {
+            AccountIdentityLabel(signedIn: cloud.signedIn, style: .settings, needsLogin: cloud.needsLogin)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(.primary.opacity(selected ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieInline)
+        .accessibilityIdentifier("settings.tab.account")
+        .accessibilityHint(L10n("打开我的账号"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct DesktopAccountPage: View {
+    let manageDevices: @MainActor () -> Void
+    @ObservedObject private var cloud = CloudRemoteAccessController.shared
+
+    private var retryRestore: (() -> Void)? {
+        guard cloud.canRetryRestore else { return nil }
+        return { Task { await cloud.restore() } }
+    }
+
+    var body: some View {
+        CorptieAccountView(signedIn: cloud.signedIn, busy: cloud.busy || cloud.restoring,
+            devices: cloud.devices, currentDeviceID: cloud.currentDeviceID, connectedDeviceID: nil,
+            signIn: { Task { await cloud.signIn() } },
+            signOut: { Task { await cloud.signOut() } },
+            manageDevices: manageDevices,
+            notice: cloud.accountNotice,
+            retry: retryRestore)
+            .accessibilityIdentifier("settings.account.page")
+            .task(id: cloud.signedIn && !cloud.enabled) { await cloud.loadAccountDevicesIfNeeded() }
     }
 }
 
@@ -142,7 +186,9 @@ struct SettingsView: View {
             }
         }
         .mainSidebar(.settings, configuration: MainSidebarConfiguration(
-            placeholder: L10n("搜索设置"), identifier: "settings.search", text: $categoryQuery
+            placeholder: L10n("搜索设置"), identifier: "settings.search", text: $categoryQuery,
+            deviceFilter: selectedTab == .archivedSessions
+                ? AnyView(ConsoleDeviceFilter(directory: AppStateStore.shared.deviceProjects)) : nil
         )) { settingsCategories }
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
@@ -173,9 +219,7 @@ struct SettingsView: View {
             // A focused owner/message is a one-shot deep link, matching the
             // retired Memory tab: leaving the page clears it.
             if previous == .memory, tab != .memory { memoryNavigation.focus = nil }
-            if tab == .archivedSessions {
-                Task { await backendClient.refreshArchivedSessions(sessionKind: .assistantChat) }
-            } else if tab == .gateway {
+            if tab == .gateway {
                 Task {
                     await feishuStore.loadFeishuBots()
                     await feishuStore.loadFeishuProfiles()
@@ -352,10 +396,10 @@ struct SettingsView: View {
         }
     }
 
-    /// Roles and Memory keep their own column shells, so they take the whole
-    /// detail column instead of the settings form and its save bar.
     @ViewBuilder private var embeddedManagementPage: some View {
         switch selectedTab {
+        case .account:
+            DesktopAccountPage { selectedTab = .devices }
         case .roles:
             RoleManagementView(topInset: 0)
         case .memory:
@@ -498,7 +542,11 @@ struct SettingsView: View {
     private var settingsCategories: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(SettingsTab.allCases.filter { categoryQuery.isEmpty || categoryLabel($0).localizedCaseInsensitiveContains(categoryQuery) }, id: \.self) { tab in
+                DesktopSettingsAccountButton(selected: selectedTab == .account) { selectedTab = .account }
+                    .padding(.bottom, 8)
+                ForEach(SettingsTab.allCases.filter { $0 != .account &&
+                    (categoryQuery.isEmpty || categoryLabel($0).localizedCaseInsensitiveContains(categoryQuery))
+                }, id: \.self) { tab in
                     if tab == .general || tab == .devices || tab == .roles {
                         Text(tab.groupTitle)
                             .font(WorkbenchTypography.font(for: .navigationHeading)).foregroundStyle(.secondary)
@@ -544,7 +592,7 @@ struct SettingsView: View {
             feishuSettingsTab
         case .archivedSessions:
             archivedSessionsTab
-        case .roles, .memory:
+        case .account, .roles, .memory:
             // Rendered by `embeddedManagementPage`, which owns the full column.
             EmptyView()
         }

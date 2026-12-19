@@ -70,12 +70,16 @@ final class MainSidebarController: NSViewController, ObservableObject {
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        guard let button = view.window?.standardWindowButton(.zoomButton), !button.isHidden else { return }
-        let inset = button.convert(button.bounds, to: nil).maxX + 9
-        guard inset > 9, MainSidebar.shared.controlsInset != inset else { return }
+        guard let content = view.window?.contentView,
+              let button = view.window?.standardWindowButton(.zoomButton), !button.isHidden else { return }
+        let frame = content.convert(button.bounds, from: button)
+        let center = content.isFlipped ? frame.midY - content.bounds.minY : content.bounds.maxY - frame.midY
+        guard frame.maxX > 0, center > 0, center <= MainWindowLayoutMetrics.titlebarHeight else { return }
+        let controls = MainSidebar.WindowControls(inset: frame.maxX + 8, centerY: center)
+        guard MainSidebar.shared.controls != controls else { return }
         DispatchQueue.main.async { [weak self] in
-            guard self?.view.window != nil, MainSidebar.shared.controlsInset != inset else { return }
-            MainSidebar.shared.controlsInset = inset
+            guard self?.view.window != nil, MainSidebar.shared.controls != controls else { return }
+            MainSidebar.shared.controls = controls
         }
     }
 
@@ -194,6 +198,22 @@ private struct MainSidebarFrame: View {
     }
 }
 
+private struct DesktopAccountButton: View {
+    @ObservedObject private var cloud = CloudRemoteAccessController.shared
+
+    var body: some View {
+        Button { AppTabRouter.shared.openAccount() } label: {
+            AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin)
+                .lineLimit(1).truncationMode(.tail)
+                .frame(height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieInline)
+        .accessibilityIdentifier("project-outline-account")
+        .accessibilityHint(L10n("打开我的账号"))
+        .help(L10n("我的账号"))
+    }
+}
+
 struct MainSidebarHeader: View {
     @ObservedObject private var sidebar = MainSidebar.shared
     let tab: AppTab
@@ -215,9 +235,11 @@ struct MainSidebarHeader: View {
 
     var body: some View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 if tab == .console {
-                    configuration?.deviceFilter
+                    DesktopAccountButton()
+                        .frame(minWidth: 26)
+                    configuration?.deviceFilter?.fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                     Button {
                         if showsSearch { closeSearch() } else { searching = true }
@@ -235,38 +257,31 @@ struct MainSidebarHeader: View {
                     .keyboardShortcut("f", modifiers: .command)
                     .accessibilityIdentifier("project-outline-search-toggle")
                     .accessibilityLabel(showsSearch ? "关闭搜索" : "搜索项目和会话记录")
-                    configuration?.tools
+                    configuration?.tools?.fixedSize()
+                    configuration?.primary?.fixedSize()
                 } else {
                     Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
                         .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+                    configuration?.deviceFilter?.fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                     configuration?.primary
                 }
             }
-            .padding(.leading, sidebar.controlsInset + 32)
+            .padding(.leading, sidebar.controls.inset)
             .padding(.trailing, 6)
             .frame(height: MainWindowLayoutMetrics.titlebarHeight)
+            .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
             // Only the moving titlebar controls share space with the fixed window controls.
             .opacity(sidebar.animationTarget == nil ? 1 : 0)
             .allowsHitTesting(sidebar.animationTarget == nil)
             .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
                        value: sidebar.animationTarget)
-            if tab == .console {
-                ZStack {
-                    if showsSearch {
-                        toolbar.transition(.opacity.combined(with: .offset(y: 3)))
-                    } else {
-                        configuration?.primary?.padding(.horizontal, 10)
-                            .transition(.opacity.combined(with: .offset(y: -3)))
-                    }
-                }
-                .frame(height: MainWindowPageLayoutMetrics.sidebarActionHeight)
-                .animation(reduceMotion ? nil : SidebarMotion.search, value: showsSearch)
-            } else {
-                toolbar
+            if tab != .console || showsSearch {
+                toolbar.transition(.opacity.combined(with: .offset(y: 3)))
             }
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, tab == .console && !showsSearch ? 0 : 6)
+        .animation(reduceMotion ? nil : SidebarMotion.search, value: showsSearch)
     }
 
     private var cancelSearchAction: (() -> Void)? {
