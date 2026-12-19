@@ -17,6 +17,16 @@ public struct TaskHierarchyAction: Codable, Sendable, Hashable {
 
 public enum SessionPurpose: String, Codable, Sendable {
     case ordinary, temporaryProcessing, coordinationShadow
+
+    /// Only dedicated integration workers (including replacement runs) have a
+    /// user-facing conversation among temporary processing sessions.
+    public func isVisibleInSessionList(workerTaskID: String?) -> Bool {
+        switch self {
+        case .ordinary: return true
+        case .temporaryProcessing: return workerTaskID?.hasPrefix("task:integration_conflicts:") == true
+        case .coordinationShadow: return false
+        }
+    }
 }
 
 public struct ChildOutlineActivity: Codable, Sendable, Hashable {

@@ -17,6 +17,7 @@ struct TaskSessionActivityTests {
         #expect(binding(archived: true) == nil)
         #expect(binding(state: "done") != nil)
         #expect(binding(purpose: .coordinationShadow) == nil)
+        #expect(binding(purpose: .temporaryProcessing) == nil)
 
         for candidate in [legacy, logical] {
             func matches(task: String? = "t", project: String? = "p", kind: String? = "worker",
@@ -34,6 +35,26 @@ struct TaskSessionActivityTests {
             #expect(!matches(archived: true))
             #expect(matches(state: "done"))
         }
+    }
+
+    @Test func integrationActivityRequiresTheMatchingProcessingWorker() throws {
+        let task = "task:integration_conflicts:job"
+        let binding = try #require(TaskActivityBinding(taskID: task, projectID: "p", logicalSessionID: "owner",
+            currentSessionID: nil, archived: false, lifecycleState: "active", purpose: .temporaryProcessing))
+        func matches(_ id: String?, project: String = "p", kind: String? = "worker",
+                     purpose: SessionPurpose? = .temporaryProcessing, archived: Bool = false) -> Bool {
+            binding.matches(taskID: id, projectID: project, kind: kind, purpose: purpose,
+                            archived: archived, lifecycleState: nil)
+        }
+        #expect(matches(task))
+        #expect(!matches(nil))
+        #expect(!matches(task + ":replacement-1"))
+        #expect(!matches(task, project: "other"))
+        #expect(!matches(task, kind: nil))
+        #expect(!matches(task, kind: "projectChat"))
+        #expect(!matches(task, purpose: nil))
+        #expect(!matches(task, purpose: .coordinationShadow))
+        #expect(!matches(task, archived: true))
     }
 
     @Test func executionMappingAndBindingAreIndependentOfTaskLifecycle() {

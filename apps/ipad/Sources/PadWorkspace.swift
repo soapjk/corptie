@@ -416,11 +416,70 @@ extension ProjectOutlineSort {
         ordered(items, id: { $0.id }, title: { $0.name }, updatedAt: { $0.updatedAt },
                 activityAt: { latestSessionActivity[$0.id] })
     }
+
+    func workerSessions(_ items: [ClientSession], showingArchived: Bool, focusedProjectID: String?,
+                        query: String, projectNames: [String: String]) -> [ClientSession] {
+        let visible = items.filter { session in
+            guard session.sessionKind == "worker", session.archived == showingArchived,
+                  let projectID = session.projectId else { return false }
+            if let focusedProjectID, projectID != focusedProjectID { return false }
+            let purpose = session.sessionPurpose ?? .ordinary
+            // The archive offers task recovery. Temporary helpers have no user-managed task.
+            guard purpose.isVisibleInSessionList(workerTaskID: session.taskId),
+                  !showingArchived || purpose == .ordinary else { return false }
+            return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)
+                || projectNames[projectID]?.localizedCaseInsensitiveContains(query) == true
+        }
+        return ordered(visible, id: { $0.id }, title: { $0.title },
+                       updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
+    }
+
     func tasks(_ items: [ClientTask], latestSessionActivity: [String: String] = [:],
                showingArchived: Bool = false) -> [ClientTask] {
         let visible = items.filter { $0.archived == showingArchived && ($0.sessionPurpose ?? .ordinary) == .ordinary }
         return ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
                        activityAt: { latestSessionActivity[$0.id] }, prioritizesActivity: true)
+    }
+}
+
+/// Live inventory appends new workers. Index overflow integrations when the
+/// order changes so a read receipt or selection never rescans the whole group.
+struct PadProjectWorkerGroup {
+    private let workers: [ClientSession]
+    private var previewEnd: Int
+    private var overflowCount = 0
+    private var integrations: [Range<Int>] = []
+
+    init(_ workers: [ClientSession], rootIDs: Set<String>) {
+        self.workers = workers
+        previewEnd = workers.endIndex
+        let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
+        guard workers.count > limit else { return }
+        let roots = workers.indices.filter { rootIDs.contains(workers[$0].id) }
+        guard roots.count > limit else { return }
+        previewEnd = roots[limit]
+        overflowCount = roots.count - limit
+        for index in limit..<roots.count {
+            let start = roots[index]
+            guard workers[start].sessionPurpose == .temporaryProcessing else { continue }
+            let end = index + 1 < roots.count ? roots[index + 1] : workers.endIndex
+            integrations.append(start..<end)
+        }
+    }
+
+    func rows(showsAll: Bool, selection: String?, unreadIDs: Set<String>) -> (items: ArraySlice<ClientSession>, hiddenCount: Int) {
+        guard !showsAll, overflowCount > 0 else { return (workers[...], 0) }
+        var items = workers.prefix(previewEnd)
+        var hidden = overflowCount
+        for range in integrations {
+            let session = workers[range.lowerBound]
+            let state = SessionExecutionState(executionStatus: session.executionStatus)
+            guard selection == session.id || unreadIDs.contains(session.id)
+                    || state == .running || state == .blocked || state == .failed else { continue }
+            items.append(contentsOf: workers[range])
+            hidden -= 1
+        }
+        return (items, hidden)
     }
 }
 
