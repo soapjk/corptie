@@ -403,9 +403,16 @@ struct AdaptiveConversationColumnsTests {
         #expect(visibleRail.railAlphaValue == 1)
         #expect(visibleRail.modelFrameIsStable)
         let narrow = Columns.minimumDockedWidth - 1
+        // Sample a rendered frame as in the reversal test. A fixed wakeup
+        // can miss the entire slide when the main actor is busy.
+        host.wantsLayer = true
+        host.layer?.speed = 0.1
         window.setContentSize(NSSize(width: narrow, height: 600))
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(60))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while visibleRail.slideOffset < 10 && inspector.window === window && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(8))
+        }
         host.layoutSubtreeIfNeeded()
         #expect(abs(transcript.frame.width - narrow) < 2,
             "The transcript column must widen synchronously, without a width animation")
@@ -416,11 +423,13 @@ struct AdaptiveConversationColumnsTests {
             "The slide must be a layer animation, not a per-frame constraint write")
         #expect(slidingRail.modelFrameIsStable,
             "The hosting view's model frame must not change during the slide")
-        #expect(slidingRail.slideOffset > 0,
+        #expect(slidingRail.slideOffset > 0 && slidingRail.slideOffset < DetailRailGeometry.viewportWidth,
             "Hiding moves the rail horizontally out to the right")
         #expect(slidingRail.railAlphaValue == 1,
             "The rail must not fade; opacity stays at full alpha for the whole slide")
-        try await Task.sleep(for: .milliseconds(350))
+        while inspector.window != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         host.layoutSubtreeIfNeeded()
         #expect(inspector.window == nil)
     }
