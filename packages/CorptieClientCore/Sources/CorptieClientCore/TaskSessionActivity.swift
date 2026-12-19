@@ -11,13 +11,16 @@ public struct TaskActivityBinding: Sendable {
     public let key: Key
     private let taskID: String
     private let projectID: String
+    private let purpose: SessionPurpose
 
     public init?(taskID: String, projectID: String, logicalSessionID: String?, currentSessionID: String?,
                  archived: Bool, lifecycleState: String, purpose: SessionPurpose?) {
-        guard !archived, (purpose ?? .ordinary) == .ordinary,
+        let purpose = purpose ?? .ordinary
+        guard !archived, purpose.isVisibleInSessionList(workerTaskID: taskID),
               !taskID.isEmpty, !projectID.isEmpty else { return nil }
         self.taskID = taskID
         self.projectID = projectID
+        self.purpose = purpose
         if let logicalSessionID, !logicalSessionID.isEmpty {
             key = .logical(logicalSessionID)
         } else if let currentSessionID, !currentSessionID.isEmpty {
@@ -32,7 +35,9 @@ public struct TaskActivityBinding: Sendable {
     public func matches(taskID: String?, projectID: String?, kind: String?, purpose: SessionPurpose?,
                         archived: Bool, lifecycleState: String?) -> Bool {
         guard !archived, projectID == self.projectID,
-              (purpose ?? .ordinary) == .ordinary, kind == nil || kind == "worker" else { return false }
+              (purpose ?? .ordinary) == self.purpose, kind == nil || kind == "worker" else { return false }
+        // Integration workers must carry the dedicated task link on both sides.
+        if self.purpose == .temporaryProcessing { return kind == "worker" && taskID == self.taskID }
         if let taskID { return taskID == self.taskID }
         // Session-owned workers may no longer have a historical Task link.
         if case .logical = key { return kind == "worker" }

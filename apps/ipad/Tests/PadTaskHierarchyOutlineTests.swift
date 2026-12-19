@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CorptieClientCore
+import CorptieConversation
 @testable import CorptieMobileState
 
 @MainActor struct PadTaskHierarchyOutlineTests {
@@ -34,7 +35,7 @@ import CorptieClientCore
         """.utf8))
     }
 
-    @Test func conflictHelpersStayOutOfActiveAndArchivedListsWhileRemainingAddressable() throws {
+    @Test func conflictHelpersStayOutOfTaskListsWhileRemainingAddressable() throws {
         let workspace = PadWorkspace()
         let helper = try task("opaque-helper", temporary: true)
         let replacement = try task("task:integration_conflicts:old:replacement-1", archived: true, temporary: true)
@@ -49,6 +50,101 @@ import CorptieClientCore
         #expect(PadOutlineSort.standard.tasks(workspace.tasks, showingArchived: true).isEmpty)
         #expect(workspace.tasksByProject["project"]?.map(\.id) == [normal.id])
         #expect(workspace.tasks.contains { $0.id == helper.id })
+    }
+
+    @Test func integrationWorkerIsVisibleOnArrivalAndKeepsItsLogicalSession() throws {
+        let workspace = PadWorkspace()
+        let decoder = JSONDecoder()
+        let taskID = "task:integration_conflicts:job"
+        let sessionID = "session:conflict"
+        func update(_ revision: Int, status: String) throws {
+            let delta = try decoder.decode(ClientInventoryDelta.self, from: Data("""
+            {"baseRevision":\(revision - 1),"revision":\(revision),"reset":false,
+             "upserts":{"projects":[],"tasks":[],"sessions":[
+              {"id":"\(sessionID)","logicalSessionId":"logical:\(taskID)","projectId":"project","taskId":"\(taskID)",
+               "sessionKind":"worker","sessionPurpose":"temporaryProcessing","processingSource":"worktree_management",
+               "title":"合并冲突处理-job","executionStatus":"\(status)","updatedAt":"now","lastAgentMessageSequence":1}]},
+             "deletes":{"projects":[],"tasks":[],"sessions":[]}}
+            """.utf8))
+            try workspace.applyInventory(delta)
+        }
+        func matches(_ query: String, project: String? = nil) -> [String] {
+            PadOutlineSort.filteredWorkerSessions(workspace.sessions, showingArchived: false,
+                focusedProjectID: project, query: query, projectName: { $0 == "project" ? "Corptie" : nil }).map(\.id)
+        }
+        try update(1, status: "running")
+        // Session inventory can arrive before the task page.
+        #expect(matches("") == [sessionID])
+        #expect(matches("合并冲突", project: "project") == [sessionID])
+        #expect(matches("corptie") == [sessionID])
+        #expect(matches("合并冲突", project: "another").isEmpty)
+        #expect(matches("unrelated").isEmpty)
+        workspace.tasks = [try task(taskID, temporary: true)]
+        workspace.rebuildGroups()
+        #expect(workspace.sessionIDByTaskID[taskID] == sessionID)
+        #expect(workspace.processingProjectIDs == ["project"])
+        #expect(workspace.tasksByProject["project"] == nil)
+        let connection = PadConnection()
+        connection.serverID = "server"
+        workspace.rememberOpenedMobileTask(connection, sessionID: sessionID)
+        #expect(workspace.previousMobileTaskSession(connection) == sessionID)
+        try update(2, status: "completed")
+        #expect(matches("") == [sessionID])
+        #expect(workspace.unreadSessionIDs.contains(sessionID))
+        #expect(workspace.processingProjectIDs.isEmpty)
+    }
+
+    @Test func onlyDedicatedIntegrationWorkersJoinOrdinaryProjectSessions() throws {
+        func session(_ id: String, taskID: String? = "task:integration_conflicts:job:replacement-1",
+                     purpose: SessionPurpose? = .temporaryProcessing, kind: String = "worker",
+                     archived: Bool = false, project: String? = "project") throws -> ClientSession {
+            var fields: [String: Any] = ["id": id, "title": "合并冲突处理", "sessionKind": kind,
+                "executionStatus": "running", "updatedAt": "now", "archived": archived]
+            fields["sessionPurpose"] = purpose?.rawValue
+            fields["taskId"] = taskID
+            fields["projectId"] = project
+            return try JSONDecoder().decode(ClientSession.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let sessions = try [
+            session("legacy", taskID: "plain", purpose: nil), session("replacement"),
+            session("helper", taskID: "other"), session("missing", taskID: nil),
+            session("shadow", purpose: .coordinationShadow), session("discussion", kind: "projectChat"),
+            session("no-project", project: nil), session("old-helper", archived: true),
+            session("old-task", taskID: "old", purpose: .ordinary, archived: true)
+        ]
+        func visible(archived: Bool) -> [String] {
+            PadOutlineSort.filteredWorkerSessions(sessions, showingArchived: archived, focusedProjectID: nil,
+                                                    query: "", projectName: { _ in nil }).map(\.id)
+        }
+        #expect(visible(archived: false) == ["legacy", "replacement"])
+        #expect(visible(archived: true) == ["old-task"])
+    }
+
+    @Test func projectPreviewKeepsNewConflictAndCountsOnlyHiddenRoots() throws {
+        let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
+        let ordinary = try (0..<1000).map { try padBoundSession("s\($0)", logicalID: "l\($0)", projectID: "project") }
+        let child = try padBoundSession("child", logicalID: "child", projectID: "project")
+        let roots = Set(ordinary.map(\.id) + ["merge"])
+        func group(_ status: String) throws -> PadProjectWorkerGroup {
+            let merge = try JSONDecoder().decode(ClientSession.self, from: Data("""
+            {"id":"merge","title":"Merge","sessionKind":"worker","sessionPurpose":"temporaryProcessing",
+             "taskId":"task:integration_conflicts:job","projectId":"project","executionStatus":"\(status)","updatedAt":"now"}
+            """.utf8))
+            return PadProjectWorkerGroup(ordinary + [child, merge], rootIDs: roots)
+        }
+        let first = ordinary.prefix(limit).map(\.id)
+        for status in ["running", "blocked", "failed"] {
+            let preview = try group(status).rows(showsAll: false, selection: nil, unreadIDs: [])
+            #expect(preview.items.map(\.id) == first + ["merge"])
+            #expect(preview.hiddenCount == ordinary.count - limit)
+        }
+        let completed = try group("completed")
+        #expect(completed.rows(showsAll: false, selection: nil, unreadIDs: ["merge"]).items.last?.id == "merge")
+        #expect(completed.rows(showsAll: false, selection: "merge", unreadIDs: []).items.last?.id == "merge")
+        #expect(completed.rows(showsAll: false, selection: nil, unreadIDs: []).hiddenCount == ordinary.count + 1 - limit)
+        let expanded = completed.rows(showsAll: true, selection: nil, unreadIDs: [])
+        #expect(expanded.items.map(\.id) == ordinary.map(\.id) + ["child", "merge"])
+        #expect(expanded.hiddenCount == 0)
     }
 
     @Test func projectionKeepsChildrenAndFooterInsideTheParentSubtree() throws {

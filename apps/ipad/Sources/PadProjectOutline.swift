@@ -70,9 +70,8 @@ struct PadProjectOutline: View {
     @State private var expandedParentIDs: Set<String> = []
     @State private var hierarchyProjection = PadTaskOutlineHierarchy()
     @State private var revealedSelection: String?
-    @State private var rootWorkerIDs = Set<String>()
     @State private var workerSessions: [ClientSession] = []
-    @State private var workersByProject: [String: [ClientSession]] = [:]
+    @State private var workersByProject: [String: PadProjectWorkerGroup] = [:]
     @State private var taskMetadata: [String: ClientTask] = [:]
     @State private var actionChat: ClientSession?
     @State private var chatTitle = ""
@@ -316,13 +315,9 @@ struct PadProjectOutline: View {
         hierarchyProjection = PadTaskOutlineHierarchy(filtered: orderedTasks, inventory: workspace.tasks,
             expanded: expandedParentIDs, searching: !query.isEmpty)
         taskMetadata = Dictionary(workspace.tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
-        let matching = (showingArchived ? archivedSessions : workspace.sessions).filter { session in
-            guard session.sessionKind == "worker", (session.sessionPurpose ?? .ordinary) == .ordinary,
-                  let projectID = session.projectId else { return false }
-            if let focusedProject, projectID != focusedProject.id { return false }
-            return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)
-                || projectsByID[projectID]?.displayName.localizedCaseInsensitiveContains(query) == true
-        }
+        let matching = PadOutlineSort.filteredWorkerSessions(
+            showingArchived ? archivedSessions : workspace.sessions, showingArchived: showingArchived,
+            focusedProjectID: focusedProject?.id, query: query, projectName: { projectsByID[$0]?.displayName })
         let sorted = isPhone ? workspace.orderedPhoneSessions(matching, sort: sort)
             : sort.ordered(matching, id: { $0.id }, title: { $0.title },
                            updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
@@ -335,7 +330,7 @@ struct PadProjectOutline: View {
             return parent.id
         }
         let roots = children[nil] ?? []
-        rootWorkerIDs = Set(roots.map(\.id))
+        let rootWorkerIDs = Set(roots.map(\.id))
         var ordered: [ClientSession] = []
         var visited = Set<String>()
         func append(_ session: ClientSession) {
@@ -347,7 +342,8 @@ struct PadProjectOutline: View {
         }
         for root in roots { append(root) }
         workerSessions = ordered
-        workersByProject = Dictionary(grouping: workerSessions, by: { $0.projectId ?? "" })
+        workersByProject = Dictionary(grouping: ordered, by: { $0.projectId ?? "" })
+            .mapValues { PadProjectWorkerGroup($0, rootIDs: rootWorkerIDs) }
         if !query.isEmpty || showingArchived {
             orderedProjects = orderedProjects.filter {
                 workersByProject[$0.id] != nil || (!showingArchived && $0.name.localizedCaseInsensitiveContains(query))
@@ -881,7 +877,8 @@ struct PadProjectOutline: View {
 
     @ViewBuilder private func workerRow(_ session: ClientSession, grouped: Bool, showsSeparator: Bool) -> some View {
         let layout = sessionListRow(session, grouped: grouped, showsSeparator: showsSeparator)
-        if let task = session.taskId.flatMap({ taskMetadata[$0] }) {
+        // Open integration conversations directly, without ordinary task management actions.
+        if (session.sessionPurpose ?? .ordinary) == .ordinary, let task = session.taskId.flatMap({ taskMetadata[$0] }) {
             hierarchyTaskRow(task, session: session, layout: layout)
         } else {
             sessionRow(session, layout: layout)
@@ -893,22 +890,20 @@ struct PadProjectOutline: View {
         let showsAll = fullyExpandedProjectIDs.contains(project.id) || hasSearch || showingArchived
         return LazyVStack(alignment: .leading, spacing: 0) {
             projectHeader(project, isExpanded: isExpanded)
-            if isExpanded {
-                let workers = workersByProject[project.id] ?? []
-                let roots = workers.indices.filter { rootWorkerIDs.contains(workers[$0].id) }
-                let limit = ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount
-                let visible = showsAll || roots.count <= limit ? workers.count : roots[limit]
+            if isExpanded, let group = workersByProject[project.id] {
+                let rows = group.rows(showsAll: showsAll, selection: workspace.selection, unreadIDs: workspace.unreadSessionIDs)
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(workers.prefix(visible).enumerated(), id: \.element.id) { index, session in
-                        workerRow(session, grouped: true, showsSeparator: index + 1 < visible || (isPhone && workers.count > visible))
+                    ForEach(rows.items.enumerated(), id: \.element.id) { index, session in
+                        workerRow(session, grouped: true,
+                                  showsSeparator: index + 1 < rows.items.count || (isPhone && rows.hiddenCount > 0))
                     }
-                    if workers.count > visible { showAllTasksButton(projectID: project.id, hiddenCount: roots.count - limit) }
+                    if rows.hiddenCount > 0 { showAllTasksButton(projectID: project.id, hiddenCount: rows.hiddenCount) }
                 }
                 .background(isPhone ? Color(uiColor: .secondarySystemGroupedBackground) : .clear,
                             in: RoundedRectangle(cornerRadius: 19))
             }
         }
-        .padding(.bottom, !isPhone && isExpanded && workersByProject[project.id]?.isEmpty == false
+        .padding(.bottom, !isPhone && isExpanded && workersByProject[project.id] != nil
             ? PadOutlineMetrics.groupSpacing : 0)
         // Lazy project avatar fetch; the store dedups by (project, updatedAt) so re-appearance is free.
         .onChange(of: project.updatedAt, initial: true) { projectAvatars.ensure(project, connection: connection) }

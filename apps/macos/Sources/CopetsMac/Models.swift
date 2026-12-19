@@ -170,12 +170,8 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     }
 
     var isVisibleInSessionList: Bool {
-        switch sessionPurpose ?? .ordinary {
-        case .ordinary: return true
-        case .temporaryProcessing:
-            return resolvedSessionKind == .worker && taskId?.hasPrefix("task:integration_conflicts:") == true
-        case .coordinationShadow: return false
-        }
+        (sessionPurpose ?? .ordinary).isVisibleInSessionList(
+            workerTaskID: resolvedSessionKind == .worker ? taskId : nil)
     }
 
     var isCoordinationShadow: Bool { sessionPurpose == .coordinationShadow || shadowOwnerSessionId != nil }
