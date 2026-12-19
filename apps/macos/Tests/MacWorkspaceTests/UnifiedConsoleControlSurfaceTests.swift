@@ -934,10 +934,19 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!unifiedSource.contains("outlineGroupEmptyRow(L10n(\"No Tasks\"))"))
     }
 
+    @Test func projectRoleSummaryCountsOnlyAdditionalContributors() {
+        #expect(projectRoleSummary(first: "分配角色", count: 0) == "分配角色")
+        #expect(projectRoleSummary(first: "长者", count: 1) == "长者")
+        #expect(projectRoleSummary(first: "长者", count: 3) == "长者 +2")
+    }
+
     @Test
     func projectCreationRequiresAnAgentAndDoesNotOfferATargetDate() throws {
         let createSource = try source(named: "WorkCreateView.swift")
 
+        #expect(createSource.contains("ProjectGitCreationFields(source: gitSource, state: $gitState, compact: true)"))
+        #expect(createSource.contains("DirectoryPathLabel(path)"))
+        #expect(createSource.contains("if remoteHost == nil && showAdvanced"))
         #expect(createSource.contains(".disabled(!canCreate)"))
         #expect(createSource.contains("!isCreating && (usesDefaultName || EntityNamePolicy.isValid(name)) && !contributorRoleIds.isEmpty"))
         #expect(createSource.contains("&& workspaceSupportsExecution && gitState.isReady(for: gitSource)"))

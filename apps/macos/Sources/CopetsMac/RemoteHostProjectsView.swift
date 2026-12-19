@@ -147,20 +147,24 @@ struct ProjectDeviceMenu: View {
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text(L10n("所在设备"))
                 Menu {
                     if allowsLocal { Button(L10n("本机")) { choose(nil) } }
                     ForEach(hosts) { host in Button(host.label) { choose(host) } }
+                    if !loading && hosts.isEmpty && failure == nil {
+                        Text(L10n("暂无可用的远端设备"))
+                    }
                     Divider()
                     Button(L10n("刷新")) { attempt += 1 }
                 } label: {
-                    Text(selection?.label ?? L10n(allowsLocal ? "本机" : "选择远端设备")).lineLimit(1)
+                    Label(selection?.label ?? L10n(allowsLocal ? "本机" : "选择远端设备"),
+                          systemImage: selection == nil ? "desktopcomputer" : "network")
+                        .lineLimit(1).frame(height: 25)
                 }
                 .corptieMenuStyle()
+                .help(L10n("所在设备"))
                 if loading { ProgressView().controlSize(.small) }
             }
             if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
-            else if !loading && hosts.isEmpty { Text(L10n("暂无可用的远端设备")).font(.caption) }
         }
         .task(id: attempt) {
             loading = true

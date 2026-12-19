@@ -1211,6 +1211,28 @@ test("Project create and edit persist a managed avatar", async () => {
   }
 });
 
+test("桌面创建项目将 requestId 作为请求字段，按项目 ID 重试并严格校验其他字段", async () => {
+  const services = await createServices();
+  try {
+    const body = { id: "work:desktop", name: "", description: "shopmanager", profile: "general", requestId: randomUUID() };
+    const create = patch => callApi({ method: "POST", pathname: "/projects",
+      headers: { accept: "application/json; profile=corptie-creation" }, body: { ...body, ...patch }, ...services });
+    assert.equal((await create({ requestId: 123 })).statusCode, 400);
+    assert.equal((await create({ extraField: true })).statusCode, 400);
+    assert.equal(services.store.listProjects().length, 0);
+    for (const requestId of [body.requestId, randomUUID()]) {
+      const response = await create({ requestId });
+      assert.equal(response.statusCode, 201);
+      assert.equal(response.body.project.id, body.id);
+      assert.equal(Object.hasOwn(response.body.project, "requestId"), false);
+    }
+    assert.equal(services.store.listProjects().length, 1);
+  } finally {
+    await services.store.close();
+    await rm(services.directory, { recursive: true, force: true });
+  }
+});
+
 test("POST 创建接口按客户端 ID 幂等，冲突重放返回 409 而非数据库异常", async () => {
   const services = await createServices();
   try {

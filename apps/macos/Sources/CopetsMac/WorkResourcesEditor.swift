@@ -2,6 +2,10 @@ import SwiftUI
 import AppKit
 import CorptieConversation
 
+func projectRoleSummary(first: String, count: Int) -> String {
+    count > 1 ? "\(first) +\(count - 1)" : first
+}
+
 // Project 资源编辑器（Workspace / Contributor Agent）。
 // 创建页（ProjectCreateView）与详情编辑页（ProjectDetailView）复用。
 //
@@ -13,15 +17,22 @@ struct ProjectResourcesEditor: View {
     @Binding var workspaceId: String?
     @Binding var contributorRoleIds: Set<String>
     var editingProjectId: String? = nil
+    var compact = false
 
     @State private var showAgentPicker = false
     @State private var workspaceError: String?
     @State private var pendingWorkspaceRegistration: WorkspaceRegistrationEnvelope?
     @State private var showGitInitializationConfirmation = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            workspaceSection
-            agentSection
+        Group {
+            if compact {
+                compactResources
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    workspaceSection
+                    agentSection
+                }
+            }
         }
         .sheet(isPresented: $showAgentPicker) {
             RolePickerView(selectedIds: $contributorRoleIds)
@@ -62,6 +73,42 @@ struct ProjectResourcesEditor: View {
                 if client.roles.isEmpty { await client.refreshRoles() }
             }
         }
+    }
+
+    private var compactResources: some View {
+        let path = selectedWorkspace?.rootPath
+        let role = client.roles.first { contributorRoleIds.contains($0.roleId) }
+        let count = contributorRoleIds.count
+        let title = role?.name ?? contributorRoleIds.min() ?? L10n("分配角色")
+        return HStack(spacing: 8) {
+            Menu {
+                Button(L10n("本机文件夹"), action: chooseWorkspace)
+                if workspaceId != nil {
+                    Button(L10n("移除文件夹")) { workspaceId = nil }
+                }
+            } label: {
+                Label(path.map { ($0 as NSString).lastPathComponent } ?? L10n("本机文件夹"), systemImage: "folder")
+                    .frame(height: 25)
+            }
+            .corptieMenuStyle()
+            .help(path ?? L10n("选择项目使用的文件夹"))
+            Button { showAgentPicker = true } label: {
+                HStack(spacing: 5) {
+                    if let role {
+                        RoleAvatarPicture(roleID: role.roleId, path: role.resolvedAvatarPath, animates: false)
+                            .frame(width: 18, height: 18).clipShape(Circle())
+                    } else {
+                        Image(systemName: "person")
+                    }
+                    Text(projectRoleSummary(first: title, count: count))
+                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                }.frame(height: 25)
+            }
+            .buttonStyle(.corptieAttribute)
+            .help(L10n("分配角色"))
+        }
+        .lineLimit(1)
+        .truncationMode(.middle)
     }
 
     // MARK: - Workspace

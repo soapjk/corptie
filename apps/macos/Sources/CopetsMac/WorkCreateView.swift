@@ -13,6 +13,7 @@ struct ProjectCreateView: View {
     @State private var route: BackendTransport?
     @State private var options: ClientProjectCreationOptions?
     @State private var remoteRoles: Set<String> = []
+    @State private var pickingRemoteRoles = false
     @State private var remotePath: String?
     @State private var directoryError: String?
     @State private var pickingDirectory = false
@@ -105,6 +106,7 @@ struct ProjectCreateView: View {
     private func changeDevice(_ host: ProjectDevice?) {
         remoteHost = host
         remoteRoles = []
+        pickingRemoteRoles = false
         remotePath = nil
         directoryError = nil
         route = nil
@@ -118,151 +120,233 @@ struct ProjectCreateView: View {
 
     @ViewBuilder private var remoteResources: some View {
         if let remoteError {
-            Text(remoteError).foregroundStyle(.red)
+            Text(remoteError).foregroundStyle(.red).font(.caption).textSelection(.enabled)
             Button(L10n("重试")) { changeDevice(remoteHost) }.buttonStyle(.corptieAction)
         } else if let route, let options {
             if options.directoryBrowsing == false {
                 Text(L10n("此设备不支持目录浏览")).foregroundStyle(.red)
             } else {
-                Button(L10n("选择远端目录")) { pickingDirectory = true }.buttonStyle(.corptieAction)
-                    .sheet(isPresented: $pickingDirectory) {
-                        RemoteDirectoryPicker(api: ClientSessionAPI(transport: route),
-                            roots: options.directoryRoots ?? [], initial: remotePath) {
-                            if remotePath != $0 { gitState = .init() }
-                            remotePath = $0
-                            directoryError = nil
-                            creationError = nil
-                        }
+                Button { pickingDirectory = true } label: {
+                    Label(remotePath.map { ($0 as NSString).lastPathComponent } ?? L10n("选择远端目录"),
+                          systemImage: "folder").lineLimit(1).frame(height: 25)
+                }
+                .buttonStyle(.corptieAttribute)
+                .sheet(isPresented: $pickingDirectory) {
+                    RemoteDirectoryPicker(api: ClientSessionAPI(transport: route),
+                        roots: options.directoryRoots ?? [], initial: remotePath) {
+                        if remotePath != $0 { gitState = .init() }
+                        remotePath = $0
+                        directoryError = nil
+                        creationError = nil
                     }
-                if let remotePath { DirectoryPathLabel(remotePath) }
-                if let directoryError {
-                    Text(directoryError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                 }
-            }
-            field(L10n("项目角色")) {
-                ForEach(options.roles) { role in
-                    Toggle(role.name, isOn: Binding(get: { remoteRoles.contains(role.id) }, set: { enabled in
-                        if enabled { remoteRoles.insert(role.id) } else { remoteRoles.remove(role.id) }
-                    }))
+                if options.roles.isEmpty {
+                    Text(L10n("此设备没有可用角色")).foregroundStyle(.red)
+                } else {
+                    let first = options.roles.first { remoteRoles.contains($0.id) }?.name ?? L10n("项目角色")
+                    Button { pickingRemoteRoles = true } label: {
+                        Label(projectRoleSummary(first: first, count: remoteRoles.count),
+                              systemImage: "person").lineLimit(1).frame(height: 25)
+                    }
+                    .buttonStyle(.corptieAttribute)
+                    .conversationCard(isPresented: $pickingRemoteRoles) {
+                        List(options.roles) { role in
+                            Toggle(role.name, isOn: Binding(get: { remoteRoles.contains(role.id) }, set: { enabled in
+                                if enabled { remoteRoles.insert(role.id) } else { remoteRoles.remove(role.id) }
+                            }))
+                        }
+                        .frame(width: 260, height: CGFloat(min(options.roles.count, 8)) * 32 + 16)
+                    }
                 }
-                if options.roles.isEmpty { Text(L10n("此设备没有可用角色")).foregroundStyle(.red) }
             }
         } else {
             ProgressView(L10n("正在连接设备…")).controlSize(.small)
         }
     }
 
+    private var attributes: some View {
+        HStack(spacing: 8) {
+            ProjectDeviceMenu(selection: remoteHost) { host in
+                if host?.id != remoteHost?.id { changeDevice(host) }
+            }
+            if remoteHost == nil {
+                ProjectResourcesEditor(
+                    workspaceId: Binding(get: { workspaceId }, set: { next in
+                        if next != workspaceId { gitState = .init(); creationError = nil }
+                        workspaceId = next
+                    }),
+                    contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 }),
+                    compact: true
+                )
+            } else {
+                remoteResources
+            }
+            if let gitSource {
+                ProjectGitCreationFields(source: gitSource, state: $gitState, compact: true) {
+                    if remoteHost != nil {
+                        guard let route else { throw ClientConnectionError.invalidCredential }
+                        return ClientProjectGitAPI(transport: route)
+                    }
+                    return ClientProjectGitAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop)
+                }
+            }
+        }
+        .truncationMode(.middle)
+    }
+
+    @ViewBuilder private var resourceDetails: some View {
+        if let path = remoteHost == nil ? selectedWorkspace?.rootPath : remotePath {
+            DirectoryPathLabel(path).foregroundStyle(.secondary)
+        }
+        if remoteHost == nil, let location = selectedWorkspace?.location, let workspaceId {
+            Label("\(location.hostLabel) · \(location.connectionStatusText)", systemImage: "network")
+            if !location.executionSupported {
+                Text(L10n("远端执行尚未验证，暂不能创建项目。")).foregroundStyle(.red)
+            }
+            SSHWorkspaceInspectionView(workspaceId: workspaceId, location: location).id(workspaceId)
+        }
+        if contributorRoleIds.isEmpty && (remoteHost == nil || options?.roles.isEmpty == false) {
+            Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var avatar: some View {
+        if avatarSourcePath != nil && remoteHost == nil {
+            projectAvatar(path: avatarSourcePath, size: 40)
+        } else {
+            Image(systemName: "shippingbox").font(.system(size: 21))
+                .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+                .frame(width: 40, height: 40)
+                .background(.primary, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var projectIdentity: some View {
+        HStack(alignment: .top, spacing: 14) {
+            if !isFirstRun && remoteHost == nil {
+                Menu {
+                    Button(L10n("选择头像")) { chooseAvatar() }
+                    if avatarSourcePath != nil {
+                        Button(L10n("清除头像")) { avatarSourcePath = nil }
+                    }
+                } label: { avatar }
+                .menuIndicator(.hidden)
+                .corptieIconMenuStyle()
+                .accessibilityLabel(L10n("选择头像"))
+            } else {
+                avatar.accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                let suggestion = suggestedName
+                TextField("", text: Binding(get: { name }, set: { editedName = $0 }),
+                          prompt: Text(suggestion.isEmpty ? L10n("项目名称") : suggestion)
+                            .foregroundColor(suggestion.isEmpty ? .secondary : .primary))
+                    .font(.system(size: 25, weight: .semibold))
+                    .frame(height: 40)
+                    .accessibilityLabel(L10n("名称（可选）"))
+                if !usesDefaultName { EntityNameValidationMessage(value: name) }
+                TextField(L10n("添加项目描述…"), text: $detail, axis: .vertical)
+                    .lineLimit(2...5)
+                    .font(.system(size: 15))
+                    .accessibilityLabel(L10n("描述"))
+            }
+            .textFieldStyle(.plain)
+        }
+    }
+
+    private var advanced: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            field(L10n("标签（逗号分隔）")) {
+                TextField(L10n("如：后端, 重构, 性能"), text: $tagsText).corptieTextField()
+            }
+            if !isFirstRun {
+                FormAssistPanel(
+                    formType: .project,
+                    promptHint: L10n("例如：统一三个创建页的一键填充体验，并确保生成内容可检查、可编辑。"),
+                    currentValues: { ["name": name, "description": detail, "tags": tagsText] },
+                    onApply: applyGeneratedFields
+                )
+            }
+        }
+    }
+
+    private func cancel() {
+        if let onCancel { onCancel() } else { dismiss() }
+    }
+
     private var projectForm: some View {
         VStack(spacing: 0) {
+            HStack {
+                Text(L10n("创建项目")).font(.headline)
+                Spacer()
+                Button(action: cancel) { Image(systemName: "xmark").frame(width: 22, height: 22) }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityLabel(L10n("取消"))
+                    .disabled(isCreating)
+            }
+            .padding(.horizontal, 28).padding(.vertical, 18)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(L10n("创建项目"))
-                        .font(.title3.bold())
-
-                    ProjectDeviceMenu(selection: remoteHost) { host in
-                        if host?.id != remoteHost?.id { changeDevice(host) }
-                    }
-                    if remoteHost == nil {
-                        ProjectResourcesEditor(
-                            workspaceId: Binding(get: { workspaceId }, set: { next in
-                                if next != workspaceId { gitState = .init() }
-                                workspaceId = next
-                            }),
-                            contributorRoleIds: Binding(get: { contributorRoleIds }, set: { editedRoleIds = $0 })
-                        )
-                    } else {
-                        remoteResources
-                    }
-                    if let gitSource {
-                        ProjectGitCreationFields(source: gitSource, state: $gitState) {
-                            if remoteHost != nil {
-                                guard let route else { throw ClientConnectionError.invalidCredential }
-                                return ClientProjectGitAPI(transport: route)
-                            }
-                            return ClientProjectGitAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop)
-                        }
-                    }
-                    if contributorRoleIds.isEmpty && (remoteHost == nil || options?.roles.isEmpty == false) {
-                        Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-
-                    if !isFirstRun && remoteHost == nil {
-                        HStack(spacing: 12) {
-                            projectAvatar(path: avatarSourcePath, size: 52)
-                            Button(L10n("选择头像")) { chooseAvatar() }.buttonStyle(.corptieAction)
-                            if avatarSourcePath != nil {
-                                Button(L10n("清除头像")) { avatarSourcePath = nil }
-                                    .buttonStyle(.corptieAction)
-                            }
-                        }
-
-                        FormAssistPanel(
-                            formType: .project,
-                            promptHint: L10n("例如：统一三个创建页的一键填充体验，并确保生成内容可检查、可编辑。"),
-                            currentValues: {
-                                [
-                                    "name": name,
-                                    "description": detail,
-                                    "tags": tagsText
-                                ]
-                            },
-                            onApply: applyGeneratedFields
-                        )
-
-                    }
-                    field(L10n("名称（可选）")) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            TextField(suggestedName.isEmpty ? L10n("项目名称") : suggestedName,
-                                      text: Binding(get: { name }, set: { editedName = $0 }))
-                            if !usesDefaultName { EntityNameValidationMessage(value: name) }
-                        }
-                    }
-                    field(L10n("描述")) {
-                        TextEditor(text: $detail)
-                            .font(.body)
-                            .frame(height: 70)
-                            .scrollContentBackground(.hidden)
-                            .padding(6)
-                            .corptieFieldBackground()
-                    }
-                    Divider()
-
-                    if remoteHost == nil {
-                        DisclosureGroup(L10n("高级选项"), isExpanded: $showAdvanced) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                field(L10n("标签（逗号分隔）")) {
-                                    TextField(L10n("如：后端, 重构, 性能"), text: $tagsText)
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
+                VStack(alignment: .leading, spacing: 10) {
+                    projectIdentity.padding(.bottom, 20)
+                    attributes
+                    resourceDetails.font(.caption)
+                    if remoteHost == nil && showAdvanced {
+                        Divider()
+                        advanced
                     }
                 }
-                .padding(24)
-            }.disabled(isCreating)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 28).padding(.vertical, 12)
+            }
+            .disabled(isCreating)
 
+            if let error = directoryError ?? creationError {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    .lineLimit(3).help(error)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 28).padding(.bottom, 8)
+            }
             Divider()
-
-            HStack {
-                Spacer()
-                if let creationError { Text(creationError).font(.caption).foregroundStyle(.red) }
-                Button(L10n("取消")) { if let onCancel { onCancel() } else { dismiss() } }.buttonStyle(.corptieInline)
+            HStack(spacing: 16) {
+                if remoteHost == nil {
+                    Button { showAdvanced.toggle() } label: {
+                        Label(L10n("高级选项"), systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.corptieInline)
                     .disabled(isCreating)
-                Button(L10n(isCreating ? "正在创建…" : "创建")) {
+                }
+                Spacer()
+                Button(L10n("取消"), action: cancel)
+                    .buttonStyle(.corptieInline)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isCreating)
+                Button {
                     if let remoteHost { createRemote(remoteHost) }
                     else if isFirstRun { createFirstProject() }
                     else if create() { dismiss() }
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(L10n(isCreating ? "正在创建…" : "创建项目")).fontWeight(.medium)
+                        Image(systemName: "return").font(.caption).accessibilityHidden(true)
+                    }.padding(.horizontal, 6).frame(height: 28)
                 }
                 .buttonStyle(.corptiePrimary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canCreate)
             }
-            .padding(16)
+            .padding(.horizontal, 28).padding(.vertical, 14)
         }
-        .frame(maxWidth: 500, maxHeight: 580)
-        .frame(idealWidth: 500, idealHeight: 580)
+        .frame(minWidth: 360, idealWidth: 640, maxWidth: 640)
+        .frame(idealHeight: showAdvanced && remoteHost == nil ? 540 : 350,
+               maxHeight: showAdvanced && remoteHost == nil ? 540 : 350)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            if isFirstRun {
+                RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.12)).allowsHitTesting(false)
+            }
+        }
         .interactiveDismissDisabled(isCreating)
     }
 

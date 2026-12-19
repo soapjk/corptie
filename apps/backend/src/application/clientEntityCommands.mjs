@@ -14,6 +14,9 @@ export const TASK_PRIORITIES = Object.freeze(["low", "medium", "high", "urgent"]
 export const TASK_COMMANDS = Object.freeze(["update", "archive", "restart", "delete"]);
 export const PROJECT_COMMANDS = Object.freeze(["update", "delete", "repair-local-state"]);
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,128}$/;
+export function isClientRequestId(value) {
+  return typeof value === "string" && REQUEST_ID.test(value);
+}
 const TEXT_LIMIT = 16_000;
 
 function entityId(value, code) {
@@ -53,7 +56,7 @@ function name(value, field, entity, code) {
 function knownFields(input, allowed, code) {
   if (!input || typeof input !== "object" || Array.isArray(input)
       || Object.keys(input).some(key => !allowed.includes(key))
-      || typeof input.requestId !== "string" || !REQUEST_ID.test(input.requestId)) throw deviceError(code, 400);
+      || !isClientRequestId(input.requestId)) throw deviceError(code, 400);
 }
 /** Host service errors with a stable 4xx code are definite rejections; everything else is an unknown outcome. */
 const REJECTION_ERROR_NAMES = new Set(["EntityValidationError", "ProjectNotFoundError", "TaskNotFoundError", "TaskAcceptanceError"]);

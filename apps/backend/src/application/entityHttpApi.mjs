@@ -4,7 +4,7 @@ import { requireSessionOwner } from './clientSessionOwnershipCommands.mjs';
 import { logError, logHttpFailure } from "../utils/errorDiagnostics.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
-import { projectCreationResult, wantsCreationResult } from "./clientEntityCommands.mjs";
+import { isClientRequestId, projectCreationResult, wantsCreationResult } from "./clientEntityCommands.mjs";
 import { DESKTOP_TASK_CREATOR, isDirectTaskCreator } from "../contracts/projectSessionStartCommand.mjs";
 import { knowledgeCommand } from "./knowledgeCommandPort.mjs";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
@@ -772,8 +772,12 @@ export function handleEntityHttpRequest({
       }
       if (request.method === "POST" && path === "/projects") {
         const input = await readJson(request);
-        const {maintenance,...draft} = input;
+        // Desktop retries use the project id. The shared client's requestId is command metadata.
+        const { maintenance, requestId, ...draft } = input;
         if (maintenance != null) desktopUserIdentity(request);
+        if (requestId !== undefined && !isClientRequestId(requestId)) {
+          throw apiError("INVALID_PROJECT_COMMAND", "项目创建请求标识无效。", 400);
+        }
         const {normalized,useDefaultName} = validateProjectDraft(draft);
         if (useDefaultName) delete normalized.name;
         if (maintenance != null) normalized.maintenance = maintenance;
