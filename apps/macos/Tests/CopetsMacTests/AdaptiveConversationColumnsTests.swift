@@ -51,7 +51,10 @@ struct AdaptiveConversationColumnsTests {
                 let transcriptFrame = transcript.convert(transcript.bounds, to: host)
                 let insets = MainHeaderMetrics(available: width, sidebar: .shared)
                 #expect(abs(headerFrame.minX - insets.leading) < 2)
-                #expect(abs(headerFrame.maxX - (width - insets.trailing)) < 2)
+                // The real session page adds its outer gutter around this
+                // harness. MainHeaderInset reserves only the remaining gap.
+                let trailing = width - headerFrame.maxX + MainWindowPageLayoutMetrics.outerPadding
+                #expect(abs(trailing - insets.trailing) < 2)
                 #expect(abs(headerFrame.height - MainWindowPageLayoutMetrics.headerRowHeight) < 2)
                 if let previousHeader { #expect(headerFrame == previousHeader) }
                 previousHeader = headerFrame
@@ -88,6 +91,69 @@ struct AdaptiveConversationColumnsTests {
         func makeNSView(context: Context) -> NSView { view }
         func updateNSView(_ nsView: NSView, context: Context) {}
     }
+
+    @MainActor @Test
+    func liveWindowResizeKeepsEditorAndRailAnchoredUntilFinalDockDecision() async throws {
+        _ = NSApplication.shared
+        let header = NSView(), transcript = NSView(), rail = NSView()
+        let visible = Visibility()
+        visible.isVisible = true
+        let host = NSHostingView(rootView: HeaderLayoutHarness(visibility: visible,
+            header: header, transcript: transcript, inspector: rail))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 760),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func settle() async throws {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(280))
+            window.layoutIfNeeded()
+        }
+        func viewport(of view: NSView) throws -> WindowResizeViewport {
+            var ancestor = view.superview
+            while let current = ancestor {
+                if let viewport = current as? WindowResizeViewport { return viewport }
+                ancestor = current.superview
+            }
+            throw TestFailure.missingViewport
+        }
+        try await settle()
+        let messages = try viewport(of: transcript)
+        let inspector = try viewport(of: rail)
+        let original = transcript.bounds.size
+        let originalRail = rail.bounds.size
+        #expect(original.width > 0 && originalRail.height > 0)
+        messages.viewWillStartLiveResize()
+        inspector.viewWillStartLiveResize()
+        for size in [NSSize(width: 920, height: 560), NSSize(width: 1600, height: 820),
+                     NSSize(width: 970, height: 630)] {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            #expect(transcript.bounds.size == original)
+            #expect(rail.bounds.size == originalRail)
+            let messageFrame = transcript.convert(transcript.bounds, to: nil)
+            let railFrame = rail.convert(rail.bounds, to: nil)
+            let viewportFrame = messages.convert(messages.bounds, to: nil)
+            #expect(abs(messageFrame.minY) < 2)
+            #expect(abs(railFrame.maxX - size.width) < 2)
+            #expect(abs(railFrame.maxY - (size.height - MainWindowPageLayoutMetrics.headerRowHeight)) < 2)
+            #expect(abs(viewportFrame.maxX - railFrame.minX) < 2)
+        }
+        messages.viewDidEndLiveResize()
+        inspector.viewDidEndLiveResize()
+        try await settle()
+        #expect(transcript.window === window)
+        #expect(abs(transcript.bounds.width - 970) < 2)
+        #expect(abs(transcript.bounds.height - (630 - MainWindowPageLayoutMetrics.headerRowHeight)) < 2)
+        #expect(rail.window == nil || rail.isHiddenOrHasHiddenAncestor)
+        window.setContentSize(NSSize(width: 1400, height: 760))
+        try await settle()
+        #expect(rail.window === window)
+        #expect(transcript.bounds.size == original)
+    }
+
+    private enum TestFailure: Error { case missingViewport }
 
     @MainActor @Test
     func detailOverlayKeepsTranscriptMountedAcrossWindowResizes() async throws {
@@ -373,7 +439,7 @@ struct AdaptiveConversationColumnsTests {
         let conversation = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/Conversation/SessionConversationContent.swift"), encoding: .utf8)
-        let viewportStart = try #require(conversation.range(of: "private var messageViewport:"))
+        let viewportStart = try #require(conversation.range(of: "private func messageViewportBody("))
         let dockStart = try #require(conversation.range(of: "private var inputDock:"))
         #expect(conversation[viewportStart.lowerBound..<dockStart.lowerBound].contains("WorkbenchStyle.canvas"))
         let dockEnd = try #require(conversation.range(of: "private var conversationTopChrome:"))

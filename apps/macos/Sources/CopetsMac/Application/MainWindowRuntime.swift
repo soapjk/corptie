@@ -564,16 +564,70 @@ final class MainWindowResizeState: ObservableObject {
     @Published fileprivate(set) var isLiveResize = false
 }
 
-/// The hosting view follows native autoresizing. Resize notifications only
-/// suppress unrelated animations; they never schedule or delay geometry.
+/// AppKit moves and clips the viewport during a window drag. The mounted
+/// SwiftUI host keeps its layout, editor and responder chain until mouse-up.
+/// The native split divider has a separate lifecycle and still reflows live.
 @MainActor
-final class MainWindowSurfaceContainer<Content: View>: NSView {
+class WindowResizeViewport: NSView {
+    enum Edge { case top, bottom }
+
+    let hostingView: NSView
+    private let edge: Edge
+    private(set) var holdsLayout = false
+
+    init(hostedView: NSView, pinnedTo edge: Edge) {
+        self.hostingView = hostedView
+        self.edge = edge
+        super.init(frame: .zero)
+        wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
+        hostingView.frame = bounds
+        hostingView.autoresizingMask = [.width, .height]
+        addSubview(hostingView)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        guard !holdsLayout, !isHiddenOrHasHiddenAncestor,
+              hostingView.frame.width > 0, hostingView.frame.height > 0 else { return }
+        holdsLayout = true
+        // This native parent has an unflipped coordinate system. Let the
+        // opposite margin absorb the delta, including negative deltas.
+        hostingView.autoresizingMask = edge == .top ? [.maxXMargin, .minYMargin] : [.maxXMargin, .maxYMargin]
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        resumeLayout()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window !== newWindow { resumeLayout() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func resumeLayout() {
+        guard holdsLayout else { return }
+        holdsLayout = false
+        hostingView.autoresizingMask = [.width, .height]
+        if hostingView.frame != bounds { hostingView.frame = bounds }
+    }
+}
+
+/// The native window always takes the requested frame. While the pointer
+/// moves, keep new size proposals out of the entire SwiftUI and split tree.
+/// A pause lets just the shell and the anchored viewports catch up.
+@MainActor
+final class MainWindowSurfaceContainer<Content: View>: WindowResizeViewport {
     private enum ResizeReason: Hashable {
         case liveResize
         case fullScreenTransition
     }
 
-    private let hostingView: NSHostingView<Content>
+    private var pauseTimer: Timer?
     private let resizeState: MainWindowResizeState
     private var resizeReasons = Set<ResizeReason>()
     private var windowNotificationTokens: [NSObjectProtocol] = []
@@ -586,15 +640,11 @@ final class MainWindowSurfaceContainer<Content: View>: NSView {
     }
 
     init(rootView: Content, resizeState: MainWindowResizeState) {
-        hostingView = NSHostingView(rootView: rootView)
+        let host = NSHostingView(rootView: rootView)
+        host.sizingOptions = []
         self.resizeState = resizeState
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.masksToBounds = true
+        super.init(hostedView: host, pinnedTo: .top)
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        hostingView.sizingOptions = []
-        hostingView.autoresizingMask = [.width, .height]
-        addSubview(hostingView)
     }
 
     @available(*, unavailable)
@@ -605,6 +655,13 @@ final class MainWindowSurfaceContainer<Content: View>: NSView {
         removeWindowObservers()
         guard let window else { return }
         let center = NotificationCenter.default
+        // Watch actual window changes. Auto Layout need not call the
+        // content view's resizeSubviews(withOldSize:) for every size.
+        windowNotificationTokens.append(center.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.schedulePauseLayout() }
+        })
         for (name, reason, begins) in [
             (NSWindow.willEnterFullScreenNotification, ResizeReason.fullScreenTransition, true),
             (NSWindow.didEnterFullScreenNotification, ResizeReason.fullScreenTransition, false),
@@ -627,7 +684,35 @@ final class MainWindowSurfaceContainer<Content: View>: NSView {
 
     override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
+        if resizeReasons.contains(.fullScreenTransition) { resumeLayout() }
         beginResize(for: .liveResize)
+    }
+
+    private func schedulePauseLayout() {
+        guard holdsLayout else { return }
+        // Move one deadline during a drag. Always read the latest bounds
+        // when it fires, even if multiple native events were coalesced.
+        let deadline = Date(timeIntervalSinceNow: 0.12)
+        if let pauseTimer {
+            pauseTimer.fireDate = deadline
+            return
+        }
+        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.holdsLayout else { return }
+                self.pauseTimer = nil
+                if self.hostingView.frame != self.bounds { self.hostingView.frame = self.bounds }
+            }
+        }
+        pauseTimer = timer
+        RunLoop.main.add(timer, forMode: .eventTracking)
+        RunLoop.main.add(timer, forMode: .default)
+    }
+
+    override func resumeLayout() {
+        pauseTimer?.invalidate()
+        pauseTimer = nil
+        super.resumeLayout()
     }
 
     override func viewDidEndLiveResize() {
@@ -643,6 +728,7 @@ final class MainWindowSurfaceContainer<Content: View>: NSView {
     /// here would also violate the selector's `@16@0:8` return contract.
 
     private func beginResize(for reason: ResizeReason) {
+        if reason == .fullScreenTransition { resumeLayout() }
         let wasResizing = !resizeReasons.isEmpty
         resizeReasons.insert(reason)
         guard !wasResizing else { return }

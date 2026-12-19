@@ -353,6 +353,11 @@ private struct MainTabPageHost: NSViewRepresentable {
             )
             hostingView.sizingOptions = []
             hostingView.layerContentsRedrawPolicy = .onSetNeedsDisplay
+            // The console has independently anchored transcript and rail
+            // viewports. Other pages keep a single top-leading content area.
+            if tab != .console {
+                return WindowResizeViewport(hostedView: hostingView, pinnedTo: .top)
+            }
             return hostingView
         }
         sidebar.select(selection)

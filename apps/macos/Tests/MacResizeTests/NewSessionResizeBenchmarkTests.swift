@@ -215,6 +215,8 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         #endif
         window.dragging = true
         window.contentView?.viewWillStartLiveResize()
+        let viewports = views.compactMap { $0 as? WindowResizeViewport }.filter { !$0.isHiddenOrHasHiddenAncestor }
+        viewports.forEach { $0.viewWillStartLiveResize() }
         NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         var sync = [Double](), cpu = [Double](), publications = [Double]()
         var widths = Set<Int>()
@@ -275,6 +277,7 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
         #endif
         let releaseStart = CACurrentMediaTime()
         window.dragging = false
+        viewports.forEach { $0.viewDidEndLiveResize() }
         window.contentView?.viewDidEndLiveResize()
         NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
         window.layoutIfNeeded()
@@ -306,7 +309,7 @@ final class NewSessionResizeBenchmarkTests: XCTestCase {
             print("MAIN-RESIZE immediate=\(immediate) added=\(added) removed=\(removed)")
         }
         #endif
-        if scenario == .heightOnly {
+        if scenario == .heightOnly || window.contentView is WindowResizeViewport {
             XCTAssertEqual(widths.count, 1)
         } else {
             XCTAssertGreaterThan(widths.count, 10)
