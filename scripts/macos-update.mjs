@@ -64,7 +64,7 @@ function configure(plist, env) {
   const { feedURL, publicEDKey, missing } = updateConfiguration(env);
   const enabled = missing.length === 0;
   if (!enabled) {
-    const mode = missing.length === 2 ? 'manual GitHub release checks only' : 'incomplete configuration, updates unavailable';
+    const mode = missing.length === 2 ? 'GitHub release checks with manual installation' : 'incomplete configuration, updates unavailable';
     console.warn(`Warning: ${mode} (Sparkle disabled, missing ${missing.join(' and ')}).`);
   }
   const settings = {

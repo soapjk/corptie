@@ -18,18 +18,16 @@ struct SoftwareUpdateSettingsTests {
         #expect(label(nil, "") == L10n("Version unknown"))
     }
 
-    @Test func onlyProductionCanCheckManuallyWithoutSparkle() {
+    @Test func onlyProductionOffersAutomaticReleaseChecksWithoutSparkle() {
         let info = ["CFBundleIdentifier": "com.corptie.mac", "CFBundleShortVersionString": "0.5.337"]
         let development = SoftwareUpdater(info: info, isDevelopment: true)
         let unconfigured = SoftwareUpdater(info: info, isDevelopment: false)
-        #expect(!development.canCheckForUpdates)
-        #expect(unconfigured.canCheckForUpdates && unconfigured.state == .manualOnly)
-        #expect(unconfigured.automaticChecksExplanation == L10n("This build supports manual checks only. Download and install updates from GitHub."))
-        for updater in [development, unconfigured] {
-            #expect(!updater.canChangeAutomaticChecks)
-            updater.setAutomaticChecks(true)
-            #expect(!updater.automaticallyChecksForUpdates)
-        }
+        #expect(!development.canCheckForUpdates && !development.canChangeAutomaticChecks)
+        development.setAutomaticChecks(true)
+        #expect(!development.automaticallyChecksForUpdates)
+        #expect(unconfigured.canCheckForUpdates && unconfigured.state == .githubReady)
+        #expect(unconfigured.canChangeAutomaticChecks && !unconfigured.hasSparkleSession)
+        #expect(unconfigured.automaticChecksExplanation == L10n("Checks GitHub at launch and daily. Updates are installed manually."))
     }
 
     @Test func bothLanguagesCoverUpdateControlsAndStates() throws {
@@ -50,7 +48,7 @@ struct SoftwareUpdateSettingsTests {
                 "Check GitHub for the latest official release.", "Version %@ is available. Download it from GitHub.",
                 "You have the latest official release.", "Your version is newer than the latest official release (%@).",
                 "Could not check GitHub for updates. Try again or visit the releases page.",
-                "This build supports manual checks only. Download and install updates from GitHub.",
+                "Checks GitHub at launch and daily. Updates are installed manually.",
                 "The update feed or verification key is invalid.", "The software updater could not start.",
                 "Ready to check for updates.", "Checking for updates…", "Update in progress…", "The updater is unavailable.",
                 "An update is available.", "No compatible updates found.", "Update cancelled.",

@@ -117,6 +117,12 @@ struct SettingsWindowLayoutTests {
         #expect(contents.contains("settingsState.settings"))
         #expect(contents.contains("settings.save"))
         #expect(contents.contains("await saveAllSettings()"))
+        let formStart = try #require(contents.range(of: "private func settingsForm("))
+        let form = contents[formStart.upperBound...]
+        let firstPage = try #require(form.range(of: "selectedSettingsTab"))
+        let header = form[..<firstPage.lowerBound]
+        #expect(!header.contains("Text(") && !header.contains("Divider()"))
+        #expect(form.contains("settingsFeedback") && form.contains("saveStatus"))
         let general = contents.components(separatedBy: "private var generalSettingsTab")[1]
             .components(separatedBy: "private var providerSettingsTab")[0]
         #expect(!general.contains("ProviderEnvironmentSettingsView()"))
@@ -182,13 +188,15 @@ struct SettingsWindowLayoutTests {
             .components(separatedBy: "private var archivedSessionsTab")[0]
         let verificationBudget = try #require(page.range(of: "VerificationBudgetSettingsView {"))
         let sharedModels = try #require(page.range(of: "TaskCreationDefaultsSettingsView("))
+        let pair = try #require(page.range(of: "ProviderSettingsPair {"))
         let backgroundModels = try #require(page.range(of: "FoundationModelSettingsView("))
         let providerGroups = try #require(page.range(of: "ProviderSettingsPanel("))
         #expect(page.contains("共用配置"))
         #expect(page.components(separatedBy: "GroupBox {").dropFirst().count == 3)
-        #expect(verificationBudget.lowerBound < sharedModels.lowerBound)
-        #expect(sharedModels.lowerBound < backgroundModels.lowerBound)
-        #expect(providerGroups.lowerBound < verificationBudget.lowerBound)
+        #expect(providerGroups.lowerBound < sharedModels.lowerBound)
+        #expect(sharedModels.lowerBound < pair.lowerBound)
+        #expect(pair.lowerBound < verificationBudget.lowerBound)
+        #expect(verificationBudget.lowerBound < backgroundModels.lowerBound)
         #expect(page.contains("loadProviderDevices()"))
         #expect(page.contains("ProviderBrandLabel("))
         #expect(page.contains("draft: Binding("))

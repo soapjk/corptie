@@ -2,8 +2,8 @@ import AppKit
 import Combine
 import Sparkle
 
-/// One controller for the app menu, status item and settings. Only the launch
-/// delegate starts Sparkle. Opening settings never schedules or starts a check.
+/// One controller for the app menu, status item and settings. The launch
+/// delegate starts the configured channel. Opening settings never starts a check.
 @MainActor
 final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     static let shared = SoftwareUpdater(
@@ -13,7 +13,7 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     enum State: Equatable {
         case development, unknownVersion, invalidConfiguration, startFailed
-        case manualOnly, newRelease(MacReleaseVersion), currentRelease, aheadOfRelease(MacReleaseVersion)
+        case githubReady, newRelease(MacReleaseVersion), currentRelease, aheadOfRelease(MacReleaseVersion)
         case releaseCheckFailed
         case ready, checking, updateAvailable, noUpdate, cancelled, failed
 
@@ -21,7 +21,7 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             switch self {
             case .development: L10n("Development builds do not check for production updates.")
             case .unknownVersion: L10n("Cannot check for updates because the installed version is unknown.")
-            case .manualOnly: L10n("Check GitHub for the latest official release.")
+            case .githubReady: L10n("Check GitHub for the latest official release.")
             case .newRelease(let latest): L10nFormat("Version %@ is available. Download it from GitHub.", latest.string)
             case .currentRelease: L10n("You have the latest official release.")
             case .aheadOfRelease(let latest):
@@ -38,11 +38,11 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             }
         }
 
-        static func initial(_ configuration: SoftwareUpdateConfiguration, manualVersion: MacReleaseVersion?) -> Self {
+        static func initial(_ configuration: SoftwareUpdateConfiguration, installedRelease: MacReleaseVersion?) -> Self {
             switch configuration {
             case .configured: .ready
             case .development, .unsupportedBundle: .development
-            case .notConfigured: manualVersion == nil ? .unknownVersion : .manualOnly
+            case .notConfigured: installedRelease == nil ? .unknownVersion : .githubReady
             case .missingFeedURL, .invalidFeedURL, .missingPublicKey, .invalidPublicKey: .invalidConfiguration
             }
         }
@@ -93,15 +93,29 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     private let feed: String?
     private let version: String
     private let build: String
-    private let manualVersion: MacReleaseVersion?
+    private let installedRelease: MacReleaseVersion?
     private let fetchRelease: MacReleaseCheck.Fetch
+    // Keep this opt-in separate from Sparkle's own preferences and scheduling.
+    private static let automaticReleaseChecksKey = "corptie.updates.automaticGitHubChecks"
+    private let defaults: UserDefaults
+    private let waitForCheck: @Sendable (Duration) async throws -> Void
+    private var scheduledCheck: Task<Void, Never>?
+    private var automaticRequest: (task: Task<Void, Never>, previous: State)?
     let configurationStatus: SoftwareUpdateConfiguration
     @Published private(set) var state: State
     @Published private var sparkleCanCheck = false
-    @Published private(set) var automaticallyChecksForUpdates = false
+    @Published private(set) var automaticallyChecksForUpdates: Bool
     @Published private var sessionInProgress = false
 
-    init(info: [String: Any], isDevelopment: Bool, fetchRelease: @escaping MacReleaseCheck.Fetch = MacReleaseCheck.fetch) {
+    init(
+        info: [String: Any], isDevelopment: Bool, defaults: UserDefaults = .standard,
+        waitForCheck: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0, tolerance: .seconds(60))
+        },
+        fetchRelease: @escaping MacReleaseCheck.Fetch = MacReleaseCheck.fetch
+    ) {
+        self.defaults = defaults
+        self.waitForCheck = waitForCheck
         self.fetchRelease = fetchRelease
         feed = info["SUFeedURL"] as? String
         version = (info["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -112,8 +126,14 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         )
         // Only ordinary production packages without either Sparkle setting
         // can use the public check. Never mask a broken or partial channel.
-        manualVersion = configurationStatus == .notConfigured ? MacReleaseVersion(version) : nil
-        state = .initial(configurationStatus, manualVersion: manualVersion)
+        installedRelease = configurationStatus == .notConfigured ? MacReleaseVersion(version) : nil
+        state = .initial(configurationStatus, installedRelease: installedRelease)
+        automaticallyChecksForUpdates = installedRelease != nil && defaults.bool(forKey: Self.automaticReleaseChecksKey)
+    }
+
+    deinit {
+        scheduledCheck?.cancel()
+        automaticRequest?.task.cancel()
     }
 
     var versionLabel: String {
@@ -127,10 +147,12 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     // Sparkle can bring an existing prompt forward during an active session.
     // Keep action availability separate from progress and the last check result.
     var hasSparkleSession: Bool { session != nil }
-    var isAvailable: Bool { hasSparkleSession || manualVersion != nil }
-    var canCheckForUpdates: Bool { manualVersion != nil ? state != .checking : sparkleCanCheck }
+    var isAvailable: Bool { hasSparkleSession || installedRelease != nil }
+    var canCheckForUpdates: Bool { installedRelease != nil ? state != .checking : sparkleCanCheck }
     var menuEnabled: Bool { !isAvailable || canCheckForUpdates }
-    var canChangeAutomaticChecks: Bool { hasSparkleSession && (sparkleCanCheck || sessionInProgress) }
+    var canChangeAutomaticChecks: Bool {
+        installedRelease != nil || (hasSparkleSession && (sparkleCanCheck || sessionInProgress))
+    }
 
     var releasePage: URL? {
         if case .newRelease(let latest) = state { return latest.releasePage }
@@ -139,8 +161,8 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     var automaticChecksExplanation: String {
-        if manualVersion != nil {
-            return L10n("This build supports manual checks only. Download and install updates from GitHub.")
+        if installedRelease != nil {
+            return L10n("Checks GitHub at launch and daily. Updates are installed manually.")
         }
         return L10n("Takes effect immediately. This setting does not enable automatic installation.")
     }
@@ -154,6 +176,10 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func start(connect: @MainActor (SPUUpdaterDelegate) throws -> Session = Session.start) {
+        if installedRelease != nil {
+            if automaticallyChecksForUpdates && scheduledCheck == nil { checkRelease(automatic: true) }
+            return
+        }
         guard state == .ready, session == nil else { return }
         do {
             let session = try connect(self)
@@ -168,29 +194,73 @@ final class SoftwareUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func checkForUpdates() {
         guard canCheckForUpdates else { return }
-        guard let installed = manualVersion else {
+        if installedRelease != nil {
+            checkRelease(automatic: false)
+        } else {
             session?.check()
-            return
-        }
-        state = .checking
-        Task { [weak self, fetchRelease] in
-            do {
-                let latest = try await MacReleaseCheck.latest(using: fetchRelease)
-                if latest > installed {
-                    self?.state = .newRelease(latest)
-                } else {
-                    self?.state = latest == installed ? .currentRelease : .aheadOfRelease(latest)
-                }
-            } catch {
-                let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
-                self?.state = cancelled ? .cancelled : .releaseCheckFailed
-            }
         }
     }
 
     func setAutomaticChecks(_ enabled: Bool) {
         guard canChangeAutomaticChecks, enabled != automaticallyChecksForUpdates else { return }
-        session?.setAutomaticChecks(enabled)
+        guard installedRelease != nil else {
+            session?.setAutomaticChecks(enabled)
+            return
+        }
+        defaults.set(enabled, forKey: Self.automaticReleaseChecksKey)
+        automaticallyChecksForUpdates = enabled
+        if enabled {
+            checkRelease(automatic: true)
+        } else {
+            scheduledCheck?.cancel()
+            scheduledCheck = nil
+            if let request = automaticRequest {
+                request.task.cancel()
+                automaticRequest = nil
+                state = request.previous
+            }
+        }
+    }
+
+    // Manual and scheduled checks share one request and reset the same deadline.
+    // Turning the switch off must never interrupt a user-initiated check.
+    private func checkRelease(automatic: Bool) {
+        guard let installed = installedRelease, state != .checking else { return }
+        scheduledCheck?.cancel()
+        scheduledCheck = nil
+        let previous = state
+        state = .checking
+        let request = Task { [weak self, fetchRelease] in
+            guard !Task.isCancelled else { return }
+            let result: State
+            do {
+                let latest = try await MacReleaseCheck.latest(using: fetchRelease)
+                if latest > installed {
+                    result = .newRelease(latest)
+                } else {
+                    result = latest == installed ? .currentRelease : .aheadOfRelease(latest)
+                }
+            } catch {
+                let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+                result = cancelled ? .cancelled : .releaseCheckFailed
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.automaticRequest = nil
+            self.state = result
+            if self.automaticallyChecksForUpdates { self.scheduleNextCheck() }
+        }
+        if automatic { automaticRequest = (request, previous) }
+    }
+
+    private func scheduleNextCheck() {
+        let retry = state == .releaseCheckFailed || state == .cancelled
+        let delay = Duration.seconds(retry ? 3_600 : 86_400)
+        scheduledCheck = Task { [weak self, waitForCheck] in
+            do { try await waitForCheck(delay) } catch { return }
+            guard let self, !Task.isCancelled, self.automaticallyChecksForUpdates else { return }
+            self.scheduledCheck = nil
+            self.checkRelease(automatic: true)
+        }
     }
 
     // Give the validated, bundled feed priority over Sparkle's legacy

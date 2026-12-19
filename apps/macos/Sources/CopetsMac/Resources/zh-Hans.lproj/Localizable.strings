@@ -2214,7 +2214,6 @@
 "Category" = "分类";
 "Changes on this page take effect immediately." = "此页更改即时生效。";
 "Actions on this page are applied immediately." = "此页操作立即执行。";
-"Save applies pending general, session defaults, proxy and trusted workspace settings. Other actions are saved separately." = "保存常规、会话默认配置、代理及可信工作区的待提交修改；其他区域单独保存。";
 "Discard unsaved settings?" = "放弃未保存的设置修改？";
 "Discard Changes" = "放弃更改";
 "Only pending shared settings will be discarded. Immediate changes and separately saved regions are kept." = "仅放弃统一保存范围内的待提交修改。即时更改和单独保存的区域保持不变。";
@@ -2401,7 +2400,6 @@
 "来源中的账号或凭证内容已变更，请点击“保存设置”确认。" = "来源中的账号或凭证内容已变更，请点击“保存设置”确认。";
 "请在官方 CLI 或 App 中登录、退出或切换账号。Corptie 不提供登录流程；保存来源仅做本地检查，不会发送模型请求。" = "请在官方 CLI 或 App 中登录、退出或切换账号。Corptie 不提供登录流程；保存来源仅做本地检查，不会发送模型请求。";
 "保存来源将确认使用其中的当前账号，并影响此引擎后续的新请求；不会中断正在执行的请求。" = "保存来源将确认使用其中的当前账号，并影响此引擎后续的新请求；不会中断正在执行的请求。";
-"Save applies pending general, execution engine, session defaults, proxy and trusted workspace settings. Other actions are saved separately." = "保存常规、执行引擎、会话默认配置、代理及可信工作区的待提交修改；其他区域单独保存。";
 
 "Clean stale registration?" = "清理失效登记？";
 
@@ -2581,7 +2579,7 @@
 "You have the latest official release." = "已是最新正式版。";
 "Your version is newer than the latest official release (%@)." = "本机版本高于最新正式版 %@，无需更新。";
 "Could not check GitHub for updates. Try again or visit the releases page." = "无法获取 GitHub 正式版信息，请重试或前往发布页查看。";
-"This build supports manual checks only. Download and install updates from GitHub." = "此版本仅支持手动检查，发现新版后可从 GitHub 下载安装。";
+"Checks GitHub at launch and daily. Updates are installed manually." = "启动时检查 GitHub，之后每天一次。新版本需手动安装。";
 "The update feed or verification key is invalid." = "更新地址或验签公钥无效，无法检查更新。";
 "The software updater could not start." = "软件更新服务启动失败，无法检查更新。";
 "Ready to check for updates." = "可以检查更新。";

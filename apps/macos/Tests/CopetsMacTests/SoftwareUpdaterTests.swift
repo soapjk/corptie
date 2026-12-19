@@ -51,7 +51,9 @@ struct SoftwareUpdaterTests {
             let updater = SoftwareUpdater(info: metadata, isDevelopment: false)
             updater.start { _ in Issue.record("Invalid inputs reached Sparkle"); throw URLError(.badURL) }
             #expect(updater.state == .invalidConfiguration)
-            #expect(!updater.canCheckForUpdates)
+            #expect(!updater.canCheckForUpdates && !updater.canChangeAutomaticChecks)
+            updater.setAutomaticChecks(true)
+            #expect(!updater.automaticallyChecksForUpdates)
         }
 
         let updater = SoftwareUpdater(info: info, isDevelopment: false)
