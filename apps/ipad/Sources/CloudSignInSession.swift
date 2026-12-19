@@ -10,6 +10,25 @@ final class CloudSignInSession: NSObject, ASWebAuthenticationPresentationContext
     private weak var window: UIWindow?
     private static let log = Logger(subsystem: "com.corptie.mobile", category: "CloudSignIn")
 
+    func signIn(_ connection: PadConnection) async {
+        do {
+            let url = try await connection.prepareCloudSignIn()
+            try Task.checkCancellation()
+            start(url: url) { result in
+                switch result {
+                case .success(let callback):
+                    Task { await connection.completeCloudSignIn(callback: callback, deviceName: UIDevice.current.name) }
+                case .failure(let error as ASWebAuthenticationSessionError) where error.code == .canceledLogin:
+                    connection.cancelCloudSignIn()
+                case .failure:
+                    connection.cancelCloudSignIn()
+                    connection.cloudNotice = "Cloud 登录未完成，请重试。"
+                }
+            }
+        } catch is CancellationError { }
+        catch { connection.cloudNotice = PadConnection.explainCloudSignIn(error) }
+    }
+
     func start(url: URL, ephemeral: Bool = false, completion: @escaping @MainActor (Result<URL, Error>) -> Void) {
         session?.cancel()
         guard let anchor = UIApplication.shared.connectedScenes

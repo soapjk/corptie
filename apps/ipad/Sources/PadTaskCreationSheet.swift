@@ -293,7 +293,7 @@ struct PadConversationCreationPage: View {
         taskState?.options?.permissionDefaults ?? chat?.permissionDefaults
     }
     private var canSubmit: Bool {
-        guard !loading, loadedScope == scope, provider != nil,
+        guard !loading, loadedScope == scope, provider != nil, primary.includesDevice(connection.serverID),
               !busy, !importing, !submitted, connection.connected, commands.matches(connection),
               !commands.isBusy, prompt.utf16.count <= 16000,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return false }
@@ -498,7 +498,7 @@ struct PadConversationCreationPage: View {
             let api = ClientInventory(transport: try await primary.transport())
             return (primary, try await api.projects(cursor: cursor))
         } choose: { device, item in select(device, item.id, item.displayName, item.inventoryProject) }
-        let others = PadProjectHost.alternatives(to: primary).map { host in
+        let others = PadProjectHost.alternatives(to: primary, forCreation: true).map { host in
             DeviceProjectGroup<PadConnection>(id: host.id, name: host.name) { previous, cursor in
                 let target = previous ?? host.resolve()
                 await target.connectIfNeeded()
@@ -508,14 +508,15 @@ struct PadConversationCreationPage: View {
                 return (target, try await api.projects(cursor: cursor))
             } choose: { device, item in select(device, item.id, item.displayName, item.inventoryProject) }
         }
-        return ConversationProjectPicker(devices: [current] + others, selectedDevice: connection.serverID,
+        return ConversationProjectPicker(devices: (primary.showsCurrentDevice ? [current] : []) + others,
+            selectedDevice: connection.serverID,
             selectedProject: projectID, create: { choosingProject = false; addingProject = true },
             chat: { select(primary, nil, nil) })
             .id(primary.automationNotificationScope)
     }
 
     private func select(_ device: PadConnection, _ id: String?, _ name: String?, _ snapshot: ClientProject? = nil) {
-        guard !busy, !submitted else { return }
+        guard !busy, !submitted, primary.includesDevice(device.serverID) else { return }
         choosingProject = false
         taskState = nil
         chat = nil

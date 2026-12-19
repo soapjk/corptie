@@ -83,12 +83,53 @@ struct PhoneWorktreeGroups {
         }
     }
 }
+struct PadPhoneRepositoryChoices: View {
+    let sources: [PadPhoneControlSource]
+    let selectedHost: String?
+    let choose: (PadPhoneControlSource, String) -> Void
+
+    var body: some View {
+        ForEach(sources) { source in
+            let store = source.store
+            let items = store.visibleItems(.repositories)
+            Section {
+                if let error = store.errors[.repositories] { Text(error).foregroundStyle(.secondary) }
+                ForEach(items) { item in
+                    Button {
+                        choose(source, item.id)
+                    } label: {
+                        if source.id == selectedHost && store.routes[.worktrees]?.id == item.id {
+                            Label(item.name, systemImage: "checkmark")
+                        } else { Text(item.name) }
+                    }
+                    .buttonStyle(.corptieRow)
+                }
+                if store.loading.contains(.repositories) {
+                    ProgressView().accessibilityLabel("正在同步仓库")
+                } else if items.isEmpty && store.errors[.repositories] == nil {
+                    Text("暂无可用仓库").foregroundStyle(.secondary)
+                }
+                if store.cursors[.repositories] != nil {
+                    Button("加载更多仓库") { Task { await source.refresh(.repositories, more: true) } }
+                        .buttonStyle(.corptieRow).disabled(store.loading.contains(.repositories))
+                }
+                Button("刷新仓库列表", systemImage: "arrow.clockwise") {
+                    Task { await source.refresh(.repositories) }
+                }.buttonStyle(.corptieRow).disabled(store.loading.contains(.repositories))
+            } header: {
+                if sources.count > 1 || source.hostID != nil { Text(source.device.name) }
+            }
+        }
+    }
+}
+
 struct PadWorktreeManagementView: View {
     let repository: ClientControlItem
     let connection: PadConnection
     @Bindable var manager: PadWorktreeStore
     let openSession: (String) -> Void
     var phoneStore: PadControlStore?
+    var repositoryChoices: PadPhoneRepositoryChoices?
     @State private var phoneWorktreeID: String?
     @State private var operationDraft: PadWorktreeOperationDraft?
     @State private var pendingDelete: ClientManagedWorktree?
@@ -132,9 +173,9 @@ struct PadWorktreeManagementView: View {
                 }
             } else if manager.loading {
                 ProgressView("正在读取 Worktree…")
-            } else if let phoneStore {
+            } else if phoneStore != nil {
                 List {
-                    phoneRepositoryPicker(phoneStore, path: nil)
+                    phoneRepositoryPicker(path: nil)
                     if let error = manager.errorMessage { Text(error).foregroundStyle(.red) }
                 }
             } else {
@@ -146,12 +187,12 @@ struct PadWorktreeManagementView: View {
         .navigationDestination(item: $phoneWorktreeID) { id in phoneDetail(id) }
         .onChange(of: manager.detail?.repository.id, initial: true) { _, id in
             #if canImport(UIKit)
-            PadNotificationManager.shared.visibleOperationRepositoryID = id
+            if phoneStore == nil || !connection.additionalHost { PadNotificationManager.shared.visibleOperationRepositoryID = id }
             #endif
         }
         .onChange(of: manager.visibleJob?.id, initial: true) { _, id in
             #if canImport(UIKit)
-            PadNotificationManager.shared.visibleOperationJobID = id
+            if phoneStore == nil || !connection.additionalHost { PadNotificationManager.shared.visibleOperationJobID = id }
             #endif
         }
         .toolbar { toolbar }
@@ -357,31 +398,16 @@ struct PadWorktreeManagementView: View {
         }
     }
 
-    private func phoneRepositoryPicker(_ store: PadControlStore, path: String?) -> some View {
+    private func phoneRepositoryPicker(path: String?) -> some View {
         Menu {
-            ForEach(store.visibleItems(.repositories)) { item in
-                Button {
-                    store.selections[.repositories] = item.id
-                    store.routes[.worktrees] = PadControlSelection(kind: .repositories, id: item.id)
-                } label: {
-                    if item.id == repository.id { Label(item.name, systemImage: "checkmark") }
-                    else { Text(item.name) }
-                }
-            }
-            if store.cursors[.repositories] != nil {
-                Button("加载更多仓库") {
-                    Task { await store.refresh(.repositories, connection: connection, more: true) }
-                }.disabled(store.loading.contains(.repositories))
-            }
-            Button("刷新仓库列表", systemImage: "arrow.clockwise") {
-                Task { await store.refresh(.repositories, connection: connection) }
-            }.disabled(store.loading.contains(.repositories))
+            repositoryChoices
         } label: {
             HStack(spacing: 12) {
                 ObjectiveAvatarView(objectiveID: repository.id, name: repository.name, size: 38, style: .appIcon)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(repository.name).font(.headline).lineLimit(1)
-                    Text(path ?? "选择其他仓库").font(.caption).foregroundStyle(.secondary)
+                    Text([connection.additionalHost ? connection.address : nil, path ?? "选择其他仓库"]
+                        .compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
@@ -398,7 +424,7 @@ struct PadWorktreeManagementView: View {
         let groups = PhoneWorktreeGroups(detail.inventory.worktrees)
         return List {
             Section {
-                phoneRepositoryPicker(store, path: detail.inventory.mainPath)
+                phoneRepositoryPicker(path: detail.inventory.mainPath)
                 if let error = store.errors[.repositories] { Text(error).font(.caption).foregroundStyle(.red) }
             }
             phoneGroup("主工作树", groups.roots)

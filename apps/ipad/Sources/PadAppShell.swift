@@ -79,10 +79,6 @@ struct PadAppShell: View {
                     }
                 } else {
                     phoneTabs
-                        // UIKit owns the home-indicator and tab-bar safe area.
-                        // Do not reserve it a second time in the outer SwiftUI
-                        // shell. Keyboard avoidance remains enabled.
-                        .ignoresSafeArea(.container)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,12 +149,29 @@ struct PadAppShell: View {
         }
     }
 
-    private var phoneTabs: PadPhoneTabs<PadResidentTabPage> {
-        PadPhoneTabs(navigation: navigation, visibleTabs: tabPreferences.visibleTabs,
-                     selection: navigation.selection, secondaryTab: navigation.secondaryTab,
-                     isBarHidden: keyboardViewport.isVisible ||
-                        (tab == .workspace && !navigation.compactWorkspaceIsRoot),
-                     page: tabPage)
+    private var phoneTabs: some View {
+        let hidden = keyboardViewport.isVisible || (tab == .workspace && !navigation.compactWorkspaceIsRoot)
+        let tabs = tabPreferences.visibleTabs
+        return VStack(spacing: 0) {
+            PadPhoneTabs(navigation: navigation, visibleTabs: tabs,
+                         selection: navigation.selection, secondaryTab: navigation.secondaryTab, page: tabPage)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: hidden ? [.top, .bottom] : .top)
+            // Keep the selector's presentation owner alive when its search
+            // field brings up the keyboard. Hidden chrome takes no layout space.
+            HStack(spacing: 8) {
+                PadPhoneTabBar(navigation: navigation, tabs: tabs, selection: navigation.selection)
+                    .frame(maxWidth: .infinity)
+                PadPhoneDeviceButton(connection: connection).fixedSize()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(height: hidden ? 0 : nil)
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+        }
     }
 
     private func tabPage(_ page: PadTab) -> PadResidentTabPage {
@@ -198,6 +211,11 @@ struct PadAppShell: View {
         }
         .onChange(of: tab) {
             if scenePhase == .active { controls.activate(navigation.secondaryTab ?? tab, connection: connection) }
+        }
+        .onChange(of: connection.showsCurrentDevice) { _, included in
+            if included && scenePhase == .active {
+                controls.activate(navigation.secondaryTab ?? tab, connection: connection)
+            }
         }
         .onChange(of: workspace.controlRevision) {
             if !workspace.controlPages.isEmpty { controls.apply(workspace.controlPages) }
@@ -482,7 +500,8 @@ private struct PadResidentTabPage: View {
                 openTab: open)
                 .environment(controls)
         case .automations, .worktrees:
-            PadControlView(tab: page, connection: connection, store: controls, openSession: openSession)
+            PadControlView(tab: page, connection: connection, store: controls, openSession: openSession,
+                           active: active && navigation.scenePhase == .active)
         case .resources:
             ResourceBrowser(focus: $navigation.resourceFocus, active: active,
                 connected: connection.connected, projects: workspace.projects.map { ($0.id, $0.displayName) },
@@ -507,7 +526,93 @@ private struct PadResidentTabPage: View {
     }
 }
 
-/// UIKit owns the native selection lens, safe area and tab transitions. Cached
+struct PadPhoneDeviceEmptyState: View {
+    let connection: PadConnection
+
+    var body: some View {
+        if connection.discoveringSharedHosts {
+            ProgressView().accessibilityLabel("正在读取所选设备")
+        } else {
+            Text("所选设备暂不可用，可在底部选择其他设备。")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct PadPhoneDeviceButton: View {
+    let connection: PadConnection
+
+    var body: some View {
+        if let scope = connection.phoneScope {
+            let options = connection.workspaceDevices.map { device in
+                let detail: String
+                switch device.route {
+                case .current: detail = "当前主机"
+                case .paired(_, let fallback): detail = fallback == nil ? "已配对" : "已配对 · 可转接"
+                case .relay(let host): detail = host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"
+                }
+                return GlobalDeviceOption(id: device.id, name: device.name,
+                    symbol: device.supportsManagement ? "desktopcomputer" : "network", detail: detail)
+            }
+            GlobalDeviceSelector(devices: options, selection: Binding(
+                get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
+            ), compact: false)
+            .accessibilityIdentifier("phone-device-selector")
+        }
+    }
+}
+
+/// A standalone native tab bar can share one layout row with a non-tab button.
+/// The resident controller below owns the pages but never draws a second bar.
+private struct PadPhoneTabBar: UIViewRepresentable {
+    let navigation: PadMobileNavigation
+    let tabs: [PadTab]
+    let selection: PadTab
+
+    func makeCoordinator() -> Coordinator { Coordinator(navigation: navigation) }
+
+    func makeUIView(context: Context) -> UITabBar {
+        let bar = UITabBar()
+        bar.delegate = context.coordinator
+        bar.tintColor = .label
+        bar.itemPositioning = .fill
+        bar.accessibilityIdentifier = "phone-tab-bar"
+        return bar
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITabBar, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: 56))
+        return CGSize(width: width, height: max(56, size.height))
+    }
+
+    func updateUIView(_ bar: UITabBar, context: Context) {
+        if context.coordinator.tabs != tabs {
+            context.coordinator.tabs = tabs
+            bar.setItems(tabs.map { tab in
+                let item = UITabBarItem(title: tab.title, image: UIImage(systemName: tab.symbol), tag: tab.rawValue)
+                item.accessibilityIdentifier = "tab-\(tab.rawValue)"
+                return item
+            }, animated: false)
+        }
+        let selected = tabs.contains(selection) ? selection : .workspace
+        if bar.selectedItem?.tag != selected.rawValue {
+            bar.selectedItem = bar.items?.first { $0.tag == selected.rawValue }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, UITabBarDelegate {
+        let navigation: PadMobileNavigation
+        var tabs: [PadTab] = []
+        init(navigation: PadMobileNavigation) { self.navigation = navigation }
+        func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
+            guard let tab = PadTab(rawValue: item.tag), tabs.contains(tab), navigation.selection != tab else { return }
+            navigation.selection = tab
+        }
+    }
+}
+
+/// UIKit owns tab transitions. Cached
 /// hosts also retain temporarily disabled pages; configuration never rebuilds
 /// a message timeline, navigation stack, Detail state or network subscription.
 private final class PadPhoneTabController: UITabBarController {
@@ -524,7 +629,6 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
     let visibleTabs: [PadTab]
     let selection: PadTab
     let secondaryTab: PadTab?
-    let isBarHidden: Bool
     @ViewBuilder let page: (PadTab) -> Page
 
     func makeCoordinator() -> Coordinator { Coordinator(navigation: navigation) }
@@ -533,16 +637,11 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
         let controller = PadPhoneTabController()
         controller.mode = .tabBar
         controller.view.tintColor = .systemIndigo
-        if UIDevice.current.userInterfaceIdiom == .phone { controller.tabBar.tintColor = .label }
-        controller.tabBarMinimizeBehavior = .never
         controller.view.backgroundColor = .clear
-        controller.delegate = context.coordinator
         controller.customizableViewControllers = []
         for tab in PadTab.allCases {
             let host = UIHostingController(rootView: page(tab))
             host.view.backgroundColor = .clear
-            host.tabBarItem = UITabBarItem(title: tab.title, image: UIImage(systemName: tab.symbol), tag: tab.rawValue)
-            host.tabBarItem.accessibilityIdentifier = "tab-\(tab.rawValue)"
             context.coordinator.hosts[tab] = host
         }
         context.coordinator.controller = controller
@@ -569,13 +668,11 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
         if let host = coordinator.hosts[selected], controller.selectedViewController !== host {
             controller.selectedViewController = host
         }
-        if controller.isTabBarHidden != isBarHidden {
-            controller.setTabBarHidden(isBarHidden, animated: controller.view.window != nil)
-        }
+        if !controller.isTabBarHidden { controller.setTabBarHidden(true, animated: false) }
         coordinator.reconcileSecondary()
     }
 
-    final class Coordinator: NSObject, UITabBarControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
         let navigation: PadMobileNavigation
         var hosts: [PadTab: UIHostingController<Page>] = [:]
         var visibleTabs: [PadTab] = []
@@ -584,15 +681,6 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
         private var transitioning = false
 
         init(navigation: PadMobileNavigation) { self.navigation = navigation }
-
-        func tabBarController(_ controller: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
-            controller.selectedViewController !== viewController
-        }
-
-        func tabBarController(_ controller: UITabBarController, didSelect viewController: UIViewController) {
-            guard let tab = PadTab(rawValue: viewController.tabBarItem.tag), navigation.selection != tab else { return }
-            navigation.selection = tab
-        }
 
         func reconcileSecondary() {
             guard let controller, !transitioning else { return }
@@ -626,6 +714,59 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
     }
 }
 
+struct PadPhoneAccountPage: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    var fromDevices = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var showDevices = false
+    @State private var signIn = CloudSignInSession()
+    @State private var loginTask: Task<Void, Never>?
+
+    private var retry: (() -> Void)? {
+        guard connection.cloudAccountNeedsRecovery else { return nil }
+        return { Task { await connection.retryCloudRestore() } }
+    }
+
+    var body: some View {
+        CorptieAccountView(
+            signedIn: connection.cloudSignedIn,
+            busy: connection.busy || connection.cloudSignInPreparing || connection.cloudAccountState == .restoring,
+            devices: connection.cloudSignedIn ? connection.cloudDevices : [],
+            currentDeviceID: connection.cloudSignedIn ? connection.cloudCurrentDeviceID : nil,
+            connectedDeviceID: connection.cloudSignedIn ? connection.connectedCloudMacID : nil,
+            signIn: {
+                guard loginTask == nil else { return }
+                if connection.cloudAccountState == .storageUnavailable {
+                    Task { await connection.retryCloudRestore() }
+                    return
+                }
+                loginTask = Task { @MainActor in
+                    defer { loginTask = nil }
+                    await signIn.signIn(connection)
+                }
+            },
+            signOut: { Task { await connection.signOutCloud() } },
+            manageDevices: {
+                if fromDevices { dismiss() } else { showDevices = true }
+            },
+            notice: connection.accountNotice,
+            retry: retry
+        )
+        .navigationTitle("我的账号")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .navigationDestination(isPresented: $showDevices) {
+            PadDeviceSettingsView(connection: connection, workspace: workspace,
+                                  fromAccount: true, disconnected: { showDevices = false })
+                .navigationTitle(PadSettingsTab.devices.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.visible, for: .navigationBar)
+        }
+        .onDisappear { loginTask?.cancel(); loginTask = nil }
+    }
+}
+
 enum PadNavigationColors {
     static let accent = Color.indigo
     static let selection = Color.indigo.opacity(0.14)
@@ -649,7 +790,7 @@ private struct PadSettingsView: View {
     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
     private var compact: Bool {
-        PadSettingsNavigationPolicy.usesStack(isCompactWidth: horizontalSizeClass == .compact)
+        phone || PadSettingsNavigationPolicy.usesStack(isCompactWidth: horizontalSizeClass == .compact)
     }
     private var visibleSettings: PadSettingsTab? {
         guard active else { return nil }
@@ -701,16 +842,16 @@ private struct PadSettingsView: View {
     private var phoneCategories: some View {
         List {
             Section {
-                NavigationLink(value: PadSettingsTab.devices) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "desktopcomputer").font(.title).frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(connection.connectedCloudMacName ?? connection.address)
-                                .font(.headline).lineLimit(1).truncationMode(.middle)
-                            Text("当前主机 · 查看配对信息").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.padding(.vertical, 6)
+                NavigationLink {
+                    PadPhoneAccountPage(connection: connection, workspace: workspace)
+                } label: {
+                    AccountIdentityLabel(signedIn: connection.cloudSignedIn, style: .settings,
+                                         needsLogin: connection.cloudNeedsLogin)
+                        .padding(.vertical, 6)
                 }
+                .buttonStyle(.corptieContainer)
+                .accessibilityHint("打开我的账号")
+                .accessibilityIdentifier("settings.account")
             }
             ForEach(PadSettingsGroup.allCases) { group in
                 Section(group.rawValue) {
@@ -1014,7 +1155,10 @@ private struct PadTabConfigurationView: View {
 private struct PadDeviceSettingsView: View {
     let connection: PadConnection
     let workspace: PadWorkspace
+    var fromAccount = false
     let disconnected: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    private var phone: Bool { connection.phoneScope != nil }
     @State private var cloudRevocation: CloudDevice?
 
     private struct Host: Identifiable {
@@ -1028,10 +1172,13 @@ private struct PadDeviceSettingsView: View {
     @State private var shareError: String?
     @State private var showDetails = false
     @State private var showAccount = false
+    @State private var showLogin = false
 
     var body: some View {
         Form {
-            Section("设备") {
+            Section(phone ? "当前主机与已配对设备" : "设备") {
+                // Management always uses the full authorized directory.
+                let devices = connection.workspaceDevices
                 let status = PadServerConnectionStatus.resolve(
                     hasPairing: connection.connected,
                     realtimeConnected: workspace.realtimeConnected,
@@ -1049,13 +1196,13 @@ private struct PadDeviceSettingsView: View {
                         }.disabled(connection.busy)
                     }
                 }
-                ForEach(PadPairedHosts.shared.addresses.keys.sorted().filter { !connection.connected || $0 != connection.serverID }, id: \.self) { id in
-                    if let address = PadPairedHosts.shared.addresses[id] {
-                        let shared = connection.sharedHosts.first { $0.id == UUID(uuidString: id) }
-                        let direct = id == connection.serverID ? connection : PadPairedHosts.shared.session(id: id, address: address)
+                ForEach(devices) { device in
+                    if case .paired(let id, let shared) = device.route {
+                        let address = device.name
+                        let direct = PadPairedHosts.shared.session(id: id, address: address)
                         let offline = direct.lanRouteUnreachable && shared == nil
                         ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对", routes: shared == nil ? [.lan] : [.lan, .relay],
-                                           state: offline ? .offline : .unknown) {
+                                           state: offline ? .offline : (phone ? nil : .unknown)) {
                             Button("设备详情") { inspectedHost = Host(id: id, address: address) }
                             if let shared {
                                 Button("经网关浏览目录") { sharedDirectory = shared }
@@ -1064,19 +1211,25 @@ private struct PadDeviceSettingsView: View {
                         }
                     }
                 }
-                ForEach(connection.sharedHosts.filter { shared in
-                    !PadPairedHosts.shared.addresses.keys.contains { UUID(uuidString: $0) == shared.id }
-                }) { shared in
-                    ConnectedDeviceRow(shared.name, status: "经由 " + (connection.connectedCloudMacName ?? connection.address),
-                                       route: .relay, state: .unknown) {
-                        Button("浏览项目目录") { sharedDirectory = shared }
-                        Button("移除转接路径…", role: .destructive) { removingShare = shared }
+                ForEach(devices) { device in
+                    if case .relay(let shared) = device.route {
+                        ConnectedDeviceRow(shared.name, status: "经由 " + (connection.connectedCloudMacName ?? connection.address),
+                                           route: .relay, state: phone ? nil : .unknown) {
+                            Button("浏览项目目录") { sharedDirectory = shared }
+                            Button("移除转接路径…", role: .destructive) { removingShare = shared }
+                        }
                     }
                 }
                 if let shareError { Text(shareError).foregroundStyle(.secondary) }
                 Menu("连接新设备") {
                     Button("局域网配对…") { pairing = PadConnection(additionalHost: true) }
-                    Button("通过 Cloud 账号连接…") { showAccount = true }
+                    if phone && !connection.cloudSignedIn {
+                        Button("前往我的账号登录") {
+                            if fromAccount { dismiss() } else { showLogin = true }
+                        }
+                    } else {
+                        Button("通过 Cloud 账号连接…") { showAccount = true }
+                    }
                 }
                 .corptieMenuStyle()
             }
@@ -1091,33 +1244,28 @@ private struct PadDeviceSettingsView: View {
                     }.id(connection.automationNotificationScope)
                 }
             }
-            DisclosureGroup("连接与账号", isExpanded: $showAccount) {
+            if phone {
                 if connection.cloudSignedIn {
-                    let candidates = connection.cloudDevices.filter {
-                        $0.revokedAt == nil && $0.id != connection.cloudCurrentDeviceID
-                    }
-                    ForEach(candidates) { device in
-                        CloudDeviceRow(device: device, isCurrentDevice: false,
-                            isConnected: connection.connectedThroughCloud && connection.connectedCloudMacID == device.id && workspace.realtimeConnected,
-                            hasDuplicateName: candidates.filter { $0.displayName == device.displayName }.count > 1,
-                            busy: connection.busy,
-                            connect: device.kind == .mac ? { Task { await connection.connectCloud(to: device) } } : nil,
-                            remove: { cloudRevocation = device })
-                    }
-                    if !connection.cloudNotice.isEmpty { Text(connection.cloudNotice).foregroundStyle(.secondary) }
-                    Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
-                        .buttonStyle(.corptieRow)
-                    Button("退出 Cloud 账号", role: .destructive) {
-                        Task {
-                            await connection.signOutCloud()
-                            disconnected()
-                        }
-                    }.buttonStyle(.corptieRow).disabled(connection.busy)
+                    DisclosureGroup("Cloud 设备", isExpanded: $showAccount) { cloudDeviceRows }
                 }
-                if !connection.cloudSignedIn {
-                    NavigationLink("登录 Corptie Cloud") { PairingView(connection: connection, cloudOnly: true) }
+            } else {
+                DisclosureGroup("连接与账号", isExpanded: $showAccount) {
+                    if connection.cloudSignedIn {
+                        cloudDeviceRows
+                        Button("退出 Cloud 账号", role: .destructive) {
+                            Task {
+                                await connection.signOutCloud()
+                                disconnected()
+                            }
+                        }.buttonStyle(.corptieRow).disabled(connection.busy)
+                    } else {
+                        NavigationLink("登录 Corptie Cloud") { PairingView(connection: connection, cloudOnly: true) }
+                    }
                 }
             }
+        }
+        .navigationDestination(isPresented: $showLogin) {
+            PadPhoneAccountPage(connection: connection, workspace: workspace, fromDevices: true)
         }
         .sheet(isPresented: Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } })) {
             if let pairing { PairingView(connection: pairing, addingLANHost: true) }
@@ -1155,6 +1303,24 @@ private struct PadDeviceSettingsView: View {
             CloudDeviceRemovalMessage(device: device,
                 disconnectsCurrentMac: device.id == connection.connectedCloudMacID)
         }
+    }
+
+    @ViewBuilder private var cloudDeviceRows: some View {
+        let candidates = connection.cloudDevices.filter {
+            $0.revokedAt == nil && $0.id != connection.cloudCurrentDeviceID
+        }
+        let counts = Dictionary(grouping: candidates, by: \.displayName)
+        ForEach(candidates) { device in
+            CloudDeviceRow(device: device, isCurrentDevice: false,
+                isConnected: connection.connectedThroughCloud && connection.connectedCloudMacID == device.id && workspace.realtimeConnected,
+                hasDuplicateName: (counts[device.displayName]?.count ?? 0) > 1,
+                busy: connection.busy,
+                connect: device.kind == .mac ? { Task { await connection.connectCloud(to: device) } } : nil,
+                remove: { cloudRevocation = device })
+        }
+        if !connection.cloudNotice.isEmpty { Text(connection.cloudNotice).foregroundStyle(.secondary) }
+        Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
+            .buttonStyle(.corptieRow)
     }
 }
 

@@ -17,7 +17,8 @@ struct CorptieMobileApp: App {
         #endif
     }
     @UIApplicationDelegateAdaptor(PadAppDelegate.self) private var appDelegate
-    @State private var connection = PadConnection()
+    @State private var connection = PadConnection(
+        phoneScope: UIDevice.current.userInterfaceIdiom == .phone ? PadPhoneDeviceScope() : nil)
     private var runsIsolatedNativeTests: Bool {
         #if DEBUG
         ProcessInfo.processInfo.environment["CORPTIE_NATIVE_LAYOUT_TESTS"] == "1"
@@ -33,7 +34,10 @@ struct CorptieMobileApp: App {
         #endif
     }
     private var otherPairedHostIDs: [String] {
-        PadPairedHosts.shared.addresses.keys.filter { $0 != connection.serverID }.sorted()
+        connection.workspaceDevices.compactMap {
+            if case .paired(let id, _) = $0.route { return id }
+            return nil
+        }
     }
     var body: some Scene {
         WindowGroup {
@@ -89,7 +93,7 @@ private struct PadOfflineProjects: View {
                     } else {
                         Button("连接设备") { pairing = true }.buttonStyle(.corptieAction)
                     }
-                    ForEach(hostIDs, id: \.self) { id in
+                    ForEach(hostIDs.filter { primary.includesDevice($0) }, id: \.self) { id in
                         if let address = PadPairedHosts.shared.addresses[id] {
                             PadPairedHostProjects(hostID: id, address: address, query: "", sort: .standard,
                                 grouped: true, active: scenePhase == .active, gateway: primary, relayHost: nil)
@@ -99,6 +103,9 @@ private struct PadOfflineProjects: View {
                 }.padding()
             }
             .navigationTitle("项目")
+            .safeAreaInset(edge: .bottom, alignment: .trailing) {
+                if primary.phoneScope != nil { PadPhoneDeviceButton(connection: primary).padding(.horizontal) }
+            }
             .sheet(isPresented: $pairing) { PairingView(connection: primary) }
         }
     }
@@ -315,24 +322,7 @@ struct PairingView: View {
         guard cloudLoginTask == nil else { return }
         cloudLoginTask = Task { @MainActor in
             defer { cloudLoginTask = nil }
-            do {
-                let url = try await connection.prepareCloudSignIn()
-                try Task.checkCancellation()
-                cloudSignIn.start(url: url) { result in
-                switch result {
-                case .success(let callback):
-                    Task { await connection.completeCloudSignIn(callback: callback, deviceName: UIDevice.current.name) }
-                case .failure(let error as ASWebAuthenticationSessionError) where error.code == .canceledLogin:
-                    connection.cancelCloudSignIn()
-                case .failure:
-                    connection.cancelCloudSignIn()
-                    connection.cloudNotice = "Cloud 登录未完成，请重试。"
-                }
-                }
-            } catch is CancellationError { }
-            catch {
-                connection.cloudNotice = PadConnection.explainCloudSignIn(error)
-            }
+            await cloudSignIn.signIn(connection)
         }
     }
 
@@ -351,6 +341,7 @@ struct PairingView: View {
 }
 
 private enum CompactWorkspacePage: Hashable {
+    case account
     case conversation(String)
     case detail(String)
 }
@@ -397,7 +388,7 @@ struct WorkspaceView: View {
                         openCompactSession(id)
                     })
                     .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
-            } else if PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
+            } else if connection.phoneScope == nil, PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
                 isRegularWidth: horizontalSizeClass == .regular,
                 width: geometry.size.width
             ) {
@@ -433,7 +424,7 @@ struct WorkspaceView: View {
             }
         }
         .toolbar(removing: .sidebarToggle)
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(compactPath.first == .account ? .visible : .hidden, for: .navigationBar)
         // Same trigger set as macOS `markOpenedSessionRead`: open, scene active, new agent output.
         .onChange(of: readAcknowledgementKey, initial: true) {
             workspace.acknowledgeOpenedSession(connection, isActive: scenePhase == .active)
@@ -517,6 +508,8 @@ struct WorkspaceView: View {
                 .padWorkspaceNavigationBackground()
                 .navigationDestination(for: CompactWorkspacePage.self) { page in
                     switch page {
+                    case .account:
+                        PadPhoneAccountPage(connection: connection, workspace: workspace)
                     case .conversation(let id):
                         ConversationView(connection: connection, workspace: workspace, sessionID: id,
                             messageImages: messageImages,
@@ -539,7 +532,7 @@ struct WorkspaceView: View {
                     }
                 }
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(compactPath.first == .account ? .visible : .hidden, for: .navigationBar)
         .accessibilityIdentifier("compact-workspace")
         .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
             if UIDevice.current.userInterfaceIdiom == .phone {
@@ -554,6 +547,7 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: workspace.selection) { _, id in
+            guard compactPath.first != .account else { return }
             guard let id else { compactPath = []; return }
             guard compactPath.last != .conversation(id), compactPath.last != .detail(id) else { return }
             compactPath = [.conversation(id)]
@@ -613,7 +607,10 @@ struct WorkspaceView: View {
                 if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
                 if case .createChat = route { showCreation(nil) } else { entityRoute = route }
-        }, focusedProject: focusedProject, unpinnedTabs: unpinnedTabs, openTab: openTab)
+        }, focusedProject: focusedProject, unpinnedTabs: unpinnedTabs, openTab: openTab,
+            openAccount: { compactPath.append(.account) },
+            otherDevices: focusedProject == nil && !connection.additionalHost
+                ? connection.visibleWorkspaceDevices.filter { $0.route != .current } : [])
         .disabled(connection.busy)
         .safeAreaInset(edge: .top, spacing: 0) {
             if !commands.notice.isEmpty {
