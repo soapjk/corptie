@@ -208,6 +208,9 @@ final class RemoteProjectFlowTests: XCTestCase {
         XCTAssertNotNil(directory.discoveryError)
         XCTAssertEqual(directory.selection.ids, [host.id])
         XCTAssertFalse(directory.includesLocal)
+        directory.selectDevices([host.id, DesktopProjectDirectory.localID])
+        XCTAssertEqual(DesktopProjectDirectory(defaults: defaults).selection.ids, [host.id, DesktopProjectDirectory.localID])
+        directory.selectDevices([host.id])
         await directory.discover {
             XCTAssertEqual(directory.selection.ids, [host.id])
             return [host, other]

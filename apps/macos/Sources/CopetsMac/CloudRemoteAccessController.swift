@@ -192,6 +192,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         guard !busy, !restoring else { return }
         busy = true
         accountNotice = nil
+        var installedNewLogin = false
         defer { busy = false }
         do {
             let configuration = try Self.configuration()
@@ -215,6 +216,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             stopAgent()
             restored = true
             try install(next, generation: savedGeneration, configuration: configuration)
+            installedNewLogin = true
             enabled = true
             CorptieAppEnvironment.userDefaults.set(true, forKey: "cloudRemoteAccessEnabled")
             try await registerAndLoad(next, configuration: configuration)
@@ -224,7 +226,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             status = "Cloud 登录已取消"
             accountNotice = status
         } catch {
-            if signedIn && enabled {
+            if installedNewLogin && enabled {
                 if requireLoginIfExpired(error) { return }
                 status = "账号已登录，设备注册未完成，正在自动重试…"
                 startAgent()
