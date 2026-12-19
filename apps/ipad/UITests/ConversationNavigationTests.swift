@@ -1,6 +1,27 @@
 import XCTest
+import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
+    @MainActor
+    func testPhoneWorkbenchExposesLayoutAndSortTogetherAboveTheTabBar() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        let create = app.buttons["project-outline-create"]
+        guard create.waitForExistence(timeout: 10) else { throw XCTSkip("Requires a paired workspace") }
+        let options = app.buttons["project-outline-view"]
+        XCTAssertTrue(options.isHittable)
+        XCTAssertGreaterThan(options.frame.minY, create.frame.maxY)
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.exists)
+        XCTAssertLessThanOrEqual(options.frame.maxY, tabs.frame.minY + 1)
+        options.tap()
+        for label in ["项目分组", "平铺卡片", "紧凑列表", "默认顺序", "消息时间", "名称"] {
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 3), label)
+        }
+        app.buttons["完成"].tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 3))
+    }
     @MainActor
     func testOutlinePlusOpensCreationComposerDirectly() throws {
         let app = XCUIApplication()

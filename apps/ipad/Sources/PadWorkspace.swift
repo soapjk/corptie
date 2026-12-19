@@ -412,8 +412,9 @@ struct PadMentionMenuPlacement {
 typealias PadOutlineSort = ProjectOutlineSort
 
 extension ProjectOutlineSort {
-    func projects(_ items: [ClientProject], latestSessionActivity: [String: String] = [:]) -> [ClientProject] {
-        ordered(items, id: { $0.id }, title: { $0.name }, updatedAt: { $0.updatedAt },
+    func projects(_ items: [ClientProject], latestSessionActivity: [String: String] = [:],
+                  formalMessagesOnly: Bool = false) -> [ClientProject] {
+        ordered(items, id: { $0.id }, title: { $0.name }, updatedAt: { formalMessagesOnly ? "" : $0.updatedAt },
                 activityAt: { latestSessionActivity[$0.id] })
     }
     func tasks(_ items: [ClientTask], latestSessionActivity: [String: String] = [:],
@@ -1297,22 +1298,34 @@ final class PadWorkspace {
             if capabilities?.composer == false { composerConfiguration = nil }
         }
     }
-    @ObservationIgnored var lastOpenedMobileTaskID: String?
-    @ObservationIgnored var lastOpenedMobileTaskScope: String?
+    private(set) var lastOpenedMobileTaskID: String?
+    private var lastOpenedMobileTaskScope: String?
 
-    func rememberOpenedMobileTask(_ connection: PadConnection, sessionID: String) {
-        guard let task = tasks.first(where: {
-            $0.logicalSessionId != nil && sessionIDByTaskID[$0.id] == sessionID
-        }) else { return }
-        lastOpenedMobileTaskID = task.id
-        lastOpenedMobileTaskScope = connection.serverID + "|" + (connection.deviceID ?? "")
+    // Persist only the task ID. A new inventory must resolve its current, authorized session.
+    func restoreMobileTask(_ connection: PadConnection, defaults: UserDefaults) {
+        let scope = connection.serverID + "|" + (connection.deviceID ?? "")
+        guard scope != lastOpenedMobileTaskScope else { return }
+        lastOpenedMobileTaskScope = scope
+        lastOpenedMobileTaskID = connection.serverID.isEmpty || (connection.deviceID ?? "").isEmpty
+            ? nil : defaults.string(forKey: "corptie.phone.lastTask." + scope)
+    }
+
+    func rememberOpenedMobileTask(_ connection: PadConnection, sessionID: String, defaults: UserDefaults? = nil) {
+        guard let taskID = sessionsByID[sessionID]?.taskId, sessionIDByTaskID[taskID] == sessionID else { return }
+        let scope = connection.serverID + "|" + (connection.deviceID ?? "")
+        guard lastOpenedMobileTaskID != taskID || lastOpenedMobileTaskScope != scope else { return }
+        lastOpenedMobileTaskID = taskID
+        lastOpenedMobileTaskScope = scope
+        if !connection.serverID.isEmpty, connection.deviceID?.isEmpty == false {
+            defaults?.set(taskID, forKey: "corptie.phone.lastTask." + scope)
+        }
     }
 
     func previousMobileTaskSession(_ connection: PadConnection) -> String? {
         guard lastOpenedMobileTaskScope == connection.serverID + "|" + (connection.deviceID ?? ""),
-              let taskID = lastOpenedMobileTaskID,
-              let task = tasks.first(where: { $0.id == taskID }), task.deletionStatus == nil,
-              task.logicalSessionId != nil, let sessionID = activitySession(for: task)?.id else { return nil }
+              let taskID = lastOpenedMobileTaskID, let sessionID = sessionIDByTaskID[taskID],
+              let task = tasks.first(where: { $0.id == taskID }), !task.archived, task.deletionStatus == nil,
+              task.logicalSessionId != nil, activitySession(for: task)?.id == sessionID else { return nil }
         return sessionID
     }
     var capabilityRefreshRevision = 0
@@ -1424,6 +1437,15 @@ final class PadWorkspace {
         let raw = recordedFormalMessageActivityBySession[sessionID] ?? ""
         let normalized = recordedFormalMessageActivityBySession[normalizedSessionID(sessionID)] ?? ""
         return max(raw, normalized)
+    }
+
+    func phoneMessageTime(_ session: ClientSession) -> String {
+        max(effectiveRecordedFormalMessageActivity(for: session.id), session.lastMessageAt ?? "")
+    }
+
+    func orderedPhoneSessions(_ items: [ClientSession], sort: PadOutlineSort) -> [ClientSession] {
+        sort.ordered(items, id: { $0.id }, title: { $0.title }, updatedAt: { _ in "" },
+                     activityAt: { phoneMessageTime($0) })
     }
 
     func recordFormalMessageActivity(sessionID: String, messages: [ClientMessage]) {

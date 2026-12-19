@@ -21,11 +21,13 @@ enum PadOutlineMetrics {
 /// Keep content insets inside the primary button and all feedback outside it.
 struct PadSessionListRow: ViewModifier {
     static let titleInset = TaskActivityIndicator.size + ProjectOutlineMetrics.rowSpacing
+    static let avatarSize: CGFloat = 38
     let grouped: Bool
     let selected: Bool
     let showsSeparator: Bool
     var tablet = false
     var depth = 0
+    var showsProjectAvatar = false
     @Environment(\.pixelLength) private var pixelLength
 
     private var leading: CGFloat {
@@ -53,7 +55,8 @@ struct PadSessionListRow: ViewModifier {
                     Rectangle()
                         .fill(.primary.opacity(0.15))
                         .frame(height: pixelLength)
-                        .padding(.leading, leading + Self.titleInset)
+                        .padding(.leading, leading + (showsProjectAvatar
+                            ? Self.avatarSize + ProjectOutlineMetrics.rowSpacing : Self.titleInset))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

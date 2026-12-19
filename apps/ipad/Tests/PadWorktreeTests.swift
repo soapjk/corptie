@@ -379,6 +379,25 @@ struct PadWorktreeTests {
         #expect(PadWorktreePlanScope.custom.candidates(in: inventory, targetID: "gone").isEmpty)
     }
 
+    @Test func phoneWorktreesKeepDirtyAndConflictingMergedBranchesVisibleWithTasks() throws {
+        func tree(_ id: String, main: Bool = false, dirty: Bool = false, conflict: Bool = false,
+                  missing: Bool = false, pending: Bool = false) throws -> ClientManagedWorktree {
+            let fields: [String: Any] = [
+                "worktreeId": id, "path": "/repo/" + id, "isMain": main, "isLocked": false,
+                "availability": missing ? "missing" : "available", "isDetached": false,
+                "dirty": dirty, "state": "active", "changedFiles": [], "mergedIntoMain": true,
+                "conflictFiles": conflict ? ["A.swift"] : [], "pendingIntegration": pending, "associations": []
+            ]
+            return try JSONDecoder().decode(ClientManagedWorktree.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let groups = try PhoneWorktreeGroups([
+            tree("main", main: true), tree("clean"), tree("modified", dirty: true),
+            tree("conflict", conflict: true), tree("missing", missing: true), tree("pending", pending: true)
+        ])
+        #expect(groups.roots.map(\.id) == ["main"])
+        #expect(groups.tasks.map(\.id) == ["modified", "conflict", "pending"])
+        #expect(groups.merged.map(\.id) == ["clean"])
+    }
     @Test func individualOperationUsesStateAwareDefaultsAndRequiresExplicitProtectionDecision() throws {
         let json = #"{"worktreeId":"source","path":"/repo/source","isMain":false,"availability":"available","branchName":"source","isDetached":false,"isLocked":false,"state":"readyToMerge","dirty":true,"changedFiles":["secret.txt"],"conflictFiles":[],"mergedIntoMain":false,"synchronizedWithMain":false,"pendingIntegration":true,"associations":[]}"#
         let protectionJSON = #"{"repositoryRoot":"/repo/source","requiresDecision":true,"protectedPaths":["secret.txt"],"suggestedIgnorePatterns":["secret.txt"],"warningEnabled":true}"#

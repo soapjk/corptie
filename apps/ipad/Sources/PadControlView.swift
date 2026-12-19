@@ -8,6 +8,8 @@ struct PadControlView: View {
     @Bindable var store: PadControlStore
     let openSession: (String) -> Void
     @State private var preferredCompactColumn = NavigationSplitViewColumn.sidebar
+    @State private var selectedDay: Date?
+    private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var selection: Binding<PadControlSelection?> {
         Binding(get: { store.routes[tab] }, set: { value in
             store.routes[tab] = value
@@ -15,34 +17,46 @@ struct PadControlView: View {
         })
     }
     var body: some View {
+        if isPhone && tab == .worktrees {
+            phoneRepositories
+        } else {
+            controlPages
+        }
+    }
+
+    private var controlPages: some View {
         NavigationSplitView(preferredCompactColumn: $preferredCompactColumn) {
             ScrollViewReader { proxy in
             List(selection: selection) {
-                ForEach(tab.resources, id: \.self) { kind in
-                    Section(kind == .skills ? "Skills" : tab.title) {
-                        if let error = store.errors[kind] {
-                            Text(error).font(.footnote).foregroundStyle(.secondary)
-                        }
-                        let visibleItems = store.visibleItems(kind)
-                        ForEach(visibleItems) { item in
-                            NavigationLink(value: PadControlSelection(kind: kind, id: item.id)) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.name)
-                                    if let status = item.status ?? item.availability {
-                                        Text(PadControlPresentation.status(status)).font(.caption).foregroundStyle(.secondary)
+                if isPhone && tab == .automations {
+                    phoneAgenda(store.visibleItems(.automations))
+                } else {
+                    ForEach(tab.resources, id: \.self) { kind in
+                        Section(kind == .skills ? "Skills" : tab.title) {
+                            if let error = store.errors[kind] {
+                                Text(error).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            let visibleItems = store.visibleItems(kind)
+                            ForEach(visibleItems) { item in
+                                NavigationLink(value: PadControlSelection(kind: kind, id: item.id)) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.name)
+                                        if let status = item.status ?? item.availability {
+                                            Text(PadControlPresentation.status(status)).font(.caption).foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
+                                .id(PadControlSelection(kind: kind, id: item.id))
                             }
-                            .id(PadControlSelection(kind: kind, id: item.id))
-                        }
-                        if store.loading.contains(kind) { ProgressView().accessibilityLabel("正在同步") }
-                        else if visibleItems.isEmpty, store.items[kind] != nil, store.errors[kind] == nil {
-                            Text("暂无内容").foregroundStyle(.secondary)
-                        }
-                        if store.cursors[kind] != nil {
-                            Button("加载更多") { Task { await store.refresh(kind, connection: connection, more: true) } }
-                                .buttonStyle(.corptieRow)
-                                .disabled(store.loading.contains(kind))
+                            if store.loading.contains(kind) { ProgressView().accessibilityLabel("正在同步") }
+                            else if visibleItems.isEmpty, store.items[kind] != nil, store.errors[kind] == nil {
+                                Text("暂无内容").foregroundStyle(.secondary)
+                            }
+                            if store.cursors[kind] != nil {
+                                Button("加载更多") { Task { await store.refresh(kind, connection: connection, more: true) } }
+                                    .buttonStyle(.corptieRow)
+                                    .disabled(store.loading.contains(kind))
+                            }
                         }
                     }
                 }
@@ -52,6 +66,7 @@ struct PadControlView: View {
             }
             .onChange(of: store.automationNavigationRevision) { _, _ in
                 if tab == .automations, let route = selection.wrappedValue {
+                    selectedDay = nil
                     proxy.scrollTo(route, anchor: .center)
                 }
             }
@@ -90,6 +105,139 @@ struct PadControlView: View {
         }
     }
 
+    @ViewBuilder private var phoneRepositories: some View {
+        let repositories = store.visibleItems(.repositories)
+        let requested = selection.wrappedValue?.id
+        NavigationStack {
+            if let item = requested == nil ? repositories.first : repositories.first(where: { $0.id == requested }) {
+                PadWorktreeManagementView(repository: item, connection: connection, manager: store.worktrees,
+                                          openSession: openSession, phoneStore: store)
+                    .id(item.id)
+                    .onAppear {
+                        if selection.wrappedValue == nil {
+                            selection.wrappedValue = PadControlSelection(kind: .repositories, id: item.id)
+                        }
+                    }
+            } else {
+                List {
+                    if let error = store.errors[.repositories] { Text(error).foregroundStyle(.red) }
+                    if store.loading.contains(.repositories) { ProgressView() }
+                    else if repositories.isEmpty { Text("暂无可用仓库").foregroundStyle(.secondary) }
+                    else if requested != nil { Text("所选仓库不在当前列表中").foregroundStyle(.secondary) }
+                    ForEach(repositories) { item in
+                        Button(item.name) { selection.wrappedValue = .init(kind: .repositories, id: item.id) }
+                            .buttonStyle(.corptieRow)
+                    }
+                    if store.cursors[.repositories] != nil {
+                        Button("加载更多") { Task { await store.refresh(.repositories, connection: connection, more: true) } }
+                            .buttonStyle(.corptieRow).disabled(store.loading.contains(.repositories))
+                    }
+                }
+                .navigationTitle("Worktree")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("刷新", systemImage: "arrow.clockwise") {
+                            Task { await store.refresh(.repositories, connection: connection) }
+                        }.buttonStyle(.corptieInline)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func phoneAgenda(_ items: [ClientControlItem]) -> some View {
+        let agenda = PhoneAutomationAgenda(items)
+        let filtered = selectedDay.flatMap { agenda.scheduled[$0] == nil ? nil : $0 }
+        if let error = store.errors[.automations] { Text(error).font(.footnote).foregroundStyle(.red) }
+        if !agenda.dates.isEmpty {
+            weekStrip(agenda, filtered: filtered)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        ForEach(agenda.dates, id: \.self) { day in
+            if filtered == nil || filtered == day {
+                let title = day.formatted(.dateTime.month().day().weekday())
+                scheduleSection(Calendar.current.isDateInToday(day) ? "今天 · " + title : title,
+                                entries: agenda.scheduled[day] ?? [], symbol: "clock", timed: true)
+            }
+        }
+        if filtered == nil {
+            scheduleSection("等待触发", entries: agenda.waiting, symbol: "scope")
+            scheduleSection("已暂停", entries: agenda.paused, symbol: "pause.circle")
+            scheduleSection("其他计划", entries: agenda.other, symbol: "calendar")
+        }
+        if store.loading.contains(.automations) {
+            ProgressView().accessibilityLabel("正在同步")
+        } else if items.isEmpty, store.errors[.automations] == nil {
+            ContentUnavailableView("暂无自动化任务", systemImage: "calendar")
+        }
+        if store.cursors[.automations] != nil {
+            Button("加载更多") { Task { await store.refresh(.automations, connection: connection, more: true) } }
+                .buttonStyle(.corptieRow).disabled(store.loading.contains(.automations))
+        }
+    }
+
+    private func weekStrip(_ agenda: PhoneAutomationAgenda, filtered: Date?) -> some View {
+        let calendar = Calendar.autoupdatingCurrent
+        let today = calendar.startOfDay(for: .now)
+        let days = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+        return HStack(spacing: 0) {
+            ForEach(days, id: \.self) { day in
+                let available = agenda.scheduled[day] != nil
+                let selected = filtered == day
+                Button { selectedDay = selected ? nil : day } label: {
+                    VStack(spacing: 4) {
+                        Text(day, format: .dateTime.weekday(.narrow)).font(.caption)
+                        Text(day, format: .dateTime.day()).font(.headline.monospacedDigit())
+                        Circle().frame(width: 4, height: 4).opacity(available ? 1 : 0)
+                    }
+                    .padding(.vertical, 8).frame(maxWidth: .infinity)
+                    .foregroundStyle(selected ? Color(uiColor: .systemBackground) : Color.primary)
+                    .background(selected ? Color.primary : day == today ? Color.primary.opacity(0.08) : .clear, in: Capsule())
+                }
+                .buttonStyle(.corptieInline).disabled(!available)
+                .accessibilityLabel(day.formatted(date: .abbreviated, time: .omitted))
+                .accessibilityHint(selected ? "再次轻点显示全部计划" : "筛选当天的计划")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    @ViewBuilder private func scheduleSection(_ title: String, entries: [PhoneAutomationAgenda.Entry],
+                                              symbol: String, timed: Bool = false) -> some View {
+        if !entries.isEmpty {
+            Section {
+                ForEach(entries) { entry in
+                    let route = PadControlSelection(kind: .automations, id: entry.id)
+                    NavigationLink(value: route) {
+                        HStack(spacing: 14) {
+                            if timed, let time = entry.time {
+                                Text(time, style: .time).font(.headline.monospacedDigit()).fixedSize()
+                            } else {
+                                Image(systemName: entry.item.scheduleType == "processExit" ? "terminal" : symbol)
+                                    .frame(width: 34, height: 34)
+                                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(entry.item.name).font(.body.weight(.semibold)).lineLimit(2)
+                                HStack(spacing: 5) {
+                                    if let status = entry.item.status, status != "active" {
+                                        Text(PadControlPresentation.status(status))
+                                    }
+                                    if let type = entry.item.scheduleType {
+                                        Text(PadControlPresentation.status(type))
+                                    }
+                                    if entry.lastRunFailed { Text("上次失败").foregroundStyle(.red) }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 7)
+                    }.id(route)
+                }
+            } header: {
+                HStack { Text(title); Spacer(); Text("\(entries.count) 项") }
+            }
+        }
+    }
     @ViewBuilder private func detail(_ item: ClientControlItem, kind: ClientControlKind) -> some View {
         if kind == .repositories {
             PadWorktreeManagementView(repository: item, connection: connection,
@@ -97,17 +245,41 @@ struct PadControlView: View {
         } else {
             Form {
                 if kind == .automations {
-                    Section("计划任务") {
+                    if isPhone {
+                        Section {
+                            if item.status == "active", let next = item.nextRunAt,
+                               let date = ConversationTimestampText.date(from: next),
+                               item.scheduleType != "condition", item.scheduleType != "processExit" {
+                                Text(date, format: .dateTime.month().day().weekday()).foregroundStyle(.secondary)
+                                Text(date, style: .time).font(.largeTitle.bold().monospacedDigit())
+                            }
+                            Text(item.name).font(.title3.bold())
+                            if let description = item.description, !description.isEmpty {
+                                Text(description).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    Section(isPhone ? "执行安排" : "计划任务") {
                         if let status = item.status { LabeledContent("状态", value: PadControlPresentation.status(status)) }
                         if let type = item.scheduleType { LabeledContent("触发方式", value: PadControlPresentation.status(type)) }
                         if let time = item.nextRunAt { LabeledContent("下次触发", value: PadControlPresentation.date(time)) }
                         LabeledContent("到期", value: item.expiresAt.map { PadControlPresentation.date($0) }
                             ?? (item.scheduleType == "interval" ? "永久循环" : "不过期"))
-                        if let status = item.lastRunStatus { LabeledContent("最近执行", value: PadControlPresentation.status(status)) }
-                        if let id = item.sessionId { Button("进入目标会话") { openSession(id) }.buttonStyle(.corptieRow) }
+                        if let status = item.lastRunStatus {
+                            LabeledContent("最近执行", value: PadControlPresentation.status(status))
+                                .foregroundStyle(isPhone && ["failed", "error"].contains(status) ? Color.red : Color.primary)
+                        }
+                        if !isPhone, let id = item.sessionId { Button("进入目标会话") { openSession(id) }.buttonStyle(.corptieRow) }
+                    }
+                    if isPhone, let id = item.sessionId {
+                        Section("目标任务会话") {
+                            Button { openSession(id) } label: {
+                                Label("进入目标任务会话", systemImage: "bubble.left")
+                            }.buttonStyle(.corptieRow)
+                        }
                     }
                 }
-                if let description = item.description, !description.isEmpty {
+                if !isPhone || kind != .automations, let description = item.description, !description.isEmpty {
                     Section("描述") { Text(description).textSelection(.enabled) }
                 }
                 Section("信息") {
@@ -121,7 +293,8 @@ struct PadControlView: View {
                 Section { Text("此页当前支持浏览；编辑与管理操作暂需在 Mac 上完成。")
                     .font(.footnote).foregroundStyle(.secondary) }
             }
-            .navigationTitle(item.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(isPhone && kind == .automations ? "计划详情" : item.name)
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

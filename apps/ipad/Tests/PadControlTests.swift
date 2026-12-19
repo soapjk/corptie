@@ -10,6 +10,39 @@ import SwiftUI
 
 @Suite(.serialized) @MainActor
 struct PadControlTests {
+    @Test func phoneAgendaGroupsOnlyConfirmedRunTimesInLocalTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+        let items = try JSONDecoder().decode([ClientControlItem].self, from: Data("""
+        [
+          {"id":"later","name":"A","status":"active","scheduleType":"interval","nextRunAt":"2026-12-19T06:00:00Z"},
+          {"id":"earlier","name":"B","status":"active","scheduleType":"once","nextRunAt":"2026-12-18T16:30:00Z","lastRunStatus":"failed"},
+          {"id":"pause","name":"C","status":"paused","nextRunAt":"2026-12-19T06:00:00Z"},
+          {"id":"condition","name":"D","status":"active","scheduleType":"condition","nextRunAt":"2026-12-19T09:00:00Z"},
+          {"id":"exit","name":"E","status":"active","scheduleType":"processExit"},
+          {"id":"invalid","name":"F","status":"active","nextRunAt":"invalid"},
+          {"id":"ended","name":"G","status":"completed","nextRunAt":"2026-12-19T06:00:00Z"}
+        ]
+        """.utf8))
+        let agenda = PhoneAutomationAgenda(items, calendar: calendar)
+        #expect(agenda.dates.count == 1)
+        let day = try #require(agenda.dates.first)
+        #expect(calendar.component(.day, from: day) == 19)
+        #expect(agenda.scheduled[day]?.map(\.id) == ["earlier", "later"])
+        #expect(agenda.scheduled[day]?.first?.lastRunFailed == true)
+        #expect(agenda.paused.map(\.id) == ["pause"])
+        #expect(agenda.waiting.map(\.id) == ["condition", "exit", "invalid"])
+        #expect(agenda.other.map(\.id) == ["ended"])
+        #expect(PhoneAutomationAgenda([]).dates.isEmpty)
+    }
+
+    @Test func phoneSettingsKeepAllDestinationsAndExistingTabletGroups() {
+        let tabs = PadSettingsGroup.allCases.flatMap(\.phoneTabs)
+        #expect(tabs.count == PadSettingsTab.allCases.count)
+        #expect(Set(tabs) == Set(PadSettingsTab.allCases))
+        #expect(PadSettingsGroup.management.phoneTabs.contains(.provider))
+        #expect(PadSettingsGroup.preferences.tabs.contains(.provider))
+    }
     @Test func shortcutFollowsSessionSelectionAndCanOpenATaskBeyondTheManagementPage() throws {
         let workspace = PadWorkspace()
         workspace.sessions = try JSONDecoder().decode([ClientSession].self, from: Data("""
@@ -171,15 +204,17 @@ struct PadControlTests {
     }
 
     @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
-        for (scheme, scale, grouped, tablet, titleEdge) in [
-            (ColorScheme.light, CGFloat(2), true, false, CGFloat(54)),
-            (.dark, 3, false, false, 30),
-            (.light, 2, true, true, 66)
+        for (scheme, scale, grouped, tablet, showsAvatar, titleEdge) in [
+            (ColorScheme.light, CGFloat(2), true, false, false, CGFloat(54)),
+            (.dark, 3, false, false, false, 30),
+            (.light, 2, true, true, false, 66),
+            (.dark, 3, false, false, true, 56)
         ] {
             let rows = VStack(spacing: 0) {
                 ForEach(0..<2) { index in
                     Color.clear.frame(height: 44)
-                        .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0, tablet: tablet))
+                        .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0,
+                                                    tablet: tablet, showsProjectAvatar: showsAvatar))
                 }
             }
             .frame(width: 180)
