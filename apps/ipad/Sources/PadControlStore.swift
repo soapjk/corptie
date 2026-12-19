@@ -64,6 +64,59 @@ struct PhoneAutomationAgenda {
 struct PadControlSelection: Hashable {
     let kind: ClientControlKind
     let id: String
+    var hostID: String? = nil
+}
+
+struct PadPhoneControlSource: Identifiable, Sendable {
+    let device: PadWorkspaceDevice
+    let connection: PadConnection
+    let store: PadControlStore
+    var id: String { device.id }
+    var hostID: String? { device.route == .current ? nil : device.id }
+
+    @MainActor func refresh(_ kind: ClientControlKind, more: Bool = false) async {
+        if hostID != nil {
+            await connection.connectIfNeeded()
+            guard !Task.isCancelled else { return }
+            guard connection.connected else {
+                store.errors[kind] = connection.lanConnectionNotice
+                return
+            }
+        }
+        await store.refresh(kind, connection: connection, more: more)
+    }
+}
+
+@MainActor
+struct PadPhoneControlScope {
+    let sources: [PadPhoneControlSource]
+    let restricted: [PadWorkspaceDevice]
+
+    init(connection: PadConnection, store: PadControlStore) {
+        let devices = connection.visibleWorkspaceDevices
+        restricted = devices.filter { !$0.supportsManagement }
+        sources = devices.compactMap { device in
+            switch device.route {
+            case .current: return PadPhoneControlSource(device: device, connection: connection, store: store)
+            case .paired(let serverID, _):
+                let paired = PadPairedHosts.shared.session(id: serverID, address: device.name)
+                return PadPhoneControlSource(device: device, connection: paired, store: paired.pairedControls())
+            case .relay: return nil
+            }
+        }
+    }
+
+    func refresh(_ kind: ClientControlKind, automatically: Bool) async {
+        await withTaskGroup(of: Void.self) { group in
+            for source in sources {
+                if automatically {
+                    // The current host already has a resident push subscription.
+                    guard source.hostID != nil, source.store.needsPairedRefresh(kind) else { continue }
+                }
+                group.addTask { await source.refresh(kind) }
+            }
+        }
+    }
 }
 
 enum PadTab: Int, CaseIterable, Identifiable {
@@ -186,7 +239,8 @@ final class PadTabPreferences {
 
 @MainActor @Observable
 final class PadControlStore {
-    var worktrees = PadWorktreeStore()
+    let worktrees: PadWorktreeStore
+    init(worktrees: PadWorktreeStore = PadWorktreeStore()) { self.worktrees = worktrees }
     var items: [ClientControlKind: [ClientControlItem]] = [:]
     private(set) var roleAvatars: [String: String] = [:]
     private(set) var roleNames: [String: String] = [:]
@@ -228,6 +282,12 @@ final class PadControlStore {
     private var active = false
     private var lastRefresh: [ClientControlKind: ContinuousClock.Instant] = [:]
     private var pushSynchronized = false
+
+    func needsPairedRefresh(_ kind: ClientControlKind) -> Bool {
+        guard !loading.contains(kind) else { return false }
+        guard let last = lastRefresh[kind], items[kind] != nil, errors[kind] == nil else { return true }
+        return last.duration(to: .now) >= .seconds(5)
+    }
 
     /// A task selected from a session can be outside the global page. Keep
     /// that one row available without moving the global pagination cursor.
@@ -296,6 +356,7 @@ final class PadControlStore {
         loading = []
     }
     private func schedule(_ connection: PadConnection) {
+        if (visibleTab == .automations || visibleTab == .worktrees) && !connection.showsCurrentDevice { return }
         guard active, worker == nil, activeResources.contains(where: { dirty.contains($0) }) else { return }
         let token = generation
         worker = Task { @MainActor in
@@ -313,6 +374,7 @@ final class PadControlStore {
                 } catch { return }
                 guard !Task.isCancelled, generation == token else { return }
                 guard activeResources.contains(kind) else { continue }
+                if (kind == .automations || kind == .repositories) && !connection.showsCurrentDevice { return }
                 await refresh(kind, connection: connection)
                 guard !Task.isCancelled, generation == token else { return }
                 // Avoid retry storms; explicit refresh / next event retries failed reads.

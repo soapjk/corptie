@@ -3,6 +3,62 @@ import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
+    func testPhoneAccountReturnsToWorkbenchAndSettingsHasItsOwnRoute() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        guard app.buttons["project-outline-create"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("Requires a paired workspace")
+        }
+        let account = app.buttons["workbench-account"]
+        XCTAssertTrue(account.isHittable)
+        XCTAssertGreaterThanOrEqual(account.frame.height, 44)
+        app.buttons["project-outline-search"].tap()
+        let field = app.textFields["搜索项目和会话"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("meeting")
+        account.tap()
+        let title = app.navigationBars["我的账号"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        title.buttons.firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertEqual(field.value as? String, "meeting")
+        app.buttons["关闭搜索"].tap()
+        let settings = app.buttons["tab-5"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 3))
+        settings.tap()
+        let row = app.descendants(matching: .any)["settings.account"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        title.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["settings.tab.devices"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testPhoneDeviceButtonIsOutsideConfiguredTabsAndKeepsSelection() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        guard app.buttons["project-outline-create"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("Requires a paired workspace")
+        }
+        let bar = app.tabBars["phone-tab-bar"]
+        let selector = app.descendants(matching: .any)["phone-device-selector"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        XCTAssertTrue(selector.isHittable)
+        XCTAssertTrue((2...5).contains(bar.buttons.count))
+        XCTAssertLessThanOrEqual(bar.frame.maxX, selector.frame.minX)
+        XCTAssertEqual(bar.frame.midY, selector.frame.midY, accuracy: 2)
+        XCTAssertFalse(bar.descendants(matching: .any)["phone-device-selector"].firstMatch.exists)
+        let workbench = bar.buttons["tab-0"]
+        XCTAssertTrue(workbench.isSelected)
+        selector.tap()
+        XCTAssertTrue(workbench.isSelected)
+    }
+
+    @MainActor
     func testPhoneWorkbenchOpensLayoutAndSortFromMoreMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
         let app = XCUIApplication()

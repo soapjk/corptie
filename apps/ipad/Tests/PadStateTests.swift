@@ -102,6 +102,139 @@ struct PadStateTests {
         #expect(restored.visibleTabs == PadTab.allCases)
     }
 
+    @Test func phoneDirectoryDeduplicatesByServerAndRetainsOnlyAuthorizedPaths() throws {
+        let current = UUID(), paired = UUID(), relay = UUID(), readOnly = UUID()
+        let fallback = ClientSharedHost(hostId: paired, name: "Same", scope: "workspace", principalId: UUID())
+        let shared = ClientSharedHost(hostId: relay, name: "Same", scope: "workspace", principalId: UUID())
+        let limited = ClientSharedHost(hostId: readOnly, name: "Directory")
+        let devices = PadWorkspaceDevice.directory(serverID: current.uuidString, name: "Current",
+            paired: [current.uuidString.lowercased(): "LAN", paired.uuidString: "Direct"],
+            shared: [ClientSharedHost(hostId: current, name: "Alias"), fallback, shared, shared, limited])
+        #expect(devices.count == 4)
+        #expect(devices.first?.id == current.uuidString.lowercased())
+        #expect(devices.first?.route == .current)
+        let direct = try #require(devices.first { $0.id == paired.uuidString.lowercased() })
+        #expect(direct.route == .paired(serverID: paired.uuidString, fallback: fallback))
+        #expect(direct.supportsManagement)
+        #expect(devices.filter(\.supportsManagement).count == 2)
+        #expect(devices.filter(\.canOpenSessions).count == 3)
+        #expect(devices.first { $0.id == readOnly.uuidString.lowercased() }?.canOpenSessions == false)
+        let activeKey = direct.sessionPageKey(gateway: "a", archived: false)
+        #expect(activeKey != direct.sessionPageKey(gateway: "a", archived: true))
+        #expect(activeKey != direct.sessionPageKey(gateway: "b", archived: false))
+        let nextGrant = ClientSharedHost(hostId: paired, name: "Same", scope: "workspace", principalId: UUID())
+        let updated = PadWorkspaceDevice(id: direct.id, name: direct.name,
+                                         route: .paired(serverID: paired.uuidString, fallback: nextGrant))
+        #expect(activeKey != updated.sessionPageKey(gateway: "a", archived: false))
+    }
+
+    @Test func phoneSelectionSurvivesTabsAndPartialDiscoveryUntilItsGatewayConfirmsRemoval() throws {
+        let suite = "phone-scope-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let scope = PadPhoneDeviceScope(defaults: defaults)
+        let available: Set<String> = ["primary", "paired", "relay"]
+        scope.select(["relay", "paired"], available: available, gateway: "gateway")
+        PadTabPreferences(defaults: defaults).setEnabled(.worktrees, false)
+        let restored = PadPhoneDeviceScope(defaults: defaults)
+        #expect(restored.selection.ids == ["paired", "relay"])
+        let root = PadConnection(phoneScope: restored)
+        root.serverID = "primary"
+        #expect(!root.showsCurrentDevice)
+        #expect(root.includesDevice("paired"))
+        #expect(root.includesDevice("relay"))
+        #expect(!root.workspaceDevices.isEmpty)
+        #expect(!root.visibleWorkspaceDevices.contains { $0.route == .current })
+        #expect(root.phoneScope?.selection.ids == ["paired", "relay"])
+        restored.reconcile(available: ["primary"], gateway: "different")
+        #expect(restored.selection.ids == ["paired", "relay"])
+        restored.reconcile(available: ["primary", "paired"], gateway: "gateway")
+        #expect(restored.selection.ids == ["paired"])
+        restored.remove("paired", available: ["paired", "primary"], gateway: "gateway")
+        #expect(!root.showsCurrentDevice)
+        restored.remove("paired", available: ["primary"], gateway: "gateway")
+        #expect(root.showsCurrentDevice)
+        #expect(PadPhoneDeviceScope(defaults: defaults).selection.ids == nil)
+    }
+
+    @Test func scopeNeverRebindsAnOpenSessionOrChangesAnotherDevice() throws {
+        let suite = "phone-isolation-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let scope = PadPhoneDeviceScope(defaults: defaults)
+        let phone = PadConnection(phoneScope: scope)
+        phone.serverID = "primary"
+        let workspace = PadWorkspace(defaults: defaults)
+        try workspace.installCommandSession("session", logicalID: "logical")
+        workspace.drafts["session"] = "unsent"
+        let oldScope = phone.automationNotificationScope
+        let generation = phone.deliveryTransportGeneration
+        scope.select(["secondary"], available: ["primary", "secondary"], gateway: oldScope)
+        #expect(!phone.showsCurrentDevice)
+        #expect(workspace.selection == "session")
+        #expect(workspace.drafts["session"] == "unsent")
+        #expect(workspace.sessionsByID["session"]?.logicalSessionId == "logical")
+        #expect(phone.automationNotificationScope == oldScope)
+        #expect(phone.deliveryTransportGeneration == generation)
+        let tablet = PadConnection()
+        tablet.serverID = "primary"
+        let secondary = PadConnection(additionalHost: true, phoneScope: scope)
+        #expect(tablet.showsCurrentDevice)
+        #expect(secondary.phoneScope == nil)
+        #expect(secondary.showsCurrentDevice)
+        #expect(secondary.pairedControls() === secondary.pairedControls())
+        #expect(secondary.pairedControls() !== PadConnection(additionalHost: true).pairedControls())
+        #expect(PadControlSelection(kind: .automations, id: "same") !=
+                PadControlSelection(kind: .automations, id: "same", hostID: "secondary"))
+        scope.select([], available: ["primary", "secondary"], gateway: oldScope)
+        #expect(scope.selection.ids == nil)
+    }
+
+    @Test func phoneHostSearchSeparatesActiveAndArchivedSessions() throws {
+        let items = try JSONDecoder().decode([ClientSession].self, from: Data("""
+        [
+          {"id":"chat","title":"Meeting","executionStatus":"idle","updatedAt":"now"},
+          {"id":"task","title":"Project meeting","projectId":"p","taskId":"t","sessionKind":"worker","executionStatus":"idle","updatedAt":"now"},
+          {"id":"old","title":"Old meeting","projectId":"p","taskId":"a","sessionKind":"worker","archived":true,"executionStatus":"idle","updatedAt":"now"},
+          {"id":"other","title":"Budget","executionStatus":"idle","updatedAt":"now"}
+        ]
+        """.utf8))
+        let active = PadOutlineSort.standard.phoneHostSessions(items, archived: false, query: " MEETING ")
+        #expect(active.map(\.id) == ["chat", "task"])
+        let archived = PadOutlineSort.standard.phoneHostSessions(items, archived: true, query: "")
+        #expect(archived.map(\.id) == ["old"])
+    }
+
+    @Test func phoneArchiveUsesTheSelectedTransportAndRejectsCrossDeviceCursors() async throws {
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/client/v1/sessions")
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(query.contains(URLQueryItem(name: "archived", value: "true")))
+            let payload = Data(#"{"schemaVersion":1,"items":[{"id":"old","title":"Archived","archived":true,"executionStatus":"idle","updatedAt":"now"}],"hasMore":true,"nextCursor":"page2"}"#.utf8)
+            return (payload, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw URLError(.cancelled) })
+        let root = PadConnection(transportOverride: transport)
+        root.serverID = "primary"
+        root.connected = true
+        let device = PadWorkspaceDevice(id: "primary", name: "Primary", route: .current)
+        let (source, page) = try await root.sessionPage(for: device, source: nil, cursor: nil, archived: true)
+        #expect(source === root)
+        #expect(page.items.map(\.id) == ["old"])
+        let other = PadWorkspaceDevice(id: "secondary", name: "Secondary",
+                                       route: .paired(serverID: "secondary", fallback: nil))
+        await #expect(throws: ClientConnectionError.invalidResponse) {
+            _ = try await root.sessionPage(for: other, source: source, cursor: page.nextCursor, archived: true)
+        }
+        let directory = ClientSharedHost(hostId: UUID(), name: "Directory only")
+        let limited = PadWorkspaceDevice(id: directory.id.uuidString.lowercased(), name: directory.name,
+                                         route: .relay(directory))
+        await #expect(throws: ClientConnectionError.invalidCredential) {
+            _ = try await root.sessionPage(for: limited, source: nil, cursor: nil, archived: false)
+        }
+    }
+
     @Test func navigationOverlapIsBoundedByActualWindowSafeArea() {
         #expect(PadPhoneNavigationLayout.bottomOverlap(safeArea: 34) == 16)
         #expect(PadPhoneNavigationLayout.bottomOverlap(safeArea: 21) == 3)

@@ -288,16 +288,18 @@ struct PadProjectHost: Identifiable {
     let name: String
     let resolve: () -> PadConnection
 
-    static func alternatives(to current: PadConnection) -> [Self] {
+    static func alternatives(to current: PadConnection, forCreation: Bool = false) -> [Self] {
         guard !current.additionalHost else { return [] }
-        let addresses = PadPairedHosts.shared.addresses
-        let direct = Set(([current.serverID] + Array(addresses.keys)).map { $0.lowercased() })
-        let shared = current.sharedHosts.filter { $0.canOperate && !direct.contains($0.id.uuidString.lowercased()) }
-        return shared.map { host in
-            Self(id: host.id.uuidString.lowercased(), name: host.name) { PadConnection(gateway: current, host: host) }
-        } + addresses.keys.sorted().compactMap { id in
-            guard id.lowercased() != current.serverID.lowercased(), let address = addresses[id] else { return nil }
-            return Self(id: id, name: address) { PadPairedHosts.shared.session(id: id, address: address) }
+        let devices = forCreation ? current.visibleWorkspaceDevices : current.workspaceDevices
+        return devices.compactMap { device in
+            switch device.route {
+            case .current: return nil
+            case .paired(let id, _):
+                return Self(id: id, name: device.name) { PadPairedHosts.shared.session(id: id, address: device.name) }
+            case .relay(let host):
+                guard host.canOperate else { return nil }
+                return Self(id: device.id, name: host.name) { PadConnection(gateway: current, host: host) }
+            }
         }
     }
 }
