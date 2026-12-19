@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "node src/server.mjs",
+    "dev": "../../scripts/start-backend-development.sh",
     "mcp:collaboration": "node src/mcp/collaborationMcpServer.mjs",
     "start": "node src/server.mjs",
     "pretest": "npm run build:native",

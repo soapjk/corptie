@@ -36,7 +36,7 @@ test("production packaging uses SwiftPM's reported output directory", async () =
 
 test("development launcher starts one detached App without a process guardian", async () => {
   const contents = await source("scripts/restart-macos-development.sh");
-  const detachedLauncher = await source("scripts/launch-development-detached.py");
+  const launcher = await source("scripts/macos-development-runtime.sh");
 
   assert.doesNotMatch(contents, /launchctl\s+submit/u);
   assert.doesNotMatch(contents, /launchctl\s+(?:bootstrap|kickstart)/u);
@@ -44,28 +44,38 @@ test("development launcher starts one detached App without a process guardian", 
   assert.doesNotMatch(contents, /<key>(?:RunAtLoad|KeepAlive)<\/key>/u);
   assert.doesNotMatch(contents, /\bnohup\b/u);
   assert.doesNotMatch(contents, /\bopen -n -F/u);
-  assert.match(contents, /launch-development-detached\.py/u);
+  assert.match(contents, /corptie_launch_development_app "\$\{APP_BIN\}"/u);
   assert.match(contents, /pwd -P/u);
   assert.match(contents, /CORPTIE_DEVELOPMENT_BACKEND_LAUNCHER=/u);
   assert.match(contents, /CORPTIE_DEVELOPMENT_BACKEND_LOG=/u);
-  assert.match(detachedLauncher, /os\.setsid\(\)/u);
-  assert.match(detachedLauncher, /os\.execve\(executable, \[executable\], os\.environ\)/u);
-  assert.doesNotMatch(detachedLauncher, /while|for\s+/u);
+  assert.match(launcher, /options=\(-n\)/u);
+  assert.match(launcher, /export CORPTIE_DEVELOPMENT_APP_LOG=/u);
+  assert.doesNotMatch(launcher, /--stdout|--stderr/u);
+  assert.match(launcher, /\/usr\/bin\/open "\$\{options\[@\]\}" "\$\{app\}"/u);
+  assert.doesNotMatch(launcher, /\/usr\/bin\/open .* -(?:b|F)\b/u);
+  assert.doesNotMatch(contents, /osascript|exec "\$\{APP_BIN\}"/u);
 });
 
-test("development launcher clones the shared read-only preview per Worktree", async () => {
+test("development entry points share a signed app, owned backend and per-worktree preview", async () => {
   const restart = await source("scripts/restart-macos-development.sh");
   const foreground = await source("scripts/run-macos-development.sh");
+  const dev = await source("scripts/run-development.sh");
+  const backend = await source("scripts/start-backend-development.sh");
 
-  for (const contents of [restart, foreground]) {
-    assert.match(contents, /SHARED_PREVIEW_ROOT=.*shared-preview-data/u);
-    assert.match(contents, /-f "\$\{SHARED_PREVIEW_ROOT\}\/\.preview-only"/u);
-    assert.match(contents, /clone-development-preview-data\.mjs" clone "\$\{SHARED_PREVIEW_ROOT\}" "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
-    assert.match(contents, /clone-development-preview-data\.mjs" verify "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
-    assert.match(contents, /CORPTIE_DEVELOPMENT_PREVIEW_SESSION_ID=/u);
-  }
+  assert.match(dev, /exec scripts\/run-macos-development\.sh/u);
+  assert.doesNotMatch(dev, /start-backend-development|backend_is_ready/u);
+  assert.match(foreground, /restart-macos-development\.sh" --reuse-build/u);
+  assert.match(restart, /APP_BIN="\$\(corptie_package_development_app/u);
+  assert.match(restart, /SHARED_PREVIEW_ROOT=.*shared-preview-data/u);
+  assert.match(restart, /-f "\$\{SHARED_PREVIEW_ROOT\}\/\.preview-only"/u);
+  assert.match(restart, /clone-development-preview-data\.mjs" clone "\$\{SHARED_PREVIEW_ROOT\}" "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
+  assert.match(restart, /clone-development-preview-data\.mjs" verify "\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
+  assert.match(restart, /CORPTIE_DEVELOPMENT_PREVIEW_SESSION_ID=/u);
   assert.match(restart, /CORPTIE_DATA_ROOT="\$\{DEVELOPMENT_DATA_ROOT\}"/u);
-  assert.match(foreground, /export CORPTIE_DATA_ROOT="\$\{WORKTREE_RUNTIME_ROOT\}\/preview-data"/u);
+  assert.match(restart, /CORPTIE_DATA_ROOT_SELECTION_PATH="\$\{WORKTREE_RUNTIME_ROOT\}\/data-root.json"/u);
+  assert.match(backend, /corptie_use_development_node\s+exec "\$\{DEVELOPMENT_NODE\}" src\/server\.mjs/u);
+  const { scripts } = JSON.parse(await source("apps/backend/package.json"));
+  assert.equal(scripts.dev, "../../scripts/start-backend-development.sh");
 });
 
 test("macOS App starts without a modal welcome prompt and owns its backend", async () => {

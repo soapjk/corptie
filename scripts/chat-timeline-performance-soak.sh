@@ -5,7 +5,7 @@ repo_root="${0:A:h:h}"
 macos_dir="$repo_root/apps/macos"
 report_dir="${TMPDIR:-/private/tmp}/corptie-chat-timeline-soak"
 report_path="$report_dir/report.csv"
-binary="$macos_dir/.build/arm64-apple-macosx/release/CorptieMac"
+build_dir="$macos_dir/.build/arm64-apple-macosx/release"
 duration_seconds="${CORPTIE_SOAK_DURATION_SECONDS:-120}"
 stream_interval_ms="${CORPTIE_SOAK_STREAM_INTERVAL_MS:-50}"
 allowed_tail_growth_kb="${CORPTIE_SOAK_ALLOWED_TAIL_GROWTH_KB:-16384}"
@@ -18,16 +18,14 @@ swift build \
   --build-system native \
   --sdk "$(xcrun --sdk macosx --show-sdk-path)"
 
-pkill -f "$repo_root/apps/macos/.build/.*/CorptieMac" 2>/dev/null || true
-CORPTIE_ENV=development \
+soak_pid="$(CORPTIE_ENV=development \
 CORPTIE_CHAT_PERFORMANCE_FIXTURE=standard \
 CORPTIE_CHAT_PERFORMANCE_STREAM=1 \
 CORPTIE_CHAT_PERFORMANCE_STREAM_STEPS="$stream_steps" \
 CORPTIE_CHAT_PERFORMANCE_STREAM_INTERVAL_MS="$stream_interval_ms" \
 CORPTIE_CHAT_UI_BATCH_INTERVAL_MS=100 \
 CORPTIE_CHAT_INITIAL_DISPLAY_WEIGHT=500 \
-"$binary" >"$report_dir/app.log" 2>&1 &
-soak_pid=$!
+bash "$repo_root/scripts/macos-development-runtime.sh" "$build_dir" "$report_dir/app.log")"
 
 cleanup() {
   kill "$soak_pid" 2>/dev/null || true

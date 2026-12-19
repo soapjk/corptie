@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${ROOT}/scripts/macos-signing-policy.sh"
+source "${ROOT}/scripts/macos-development-runtime.sh"
 PACKAGE_SCRIPT="${ROOT}/scripts/package-macos-installer.sh"
 MAKEFILE="${ROOT}/Makefile"
 
@@ -47,6 +48,14 @@ TEST_SIGNING_IDENTITIES="${first_identity}"$'\n''  2) BBBBBBBBBBBBBBBBBBBBBBBBBB
 [[ "$(CORPTIE_APP_SIGNING_IDENTITY= corptie_resolve_macos_signing_identity)" == '-' ]]
 [[ "$(CORPTIE_APP_SIGNING_IDENTITY=explicit-fingerprint corptie_resolve_macos_signing_identity)" == 'explicit-fingerprint' ]]
 unset -f security
+
+# Development delegates normal signing to codesign and never queries identities.
+[[ "$(CORPTIE_APP_SIGNING_IDENTITY= corptie_development_identity)" == 'Apple Development:' ]]
+[[ "$(CORPTIE_APP_SIGNING_IDENTITY='Apple Development: Example (TEAMID)' corptie_development_identity)" == 'Apple Development: Example (TEAMID)' ]]
+[[ "$(CORPTIE_APP_SIGNING_IDENTITY=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB corptie_development_identity)" == BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB ]]
+for invalid in - invalid 'Developer ID Application: Example'; do
+  if CORPTIE_APP_SIGNING_IDENTITY="${invalid}" corptie_development_identity 2>/dev/null; then exit 1; fi
+done
 
 # A fingerprint must read the selected certificate, even with duplicate names.
 certificate_dir="$(mktemp -d /tmp/corptie-signing-test-XXXXXX)"

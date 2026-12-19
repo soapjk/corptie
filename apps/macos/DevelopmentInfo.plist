@@ -2,6 +2,24 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.corptie.mac.development</string>
+    <key>CFBundleExecutable</key>
+    <string>CorptieMac</string>
+    <key>CFBundleName</key>
+    <string>Corptie Development</string>
+    <key>CFBundleDisplayName</key>
+    <string>Corptie Development</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Corptie Development accesses development data and workspaces on removable volumes.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Record voice messages when you tap the microphone. Audio is shared with the selected model only when you send it.</string>
 </dict>

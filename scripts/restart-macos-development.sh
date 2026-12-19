@@ -2,29 +2,37 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
+cd "${ROOT_DIR}"
 source "${ROOT_DIR}/scripts/development-launch-mode.sh"
+source "${ROOT_DIR}/scripts/macos-development-runtime.sh"
 corptie_clear_inherited_run_environment
+REUSE_BUILD=false
+if [[ "${1:-}" == --reuse-build ]]; then
+  REUSE_BUILD=true
+  shift
+fi
 DEVELOPMENT_LAUNCH_MODE="$(corptie_development_launch_mode foreground "$@")"
 MACOS_PACKAGE_DIR="${ROOT_DIR}/apps/macos"
 MACOS_BUILD_TRIPLE="$(uname -m)-apple-macosx"
-APP_BIN="${MACOS_PACKAGE_DIR}/.build/${MACOS_BUILD_TRIPLE}/debug/CorptieMac"
+BUILD_DIR="${MACOS_PACKAGE_DIR}/.build/${MACOS_BUILD_TRIPLE}/debug"
+BUILD_BIN="${BUILD_DIR}/CorptieMac"
+APP_BIN="${BUILD_DIR}/Corptie Development.app/Contents/MacOS/CorptieMac"
 MACOS_SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 MACOS_SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 EXTERNAL_RUNTIME_ROOT="${CORPTIE_DEVELOPMENT_RUNTIME_ROOT:-/Volumes/T9/CorptieData/development-launcher}"
-if [[ "${EXTERNAL_RUNTIME_ROOT}" != /Volumes/* ]]; then
-  echo "Development runtime root must be an explicitly configured external volume path." >&2
-  exit 1
-fi
+corptie_use_development_node
 WORKTREE_HASH="$(printf '%s' "${ROOT_DIR}" | shasum -a 256 | awk '{print substr($1,1,24)}')"
 WORKTREE_RUNTIME_ROOT="${EXTERNAL_RUNTIME_ROOT}/worktrees/${WORKTREE_HASH}"
+mkdir -p "${WORKTREE_RUNTIME_ROOT}"
+exec 8>"${WORKTREE_RUNTIME_ROOT}/launch.lock"
+/usr/bin/lockf -t 0 8
 SHARED_PREVIEW_ROOT="${EXTERNAL_RUNTIME_ROOT}/shared-preview-data"
 if [[ -z "${CORPTIE_DEVELOPMENT_DATA_ROOT:-}" && ! -e "${WORKTREE_RUNTIME_ROOT}/preview-data" \
       && -f "${SHARED_PREVIEW_ROOT}/.preview-only" \
       && -f "${SHARED_PREVIEW_ROOT}/development/database/corptie.sqlite" ]]; then
   # One stable browsing dataset, cloned on APFS for each Worktree. Backends
   # must retain distinct Data Roots because each owns its own process lock.
-  mkdir -p "${WORKTREE_RUNTIME_ROOT}"
-  node "${ROOT_DIR}/scripts/clone-development-preview-data.mjs" clone "${SHARED_PREVIEW_ROOT}" "${WORKTREE_RUNTIME_ROOT}/preview-data"
+  "${DEVELOPMENT_NODE}" "${ROOT_DIR}/scripts/clone-development-preview-data.mjs" clone "${SHARED_PREVIEW_ROOT}" "${WORKTREE_RUNTIME_ROOT}/preview-data"
   echo "Development preview cloned from shared dataset."
 fi
 LEGACY_APP_LAUNCH_LABEL="com.corptie.mac.development.${WORKTREE_HASH}"
@@ -33,7 +41,7 @@ APP_LOG="${CORPTIE_APP_LOG:-${WORKTREE_RUNTIME_ROOT}/logs/app.log}"
 BACKEND_LOG="${CORPTIE_BACKEND_LOG:-${WORKTREE_RUNTIME_ROOT}/logs/backend.log}"
 DEVELOPMENT_DATA_ROOT="${CORPTIE_DEVELOPMENT_DATA_ROOT:-${WORKTREE_RUNTIME_ROOT}/backend-data}"
 if [[ -z "${CORPTIE_DEVELOPMENT_DATA_ROOT:-}" && -f "${WORKTREE_RUNTIME_ROOT}/preview-data/.preview-only" ]]; then
-  node "${ROOT_DIR}/scripts/clone-development-preview-data.mjs" verify "${WORKTREE_RUNTIME_ROOT}/preview-data"
+  "${DEVELOPMENT_NODE}" "${ROOT_DIR}/scripts/clone-development-preview-data.mjs" verify "${WORKTREE_RUNTIME_ROOT}/preview-data"
   DEVELOPMENT_DATA_ROOT="${WORKTREE_RUNTIME_ROOT}/preview-data"
   echo "Development preview: read-only snapshot; execution is disabled."
 fi
@@ -49,6 +57,9 @@ BACKEND_PORT_EXPLICIT=false
 if [[ -n "${CORPTIE_DEVELOPMENT_BACKEND_PORT:-}" ]]; then
   BACKEND_PORT="${CORPTIE_DEVELOPMENT_BACKEND_PORT}"
   BACKEND_PORT_EXPLICIT=true
+elif [[ "${REUSE_BUILD}" == true && "${CORPTIE_ENV:-}" != production && -n "${CORPTIE_BACKEND_PORT:-}" ]]; then
+  BACKEND_PORT="${CORPTIE_BACKEND_PORT}"
+  BACKEND_PORT_EXPLICIT=true
 elif [[ -f "${BACKEND_PORT_FILE}" ]] && [[ "$(<"${BACKEND_PORT_FILE}")" =~ ^[0-9]+$ ]]; then
   BACKEND_PORT="$(<"${BACKEND_PORT_FILE}")"
 else
@@ -56,22 +67,35 @@ else
   # resolved below without stopping a listener owned by another Worktree.
   BACKEND_PORT="$((48000 + 16#${WORKTREE_HASH:0:6} % 1000))"
 fi
-BACKEND_URL="http://127.0.0.1:${BACKEND_PORT}/health"
 PRODUCTION_BACKEND_PORT=47321
+if [[ ! "${BACKEND_PORT}" =~ ^[1-9][0-9]{0,4}$ ]] || (( BACKEND_PORT > 65535 || BACKEND_PORT == PRODUCTION_BACKEND_PORT )); then
+  echo "Invalid or reserved development backend port: ${BACKEND_PORT}" >&2
+  exit 64
+fi
 
 PRODUCTION_BACKEND_PID_BEFORE="$(lsof -tiTCP:"${PRODUCTION_BACKEND_PORT}" -sTCP:LISTEN 2>/dev/null | head -1 || true)"
 
-mkdir -p "$(dirname "${APP_LOG}")" "${PRESENTATION_DATA_DIR}" "${DEVELOPMENT_DATA_ROOT}" \
+mkdir -p "$(dirname "${APP_LOG}")" "$(dirname "${BACKEND_LOG}")" "${PRESENTATION_DATA_DIR}" "${DEVELOPMENT_DATA_ROOT}" \
   "${RUN_ISOLATION_DATA_ROOT}"
+
+# A first-use permission prompt can hold up one instance. Reserve just its
+# port until the app's own backend is listening, leaving other trees free.
+reserve_backend_port() {
+  exec 7>"${EXTERNAL_RUNTIME_ROOT}/ports/$1.lock"
+  if /usr/bin/lockf -s -t 0 7 && ! lsof -tiTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; then
+    return 0
+  fi
+  exec 7>&-
+  return 1
+}
 
 select_available_backend_port() {
   local start="$1"
   local candidate
   for offset in {0..999}; do
-    candidate="$((48000 + (start - 48000 + offset) % 1000))"
-    if ! lsof -tiTCP:"${candidate}" -sTCP:LISTEN >/dev/null 2>&1; then
+    candidate="$((48000 + (start + offset) % 1000))"
+    if reserve_backend_port "${candidate}"; then
       BACKEND_PORT="${candidate}"
-      BACKEND_URL="http://127.0.0.1:${BACKEND_PORT}/health"
       return 0
     fi
   done
@@ -123,8 +147,8 @@ linked_macos_sdk_version() {
     | awk '$1 == "sdk" { print $2; exit }'
 }
 
-if [[ -x "${APP_BIN}" ]]; then
-  LINKED_SDK_VERSION="$(linked_macos_sdk_version "${APP_BIN}")"
+if [[ -x "${BUILD_BIN}" ]]; then
+  LINKED_SDK_VERSION="$(linked_macos_sdk_version "${BUILD_BIN}")"
   if [[ "${LINKED_SDK_VERSION}" != "${MACOS_SDK_VERSION}" ]]; then
     echo "Discarding macOS build cache linked against SDK ${LINKED_SDK_VERSION:-unknown}; current SDK is ${MACOS_SDK_VERSION}."
     swift package --package-path "${MACOS_PACKAGE_DIR}" clean
@@ -133,51 +157,41 @@ fi
 
 DEVELOPMENT_SOURCE_BRANCH="$(git -C "${ROOT_DIR}" symbolic-ref --short -q HEAD || git -C "${ROOT_DIR}" rev-parse --short HEAD)"
 
-echo "Building Corptie macOS development app with macOS SDK ${MACOS_SDK_VERSION}..."
-# Xcode 27's default Swift Build backend currently stamps SwiftPM products with
-# the deployment target as their LC_BUILD_VERSION SDK. The native backend uses
-# the selected sysroot's actual SDK version, which opts AppKit into the current
-# system appearance while keeping macOS 14 as the deployment floor.
-# SwiftPM's manifest sandbox (sandbox-exec) fails with
-# "sandbox_apply: Operation not permitted" under Xcode 27 / macOS 27 SDKs.
-# Development builds are local and trusted, so disable that inner sandbox;
-# the outer process sandbox (if any) remains in effect.
-swift build \
-  --package-path "${MACOS_PACKAGE_DIR}" \
-  --disable-sandbox \
-  --disable-build-manifest-caching \
-  --build-system native \
-  --sdk "${MACOS_SDK_PATH}"
-# The independent native helper shares Corptie's signing identity. SwiftPM's
-# default build includes both executable products; never copy official helpers.
-source "${ROOT_DIR}/scripts/macos-signing-policy.sh"
-COMPUTER_USE_SIGNING_IDENTITY="$(corptie_resolve_macos_signing_identity)"
-codesign --force --sign "${COMPUTER_USE_SIGNING_IDENTITY}" --identifier com.corptie.computer-use \
-  "${MACOS_PACKAGE_DIR}/.build/${MACOS_BUILD_TRIPLE}/debug/CorptieComputerUse"
-LINKED_SDK_VERSION="$(linked_macos_sdk_version "${APP_BIN}")"
+if [[ "${REUSE_BUILD}" != true || ! -x "${BUILD_BIN}" || ! -x "${BUILD_DIR}/CorptieComputerUse" ]]; then
+  echo "Building Corptie macOS development app with macOS SDK ${MACOS_SDK_VERSION}..."
+  # Xcode 27's native backend stamps the selected SDK in LC_BUILD_VERSION.
+  # Disable only SwiftPM's inner manifest sandbox, which fails to apply on 27.
+  swift build \
+    --package-path "${MACOS_PACKAGE_DIR}" \
+    --disable-sandbox \
+    --disable-build-manifest-caching \
+    --build-system native \
+    --sdk "${MACOS_SDK_PATH}"
+fi
+LINKED_SDK_VERSION="$(linked_macos_sdk_version "${BUILD_BIN}")"
 if [[ "${LINKED_SDK_VERSION}" != "${MACOS_SDK_VERSION}" ]]; then
   echo "CorptieMac linked against SDK ${LINKED_SDK_VERSION:-unknown}, expected ${MACOS_SDK_VERSION}." >&2
   exit 1
 fi
 # Existing node_modules may predate the ACP turn-start receipt patch.
-node "${ROOT_DIR}/apps/backend/scripts/apply-codex-acp-patch.mjs"
-echo "Building Corptie backend native safety module..."
-npm --prefix "${ROOT_DIR}/apps/backend" run build:native
+"${DEVELOPMENT_NODE}" "${ROOT_DIR}/apps/backend/scripts/apply-codex-acp-patch.mjs"
+if [[ "${REUSE_BUILD}" != true || ! -f "${ROOT_DIR}/apps/backend/native/corptie_native.node" ]]; then
+  echo "Building Corptie backend native safety module..."
+  npm --prefix "${ROOT_DIR}/apps/backend" run build:native
+fi
 
-echo "Stopping existing CorptieMac processes..."
-# One-time cleanup for Development jobs registered by older revisions. Nothing
-# below registers a replacement launchd job.
-launchctl bootout "gui/$(id -u)/${LEGACY_APP_LAUNCH_LABEL}" >/dev/null 2>&1 || true
-launchctl bootout "gui/$(id -u)/${LEGACY_BACKEND_LAUNCH_LABEL}" >/dev/null 2>&1 || true
 app_pids=()
 while IFS= read -r pid; do
-  [[ -n "${pid}" ]] || continue
-  process_command="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
-  process_cwd="$(lsof -a -p "${pid}" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
-  if [[ "${process_cwd}" == "${ROOT_DIR}" && "${process_command}" == *"${APP_BIN}"* ]]; then
-    app_pids+=("${pid}")
-  fi
-done < <(pgrep -x CorptieMac 2>/dev/null || true)
+  app_pids+=("${pid}")
+done < <(corptie_development_app_pids "${APP_BIN}" "${BUILD_BIN}")
+if [[ "${REUSE_BUILD}" == true ]] && (( ${#app_pids[@]} > 0 )); then
+  echo "This worktree's app is already running. Use make restart to replace it." >&2
+  exit 1
+fi
+APP_BIN="$(corptie_package_development_app "${BUILD_DIR}" "${CORPTIE_APP_SIGNING_IDENTITY}")"
+# Only remove obsolete launchd jobs belonging to this worktree.
+launchctl bootout "gui/$(id -u)/${LEGACY_APP_LAUNCH_LABEL}" >/dev/null 2>&1 || true
+launchctl bootout "gui/$(id -u)/${LEGACY_BACKEND_LAUNCH_LABEL}" >/dev/null 2>&1 || true
 if (( ${#app_pids[@]} > 0 )); then
   stop_pids "CorptieMac" "${app_pids[@]}"
 fi
@@ -186,9 +200,10 @@ echo "Stopping existing Corptie development backend processes..."
 backend_pids=()
 while IFS= read -r pid; do
   [[ -n "${pid}" ]] || continue
-  process_cwd="$(lsof -a -p "${pid}" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
-  process_command="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
-  if [[ "${process_cwd}" == "${ROOT_DIR}/apps/backend" && "${process_command}" == *"node src/server.mjs"* ]]; then
+  process_cwd="$(lsof -a -p "${pid}" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1 || true)"
+  process_command="$(ps -ww -p "${pid}" -o command= 2>/dev/null || true)"
+  if [[ "${REUSE_BUILD}" != true && "${process_cwd}" == "${ROOT_DIR}/apps/backend" &&
+        ( "${process_command}" == "node src/server.mjs" || "${process_command}" == "${DEVELOPMENT_NODE} src/server.mjs" ) ]]; then
     backend_pids+=("${pid}")
   fi
 done < <(lsof -tiTCP:"${BACKEND_PORT}" -sTCP:LISTEN 2>/dev/null || true)
@@ -196,7 +211,8 @@ if (( ${#backend_pids[@]} > 0 )); then
   stop_pids "development backend" "${backend_pids[@]}"
 fi
 
-if lsof -tiTCP:"${BACKEND_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+mkdir -p "${EXTERNAL_RUNTIME_ROOT}/ports"
+if ! reserve_backend_port "${BACKEND_PORT}"; then
   if [[ "${BACKEND_PORT_EXPLICIT}" == true ]]; then
     echo "Explicit Development port ${BACKEND_PORT} is still occupied."
     exit 1
@@ -208,58 +224,46 @@ fi
 printf '%s\n' "${BACKEND_PORT}" >"${BACKEND_PORT_FILE}"
 
 : >"${BACKEND_LOG}"
-: >"${APP_LOG}"
 
 echo "Starting CorptieMac..."
-/usr/bin/env \
-  PATH="${PATH}" \
-  CORPTIE_ENV=development \
-  CORPTIE_DEVELOPMENT_SOURCE_BRANCH="${DEVELOPMENT_SOURCE_BRANCH}" \
-  CORPTIE_DEVELOPMENT_LAUNCH_MODE="${DEVELOPMENT_LAUNCH_MODE}" \
-  CORPTIE_BACKEND_PORT="${BACKEND_PORT}" \
-  CORPTIE_DATA_ROOT="${DEVELOPMENT_DATA_ROOT}" \
-  CORPTIE_RUN_ISOLATION_DATA_ROOT="${RUN_ISOLATION_DATA_ROOT}" \
-  CORPTIE_DEVELOPMENT_FIXTURES="${CORPTIE_DEVELOPMENT_FIXTURES:-1}" \
-  CORPTIE_DEVELOPMENT_PREVIEW_SESSION_ID="${DEVELOPMENT_PREVIEW_SESSION_ID}" \
-  CORPTIE_DEVELOPMENT_BACKEND_LAUNCHER="${ROOT_DIR}/scripts/start-backend-development.sh" \
-  CORPTIE_DEVELOPMENT_BACKEND_LOG="${BACKEND_LOG}" \
-  CORPTIE_USER_DEFAULTS_SUITE="${USER_DEFAULTS_SUITE}" \
-  CORPTIE_PRESENTATION_DATA_DIR="${PRESENTATION_DATA_DIR}" \
-  /usr/bin/python3 "${ROOT_DIR}/scripts/launch-development-detached.py" "${APP_BIN}" "${APP_LOG}" &
-APP_PID="$!"
-for _ in {1..30}; do
-  if [[ -n "${APP_PID}" ]] && kill -0 "${APP_PID}" 2>/dev/null; then
-    break
+export CORPTIE_ENV=development
+export CORPTIE_DEVELOPMENT_SOURCE_BRANCH="${DEVELOPMENT_SOURCE_BRANCH}"
+export CORPTIE_DEVELOPMENT_LAUNCH_MODE="${DEVELOPMENT_LAUNCH_MODE}"
+export CORPTIE_BACKEND_PORT="${BACKEND_PORT}"
+export CORPTIE_DATA_ROOT="${DEVELOPMENT_DATA_ROOT}"
+export CORPTIE_DATA_ROOT_SELECTION_PATH="${WORKTREE_RUNTIME_ROOT}/data-root.json"
+export CORPTIE_RUN_ISOLATION_DATA_ROOT="${RUN_ISOLATION_DATA_ROOT}"
+export CORPTIE_DEVELOPMENT_FIXTURES="${CORPTIE_DEVELOPMENT_FIXTURES:-1}"
+export CORPTIE_DEVELOPMENT_PREVIEW_SESSION_ID="${DEVELOPMENT_PREVIEW_SESSION_ID}"
+export CORPTIE_DEVELOPMENT_BACKEND_LAUNCHER="${ROOT_DIR}/scripts/start-backend-development.sh"
+export CORPTIE_DEVELOPMENT_BACKEND_LOG="${BACKEND_LOG}"
+export CORPTIE_COMPUTER_USE_HELPER="${BUILD_DIR}/Corptie Development.app/Contents/Helpers/CorptieComputerUse"
+export CORPTIE_USER_DEFAULTS_SUITE="${USER_DEFAULTS_SUITE}"
+export CORPTIE_PRESENTATION_DATA_DIR="${PRESENTATION_DATA_DIR}"
+corptie_launch_development_app "${APP_BIN}" "${APP_LOG}" "${DEVELOPMENT_LAUNCH_MODE}" "${REUSE_BUILD}"
+APP_PID="${DEVELOPMENT_APP_PID}"
+cleanup_failed_launch() {
+  [[ "$(ps -ww -p "${APP_PID}" -o comm= 2>/dev/null || true)" == "${APP_BIN}" ]] || return 0
+  if [[ -n "${BACKEND_PID:-}" && "$(ps -p "${BACKEND_PID}" -o ppid= | tr -d ' ')" == "${APP_PID}" ]]; then
+    kill "${BACKEND_PID}" 2>/dev/null || true
   fi
-  sleep 0.1
-done
-if [[ -z "${APP_PID}" ]] || ! kill -0 "${APP_PID}" 2>/dev/null; then
-  echo "CorptieMac exited before becoming ready. Log:"
-  tail -n 80 "${APP_LOG}" || true
-  exit 1
-fi
+  kill "${APP_PID}" 2>/dev/null || true
+}
+trap cleanup_failed_launch EXIT
+trap 'exit 130' INT TERM
 
 # CorptieMac owns the backend as a direct child Process and starts it during
 # applicationDidFinishLaunching.
-for _ in {1..30}; do
-  if curl -fsS --max-time 1 "${BACKEND_URL}" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
-
-if ! curl -fsS --max-time 1 "${BACKEND_URL}" >/dev/null 2>&1; then
+if ! BACKEND_PID="$(corptie_wait_for_development_backend "${APP_PID}" "${BACKEND_PORT}")"; then
   echo "App-owned backend did not become ready in time. Log:"
+  tail -n 80 "${APP_LOG}" || true
   tail -n 80 "${BACKEND_LOG}" || true
   exit 1
 fi
+exec 7>&- 8>&-
 
-if [[ "${DEVELOPMENT_LAUNCH_MODE}" == foreground ]]; then
-  osascript -e "tell application \"System Events\" to set frontmost of first process whose unix id is ${APP_PID} to true" 2>/dev/null || true
-fi
 echo "Development launch mode: ${DEVELOPMENT_LAUNCH_MODE}"
 
-BACKEND_PID="$(lsof -tiTCP:"${BACKEND_PORT}" -sTCP:LISTEN | head -1 || true)"
 PRODUCTION_BACKEND_PID_AFTER="$(lsof -tiTCP:"${PRODUCTION_BACKEND_PORT}" -sTCP:LISTEN 2>/dev/null | head -1 || true)"
 if [[ -n "${PRODUCTION_BACKEND_PID_BEFORE}" && "${PRODUCTION_BACKEND_PID_AFTER}" != "${PRODUCTION_BACKEND_PID_BEFORE}" ]]; then
   echo "Production backend changed during development restart (before=${PRODUCTION_BACKEND_PID_BEFORE}, after=${PRODUCTION_BACKEND_PID_AFTER:-stopped})."
@@ -269,3 +273,7 @@ echo "Corptie backend started with pid ${BACKEND_PID}"
 echo "Backend log: ${BACKEND_LOG}"
 echo "CorptieMac started with pid ${APP_PID}"
 echo "App diagnostics: macOS unified log (process CorptieMac)"
+if [[ "${REUSE_BUILD}" == true ]]; then
+  wait "${DEVELOPMENT_OPEN_PID}"
+fi
+trap - EXIT INT TERM

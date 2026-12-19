@@ -59,7 +59,7 @@ let package = Package(
             name: "CorptieMacEntry",
             dependencies: ["CorptieMac"],
             linkerSettings: [
-                // Development launches the SwiftPM executable without an .app bundle.
+                // Keep debugger launches consistent with the signed development bundle.
                 .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
                               "-Xlinker", developmentInfo], .when(configuration: .debug))
             ]

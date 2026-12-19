@@ -91,8 +91,10 @@ private struct Preview {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let build = root.appendingPathComponent("apps/macos/.build").resolvingSymlinksInPath()
         let info = try binary.resourceValues(forKeys: [.contentModificationDateKey])
-        try require(binary.lastPathComponent == "CorptieMac" && binary.path.hasPrefix(build.path + "/")
-                    && binary.deletingLastPathComponent().lastPathComponent.lowercased() == "debug"
+        let expected = build.appendingPathComponent("debug/Corptie Development.app/Contents/MacOS/CorptieMac")
+            .resolvingSymlinksInPath()
+        try require(app.bundleIdentifier == "com.corptie.mac.development" && binary == expected
+                    && binary.path.hasPrefix(build.path + "/")
                     && (info.contentModificationDate ?? .distantFuture) <= launched,
                     "PID is not the current checkout's running Debug build")
         try require(AXIsProcessTrusted(), "Accessibility access required for the runner")
