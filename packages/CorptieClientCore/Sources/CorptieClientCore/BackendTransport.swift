@@ -409,7 +409,7 @@ public final class BackendTransport: Sendable {
     }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     let host: String
     let certificate: Data?
     init(host: String, certificate: Data?) { self.host = host; self.certificate = certificate }

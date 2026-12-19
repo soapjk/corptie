@@ -110,7 +110,13 @@ final class DesktopProjectDirectory: ObservableObject {
 
     private func updateSelection(_ ids: Set<String>?) {
         let old = selection
-        selection.select(ids, available: availableIDs)
+        if hasDirectory {
+            selection.select(ids, available: availableIDs)
+        } else {
+            // A user may add the local Mac while a restored remote ID is
+            // still being discovered. The partial list cannot remove it.
+            selection = DeviceScopeSelection(ids: ids)
+        }
         if old != selection, let defaults { selection.save(to: defaults, key: Self.selectionKey) }
     }
 

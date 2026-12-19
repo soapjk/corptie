@@ -561,9 +561,11 @@ struct UnifiedConsoleControlSurfaceTests {
         let devices = DesktopProjectDirectory()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        let remote = ClientSharedHost(hostId: UUID(), name: "Build server", scope: "workspace", principalId: UUID())
-        _ = try devices.insert(.init(host: .shared(remote), transport: try base.workspaceTransport(to: remote),
-                                     id: "demo", name: "Demo"))
+        for index in 1...3 {
+            let remote = ClientSharedHost(hostId: UUID(), name: "Build server \(index)", scope: "workspace", principalId: UUID())
+            _ = try devices.insert(.init(host: .shared(remote), transport: try base.workspaceTransport(to: remote),
+                                         id: "demo", name: "Demo"))
+        }
         var configuration = UnifiedConsoleView().sidebarConfiguration
         configuration.deviceFilter = AnyView(ConsoleDeviceFilter(directory: devices))
         let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
@@ -621,6 +623,7 @@ struct UnifiedConsoleControlSurfaceTests {
             let account = try #require(frames["project-outline-account"])
             #expect(account.minX >= row.minX + MainSidebar.shared.controls.inset - 1)
             let device = try #require(frames["project-outline-devices"])
+            #expect(device.height == 28 && device.width <= 100)
             #expect(account.width >= 20 && account.maxX <= device.minX)
             let search = try #require(frames["project-outline-search-toggle"])
             #expect(device.width > 20 && device.maxX <= search.minX)

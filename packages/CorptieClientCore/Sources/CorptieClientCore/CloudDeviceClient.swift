@@ -1,5 +1,47 @@
 import Foundation
 
+/// Claims from Cloud's OpenID UserInfo response. No OAuth credentials,
+/// device names or model-provider identities are part of this value.
+public struct CloudAccountProfile: Decodable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String?
+    public let email: String?
+    public let emailVerified: Bool?
+    public let picture: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "sub", name, email, picture
+        case emailVerified = "email_verified"
+    }
+
+    public static func pictureURL(_ value: String?) -> URL? {
+        guard let value, value.utf8.count <= 2048,
+              let url = URL(string: value), url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
+    /// A profile picture can be hosted outside Cloud. Never use the bearer
+    /// transport or the website's cookie store for such a request.
+    public func pictureData() async throws -> Data? {
+        guard let url = Self.pictureURL(picture), let host = url.host else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        let session = URLSession(configuration: configuration,
+            delegate: NoRedirects(host: host, certificate: nil), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(from: url)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.mimeType?.hasPrefix("image/") == true else { throw ClientConnectionError.invalidResponse }
+        let length = http.expectedContentLength
+        return try await ClientImageDataCollector.collect(bytes, total: length > 0 ? length : nil,
+            progress: { _ in }, maximum: 2 * 1024 * 1024)
+    }
+}
+
 public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
     public enum Kind: String, Codable, Sendable { case mac, mobile }
 
@@ -36,6 +78,26 @@ public struct CloudDeviceClient: Sendable {
 
     public init(endpoint: BackendEndpoint, accessToken: String, configuration: URLSessionConfiguration = .ephemeral) throws {
         transport = try BackendTransport(endpoint: endpoint, bearerToken: accessToken, configuration: configuration)
+    }
+
+    public var accountEndpoint: BackendEndpoint { transport.endpoint }
+
+    /// Copies of a client share its authorization. A refreshed credential
+    /// creates a different client, even on the same device.
+    public func sharesAuthorization(with other: Self) -> Bool {
+        transport === other.transport
+    }
+
+    public func accountProfile() async throws -> CloudAccountProfile {
+        var request = try transport.endpoint.request(path: ["api", "auth", "oauth2", "userinfo"])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, _) = try await transport.data(for: request)
+        let profile = try JSONDecoder().decode(CloudAccountProfile.self, from: data)
+        guard !profile.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ClientConnectionError.invalidResponse
+        }
+        return profile
     }
 
     public func list() async throws -> [CloudDevice] {

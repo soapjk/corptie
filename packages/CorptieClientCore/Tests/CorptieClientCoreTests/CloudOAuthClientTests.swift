@@ -116,6 +116,35 @@ struct CloudOAuthClientTests {
         #expect(DeviceStubProtocol.path == "/v1/devices/current")
     }
 
+    @Test func userInfoUsesTheExistingCloudAuthorizationAndRequiresASubject() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DeviceStubProtocol.self]
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "authorized", configuration: configuration)
+        let refreshed = try CloudDeviceClient(endpoint: endpoint, accessToken: "renewed", configuration: configuration)
+        #expect(client.sharesAuthorization(with: client))
+        #expect(!client.sharesAuthorization(with: refreshed))
+        DeviceStubProtocol.method = "GET"
+        DeviceStubProtocol.response = #"{"sub":"user-a","name":"陈","email":"a@example.test","email_verified":true,"picture":"https://images.example.test/a.jpg"}"#
+        let profile = try await client.accountProfile()
+        #expect(DeviceStubProtocol.path == "/api/auth/oauth2/userinfo")
+        #expect(DeviceStubProtocol.authorization == "Bearer authorized")
+        #expect(DeviceStubProtocol.body == nil)
+        #expect(profile.id == "user-a")
+        #expect(profile.name == "陈")
+        #expect(profile.email == "a@example.test")
+        #expect(profile.emailVerified == true)
+        #expect(CloudAccountProfile.pictureURL(profile.picture)?.host == "images.example.test")
+
+        DeviceStubProtocol.response = #"{"sub":"user-b"}"#
+        let limited = try await refreshed.accountProfile()
+        #expect(limited.name == nil && limited.email == nil)
+        #expect(DeviceStubProtocol.authorization == "Bearer renewed")
+        DeviceStubProtocol.response = #"{"sub":"  "}"#
+        await #expect(throws: ClientConnectionError.invalidResponse) { try await client.accountProfile() }
+        DeviceStubProtocol.response = #"{"name":"No subject"}"#
+        await #expect(throws: DecodingError.self) { try await client.accountProfile() }
+    }
+
     private func config() throws -> CloudOAuthConfiguration {
         try CloudOAuthConfiguration(
             endpoint: endpoint,
