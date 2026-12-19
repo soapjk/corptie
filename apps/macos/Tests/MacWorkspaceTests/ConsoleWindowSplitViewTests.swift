@@ -402,8 +402,8 @@ struct ConsoleWindowSplitViewTests {
         #expect(!handle.isHidden)
     }
 
-    @Test
-    func projectColumnAnimatesBothWaysAndRapidReversalKeepsSavedWidth() async throws {
+    @Test(arguments: [false, true])
+    func projectColumnAnimatesBothWaysAndRapidReversalKeepsSavedWidth(shared: Bool) async throws {
         _ = NSApplication.shared
         let suite = "ConsoleWindowSplitViewTests.motion.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -411,6 +411,12 @@ struct ConsoleWindowSplitViewTests {
         defaults.set(400, forKey: "console.nativeSidebar.listWidth.v2")
         let controller = ConsoleSplitController(mode: .projectOutline,
             sidebar: ProjectColumnCollapseButton(), detail: Text("Messages"), defaults: defaults)
+        let state = MainSidebar(defaults: defaults)
+        let toggle = MainWindowSidebarNSButton(shared: state)
+        if shared {
+            controller.sharedSidebar = state
+            state.controller = controller
+        }
         controller.reduceMotionOverride = false
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 1400, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -432,11 +438,27 @@ struct ConsoleWindowSplitViewTests {
         let activeDisplay = CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0
         print("WORK_COLUMN_DISPLAY active=\(activeDisplay)")
         #expect(expandedX > 399)
+        func request(_ collapsed: Bool) {
+            if shared {
+                #expect(state.requestedCollapse != collapsed)
+                toggle.sendAction(toggle.action!, to: toggle.target)
+                #expect(state.requestedCollapse == collapsed)
+                if activeDisplay && controller.reduceMotionOverride == false {
+                    #expect(state.animationTarget == collapsed)
+                    #expect(!state.showsTabMenu)
+                } else {
+                    #expect(state.animationTarget == nil)
+                    #expect(state.showsTabMenu == collapsed)
+                }
+            } else {
+                controller.setProjectColumnCollapsed(collapsed)
+            }
+        }
         func presentedX() -> CGFloat {
             detailRegion.layer?.presentation()?.frame.minX ?? detailRegion.frame.minX
         }
         for collapsed in [true, false] {
-            controller.setProjectColumnCollapsed(collapsed)
+            request(collapsed)
             if !activeDisplay {
                 #expect(controller.projectColumnAnimationTarget == nil)
                 controller.view.layoutSubtreeIfNeeded()
@@ -453,17 +475,23 @@ struct ConsoleWindowSplitViewTests {
                 #expect(positions.allSatisfy { abs($0 - (collapsed ? collapsedX : expandedX)) < 1 },
                     "A sleeping display must settle immediately without waiting for a frame")
             }
+            if shared {
+                #expect(state.animationTarget == nil)
+                #expect(state.showsTabMenu == collapsed)
+            }
             #expect(controller.splitViewItems[0].isCollapsed == collapsed)
             #expect(controller.projectColumnAnimationTarget == nil)
             #expect(abs(detailRegion.frame.minX - (collapsed ? collapsedX : expandedX)) < 1)
         }
         for collapsed in [true, false, true, false] {
-            controller.setProjectColumnCollapsed(collapsed)
+            request(collapsed)
             try await Task.sleep(for: .milliseconds(35))
         }
         try await Task.sleep(for: .milliseconds(300))
         #expect(!controller.splitViewItems[0].isCollapsed)
         #expect(controller.projectColumnAnimationTarget == nil)
+        #expect(state.animationTarget == nil)
+        #expect(!state.collapsed)
         #expect(abs(sidebar.view.frame.width - 400) < 1)
         #expect(abs(defaults.double(forKey: "console.nativeSidebar.listWidth.v2") - 400) < 1)
         #expect(controller.detailRootCommitCount == commits)
@@ -474,7 +502,7 @@ struct ConsoleWindowSplitViewTests {
         // Reduced motion follows the same controls and geometry without a transition.
         controller.reduceMotionOverride = true
         for collapsed in [true, false] {
-            controller.setProjectColumnCollapsed(collapsed)
+            request(collapsed)
             controller.view.layoutSubtreeIfNeeded()
             #expect(controller.projectColumnAnimationTarget == nil)
             #expect(controller.splitViewItems[0].isCollapsed == collapsed)

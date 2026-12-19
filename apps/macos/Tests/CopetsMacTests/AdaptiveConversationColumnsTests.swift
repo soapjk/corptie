@@ -51,7 +51,10 @@ struct AdaptiveConversationColumnsTests {
                 let transcriptFrame = transcript.convert(transcript.bounds, to: host)
                 let insets = MainHeaderMetrics(available: width, sidebar: .shared)
                 #expect(abs(headerFrame.minX - insets.leading) < 2)
-                #expect(abs(headerFrame.maxX - (width - insets.trailing)) < 2)
+                // SessionPageHostSwitcher wraps this harness's columns in horizontal padding.
+                // Measure the total distance from the window edge, including that outer gutter.
+                let trailing = width - headerFrame.maxX + MainWindowPageLayoutMetrics.outerPadding
+                #expect(abs(trailing - insets.trailing) < 2)
                 #expect(abs(headerFrame.height - MainWindowPageLayoutMetrics.headerRowHeight) < 2)
                 if let previousHeader { #expect(headerFrame == previousHeader) }
                 previousHeader = headerFrame
@@ -373,7 +376,7 @@ struct AdaptiveConversationColumnsTests {
         let conversation = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/Conversation/SessionConversationContent.swift"), encoding: .utf8)
-        let viewportStart = try #require(conversation.range(of: "private var messageViewport:"))
+        let viewportStart = try #require(conversation.range(of: "private func messageViewportBody("))
         let dockStart = try #require(conversation.range(of: "private var inputDock:"))
         #expect(conversation[viewportStart.lowerBound..<dockStart.lowerBound].contains("WorkbenchStyle.canvas"))
         let dockEnd = try #require(conversation.range(of: "private var conversationTopChrome:"))

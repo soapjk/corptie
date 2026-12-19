@@ -72,6 +72,8 @@ struct UnifiedSearchResultsView: View {
     let currentProjectID: String?
     let submitRevision: Int
     let open: (UnifiedSearchHit) async throws -> Void
+    var openDeviceResult: (String) -> Void = { _ in }
+    @ObservedObject private var directory = AppStateStore.shared.deviceProjects
     @ObservedObject private var searchNavigation = UnifiedSearchNavigation.shared
     @StateObject private var model = UnifiedSearchModel()
     @State private var scope = "all"
@@ -87,6 +89,29 @@ struct UnifiedSearchResultsView: View {
         UnifiedSearchRequest(query: query.trimmingCharacters(in: .whitespacesAndNewlines), scope: scope,
                              projectID: currentProjectOnly ? currentProjectID : nil)
     }
+    private var searchesLocal: Bool {
+        directory.includesLocal && !ClientWorkspaceScope.isScoped(request.projectID)
+    }
+
+    private struct DeviceResult: Identifiable {
+        let id: String
+        let title: String
+        let device: String
+    }
+
+    private var deviceResults: [DeviceResult] {
+        guard scope != "messages", !directory.visibleHosts.isEmpty else { return [] }
+        func match(id: String, title: String, project: String?) -> DeviceResult? {
+            guard directory.includes(id), request.projectID == nil || project == request.projectID,
+                  title.localizedCaseInsensitiveContains(request.query),
+                  let name = directory.deviceName(for: id) else { return nil }
+            return DeviceResult(id: id, title: title, device: name)
+        }
+        let projects = directory.projects.values.compactMap { match(id: $0.id, title: $0.displayName, project: $0.id) }
+        let sessions = directory.sessions.values.compactMap { match(id: $0.id, title: $0.title, project: $0.projectId) }
+        return (projects + sessions).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
     private var titles: [UnifiedSearchHit] { model.items.filter { $0.kind != "message" } }
     private var groups: [(id: String, hits: [UnifiedSearchHit])] {
         var order: [String] = [], values: [String: [UnifiedSearchHit]] = [:]
@@ -99,7 +124,8 @@ struct UnifiedSearchResultsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let remote = deviceResults
+        return VStack(alignment: .leading, spacing: 8) {
             Picker(L10n("Search scope"), selection: $scope) {
                 Text(L10n("All")).tag("all")
                 Text(L10n("Titles")).tag("titles")
@@ -108,7 +134,10 @@ struct UnifiedSearchResultsView: View {
             if currentProjectID != nil {
                 Toggle(L10n("Current Project only"), isOn: $currentProjectOnly).toggleStyle(.checkbox)
             }
-            if model.indexState == "building" {
+            if !directory.visibleHosts.isEmpty {
+                Text("远程设备仅搜索已加载的标题").font(.caption).foregroundStyle(.secondary)
+            }
+            if searchesLocal && model.indexState == "building" {
                 Text(L10n("Historical messages are being indexed. Results may be incomplete."))
                     .font(.caption).foregroundStyle(.secondary)
                 Button(L10n("Refresh results")) { retryRevision &+= 1 }.buttonStyle(.corptieAction)
@@ -117,59 +146,76 @@ struct UnifiedSearchResultsView: View {
             if let navigationError { Text(navigationError).font(.caption).foregroundStyle(.red) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(titles) { hit in result(hit) }
-                    ForEach(groups, id: \.id) { group in
-                        DisclosureGroup(isExpanded: Binding(
-                            get: { !collapsedGroups.contains(group.id) },
-                            set: { if $0 { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) } }
-                        )) {
-                            ForEach(group.hits) { hit in result(hit) }
-                        } label: {
-                            Text(group.hits.first?.title ?? L10n("Chat"))
-                                .font(.subheadline.weight(.semibold)).lineLimit(1)
-                        }
+                    ForEach(remote) { item in
+                        Button { selectedID = item.id; openDeviceResult(item.id) } label: {
+                            HStack {
+                                Text(item.title).lineLimit(1)
+                                ProjectDeviceBadge(name: item.device)
+                            }.padding(6)
+                                .background(selectedID == item.id ? Color.primary.opacity(0.08) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 6))
+                        }.buttonStyle(.corptieInline)
                     }
-                    if model.items.isEmpty, !model.isLoading, model.error == nil {
+                    if remote.isEmpty && (!searchesLocal || (model.items.isEmpty && !model.isLoading && model.error == nil)) {
                         Text(L10n("No search results")).foregroundStyle(.secondary).padding(.vertical, 12)
                     }
-                    if model.reachedLimit {
-                        Text(L10n("Showing the first 300 results. Refine your search to find more."))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if model.isLoading { ProgressView().controlSize(.small) }
-                    if let error = model.error {
-                        Text(error).font(.caption).foregroundStyle(.red)
-                        Button(L10n("Retry")) { retryRevision &+= 1 }.buttonStyle(.corptieAction)
-                    }
-                    if model.cursor != nil, !model.isLoading {
-                        Button(L10n("Load more")) { Task { await model.loadMore() } }
-                            .buttonStyle(.corptieAction)
+                    if searchesLocal {
+                        ForEach(titles) { hit in result(hit) }
+                        ForEach(groups, id: \.id) { group in
+                            DisclosureGroup(isExpanded: Binding(
+                                get: { !collapsedGroups.contains(group.id) },
+                                set: { if $0 { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) } }
+                            )) {
+                                ForEach(group.hits) { hit in result(hit) }
+                            } label: {
+                                Text(group.hits.first?.title ?? L10n("Chat"))
+                                    .font(.subheadline.weight(.semibold)).lineLimit(1)
+                            }
+                        }
+                        if model.reachedLimit {
+                            Text(L10n("Showing the first 300 results. Refine your search to find more."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if model.isLoading { ProgressView().controlSize(.small) }
+                        if let error = model.error {
+                            Text(error).font(.caption).foregroundStyle(.red)
+                            Button(L10n("Retry")) { retryRevision &+= 1 }.buttonStyle(.corptieAction)
+                        }
+                        if model.cursor != nil, !model.isLoading {
+                            Button(L10n("Load more")) { Task { await model.loadMore() } }
+                                .buttonStyle(.corptieAction)
+                        }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 10)
-        .task(id: request) {
+        .task(id: searchesLocal ? request : nil) {
             navigationTask?.cancel(); navigationTask = nil
             opening = false; selectedID = nil; navigationError = nil
-            await model.search(request)
+            if searchesLocal { await model.search(request) }
         }
         .onDisappear { navigationTask?.cancel() }
-        .task(id: retryRevision) { if retryRevision > 0 { await model.search(request) } }
+        .task(id: retryRevision) { if searchesLocal && retryRevision > 0 { await model.search(request) } }
         .onChange(of: model.items) { _, items in
             if let sessionID = searchNavigation.target?.sessionID { searchNavigation.setMatches(items, sessionID: sessionID) }
         }
         .onChange(of: submitRevision) { _, _ in
-            if let hit = model.items.first(where: { $0.id == selectedID }) ?? model.items.first { navigate(hit) }
+            if let device = remote.first(where: { selectedID == nil || $0.id == selectedID }) {
+                openDeviceResult(device.id)
+            } else if searchesLocal, let hit = model.items.first(where: { $0.id == selectedID }) ?? model.items.first {
+                navigate(hit)
+            }
         }
-        .onKeyPress(.downArrow) { moveSelection(1); return .handled }
-        .onKeyPress(.upArrow) { moveSelection(-1); return .handled }
+        .onKeyPress(.downArrow) { moveSelection(1, remote: remote); return .handled }
+        .onKeyPress(.upArrow) { moveSelection(-1, remote: remote); return .handled }
     }
 
-    private func moveSelection(_ delta: Int) {
-        guard !model.items.isEmpty else { return }
-        let index = selectedID.flatMap { id in model.items.firstIndex(where: { $0.id == id }) } ?? -1
-        selectedID = model.items[min(model.items.count - 1, max(0, index + delta))].id
+    private func moveSelection(_ delta: Int, remote: [DeviceResult]) {
+        let ids = remote.map(\.id) + (searchesLocal ? model.items.map(\.id) : [])
+        guard !ids.isEmpty else { return }
+        let index = selectedID.flatMap { ids.firstIndex(of: $0) } ?? -1
+        selectedID = ids[min(ids.count - 1, max(0, index + delta))]
     }
     private func result(_ hit: UnifiedSearchHit) -> some View {
         Button { selectedID = hit.id; navigate(hit) } label: {

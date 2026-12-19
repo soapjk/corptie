@@ -24,8 +24,14 @@ struct ConsoleChatPreviewButton: View {
     let showsAll: Bool
     let toggle: () -> Void
     var body: some View {
-        Button(L10n(showsAll ? "收起" : "展示更多"), action: toggle)
-            .font(.system(size: 11, weight: .medium))
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Text(L10n(showsAll ? "收起" : "展示更多"))
+                ConsoleDisclosureChevron(isExpanded: showsAll, pointsDown: true)
+            }
+            .padding(.leading, 34)
+        }
+            .font(.system(size: 12, weight: .regular))
             .foregroundStyle(.secondary)
             .buttonStyle(.corptieInline)
             .accessibilityIdentifier("console.chat.show-more")

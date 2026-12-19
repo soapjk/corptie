@@ -8,7 +8,7 @@ enum ConsoleToolbarGlyph: View {
     var body: some View {
         let edge = PlatformProjectOutlineToolbarDensity.titlebar.controlSurfaceDiameter
         artwork
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 12, weight: .light))
             .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
             .frame(width: edge, height: edge)
             .contentShape(Rectangle())
@@ -28,7 +28,7 @@ enum ConsoleToolbarGlyph: View {
     }
 
     private func outline(_ path: Path) -> some View {
-        path.stroke(style: StrokeStyle(lineWidth: 1.24, lineCap: .round, lineJoin: .round))
+        path.stroke(style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
             .frame(width: 20, height: 20)
     }
 

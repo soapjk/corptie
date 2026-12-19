@@ -72,6 +72,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 isUnread: false, isActive: false, onOpen: { opens += 1 })
                 .consoleOutlineRowSurface(isSelected: false)
                 .modifier(ConsoleSessionCardSurface(isSelected: false))
+                // Transparent idle rows inherit the sidebar surface.
+                .background(Color.white)
                 .environment(\.consoleCardPosition, ConsoleCardPosition(depth: 2, endsGroup: false))
                 .environment(\.consoleTrailingDisclosure, AnyView(
                     ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }))
@@ -188,6 +190,40 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         host.rootView = root(2, showsAll: true)
         settle(0.1)
         XCTAssertEqual(outline.numberOfRows, 3, "Show more changes must not be mistaken for layout-only updates")
+    }
+
+    func testRapidDeviceChangesKeepOnlyTheLastSelectionInTheOutline() throws {
+        _ = NSApplication.shared
+        func root(_ devices: [String]) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
+            ConsoleNativeOutline(groups: {
+                devices.map { id in
+                    ConsoleNativeOutlineGroup(id: id, header: AnyView(Text(id)),
+                        rows: [RefreshProbeRow(id: id + "-session")], isExpanded: true)
+                }
+            }, presentation: .init(entityRevision: 1, sessionRevision: 1, archiveRevision: 1,
+                projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedTaskID: nil,
+                selectedProjectID: nil, online: true, language: "en", search: "",
+                fullyExpandedProjectIDs: [], deviceSelection: Set(devices))) { Text($0.id) }
+        }
+        let host = NSHostingView(rootView: root(["local", "a", "b"]))
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 300, height: 400),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        settle(0.1)
+        let outline = try XCTUnwrap(findTable(in: host) as? NSOutlineView)
+        XCTAssertEqual(outline.numberOfRows, 6)
+        let lastProject = try XCTUnwrap(outline.item(atRow: 4))
+        for devices in [["a", "b"], ["local", "b"], ["b"]] {
+            host.rootView = root(devices)
+            settle(0.04)
+            XCTAssertEqual(outline.numberOfRows, devices.count * 2)
+        }
+        settle(0.25)
+        XCTAssertEqual(outline.row(forItem: lastProject), 0)
+        XCTAssertEqual(outline.numberOfRows, 2)
     }
 
     func testSubtaskDisclosureKeepsOtherProjectsOutOfTheAnimationAndLongChildrenVirtualized() throws {

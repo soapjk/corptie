@@ -183,8 +183,9 @@ struct ConsoleProjectIcon: View {
                 Image(decorative: image, scale: 2).resizable().scaledToFit()
             } else {
                 ProjectOutlineFolderIcon(isExpanded: isExpanded)
-                    .stroke(.secondary, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                    .frame(height: 14)
+                    .stroke(Color(nsColor: WorkbenchStyle.sidebarControlTint),
+                            style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+                    .frame(width: 15, height: 12)
             }
         }
         .frame(width: 18, height: 18)

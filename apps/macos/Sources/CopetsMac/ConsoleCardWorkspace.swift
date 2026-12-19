@@ -320,7 +320,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         .task(id: canvasRequest) {
             guard let request = canvasRequest else { return }
             let result = await planner.prepare(request, projects: projects, tasks: tasks,
-                orderedIDs: sessionIndex.orderedIDs, lookup: sessionIndex.taskSessionLookup,
+                orderedIDs: sessionIndex.orderedIDs.filter { AppStateStore.shared.deviceProjects.includes($0) }, lookup: sessionIndex.taskSessionLookup,
                 previous: canvas, deferred: deferred)
             guard !Task.isCancelled, let result, request == canvasRequest else { return }
             canvas = result

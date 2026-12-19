@@ -16,6 +16,7 @@ public struct TaskActivityIndicator: View {
     public static let size: CGFloat = 12
 
     let activity: TaskSessionActivity
+    private let runningColor: Color?
     let lifecycleState: String
     let label: String
     let isActive: Bool
@@ -25,7 +26,9 @@ public struct TaskActivityIndicator: View {
     @State private var isVisible = false
     #endif
 
-    public init(activity: TaskSessionActivity, lifecycleState: String = "", label: String? = nil, isActive: Bool = true) {
+    public init(activity: TaskSessionActivity, lifecycleState: String = "", label: String? = nil, isActive: Bool = true,
+                runningColor: Color? = nil) {
+        self.runningColor = runningColor
         self.isActive = isActive
         self.activity = activity
         self.lifecycleState = lifecycleState
@@ -47,9 +50,9 @@ public struct TaskActivityIndicator: View {
         Group {
             if activity == .processing {
                 #if os(macOS)
-                TaskRunningRing(animates: isActive && !reduceMotion, color: color)
+                TaskRunningRing(animates: isActive && !reduceMotion, color: runningColor ?? color)
                 #else
-                TaskRunningRing(animates: animates, color: color)
+                TaskRunningRing(animates: animates, color: runningColor ?? color)
                     .onAppear { isVisible = true }
                     .onDisappear { isVisible = false }
                 #endif

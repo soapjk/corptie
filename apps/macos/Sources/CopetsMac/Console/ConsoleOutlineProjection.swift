@@ -204,10 +204,20 @@ struct ConsoleSidebarRequest: Equatable, Sendable {
     var filterRevision: UInt64 = 0
 }
 
+extension TaskSession {
+    var needsSidebarAttention: Bool {
+        attention != nil || isSessionUnread(self)
+            || [.running, .blocked, .failed].contains(executionTaskStatus)
+    }
+}
+
 /// IDs only. The outline binds visible items to the live row models on the UI actor.
 struct ConsoleSidebarSnapshot: Sendable {
     struct Group: Sendable {
         var roots: [String] = []
+        var priorityRoots: [String] = []
+        var earlier: Set<String> = []
+        var hasRunningSession = false
         var children: [String: [String]] = [:]
         var structureRevision = 0
     }
@@ -274,9 +284,15 @@ actor ConsoleSidebarPlanner {
             let byOwner = Dictionary(sorted.map { (owner($0), $0.id) }, uniquingKeysWith: { first, _ in first })
             var group = ConsoleSidebarSnapshot.Group()
             for row in sorted {
+                if row.executionTaskStatus == .running { group.hasRunningSession = true }
                 if !request.archive, let parent = row.parentLogicalSessionId.flatMap({ byOwner[$0] }), parent != row.id {
                     group.children[parent, default: []].append(row.id)
                 } else {
+                    if group.roots.count >= ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount,
+                       !request.archive, !request.flat, request.search.isEmpty {
+                        if row.needsSidebarAttention { group.priorityRoots.append(row.id) }
+                        else { group.earlier.insert(row.id) }
+                    }
                     group.roots.append(row.id)
                     if sortsFlat {
                         let title = request.sort == .name ? SessionRowModel.makeListTitle(for: row) : ""

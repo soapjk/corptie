@@ -872,29 +872,30 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         // AppKit can leave an ordered window visible while its display is
         // asleep. There may be no frames to finish an animated split change.
         let screen = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        guard sharedSidebar == nil, !reduceMotion, view.window?.isVisible == true,
+        guard !reduceMotion, view.window?.isVisible == true,
               !view.isHiddenOrHasHiddenAncestor, !ConsoleNativeSplitView.isResizing(view),
               CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0 else {
             projectColumnAnimationTarget = nil
-            // Commit both the split geometry and header state in one layout pass.
-            // A separate AppKit animation would leave the old pane under the menu.
+            sharedSidebar?.setAnimationTarget(nil)
             item.isCollapsed = collapsed
             splitView.layoutSubtreeIfNeeded()
             if !collapsed { restoreWidth() }
             return
         }
         projectColumnAnimationTarget = collapsed
+        sharedSidebar?.setAnimationTarget(collapsed)
         // Let AppKit animate its existing split items. No SwiftUI animation,
         // root replacement, snapshot or per-frame application callback.
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.2
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            context.duration = SidebarMotion.slide
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.08, 0.22, 1)
             item.animator().isCollapsed = collapsed
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.projectColumnAnimationGeneration == generation else { return }
                 self.projectColumnAnimationTarget = nil
                 if self.splitViewItems.first?.isCollapsed == false { self.restoreWidth() }
+                self.sharedSidebar?.setAnimationTarget(nil)
             }
         }
     }

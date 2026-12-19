@@ -47,6 +47,31 @@ struct SessionCollectionPatchTests {
         #expect(store.sidebar?.projects[task.projectId]?.children.isEmpty == true)
     }
 
+    @Test func earlierTasksKeepRunningBlockedFailedAndUnreadRootsVisible() async throws {
+        let index = SessionIndexStore()
+        let store = ConsoleOutlineProjectionStore()
+        var sessions = (0..<10).map { number in
+            makeSession(id: "s\(number)", title: "Task \(number)", sessionKind: .worker,
+                        taskId: "t\(number)", projectId: "p", status: .complete)
+        }
+        sessions[5].executionStatus = "running"
+        sessions[6].executionStatus = "blocked"
+        sessions[7].executionStatus = "failed"
+        sessions[8].lastAgentMessageSequence = 4
+        sessions[8].lastReadMessageSequence = 2
+        index.replaceAll(with: sessions)
+        let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
+            deviceRevision: 0, sort: .name, archive: false, flat: false, discussionTitle: "")
+        await store.prepareSidebar(request, index: index, tasks: [])
+        let group = try #require(store.sidebar?.projects["p"])
+        #expect(group.priorityRoots == ["s5", "s6", "s7", "s8"])
+        #expect(group.earlier == ["s9"])
+        #expect(group.hasRunningSession)
+        sessions[8].lastReadMessageSequence = 4
+        index.replaceAll(with: sessions)
+        #expect(index.sidebarRevision > request.sessionRevision)
+    }
+
     @Test func sidebarRefreshesOnRenameAndReparentButSkipsStreamingText() async {
         let index = SessionIndexStore()
         var row = makeSession(id: "one", sessionKind: .worker, taskId: "t", projectId: "p", status: .running,

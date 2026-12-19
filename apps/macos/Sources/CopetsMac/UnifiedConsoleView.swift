@@ -109,6 +109,8 @@ struct UnifiedConsoleView: View {
     @State var entityGroupingRevision: UInt64 = 0
     /// 搜索交互状态。
     @State var searchText = ""
+    // The results overlay owns its query. Keep the underlying outline and its scroll position intact.
+    @State private var sidebarQuery = ""
     @State var searchSubmitRevision = 0
     // Recent-Session writes notify the whole defaults domain. Publish only
     // actual changes to these existing preferences into the window split.
@@ -164,6 +166,9 @@ struct UnifiedConsoleView: View {
 
         .task(id: sidebarState.isSelected && backendClient.isOnline) {
             if sidebarState.isSelected && backendClient.isOnline { await deviceProjects.discover() }
+        }
+        .onChange(of: deviceProjects.includesLocal) { _, includesLocal in
+            if !includesLocal && isShowingWorkerArchive { isShowingWorkerArchive = false }
         }
         .task(id: outlinePreparationKey) { await prepareOutline() }
         .task(id: entityGroupingRevision) {
@@ -376,13 +381,25 @@ struct UnifiedConsoleView: View {
 
 
     var consoleNavigationContent: some View {
-        VStack(spacing: 0) {
-            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                UnifiedSearchResultsView(query: searchText, currentProjectID: selectedProjectId,
-                                         submitRevision: searchSubmitRevision, open: openSearchHit)
-                    .frame(maxHeight: .infinity)
-            } else {
+        let searching = !sidebarQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 0) {
+            ZStack {
                 normalConsoleNavigationContent
+                    .opacity(searching ? 0 : 1).allowsHitTesting(!searching).accessibilityHidden(searching)
+                if searching {
+                    UnifiedSearchResultsView(query: sidebarQuery,
+                        currentProjectID: selectedProjectId.flatMap { deviceProjects.includes($0) ? $0 : nil },
+                        submitRevision: searchSubmitRevision, open: openSearchHit, openDeviceResult: { id in
+                            guard deviceProjects.includes(id) else { return }
+                            if let session = deviceProjects.sessions[id] {
+                                openSessionFromUserSelection(session)
+                            } else if deviceProjects.projects[id] != nil {
+                                outlineProjectExpandedBinding(id).wrappedValue = true
+                                sidebarQuery = ""
+                            }
+                        })
+                    .frame(maxHeight: .infinity)
+                }
             }
             ConflictDecisionInboxView()
         }
@@ -411,15 +428,12 @@ struct UnifiedConsoleView: View {
 
     var sidebarConfiguration: MainSidebarConfiguration {
         MainSidebarConfiguration(
-            placeholder: L10n("Search"), identifier: "project-outline-search", text: $searchText,
+            placeholder: L10n("Search"), identifier: "project-outline-search", text: $sidebarQuery,
             submit: { searchSubmitRevision &+= 1 },
             primary: AnyView(outlineCreationMenu),
-            tools: AnyView(HStack(spacing: 4) {
-                outlineSortMenu
-                navigationModeToggle
-                taskArchiveToggle
-            }),
-            searchLabel: L10n("搜索项目和会话记录")
+            tools: AnyView(outlineOptionsMenu),
+            searchLabel: L10n("搜索项目和会话记录"),
+            deviceFilter: AnyView(ConsoleDeviceFilter(directory: deviceProjects))
         )
     }
 
@@ -431,38 +445,36 @@ struct UnifiedConsoleView: View {
         ProjectOutlineSort(rawValue: outlineSortRaw) ?? .standard
     }
 
-    var outlineSortMenu: some View {
+    var outlineOptionsMenu: some View {
         Menu {
+            navigationModeOption(.projectOutline, title: "分组")
+            navigationModeOption(.sessionList, title: "列表")
+            navigationModeOption(.taskCards, title: "卡片 · 实验")
+            Divider()
             Picker("排序方式", selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
                 ForEach(ProjectOutlineSort.allCases, id: \.rawValue) { mode in
                     Text(mode.title).tag(mode.rawValue)
                 }
             }
             .pickerStyle(.inline)
+            Divider()
+            Button(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看本机归档会话")) {
+                setWorkerArchiveVisible(!isShowingWorkerArchive)
+            }
+            .disabled(!isShowingWorkerArchive && !deviceProjects.includesLocal)
+            .accessibilityIdentifier("project-outline-archive")
         } label: {
-            ConsoleToolbarGlyph.sort
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
+                .frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .platformProjectOutlineToolbarControl()
+        .platformProjectOutlineToolbarDensity(.titlebar)
         .menuIndicator(.hidden)
-        .accessibilityLabel("排序方式").accessibilityValue(outlineSort.title)
-        .accessibilityIdentifier("project-outline-sort")
-        .help("排序方式")
-    }
-
-    var navigationModeToggle: some View {
-        Menu {
-            navigationModeOption(.projectOutline, title: "分组")
-            navigationModeOption(.sessionList, title: "列表")
-            navigationModeOption(.taskCards, title: "卡片 · 实验")
-        } label: {
-            ConsoleToolbarGlyph.view(navigationMode)
-        }
-        .platformProjectOutlineToolbarControl()
-        .menuIndicator(.hidden)
-        .accessibilityLabel("视图")
-        .accessibilityValue(navigationMode.accessibilityValue)
+        .accessibilityLabel("侧栏选项")
+        .accessibilityValue(navigationMode.accessibilityValue + " · " + outlineSort.title)
         .accessibilityIdentifier("project-outline-view")
-        .help(L10n("视图"))
+        .help("视图、排序和归档")
     }
 
     private func navigationModeOption(_ mode: ConsoleNavigationMode, title: String) -> some View {
@@ -486,13 +498,16 @@ struct UnifiedConsoleView: View {
                     .padding(.horizontal, 10).padding(.top, 10)
             }
             if navigationMode == .taskCards && !isShowingWorkerArchive {
-                ForEach(deviceProjects.hosts) { host in
-                    deviceHeading(host).padding(.horizontal, 10)
+                ForEach(deviceProjects.visibleHosts) { host in
+                    ForEach(deviceControlKeys(host), id: \.self) { key in
+                        deviceHeading(host, key: key).padding(.horizontal, 10)
+                    }
                 }
             }
             ConsoleCardWorkspace(isActive: navigationMode == .taskCards,
-                projects: navigationMode == .taskCards ? entityClient.projects + visibleDeviceProjects : [],
-                tasks: navigationMode == .taskCards ? entityClient.tasks + (visibleDeviceProjects.isEmpty ? [] : Array(deviceProjects.tasks.values)) : [],
+                projects: navigationMode == .taskCards ? (deviceProjects.includesLocal ? entityClient.projects : []) + visibleDeviceProjects : [],
+                tasks: navigationMode == .taskCards ? (deviceProjects.includesLocal ? entityClient.tasks : [])
+                    + deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) } : [],
                 sessionIndex: sessionIndexStore, entityRevision: entityGroupingRevision, deviceRevision: deviceProjects.revision,
                 sessionRevision: navigationMode == .taskCards ? sessionIndexStore.contentRevision : 0,
                 selectedTaskID: selectedTaskId,
@@ -920,42 +935,28 @@ struct UnifiedConsoleView: View {
             selectedTaskId = nil
             backendClient.closeDetail()
         } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.and.pencil")
-                    Text(L10n("Create")).lineLimit(1)
-                }
-                .padding(.horizontal, 8)
-                Image(systemName: "square.and.pencil").frame(width: 26)
+            HStack(spacing: 9) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 13, weight: .light))
+                    .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
+                    .frame(width: 16)
+                Text(L10n("Create")).lineLimit(1)
             }
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.primary)
-            .frame(height: 24)
-            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: MainWindowPageLayoutMetrics.sidebarActionHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
         .help(L10n("新建会话"))
         .accessibilityLabel(L10n("新建会话"))
         .accessibilityIdentifier("project-outline-create")
-        .consoleHoverFeedback()
-
     }
 
     func presentTaskCreation(for projectID: String?) {
         taskCreationTarget = TaskCreationTarget(projectID: projectID)
-    }
-
-    var taskArchiveToggle: some View {
-        Button {
-            setWorkerArchiveVisible(!isShowingWorkerArchive)
-        } label: {
-            ConsoleToolbarGlyph.archive(active: isShowingWorkerArchive)
-        }
-        .platformProjectOutlineToolbarControl()
-        .help(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看归档会话"))
-        .accessibilityLabel(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看归档会话"))
-        .accessibilityIdentifier("project-outline-archive")
     }
 
     var workerSessionFunctionBar: some View {
@@ -1110,6 +1111,7 @@ struct UnifiedConsoleView: View {
         guard isShowingWorkerArchive != isVisible else { return }
         isShowingWorkerArchive = isVisible
         searchText = ""
+        sidebarQuery = ""
         if isVisible {
             if archivedSessionIndexStore.rows.isEmpty {
                 backendClient.closeDetail()

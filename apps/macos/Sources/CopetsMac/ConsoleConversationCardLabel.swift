@@ -25,7 +25,12 @@ struct ConsoleConversationCardLabel<Summary: View>: View {
                 ConsoleProjectTitle(title: title, isWorking: execution == .running, isActive: isActive,
                     fontSize: 13, weight: .semibold)
                     .font(.system(size: 13, weight: .semibold)).lineLimit(2).help(title)
-                if let session { SessionTitleBadges(session: session) }
+                if let session {
+                    if let name = AppStateStore.shared.deviceProjects.deviceName(for: session.id) {
+                        ProjectDeviceBadge(name: name)
+                    }
+                    SessionTitleBadges(session: session)
+                }
                 if isFixed {
                     Image(systemName: "bookmark.fill")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.accentColor)

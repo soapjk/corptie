@@ -199,9 +199,9 @@ struct ConsoleObservedSessionItem: View {
 enum ConsoleSessionItemLayout {
     case chat, compact, projectDiscussion, groupedTask, listedTask
 
-    static let cardVerticalInset: CGFloat = 4
+    static let cardVerticalInset: CGFloat = 0
     static let compactLeadingInset: CGFloat = 8
-    static let titleLeadingInset: CGFloat = 9
+    static let titleLeadingInset: CGFloat = 3
 
     static func resolve(kind: SessionKind, showsProject: Bool, discussionBranch: String? = nil) -> Self {
         switch kind {
@@ -212,14 +212,7 @@ enum ConsoleSessionItemLayout {
         }
     }
 
-    var height: CGFloat {
-        switch self {
-        case .chat: 34
-        case .compact: 34
-        case .projectDiscussion, .groupedTask: 52
-        case .listedTask: 56
-        }
-    }
+    var height: CGFloat { 32 }
 }
 
 /// Subscribe only to the matching terminal and to role/catalog changes.
@@ -308,8 +301,19 @@ struct ConsoleSessionListItem: View {
 
     @ViewBuilder private var roleAvatar: some View {
         if let identity, let roleID = identity.roleID {
-            SessionRoleAvatar(identity: identity, roleID: roleID, size: 14)
+            SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
         }
+    }
+
+    private var titleAccessory: AnyView? {
+        let name = (session?.id ?? task?.id).flatMap { AppStateStore.shared.deviceProjects.deviceName(for: $0) }
+        guard name != nil || projectName != nil else { return nil }
+        return AnyView(HStack(spacing: 5) {
+            if let name { ProjectDeviceBadge(name: name) }
+            if let projectName {
+                Text(projectName).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 76)
+            }
+        })
     }
 
     private var statusIndicators: some View {
@@ -369,24 +373,20 @@ struct ConsoleSessionListItem: View {
         let activity = sessionActivity
         HStack(spacing: 0) {
             Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let projectName, layout == .listedTask || layout == .projectDiscussion {
-                        Text(projectName).font(.caption).foregroundStyle(.secondary)
+                ProjectOutlineSessionRow(title, activity: activity, lifecycleState: task?.lifecycleState ?? "",
+                    isActive: isActive, activityLabel: L10nFormat("Session: %@", activity.label),
+                    isUnread: false, titleFont: .system(size: 14, weight: isSelected ? .medium : .regular),
+                    hidesIdleIndicator: true, runningColor: .green, titleAccessory: titleAccessory) {
+                    statusIndicators.font(.caption)
+                    if activity == .waitingForInput || activity == .failed {
+                        Text(activity == .failed ? "执行失败" : "等待确认")
+                            .font(.caption).foregroundStyle(activity == .failed ? Color.red : Color.orange)
                     }
-                    ProjectOutlineSessionRow(title, activity: activity, lifecycleState: task?.lifecycleState ?? "",
-                        isActive: isActive, activityLabel: L10nFormat("Session: %@", activity.label),
-                        isUnread: isUnread, unreadLabel: L10n("Unread Session")) {
-                        if layout == .chat, let identity {
-                            SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 14)
-                        } else {
-                            roleAvatar
-                        }
-                        statusIndicators.font(.caption)
-                    }
-                    if layout == .listedTask || layout == .groupedTask {
-                        SessionBranchLabel(path: session?.external?.workspace?.path ?? session?.external?.cwd,
-                                           snapshot: session?.external?.workspace?.branchName)
-                            .font(.caption).frame(minHeight: 14)
+                    if isUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
+                    if layout == .chat, let identity {
+                        SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 17)
+                    } else {
+                        roleAvatar
                     }
                 }
                 .lineLimit(1)

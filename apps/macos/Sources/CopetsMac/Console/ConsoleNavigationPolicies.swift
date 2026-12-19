@@ -5,11 +5,12 @@ import AppKit
 import SwiftUI
 
 /// Pointer feedback stays in this small wrapper, outside list projections and
-/// row content. It changes only paint: no animation, layout or data work.
+/// row content. Only the background fades, without relayout or data work.
 private struct ConsoleHoverFeedback: ViewModifier {
     var enabled = true
     var isSelected = false
     var leadingInset: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.consoleSessionCardHandlesFeedback) private var cardHandlesFeedback
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
@@ -20,6 +21,7 @@ private struct ConsoleHoverFeedback: ViewModifier {
                 .background {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color.primary.opacity((isSelected || (isEnabled && isHovering)) ? 0.055 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isHovering)
                         .padding(.leading, leadingInset)
                         .allowsHitTesting(false)
                 }
@@ -42,13 +44,13 @@ struct ConsoleCardPosition {
 
 struct ConsoleSessionCardSurface: ViewModifier {
     let isSelected: Bool
-    @Environment(\.consoleCardPosition) private var position
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .environment(\.consoleSessionCardHandlesFeedback, true)
-            .modifier(ProjectOutlineSessionCard(startsGroup: position.depth == 0,
-                endsGroup: position.endsGroup, selected: isSelected))
+            .projectOutlineRowFeedback(selected: isSelected, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isSelected)
     }
 }
 
@@ -74,8 +76,7 @@ struct ConsoleOutlineRowSurface: ViewModifier {
     @Environment(\.consoleSessionCardHandlesFeedback) private var cardHandlesFeedback
     @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     let isSelected: Bool
-    /// NSOutlineView rows are fixed at 30pt. Flat-list rows carry a project
-    /// subtitle, so they need their intrinsic height instead of being clipped.
+    /// NSOutlineView provides the row height in both navigation modes.
     var fixesHeightToNativeRow = true
     var nativeRowHeight: CGFloat = 30
     /// Header-level controls may align with the native source-list title origin.
@@ -266,7 +267,8 @@ struct HoverRevealHeaderAction<Header: View>: View {
             header
             Button(action: action) {
                 Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
@@ -281,15 +283,16 @@ struct HoverRevealHeaderAction<Header: View>: View {
     }
 }
 
-/// A running collapsed group uses its title treatment instead of another badge.
+/// Collapsed groups retain both running and unread signals.
 struct ConsoleGroupStatusIndicators: View {
     let isExpanded: Bool
     let isProcessing: Bool
     let hasUnread: Bool
 
     var body: some View {
-        if !isExpanded && !isProcessing && hasUnread {
-            UnreadSessionDot(label: L10n("Unread Session"), color: .green)
+        if !isExpanded {
+            if isProcessing { TaskActivityIndicator(activity: .processing, runningColor: .green) }
+            if hasUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
         }
     }
 }
@@ -325,8 +328,8 @@ struct ConsoleProjectOutlineHeader: View {
                 HStack(spacing: 7) {
                     ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
                         isExpanded: isExpanded)
-                    ConsoleProjectTitle(title: project.displayName, isWorking: isWorking, isActive: isActive)
-                        .font(WorkbenchTypography.font(for: .navigation))
+                    ConsoleProjectTitle(title: project.displayName, isWorking: isWorking && isExpanded, isActive: isActive, fontSize: 14, weight: .medium)
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1).truncationMode(.middle)
                     if let deviceName { ProjectDeviceBadge(name: deviceName) }
@@ -346,7 +349,8 @@ struct ConsoleProjectOutlineHeader: View {
 
             Button(action: createTask) {
                 Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
@@ -369,11 +373,13 @@ struct ConsoleProjectOutlineHeader: View {
 struct ProjectDeviceBadge: View {
     let name: String
     var body: some View {
-        Label(name, systemImage: "desktopcomputer")
-            .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            .frame(maxWidth: 100).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(.secondary.opacity(0.09), in: Capsule())
+        Text(name)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .frame(maxWidth: 56).fixedSize(horizontal: true, vertical: true)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary.opacity(0.45), lineWidth: 0.75))
+            .layoutPriority(1)
             .help(name)
     }
 }

@@ -28,9 +28,9 @@ private final class ProjectColumnCollapseControl: NSButton {
         super.init(frame: .init(x: 0, y: 0, width: 28, height: 28))
         isBordered = false
         image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: L10n("Hide Sidebar"))
-        symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        symbolConfiguration = .init(pointSize: 12, weight: .light)
         imagePosition = .imageOnly
-        contentTintColor = .secondaryLabelColor
+        contentTintColor = WorkbenchStyle.sidebarControlTint
         toolTip = L10n("Hide Sidebar")
         setAccessibilityLabel(L10n("Hide Sidebar"))
         setAccessibilityIdentifier("project-outline-collapse")
@@ -58,9 +58,9 @@ final class ProjectColumnRestoreHandle: NSView {
         toolTip = L10n("Show Sidebar")
         button.isBordered = false
         button.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: L10n("Show Sidebar"))
-        button.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
+        button.symbolConfiguration = .init(pointSize: 12, weight: .light)
         button.imagePosition = .imageOnly
-        button.contentTintColor = .secondaryLabelColor
+        button.contentTintColor = WorkbenchStyle.sidebarControlTint
         button.frame = .init(x: 0, y: 4, width: 28, height: 28)
         button.target = self
         button.action = #selector(openColumn)

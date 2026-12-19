@@ -16,8 +16,8 @@ enum WorkbenchStyle {
         switch appearance.bestMatch(from: [.accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua, .darkAqua, .aqua]) {
         case .accessibilityHighContrastDarkAqua: white = 1
         case .accessibilityHighContrastAqua: white = 0
-        case .darkAqua: white = 215 / 255
-        default: white = 73 / 255
+        case .darkAqua: white = 174 / 255
+        default: white = 119 / 255
         }
         return NSColor(srgbRed: white, green: white, blue: white, alpha: 1)
     }
