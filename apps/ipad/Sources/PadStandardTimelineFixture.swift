@@ -23,17 +23,18 @@ private struct StandardTimelineContent: View {
     @State private var keyboard = PadKeyboardViewport()
     var body: some View {
         NavigationStack {
-            if opened {
+            VStack(spacing: 32) {
+                PickerTouchFixture()
+                Button("Open local fixture") { opened = true }
+                    .buttonStyle(.corptieInline)
+                    .accessibilityIdentifier("standard-fixture-open")
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $opened) {
                 ConversationView(connection: model.connection, workspace: model.workspace,
                     sessionID: "standard-fixture", messageImages: model.messageImages,
                     onBack: { opened = false }, onOpenDetail: {}, onOpenWorktrees: {}, standardTimeline: true)
                     .environment(\.padKeyboardViewport, keyboard)
-            } else {
-                VStack(spacing: 32) {
-                    PickerTouchFixture()
-                    Button("Open local fixture") { opened = true }
-                        .accessibilityIdentifier("standard-fixture-open")
-                }
             }
         }
         .overlay(alignment: .trailing) {

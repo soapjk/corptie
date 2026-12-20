@@ -2344,12 +2344,17 @@ final class PadWorkspace {
     /// Mirrors macOS `markOpenedSessionRead`: submit once per new agent sequence while the
     /// conversation is open in an active scene; roll back the local mark on failure.
     func acknowledgeOpenedSession(_ connection: PadConnection, isActive: Bool) {
+        acknowledgeSession(selection, connection: connection, isActive: isActive)
+    }
+
+    /// A list action sends the same receipt without changing the open conversation.
+    func acknowledgeSession(_ id: String?, connection: PadConnection, isActive: Bool = true) {
         let scope = "\(connection.serverID)|\(connection.address)"
         if scope != readReceiptScope {
             readReceiptScope = scope
             submittedReadSequences = [:]
         }
-        guard isActive, let id = selection, let session = sessionsByID[id],
+        guard isActive, let id, let session = sessionsByID[id],
               let sequence = SessionReadAttention.sequenceForOpenedSession(
                   lastAgentMessageSequence: session.lastAgentMessageSequence,
                   lastReadMessageSequence: session.lastReadMessageSequence,

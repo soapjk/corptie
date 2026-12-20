@@ -66,6 +66,14 @@ struct PadUnreadTests {
         """)
         workspace.rebuildGroups()
         #expect(workspace.unreadSessionIDs == ["session:ok"])
+
+        // A right swipe acknowledges the named row without navigating into it.
+        workspace.selection = nil
+        workspace.acknowledgeSession("session:ok", connection: connection)
+        #expect(workspace.selection == nil)
+        #expect(workspace.unreadSessionIDs.isEmpty && workspace.unreadProjectIDs.isEmpty)
+        for _ in 0..<200 where mine().count < 2 { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(mine().last == "/client/v1/sessions/session:ok/read-receipt:8")
     }
 
     @Test func failedReceiptRestoresUnreadState() async throws {

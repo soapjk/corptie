@@ -26,8 +26,15 @@ extension PadWorkspace {
 
 @MainActor
 struct PadStateTests {
-    @Test func conversationTitlesStayOnOneLineAndShrinkBeforeTruncatingOnAllClients() throws {
+    @Test func conversationTitlesKeepOneLineWithFixedPhoneAndScalableWideHeaders() throws {
         let mobile = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: mobile.appendingPathComponent("Sources/CorptieMobileApp.swift"), encoding: .utf8)
+        let phone = try #require(app.components(separatedBy: "private func phoneConversationTitle(").dropFirst().first)
+            .components(separatedBy: "private func phoneConversationActions(")[0]
+        #expect(phone.contains(".font(PadPhoneTypography.navigationTitle).lineLimit(1)"))
+        #expect(phone.contains(".truncationMode(.tail)"))
+        #expect(!phone.contains(".minimumScaleFactor("))
+        #expect(phone.contains(".font(PadPhoneTypography.navigationSubtitle)"))
         let files = [(mobile.appendingPathComponent("Sources/CorptieMobileApp.swift"), "Text(title)"),
                      (mobile.deletingLastPathComponent().appendingPathComponent("macos/Sources/CopetsMac/Conversation/ConversationHeader.swift"), "Text(selectedTitle)")]
         for (file, marker) in files {
@@ -259,8 +266,14 @@ struct PadStateTests {
         let compact = app.components(separatedBy: "private func compactWorkspace(")[1]
             .components(separatedBy: "private func openCompactSession(")[0]
         #expect(compact.components(separatedBy: ".padWorkspaceNavigationBackground()").count - 1 == 3)
+        let root = compact.components(separatedBy: ".navigationDestination(")[0]
+        #expect(root.contains(".safeAreaInset(edge: .bottom, spacing: 0) { phoneBar }"))
+        #expect(compact.contains(".navigationTransition(conversationTransition)"))
+        #expect(app.contains("AnyNavigationTransition(.crossFade)"))
         #expect(!app.contains("LocalWallpaperCanvas("))
         let shell = try String(contentsOf: sources.appendingPathComponent("PadAppShell.swift"), encoding: .utf8)
+        #expect(!shell.contains("compactWorkspaceIsRoot"))
+        #expect(!shell.contains("additionalSafeAreaInsets.bottom"))
         #expect(!shell.contains("LocalWallpaperCanvas("))
         #expect(!shell.contains("LocalWallpaperSettingsView("))
         #expect(shell.contains("PadAppearanceSettings()"))
@@ -300,6 +313,8 @@ struct PadStateTests {
         #expect(gesture.contains("text.isEditable || text.selectedRange.length > 0"))
         #expect(gesture.contains("UIScreenEdgePanGestureRecognizer"))
         #expect(gesture.contains("leftEdge.require(toFail: native)"))
+        #expect(gesture.contains("navigation.interactiveContentPopGestureRecognizer"))
+        #expect(gesture.contains("pan.require(toFail: content)"))
         #expect(gesture.contains("value.require(toFail: leftEdge)"))
         #expect(gesture.contains("value.require(toFail: rightEdge)"))
         #expect(gesture.contains("recognizer === leftEdge || recognizer === rightEdge"))

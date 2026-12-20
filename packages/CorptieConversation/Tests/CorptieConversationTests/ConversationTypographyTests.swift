@@ -5,6 +5,30 @@ import Testing
 
 @Suite("Reading typography") @MainActor
 struct ConversationTypographyTests {
+    @Test func chatUsesSystemBodyTextAndSmallerQuoteAndCodeBlocks() throws {
+        let source = "正文 Body **重点** `inline`\n> 引用\n```\nlet value = 1\n```"
+        for style in [MessageMarkdown.Style.user, .agent] {
+            let result = MessageMarkdown.make(text: source, style: style, typography: .chat(bodySize: 17))
+            func font(_ token: String) throws -> NSFont {
+                let range = (result.string as NSString).range(of: token)
+                try #require(range.location != NSNotFound)
+                return try #require(result.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+            }
+            let body = try font("正文")
+            let emphasis = try font("重点")
+            let inline = try font("inline")
+            let quote = try font("引用")
+            let code = try font("let value")
+            #expect(body == NSFont.systemFont(ofSize: 17, weight: .regular))
+            #expect(emphasis == NSFont.systemFont(ofSize: 17, weight: .bold))
+            #expect(inline == NSFont.monospacedSystemFont(ofSize: 17, weight: .regular))
+            #expect(quote == NSFont.systemFont(ofSize: 14))
+            #expect(code == NSFont.monospacedSystemFont(ofSize: 14, weight: .regular))
+            let paragraph = try #require(result.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            #expect(paragraph.minimumLineHeight == 0 && paragraph.lineSpacing == 0)
+        }
+    }
+
     @Test func modelStrongEmphasisHandlesCJKPunctuationBesideText() throws {
         for typography in [ConversationTypography.classic, .codexReading] {
             for body in ["“带引号的文字”", "带括号（说明）", "文字。", "（含括号）", "English (note)", "“中文 `code`”"] {

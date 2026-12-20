@@ -2,6 +2,38 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+/// Telegram iOS uses the closest supported body size, then rounds each
+/// chat-list font down independently. The navigation bar stays at 17/13.
+struct PadPhoneTypography {
+    static let navigationTitle = Font.system(size: 17, weight: .semibold).monospacedDigit()
+    static let navigationSubtitle = Font.system(size: 13)
+    let bodySize: CGFloat
+
+    init(_ size: DynamicTypeSize) {
+        switch size {
+        case .xSmall: bodySize = 14
+        case .small: bodySize = 15
+        case .medium: bodySize = 16
+        case .large: bodySize = 17
+        // 21 pt is equidistant from 19 and 23. The smaller size wins.
+        case .xLarge, .xxLarge: bodySize = 19
+        case .xxxLarge: bodySize = 23
+        default: bodySize = 26
+        }
+    }
+
+    var titleSize: CGFloat { floor(bodySize * 16 / 17) }
+    var previewSize: CGFloat { floor(bodySize * 15 / 17) }
+    var dateSize: CGFloat { floor(bodySize * 14 / 17) }
+    var title: Font { .system(size: titleSize, weight: .semibold) }
+    var preview: Font { .system(size: previewSize) }
+    var date: Font { .system(size: dateSize) }
+
+    static func message(_ role: ConversationSurfaceRole, isPhone: Bool, size: DynamicTypeSize) -> ConversationTypography {
+        isPhone ? .chat(bodySize: Self(size).bodySize) : ConversationSkin.defaultSessionSkin.typography(for: role)
+    }
+}
+
 /// Tablet project headers and session names scale together with Dynamic Type.
 enum PadOutlineMetrics {
     static let projectTitle = Font.subheadline.weight(.medium)
@@ -47,7 +79,7 @@ struct PadPhoneChildProgress: View {
                 if let progress { Text(progress) }
             }
         }
-        .font(.caption.monospacedDigit())
+        .monospacedDigit()
     }
 }
 
@@ -91,30 +123,33 @@ struct PadSessionListRow: ViewModifier {
 
     /// Keep the title independent of the width of the child-session controls.
     func phoneContent<Time: View, Status: View, Actions: View>(
-        _ title: String, largeText: Bool,
+        _ title: String, dynamicTypeSize: DynamicTypeSize,
         @ViewBuilder time: () -> Time,
         @ViewBuilder status: () -> Status,
         @ViewBuilder actions: () -> Actions
     ) -> some View {
+        let fonts = PadPhoneTypography(dynamicTypeSize)
+        let largeText = dynamicTypeSize.isAccessibilitySize
         let metadata = largeText ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
                                  : AnyLayout(HStackLayout(spacing: 6))
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(.callout.weight(depth > 0 ? .medium : .semibold))
+                    .font(fonts.title)
                     .multilineTextAlignment(.leading).lineLimit(largeText ? 2 : 1)
                 Spacer(minLength: 0)
-                time().layoutPriority(1)
+                time().font(fonts.date).layoutPriority(1)
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
 
             metadata {
                 status()
+                    .font(fonts.preview)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-                actions()
+                actions().font(fonts.date)
             }
             .frame(minHeight: PadOutlineMetrics.minimumHeight)
         }

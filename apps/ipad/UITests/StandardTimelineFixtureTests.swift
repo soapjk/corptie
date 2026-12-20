@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// Actual touch against local product-card fixtures. No account or sends.
 final class StandardTimelineFixtureTests: XCTestCase {
@@ -129,6 +130,46 @@ final class StandardTimelineFixtureTests: XCTestCase {
         screenshot.name = "manual-bottom-keyboard"; screenshot.lifetime = .keepAlways; add(screenshot)
         assertDocked(app)
     }
+    @MainActor func testPhoneInteractiveReturnCancelsThenCompletesOnTheSameConversation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = try open()
+        let timeline = app.scrollViews["conversation-timeline"].firstMatch
+        let root = app.buttons["standard-fixture-open"]
+        let title = app.buttons["conversation-open-detail"]
+        XCTAssertTrue(title.isHittable)
+        XCTAssertFalse(root.exists)
+        let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.4))
+        // More than the legacy page-swipe threshold but short of half a
+        // screen. Pause before releasing to remove forward velocity.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 80, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertTrue(title.isHittable)
+        XCTAssertFalse(root.exists)
+        assertDocked(app)
+        start.press(forDuration: 0.05,
+                    thenDragTo: timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.4)),
+                    withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(root.waitForExistence(timeout: 5))
+        XCTAssertFalse(timeline.exists)
+        root.tap()
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertTrue(title.isHittable)
+        assertDocked(app)
+    }
+
+    @MainActor func testPhoneConversationNavigationPerformance() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = try open()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTOSSignpostMetric.navigationTransitionMetric, XCTMemoryMetric(application: app)],
+                options: options) {
+            app.navigationBars.firstMatch.buttons.firstMatch.tap()
+            app.buttons["standard-fixture-open"].tap()
+            XCTAssertTrue(app.scrollViews["conversation-timeline"].waitForExistence(timeout: 5))
+        }
+    }
+
     @MainActor func testHistoryBookmarkSurvivesReopeningFixture() throws {
         let app = try open(); let timeline = app.scrollViews["conversation-timeline"]
         timeline.swipeDown(); timeline.swipeDown()
@@ -137,7 +178,12 @@ final class StandardTimelineFixtureTests: XCTestCase {
             $0.frame.minY > timeline.frame.minY + 110 && $0.frame.minY < timeline.frame.maxY - 200
         })
         let id = anchor.identifier, y = anchor.frame.minY
-        app.buttons["conversation-back"].tap(); app.buttons["standard-fixture-open"].tap()
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            app.navigationBars.firstMatch.buttons.firstMatch.tap()
+        } else {
+            app.buttons["conversation-back"].tap()
+        }
+        app.buttons["standard-fixture-open"].tap()
         let restored = app.otherElements[id].firstMatch
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             restored.exists && abs(restored.frame.minY - y) < 8

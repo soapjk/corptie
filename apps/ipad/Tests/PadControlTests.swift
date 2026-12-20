@@ -223,15 +223,36 @@ struct PadControlTests {
         #expect(PadPhoneChildProgress(hierarchy: nil, count: 0, isActive: false).progress == nil)
     }
 
+    @Test func phoneConversationFontsUseTheChatListScaleWithoutChangingTabletText() {
+        let sizes: [(DynamicTypeSize, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (.xSmall, 14, 13, 12, 11), (.small, 15, 14, 13, 12), (.medium, 16, 15, 14, 13),
+            (.large, 17, 16, 15, 14), (.xLarge, 19, 17, 16, 15), (.xxLarge, 19, 17, 16, 15),
+            (.xxxLarge, 23, 21, 20, 18), (.accessibility1, 26, 24, 22, 21), (.accessibility5, 26, 24, 22, 21)
+        ]
+        for (size, body, title, preview, date) in sizes {
+            let fonts = PadPhoneTypography(size)
+            #expect(fonts.title == Font.system(size: title, weight: .semibold))
+            #expect(fonts.preview == Font.system(size: preview))
+            #expect(fonts.date == Font.system(size: date))
+            for role in [ConversationSurfaceRole.user, .assistant] {
+                let mobile = PadPhoneTypography.message(role, isPhone: true, size: size)
+                #expect(mobile.bodySize == body && mobile.userBodySize == body)
+                #expect(PadPhoneTypography.message(role, isPhone: false, size: size) == .codexReading)
+            }
+        }
+        #expect(PadPhoneTypography.navigationTitle == Font.system(size: 17, weight: .semibold).monospacedDigit())
+        #expect(PadPhoneTypography.navigationSubtitle == Font.system(size: 13))
+    }
+
     @Test func phoneGroupKeepsDisclosureOnTheSecondLineAndOpensTheRestOfTheRow() throws {
         _ = NSApplication.shared
         let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true)
         var opens = 0
         var toggles = 0
-        let host = NSHostingView(rootView: layout.phoneContent("双端工作台与账号界面改版", largeText: false) {
-            Text("09:03").font(.caption)
+        let host = NSHostingView(rootView: layout.phoneContent("双端工作台与账号界面改版", dynamicTypeSize: .large) {
+            Text("09:03")
         } status: {
-            Text("已完成").font(.caption)
+            Text("已完成")
         } actions: {
             Button { toggles += 1 } label: {
                 HStack(spacing: 6) {
@@ -280,7 +301,8 @@ struct PadControlTests {
     @Test func narrowPhoneGroupReservesTheSameTrailingInsetAtLargeTextSizes() throws {
         let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: false, depth: 1)
         for large in [false, true] {
-            let row = layout.phoneContent(String(repeating: "长标题", count: 12), largeText: large) {
+            let row = layout.phoneContent(String(repeating: "长标题", count: 12),
+                                          dynamicTypeSize: large ? .accessibility2 : .large) {
                 Color.primary.frame(width: 42, height: 12)
             } status: {
                 Color.primary.frame(width: 76, height: 18)

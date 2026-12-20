@@ -14,7 +14,6 @@ struct PadAppShell: View {
     @AppStorage("corptie.mobile.appearance") private var appearance = PadAppearance.system.rawValue
     @State private var navigation = PadMobileNavigation()
     @State private var tabPreferences = PadTabPreferences()
-    @State private var phoneBarHeight: CGFloat = 0
     @State private var sheet: Sheet?
     @State private var wasBackgrounded = false
     private let notificationManager = PadNotificationManager.shared
@@ -151,32 +150,14 @@ struct PadAppShell: View {
     }
 
     private var phoneTabs: some View {
-        let hidden = keyboardViewport.isVisible || (tab == .workspace && !navigation.compactWorkspaceIsRoot)
-        let tabs = tabPreferences.visibleTabs
-        let floatsOverOutline = tab == .workspace && !hidden
-        return PadPhoneTabs(navigation: navigation, visibleTabs: tabs,
-                            selection: navigation.selection, secondaryTab: navigation.secondaryTab,
-                            bottomInset: floatsOverOutline ? phoneBarHeight : 0, page: tabPage)
+        PadPhoneTabs(navigation: navigation, visibleTabs: tabPreferences.visibleTabs,
+                     selection: navigation.selection, secondaryTab: navigation.secondaryTab, page: tabPage)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(.container, edges: tab == .workspace || hidden ? .vertical : .top)
+        .ignoresSafeArea(.container, edges: tab == .workspace || keyboardViewport.isVisible ? .vertical : .top)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Keep the selector's presentation owner alive when its search
-            // field brings up the keyboard. Hidden chrome takes no layout space.
-            HStack(spacing: 8) {
-                PadPhoneTabBar(navigation: navigation, tabs: tabs, selection: navigation.selection)
-                    .frame(maxWidth: .infinity)
-                PadPhoneDeviceButton(connection: connection)
-                    .fixedSize()
-                    .padGlassSurface(in: Circle(), interactive: true)
+            if tab != .workspace {
+                PadPhoneBottomBar(navigation: navigation, preferences: tabPreferences, connection: connection)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { phoneBarHeight = $0 }
-            .frame(height: hidden ? 0 : nil)
-            .opacity(hidden ? 0 : 1)
-            .allowsHitTesting(!hidden)
-            .accessibilityHidden(hidden)
         }
     }
 
@@ -441,7 +422,6 @@ private final class PadMobileNavigation {
     var selection = PadTab.workspace
     var secondaryTab: PadTab?
     var resourceFocus: ClientResourceFocus?
-    var compactWorkspaceIsRoot = true
     var compactOpenSessionRequest = 0
     var keyboardViewport = PadKeyboardViewport()
     var scenePhase = ScenePhase.active
@@ -497,7 +477,8 @@ private struct PadResidentTabPage: View {
         case .workspace:
             WorkspaceView(connection: connection, workspace: workspace,
                 compactOpenSessionRequest: navigation.compactOpenSessionRequest,
-                onCompactRootChange: { navigation.compactWorkspaceIsRoot = $0 },
+                phoneBar: usesRail ? nil : PadPhoneBottomBar(navigation: navigation, preferences: preferences,
+                                                           connection: connection),
                 onOpenWorktrees: { open(.worktrees) },
                 openAutomation: { id, preview in
                     if let destination = controls.selectAutomation(id: id, preview: preview) { open(destination) }
@@ -568,6 +549,33 @@ struct PadPhoneDeviceButton: View {
     }
 }
 
+/// The workbench owns its bottom controls so the native push moves them with
+/// the list. Other tabs keep their bar outside their own navigation stacks.
+struct PadPhoneBottomBar: View {
+    fileprivate let navigation: PadMobileNavigation
+    let preferences: PadTabPreferences
+    let connection: PadConnection
+
+    var body: some View {
+        let hidden = navigation.keyboardViewport.isVisible
+        HStack(spacing: 8) {
+            PadPhoneTabBar(navigation: navigation, tabs: preferences.visibleTabs, selection: navigation.selection)
+                .frame(maxWidth: .infinity)
+            PadPhoneDeviceButton(connection: connection)
+                .fixedSize()
+                .padGlassSurface(in: Circle(), interactive: true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: false, vertical: true)
+        // Keep the device selector alive while its search field owns the keyboard.
+        .frame(height: hidden ? 0 : nil)
+        .opacity(hidden ? 0 : 1)
+        .allowsHitTesting(!hidden)
+        .accessibilityHidden(hidden)
+    }
+}
+
 /// A standalone native tab bar can share one layout row with a non-tab button.
 /// The resident controller below owns the pages but never draws a second bar.
 private struct PadPhoneTabBar: UIViewRepresentable {
@@ -635,7 +643,6 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
     let visibleTabs: [PadTab]
     let selection: PadTab
     let secondaryTab: PadTab?
-    let bottomInset: CGFloat
     @ViewBuilder let page: (PadTab) -> Page
 
     func makeCoordinator() -> Coordinator { Coordinator(navigation: navigation) }
@@ -676,11 +683,6 @@ private struct PadPhoneTabs<Page: View>: UIViewControllerRepresentable {
             controller.selectedViewController = host
         }
         if !controller.isTabBarHidden { controller.setTabBarHidden(true, animated: false) }
-        // The cached pages have their own hosting roots. Pass only the floating
-        // row's height to UIKit so the scroll view keeps its full viewport.
-        if controller.additionalSafeAreaInsets.bottom != bottomInset {
-            controller.additionalSafeAreaInsets.bottom = bottomInset
-        }
         coordinator.reconcileSecondary()
     }
 
