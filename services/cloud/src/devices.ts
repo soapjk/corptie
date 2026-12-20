@@ -70,6 +70,8 @@ export class DeviceConflictError extends Error {
   readonly code = "DEVICE_CONFLICT";
 }
 
+export class DeviceSessionBoundError extends DeviceConflictError {}
+
 export class DeviceNotFoundError extends Error {
   readonly code = "DEVICE_NOT_FOUND";
 }
@@ -98,12 +100,8 @@ export class CloudDeviceService {
       throw new DeviceConflictError("Device is bound to another authorization session");
     }
     const storedId = existing?.id ?? input.id.toLowerCase();
-    const sessionOwner = this.database.prepare(`
-      SELECT id FROM cloud_devices
-      WHERE authorization_session_id = ? AND revoked_at IS NULL AND id <> ? COLLATE NOCASE
-    `).get(authorizationSessionId, storedId) as { id: string } | undefined;
-    if (sessionOwner) {
-      throw new DeviceConflictError("Authorization session is already bound to another active device");
+    if (this.hasActiveDeviceForSession(authorizationSessionId, storedId)) {
+      throw new DeviceSessionBoundError("Sign in again to register a different device");
     }
 
     this.ensureAccountState(accountId, timestamp);
@@ -143,6 +141,13 @@ export class CloudDeviceService {
       throw new DeviceConflictError("A revoked device identifier cannot be registered again");
     }
     return device;
+  }
+
+  hasActiveDeviceForSession(authorizationSessionId: string, excludingId = ""): boolean {
+    return Boolean(this.database.prepare(`
+      SELECT 1 FROM cloud_devices
+      WHERE authorization_session_id = ? AND revoked_at IS NULL AND id <> ? COLLATE NOCASE
+    `).get(authorizationSessionId, excludingId));
   }
 
   listForAccount(accountId: string): CloudDevice[] {

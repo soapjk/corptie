@@ -140,6 +140,28 @@ public struct CloudDeviceClient: Sendable {
         return try Self.makeDecoder().decode(DeviceEnvelope.self, from: data).device
     }
 
+    public enum Directory: Sendable {
+        case registered([CloudDevice])
+        case registrationRequiresLogin([CloudDevice]?)
+    }
+
+    /// The account directory remains readable when this installation cannot
+    /// register. Never treat a read-only list as authorization to start a relay.
+    public func registerAndList(_ input: CloudDeviceRegistration) async throws -> Directory {
+        do {
+            _ = try await register(input)
+        } catch let error as ClientServiceFailure where
+            (error.statusCode == 403 && error.code == "DEVICE_SESSION_BOUND") ||
+            (error.statusCode == 409 && error.code == "DEVICE_CONFLICT") {
+            try Task.checkCancellation()
+            let directory = try? await list()
+            try Task.checkCancellation()
+            return .registrationRequiresLogin(directory)
+        }
+        try Task.checkCancellation()
+        return .registered(try await list())
+    }
+
     public func revoke(_ id: UUID) async throws -> CloudDevice {
         var request = try transport.endpoint.request(path: ["v1", "devices", id.uuidString.lowercased()])
         request.httpMethod = "DELETE"

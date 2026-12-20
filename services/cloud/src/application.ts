@@ -18,6 +18,7 @@ import { checkCloudDatabase } from "./database.js";
 import {
   CloudDeviceService,
   DeviceConflictError,
+  DeviceSessionBoundError,
   DeviceNotFoundError,
   registerDeviceInputSchema
 } from "./devices.js";
@@ -138,6 +139,22 @@ async function dispatch(
     return json(200, { status: "ready", version: dependencies.config.version });
   }
   if (url.pathname.startsWith("/api/auth/")) {
+    // Native sign-in creates a new device key. An existing browser session may
+    // already own a different key, including when upgrading profile scopes.
+    const query = url.searchParams;
+    if (request.method === "GET" && url.pathname === "/api/auth/oauth2/authorize"
+      && request.headers.has("cookie") && !request.headers.has("authorization")
+      && ["corptie-macos", "corptie-ios"].includes(query.get("client_id") ?? "")
+      && query.get("scope")?.split(" ").includes("devices:write") && !query.has("prompt")) {
+      const principal = await dependencies.resolvePrincipal(request, []).catch((error: unknown) => {
+        if (error instanceof AuthenticationError) return null;
+        throw error;
+      });
+      if (principal && devices.hasActiveDeviceForSession(principal.authorizationSessionId)) {
+        query.set("prompt", "login");
+        return dependencies.auth.handler(new Request(url, { headers: request.headers, signal: request.signal }));
+      }
+    }
     return dependencies.auth.handler(request);
   }
   const authPage = await authPageResponse(request, {
@@ -315,6 +332,9 @@ function errorResponse(error: unknown): Response {
       return json(401, { code: "AUTHENTICATION_REQUIRED", message: "Access token is invalid" });
     }
   }
+  // A valid token can still read the account but cannot authorize a second
+  // device. Existing native clients use 403 to offer interactive sign-in.
+  if (error instanceof DeviceSessionBoundError) return json(403, { code: "DEVICE_SESSION_BOUND", message: error.message });
   if (error instanceof DeviceConflictError) return json(409, { code: error.code, message: error.message });
   if (error instanceof DeviceNotFoundError) return json(404, { code: error.code, message: error.message });
   if (error instanceof AccountAlreadyExistsError) return json(409, { code: error.code, message: error.message });

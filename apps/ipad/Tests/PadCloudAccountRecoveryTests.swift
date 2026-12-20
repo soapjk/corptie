@@ -29,6 +29,31 @@ struct PadCloudAccountRecoveryTests {
         #expect(AccountProfileStore.shared.accountEndpoint?.baseURL == endpoint.baseURL)
     }
 
+    @Test func conflictingRegistrationPreservesProfileAndListWithoutRecoveryLoop() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BoundDeviceProtocol.self]
+        let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-only", configuration: configuration)
+        let credential = try CloudCredential(tokens: JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
+            #"{"accessToken":"test-only","refreshToken":"test","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
+            identity: saved().identity)
+        let connection = PadConnection(cloudAuthDependencies: .init(load: { _ in credential },
+            save: { _, _ in Issue.record("Login must be retained") }, refresh: { _, _ in throw URLError(.cancelled) },
+            deviceClient: client))
+        defer { AccountProfileStore.shared.disconnect() }
+        BoundDeviceProtocol.writes = 0
+        await connection.restoreCloudConnection()
+        #expect(connection.cloudSignedIn && !connection.cloudNeedsLogin && !connection.cloudAccountNeedsRecovery)
+        #expect(connection.accountDirectory == .registrationRequiresLogin)
+        #expect(connection.cloudDevices.first?.displayName == "Existing Mac")
+        #expect(connection.cloudCurrentDeviceID == credential.identity.id)
+        #expect(AccountProfileStore.shared.accountEndpoint?.baseURL == endpoint.baseURL)
+        #expect(!connection.connectedThroughCloud)
+        await connection.refreshCloudDevices()
+        #expect(BoundDeviceProtocol.writes == 1)
+        #expect(connection.accountDirectory == .registrationRequiresLogin)
+    }
+
     @Test func gatewayFailureRetainsAccountAndIdentityWithoutSavingOrDeleting() async throws {
         let credential = try saved()
         var writes = 0
@@ -155,6 +180,29 @@ struct PadCloudAccountRecoveryTests {
         #expect(refreshes == 1)
         #expect(saves == 2)
     }
+}
+
+private final class BoundDeviceProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var writes = 0
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let body: String
+        let write = request.httpMethod == "POST"
+        if write {
+            Self.writes += 1
+            body = #"{"code":"DEVICE_SESSION_BOUND"}"#
+        } else if request.url?.path == "/v1/account" {
+            body = #"{"sub":"test","name":"Test"}"#
+        } else {
+            body = #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Existing Mac","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00Z","updatedAt":"2026-10-03T00:00:00Z","lastSeenAt":"2026-10-03T00:00:00Z","revokedAt":null}]}"#
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: write ? 403 : 200,
+            httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 
 private final class LoginProbeProtocol: URLProtocol, @unchecked Sendable {
