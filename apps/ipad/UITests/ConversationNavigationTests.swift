@@ -91,6 +91,25 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertFalse(options.exists)
     }
     @MainActor
+    func testPhoneProjectHeaderKeepsCreationInLongPressMenu() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        let header = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "project-header-")).firstMatch
+        guard header.waitForExistence(timeout: 10), header.isHittable else {
+            throw XCTSkip("Requires a paired iPhone showing a project group")
+        }
+        XCTAssertTrue(app.buttons["project-outline-create"].isHittable)
+        let perProject = NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "在", "新建任务会话")
+        XCTAssertFalse(app.buttons.matching(perProject).firstMatch.exists)
+        let menuItem = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "新建会话", "project-outline-create")).firstMatch
+        XCTAssertFalse(menuItem.exists)
+        header.press(forDuration: 0.8)
+        XCTAssertTrue(menuItem.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
     func testOutlinePlusOpensCreationComposerDirectly() throws {
         let app = XCUIApplication()
         app.launch()

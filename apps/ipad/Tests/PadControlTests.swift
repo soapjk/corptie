@@ -203,18 +203,121 @@ struct PadControlTests {
         #expect(opens == 1)
     }
 
+    @Test func phoneChildProgressPreservesDecisionsAndReclamationWarnings() throws {
+        var hierarchy = try JSONDecoder().decode(TaskHierarchySummary.self, from: Data("""
+        {"version":1,"rootTaskId":"parent","depth":0,"revision":1,"childCount":3,"completedChildCount":1,
+         "activeChildCount":2,"runningChildCount":2,"actions":{"createChild":{"available":true}},
+         "acceptance":{"state":"pending"}}
+        """.utf8))
+        func progress() -> PadPhoneChildProgress {
+            PadPhoneChildProgress(hierarchy: hierarchy, count: 3, isActive: true)
+        }
+        #expect(progress().progress == "1/3")
+        #expect(progress().warning == nil)
+        hierarchy.decisionChildCount = 1
+        #expect(progress().warning == "1 待决定 · 1/3")
+        hierarchy.reclamationBatch = try JSONDecoder().decode(TaskHierarchySummary.ReclamationBatch.self,
+            from: Data(#"{"total":3,"completed":1}"#.utf8))
+        #expect(progress().warning == "2 项回收未完成")
+        #expect(PadPhoneChildProgress(hierarchy: nil, count: 2, isActive: false).progress == "0/2")
+        #expect(PadPhoneChildProgress(hierarchy: nil, count: 0, isActive: false).progress == nil)
+    }
+
+    @Test func phoneGroupKeepsDisclosureOnTheSecondLineAndOpensTheRestOfTheRow() throws {
+        _ = NSApplication.shared
+        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: true)
+        var opens = 0
+        var toggles = 0
+        let host = NSHostingView(rootView: layout.phoneContent("双端工作台与账号界面改版", largeText: false) {
+            Text("09:03").font(.caption)
+        } status: {
+            Text("已完成").font(.caption)
+        } actions: {
+            Button { toggles += 1 } label: {
+                HStack(spacing: 6) {
+                    PadPhoneChildProgress(hierarchy: nil, count: 1, isActive: true)
+                    Image(systemName: "chevron.down").font(.caption).frame(width: 11)
+                }
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.corptieInline)
+        }
+        .background {
+            Button { opens += 1 } label: { Color.clear.contentShape(Rectangle()) }
+                .buttonStyle(ProjectOutlineRowButtonStyle())
+        }
+        .modifier(layout)
+        .frame(width: 288)
+        .environment(\.layoutDirection, .leftToRight))
+        let size = host.fittingSize
+        let window = NSWindow(contentRect: .init(origin: .init(x: -10_000, y: 0), size: size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        func click(_ x: CGFloat, _ y: CGFloat) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: .init(x: x, y: y),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                    pressure: type == .leftMouseUp ? 0 : 1))
+                window.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+        }
+        try click(26, size.height - 16)
+        try click(26, 22)
+        try click(size.width - 21, size.height - 16)
+        #expect(opens == 3 && toggles == 0)
+        try click(size.width - 21, 22)
+        #expect(opens == 3 && toggles == 1)
+        try click(size.width - 8, 22)
+        #expect(opens == 4 && toggles == 1)
+    }
+
+    @Test func narrowPhoneGroupReservesTheSameTrailingInsetAtLargeTextSizes() throws {
+        let layout = PadSessionListRow(grouped: true, selected: false, showsSeparator: false, depth: 1)
+        for large in [false, true] {
+            let row = layout.phoneContent(String(repeating: "长标题", count: 12), largeText: large) {
+                Color.primary.frame(width: 42, height: 12)
+            } status: {
+                Color.primary.frame(width: 76, height: 18)
+            } actions: {
+                Color.primary.frame(width: 100, height: 44)
+            }
+            .frame(width: 288)
+            .environment(\.layoutDirection, .leftToRight)
+            .environment(\.dynamicTypeSize, large ? .accessibility2 : .large)
+            let image = try #require(ImageRenderer(content: row).cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            func paintedPixels(_ x: Int) -> Int {
+                (0..<image.height).filter { (bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0 }.count
+            }
+            #expect(image.width == 288)
+            #expect(paintedPixels(271) == 12 + 44)
+            #expect(paintedPixels(272) == 0)
+            #expect(paintedPixels(39) == 0)
+            if large { #expect(image.height >= 10 + 12 + 18 + 44) }
+        }
+    }
+
     @Test func sessionListDrawsOnlyOneInsetPixelBetweenRows() throws {
-        for (scheme, scale, grouped, tablet, showsAvatar, titleEdge) in [
-            (ColorScheme.light, CGFloat(2), true, false, false, CGFloat(54)),
-            (.dark, 3, false, false, false, 30),
-            (.light, 2, true, true, false, 66),
-            (.dark, 3, false, false, true, 56)
+        for (scheme, scale, grouped, tablet, showsAvatar, depth, nextDepth, titleEdge) in [
+            (ColorScheme.light, CGFloat(2), true, false, false, 0, 0, CGFloat(16)),
+            (.dark, 3, true, false, false, 0, 1, 40),
+            (.light, 2, true, false, false, 1, 0, 16),
+            (.dark, 3, false, false, false, 0, 0, 30),
+            (.light, 2, true, true, false, 0, 0, 66),
+            (.dark, 3, false, false, true, 0, 0, 56)
         ] {
             let rows = VStack(spacing: 0) {
                 ForEach(0..<2) { index in
                     Color.clear.frame(height: 44)
                         .modifier(PadSessionListRow(grouped: grouped, selected: false, showsSeparator: index == 0,
-                                                    tablet: tablet, showsProjectAvatar: showsAvatar))
+                                                    tablet: tablet, depth: index == 0 ? depth : nextDepth,
+                                                    showsProjectAvatar: showsAvatar, nextDepth: nextDepth))
                 }
             }
             .frame(width: 180)
@@ -226,11 +329,15 @@ struct PadControlTests {
             let bitmap = NSBitmapImageRep(cgImage: image)
             let edge = Int(44 * scale)
             let inset = Int(titleEdge * scale)
+            let end = image.width - (grouped && !tablet ? Int(16 * scale) : 0)
             #expect(image.height == 2 * edge)
             let paintedLines = (0..<image.height).filter {
-                (bitmap.colorAt(x: image.width - 1, y: $0)?.alphaComponent ?? 0) > 0
+                (bitmap.colorAt(x: end - 1, y: $0)?.alphaComponent ?? 0) > 0
             }
             #expect(paintedLines == [edge - 1])
+            if end < image.width {
+                #expect(bitmap.colorAt(x: end, y: edge - 1)?.alphaComponent == 0)
+            }
             #expect(bitmap.colorAt(x: inset - 1, y: edge - 1)?.alphaComponent == 0)
             #expect((bitmap.colorAt(x: inset, y: edge - 1)?.alphaComponent ?? 0) > 0)
         }
