@@ -9,6 +9,7 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
     private let openParent: ((String) -> Void)?
     private let localize: (String) -> String
     private let actions: (TaskIntegrationAcceptanceStatus?) -> Actions
+    private let worktreeTarget: String?
     @State private var status: TaskIntegrationAcceptanceStatus?
     @State private var approval: TaskIntegrationUserApproval?
     @State private var busy = false
@@ -18,39 +19,120 @@ public struct ConversationIntegrationAcceptance<Actions: View>: View {
 
     public init(taskID: String, api: @escaping @MainActor () async throws -> ClientTaskHierarchyAPI,
                 openParent: ((String) -> Void)? = nil, localize: @escaping (String) -> String = { $0 },
+                worktreeTarget: String? = nil,
                 @ViewBuilder actions: @escaping (TaskIntegrationAcceptanceStatus?) -> Actions) {
         self.taskID = taskID; self.api = api; self.openParent = openParent
         self.localize = localize; self.actions = actions
+        self.worktreeTarget = worktreeTarget
+    }
+
+    private var refreshButton: some View {
+        Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel(localize("刷新验收状态"))
+    }
+
+    private var mayAcceptManually: Bool {
+        status?.manualAcceptance == true && !["not_required", "not_applicable", "blocked"].contains(status?.state ?? "")
+            && !(status?.state == "passed" && status?.mayPromote == true)
+    }
+
+    @ViewBuilder private var acceptanceActions: some View {
+        if let sessionID = status?.parentSessionId, let openParent {
+            Button { openParent(sessionID) } label: {
+                HStack(spacing: 5) {
+                    Text(localize("前往父会话验证"))
+                    if worktreeTarget != nil { Image(systemName: "arrow.up.right").font(.caption) }
+                }
+            }.buttonStyle(.corptieActionRow)
+        }
+        if mayAcceptManually {
+            let manual = Button(localize("人工验收通过")) { Task { await prepare() } }
+                .disabled(status?.reason == "CHILDREN_NOT_INTEGRATED")
+            if worktreeTarget == nil {
+                manual.buttonStyle(.corptieActionRow)
+            } else {
+                manual.buttonStyle(.corptieAction)
+            }
+        }
+    }
+
+    @ViewBuilder private var explanation: some View {
+        if status?.approvalSource == "manual_user" {
+            Text(localize("人工确认不代表自动化测试已通过。"))
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        if let reason = status?.reason {
+            let message = worktreeTarget != nil && reason == "INTEGRATION_ACCEPTANCE_REQUIRED" && mayAcceptManually
+                ? "人工验收后仍需单独合并。" : reasonText(reason)
+            Text(localize(message)).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var acceptanceDescription: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(localize(title)).font(.body.weight(.medium))
+                refreshButton.font(.caption)
+            }
+            explanation
+        }
+    }
+
+    private func worktreeSteps(_ target: String) -> some View {
+        let passed = status?.state == "passed"
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: passed ? "checkmark.circle" : "clock")
+                    .font(.system(size: 16)).foregroundStyle(passed ? Color.secondary : .orange)
+                    .frame(width: 24)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        acceptanceDescription.fixedSize()
+                        Spacer(minLength: 0)
+                        HStack(spacing: 10) { acceptanceActions }.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        acceptanceDescription
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) { acceptanceActions }.fixedSize()
+                            VStack(alignment: .leading, spacing: 6) { acceptanceActions }
+                        }
+                    }
+                }
+            }
+            .frame(minHeight: 44)
+            .accessibilityHint(status?.parentTaskTitle ?? "")
+            Rectangle().fill(.quaternary).frame(width: 1, height: 18).padding(.leading, 12)
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.merge")
+                    .font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 24)
+                Text(localize("目标分支")).font(.body.weight(.medium))
+                Text(verbatim: target).font(.body.monospaced()).lineLimit(1).truncationMode(.middle).help(target)
+                Spacer(minLength: 0)
+                actions(status).lineLimit(2)
+            }
+            .frame(minHeight: 36)
+        }
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(localize(title)).font(.caption.weight(.medium))
-                Spacer(minLength: 4)
-                Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.corptieInline)
-                    .accessibilityLabel(localize("刷新验收状态"))
+            if let worktreeTarget {
+                worktreeSteps(worktreeTarget)
+            } else {
+                HStack {
+                    Text(localize(title)).font(.caption.weight(.medium))
+                    Spacer(minLength: 4)
+                    refreshButton
+                }
+                if let title = status?.parentTaskTitle {
+                    Text("\(localize("父任务"))：\(title)").font(.caption).foregroundStyle(.secondary)
+                }
+                explanation
+                acceptanceActions
+                actions(status)
             }
-            if let title = status?.parentTaskTitle {
-                Text("\(localize("父任务"))：\(title)").font(.caption).foregroundStyle(.secondary)
-            }
-            if status?.approvalSource == "manual_user" {
-                Text(localize("人工确认不代表自动化测试已通过。"))
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            if let reason = status?.reason {
-                Text(localize(reasonText(reason))).font(.caption).foregroundStyle(.secondary)
-            }
-            if let sessionID = status?.parentSessionId, let openParent {
-                Button(localize("前往父会话验证")) { openParent(sessionID) }.buttonStyle(.corptieActionRow)
-            }
-            if status?.manualAcceptance == true && !["not_required", "not_applicable", "blocked"].contains(status?.state ?? "")
-                && !(status?.state == "passed" && status?.mayPromote == true) {
-                Button(localize("人工验收通过")) { Task { await prepare() } }.buttonStyle(.corptieActionRow)
-                    .disabled(status?.reason == "CHILDREN_NOT_INTEGRATED")
-            }
-            actions(status)
             if let failure { Text(localize(failure)).font(.caption).foregroundStyle(.orange) }
         }
         .disabled(busy || activeTaskID != taskID)

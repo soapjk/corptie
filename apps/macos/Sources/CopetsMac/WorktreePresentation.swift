@@ -82,6 +82,22 @@ enum WorktreePresentationPolicy {
         return nil
     }
 
+    static func sessionTitle(_ tree: ManagedWorktree) -> String? {
+        guard tree.associations.count == 1, let session = tree.associations.first else { return nil }
+        return [session.title, session.taskTitle].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
+    static func belongsInMergedGroup(_ tree: ManagedWorktree) -> Bool {
+        guard tree.mergedIntoMain == true, tree.dirty == false, !tree.isMaintenanceRoot,
+              !tree.isDetached, !tree.isStaleRegistration, !WorktreeStatusFilter.attention.includes(tree),
+              tree.availability == "available" else { return false }
+        if let hierarchy = tree.hierarchy, hierarchy.childCount > 0 {
+            return hierarchy.integratedChildCount == hierarchy.childCount
+        }
+        return true
+    }
+
     static func changeSummary(_ tree: ManagedWorktree) -> String {
         if tree.availability != "available" || tree.dirty == nil { return L10n("Unable to confirm local changes. Refresh or inspect the local directory.") }
         if !tree.changedFiles.isEmpty { return L10nFormat("%d uncommitted files", tree.changedFiles.count) }
@@ -106,6 +122,7 @@ struct WorktreeListProjection {
     let parentIDs: Set<String>
     let isFiltering: Bool
     let eligibleMatches: [String]
+    let firstMergedID: String?
     private let byID: [String: ManagedWorktree]
     private let eligibleIDs: Set<String>
     private let roots: [ManagedWorktree]
@@ -114,8 +131,11 @@ struct WorktreeListProjection {
     init(trees: [ManagedWorktree] = [], query: String = "", filter: WorktreeStatusFilter = .all) {
         self.trees = trees
         isFiltering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != .all
-        matches = Set(trees.filter {
-            WorktreePresentationPolicy.matches(query, values: [$0.branchName ?? "", $0.path]) && filter.includes($0)
+        matches = Set(trees.filter { tree in
+            guard filter.includes(tree) else { return false }
+            if query.isEmpty { return true }
+            let names = tree.associations.flatMap { [$0.title ?? "", $0.taskTitle ?? ""] }
+            return WorktreePresentationPolicy.matches(query, values: [tree.branchName ?? "", tree.path, tree.headOid ?? ""] + names)
         }.map(\.worktreeId))
         let byID = Dictionary(uniqueKeysWithValues: trees.map { ($0.worktreeId, $0) })
         self.byID = byID
@@ -135,7 +155,19 @@ struct WorktreeListProjection {
         eligibleMatches = eligible.filter { matchedIDs.contains($0.worktreeId) }.map(\.worktreeId)
         let included = trees.filter { matchedIDs.contains($0.worktreeId) || (parents.contains($0.worktreeId) && $0.availability != "missing") }
         let index = TaskHierarchyIndex(nodes: included.map { .init(id: $0.worktreeId, projectId: "inventory", parentTaskId: $0.hierarchy?.parentWorktreeId) })
-        roots = (index.rootIDsByProject["inventory"] ?? []).compactMap { byID[$0] }
+        // Keep a family together even if a dirty child is collapsed or excluded by the search.
+        var active = Set<String>()
+        for tree in trees where !WorktreePresentationPolicy.belongsInMergedGroup(tree) {
+            var id: String? = tree.worktreeId
+            while let current = id, active.insert(current).inserted {
+                id = byID[current]?.hierarchy?.parentWorktreeId
+            }
+        }
+        let candidates = (index.rootIDsByProject["inventory"] ?? []).compactMap { byID[$0] }
+        let merged = candidates.filter { !active.contains($0.worktreeId) }
+        firstMergedID = merged.first?.worktreeId
+        roots = candidates.filter(\.isMaintenanceRoot)
+            + candidates.filter { !$0.isMaintenanceRoot && active.contains($0.worktreeId) } + merged
         childrenByParent = index.childrenByParentID.mapValues { ids in ids.compactMap { byID[$0] } }
     }
 

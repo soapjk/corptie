@@ -427,22 +427,33 @@ struct WorktreeManagementLoadingTests {
 
     @MainActor
     @Test func fixturePageRendersAtWideMediumAndCompactWidthsWithoutMutation() async throws {
+        let feature = Self.worktree("wt:feature", branch: "feature/a-long-branch-name-for-layout-validation", dirty: true)
+            .replacingOccurrences(of: #""associations":[]"#, with: #""associations":[{"logicalSessionId":"logical:1","sessionId":"session:1","title":"双端工作台与账号界面改版","active":true}]"#)
         let fixtureTrees = [
-            Self.worktree("wt:main", branch: "main", isMain: true),
-            Self.worktree("wt:feature", branch: "feature/a-long-branch-name-for-layout-validation", dirty: true)
+            Self.worktree("wt:main", branch: "main", isMain: true), feature
         ] + (2..<200).map { Self.worktree("wt:fixture-\($0)", branch: "feature/fixture-\($0)") }
         let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: fixtureTrees)], includesBranches: true)
         let client = makeClient(recorder: recorder)
         await client.loadRepositories()
         let router = AppTabRouter()
         let sidebar = TabSidebarState(tab: .worktrees)
-        let view = WorktreeManagementView(client: client).environmentObject(router).environmentObject(sidebar)
+        let chrome = MainSidebar(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        chrome.setAnimationTarget(true)
+        let view = WorktreeManagementView(client: client, sidebar: chrome).environmentObject(router).environmentObject(sidebar)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 1300, height: 850), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         window.contentView = host
         defer { window.orderOut(nil); window.contentView = nil }
-        for (name, width, height, appearance) in [("wide-light", 1300.0, 850.0, NSAppearance.Name.aqua), ("short-light", 1000.0, 500.0, .aqua), ("medium-light", 850.0, 1000.0, .aqua), ("compact-dark", 600.0, 650.0, .darkAqua)] {
+        let cases: [(String, CGFloat, CGFloat, NSAppearance.Name)] = [
+            ("wide-light", 1300, 850, .aqua), ("short-light", 1000, 500, .aqua),
+            ("medium-light", 850, 1000, .aqua), ("compact-dark", 600, 650, .darkAqua),
+            ("selected-light", 1168, 900, .aqua), ("selected-dark", 1168, 900, .darkAqua),
+            ("selected-compact", 592, 878, .darkAqua), ("selected-minimum", 360, 480, .aqua)
+        ]
+        for (name, width, height, appearance) in cases {
+            let expectedID = name.hasPrefix("selected-") ? "wt:feature" : "wt:main"
+            if expectedID == "wt:feature" { client.selectWorktree(expectedID) }
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(NSSize(width: width, height: height))
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -452,7 +463,11 @@ struct WorktreeManagementLoadingTests {
             #expect(abs(host.bounds.height - height) < 1)
             #expect(client.detail?.inventory.worktrees.count == 200)
             #expect(client.selection.repositoryId == "repository:one")
-            #expect(client.selection.worktreeId == "wt:main")
+            #expect(client.selection.worktreeId == expectedID)
+            if expectedID == "wt:feature" {
+                #expect(client.selectedWorktree?.dirty == true)
+                #expect(client.selectedWorktree?.associations.first?.title == "双端工作台与账号界面改版")
+            }
             #expect(window.defaultButtonCell == nil)
             if width > 1000 {
                 func scrollViews(in view: NSView) -> [NSScrollView] {
@@ -470,16 +485,138 @@ struct WorktreeManagementLoadingTests {
                 try await Task.sleep(for: .milliseconds(60))
                 #expect(recorder.requestCount == requestsBeforeScroll)
             }
-            if let directory = ProcessInfo.processInfo.environment["CORPTIE_UI_EVIDENCE_DIR"] {
-                let url = URL(fileURLWithPath: directory, isDirectory: true)
-                #expect(!url.path.hasPrefix(FileManager.default.currentDirectoryPath + "/"))
-                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                let png = try #require(bitmap.representation(using: .png, properties: [:]))
-                try png.write(to: url.appendingPathComponent(name + ".png"))
-            }
+            try capture(host, name: name)
         }
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one/worktrees/wt:main/delete") == 0)
+        #expect(recorder.count(path: "/worktree-management/repositories/repository:one/worktrees/wt:feature/actions/commit") == 0)
+        #expect(recorder.count(path: "/worktree-management/repositories/repository:one/worktrees/wt:feature/actions/merge") == 0)
+    }
+
+    @MainActor
+    @Test func threeColumnWorktreeSwitchesAppearanceWithParentAcceptance() async throws {
+        let repository = "repository:corptie"
+        let branches = [("8b458450", "账户云端资料与管理页跨平台开发"), ("9391af7d", "修复移动端新建页光标错位"),
+                        ("9da07c33", "移动端模型和余额弹窗居中"), ("cab5f58f", "移动端附件统一方案"),
+                        ("f933e5c8", "设备重复登记修复与分组管理"), ("sidebar-device-filter", "侧栏设备筛选")]
+        let trees = [
+            Self.worktree("wt:main", branch: "main", isMain: true),
+            try Self.sessionTree("c3c2", title: "双端工作台与账号界面改版", behind: 17, parent: true)
+        ] + (try branches.enumerated().map { index, pair in
+            try Self.sessionTree(pair.0, title: pair.1, behind: 16 + index)
+        })
+        let recorder = RequestRecorder(
+            repositoryIds: [repository, "repository:marketcow", "repository:tradude", "repository:llmapifree",
+                            "repository:investrace", "repository:viva-speech", "repository:epaper-dashboard"],
+            details: [repository: Self.detail(repositoryId: repository, worktrees: trees)],
+            includesBranches: true,
+            branchInventory: #"{"branches":[{"name":"task/c3c2","headOid":"ec375677","worktreePath":"/tmp/corptie/worktrees/c3c2","status":"no_upstream","pendingIntegration":false,"upstreamGone":false}],"remotes":["origin"],"remoteBranches":[]}"#
+        )
+        let client = makeClient(recorder: recorder)
+        await client.loadRepositories()
+        client.selectWorktree("wt:c3c2")
+        let controller = MainSidebarController()
+        controller.select(.worktrees)
+        let chrome = MainSidebar(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let backend = BackendClient()
+        backend.markBackendConnectedFromSessionStream()
+        let endpoint = try BackendEndpoint(#require(URL(string: "http://127.0.0.1:1")))
+        let acceptancePath = "/sessions/logical:c3c2/integration-acceptance"
+        let transport = BackendTransport(endpoint: endpoint, data: { request in
+            let url = try #require(request.url)
+            #expect(request.httpMethod == "GET")
+            #expect(url.path == acceptancePath)
+            let (status, json) = recorder.response(for: url.path, method: request.httpMethod)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            return (Data(json.utf8), response)
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let view = HStack(spacing: 0) {
+            MainSidebarSlot(controller: controller).frame(width: 312).background(WorkbenchStyle.sidebarColor)
+            Divider()
+            WorktreeManagementView(client: client, sidebar: chrome, backendClient: backend) {
+                ClientTaskHierarchyAPI(transport: transport, surface: .local)
+            }
+            .environmentObject(TabSidebarState(tab: .worktrees))
+            .environment(\.mainSidebarController, SidebarReference(controller))
+        }
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 1480, height: 900),
+                              styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while recorder.count(path: acceptancePath) == 0 && ContinuousClock.now < deadline {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            try #require(recorder.count(path: acceptancePath) > 0)
+            try await Task.sleep(for: .milliseconds(300))
+            host.layoutSubtreeIfNeeded()
+            #expect(controller.slot.subviews.count == 1)
+            #expect(controller.slot.bounds.width > 280)
+            #expect(client.selectedWorktree?.changedFiles.count == 12)
+            #expect(client.selectedWorktree?.hierarchy?.integratedChildCount == 1)
+            #expect(window.defaultButtonCell == nil)
+            let dark = appearance == .darkAqua
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try capture(host, name: dark ? "three-columns-dark" : "three-columns-light", bitmap: bitmap)
+            // The unselected branch titles and the disclosures after the approval block
+            // must both be visible. Sample away from section separators and badges.
+            #expect(hasReadableText(bitmap, dark: dark, x: 400..<525, y: 360..<535))
+            #expect(hasReadableText(bitmap, dark: dark, x: 744..<846, y: 780..<884))
+            #expect(hasReadableText(bitmap, dark: dark, x: 1200..<1440, y: 360..<412))
+        }
+    }
+
+    @MainActor
+    private func hasReadableText(_ bitmap: NSBitmapImageRep, dark: Bool, x: Range<Int>, y: Range<Int>) -> Bool {
+        let scale = max(1, bitmap.pixelsWide / 1480)
+        var count = 0
+        for row in y {
+            for column in x {
+                guard let value = bitmap.colorAt(x: column * scale, y: row * scale)?.usingColorSpace(.sRGB)?.greenComponent else { continue }
+                if (dark ? value > 0.65 : value < 0.35) { count += 1 }
+                if count > 15 { return true }
+            }
+        }
+        return false
+    }
+
+    private static func sessionTree(_ id: String, title: String, behind: Int, parent: Bool = false) throws -> String {
+        let json = worktree("wt:" + id, branch: "task/" + id, headOid: "ec375677", dirty: parent)
+        var tree = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        tree["path"] = "/tmp/corptie/worktrees/" + id
+        tree["behindMain"] = behind
+        tree["synchronizedWithMain"] = false
+        tree["associations"] = [["logicalSessionId": "logical:" + id, "sessionId": "session:" + id,
+                                 "title": title, "active": true] as [String: Any]]
+        if parent {
+            let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
+            tree["changedFiles"] = (1...12).map { "file-\($0).swift" }
+            tree["hierarchy"] = [
+                "version": 1, "role": "parent", "taskId": "task:c3c2", "rootTaskId": "task:c3c2",
+                "rootLogicalSessionId": "logical:c3c2", "hierarchyRevision": 1, "bindingRevision": 1,
+                "comparison": ["kind": "main", "worktreeId": "wt:main", "branchName": "main",
+                               "ahead": 0, "behind": behind] as [String: Any],
+                "childCount": 1, "integratedChildCount": 1,
+                "actions": Dictionary(uniqueKeysWithValues: actions.map { ($0, ["available": true]) })
+            ] as [String: Any]
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: tree), as: UTF8.self)
+    }
+
+    @MainActor
+    private func capture(_ host: NSView, name: String, bitmap existing: NSBitmapImageRep? = nil) throws {
+        guard let directory = ProcessInfo.processInfo.environment["CORPTIE_UI_EVIDENCE_DIR"] else { return }
+        let url = URL(fileURLWithPath: directory, isDirectory: true)
+        try #require(!url.path.hasPrefix(FileManager.default.currentDirectoryPath + "/"))
+        let bitmap = try #require(existing ?? host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        if existing == nil { host.cacheDisplay(in: host.bounds, to: bitmap) }
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: url.appendingPathComponent(name + ".png"))
     }
 
     @MainActor
@@ -525,13 +662,13 @@ struct WorktreeManagementLoadingTests {
         let suffix = repositoryId.split(separator: ":").last ?? "repo"
         let encodedMainHeadOid = mainHeadOid.map { "\"\($0)\"" } ?? "null"
         return """
-        {"repository":\(repository(repositoryId)),"inventory":{"repositoryId":"\(repositoryId)","inventoryVersion":"inventory-\(suffix)","mainWorktreeId":"\(worktrees.first.flatMap { worktreeId(from: $0) } ?? "missing")","mainPath":"/tmp/\(suffix)","mainBranch":"main","mainHeadOid":\(encodedMainHeadOid),"pendingWorktreeCount":0,"worktrees":[\(worktrees.joined(separator: ","))]},"latestJob":null}
+        {"repository":\(repository(repositoryId, count: worktrees.count)),"inventory":{"repositoryId":"\(repositoryId)","inventoryVersion":"inventory-\(suffix)","mainWorktreeId":"\(worktrees.first.flatMap { worktreeId(from: $0) } ?? "missing")","mainPath":"/tmp/\(suffix)","mainBranch":"main","mainHeadOid":\(encodedMainHeadOid),"pendingWorktreeCount":0,"worktrees":[\(worktrees.joined(separator: ","))]},"latestJob":null}
         """
     }
 
-    fileprivate static func repository(_ id: String) -> String {
+    fileprivate static func repository(_ id: String, count: Int = 1) -> String {
         let suffix = id.split(separator: ":").last ?? "repo"
-        return "{\"id\":\"\(id)\",\"path\":\"/tmp/\(suffix)\",\"name\":\"\(suffix)\",\"discoveredAt\":\"2026-08-20T00:00:00Z\",\"lastValidatedAt\":\"2026-08-20T00:00:00Z\",\"mainPath\":\"/tmp/\(suffix)\",\"availability\":\"available\",\"worktreeCount\":1,\"worktreeEntries\":[{\"worktreeId\":\"wt:new\",\"branchName\":\"feature/new\",\"path\":\"/tmp/feature\"}]}"
+        return "{\"id\":\"\(id)\",\"path\":\"/tmp/\(suffix)\",\"name\":\"\(suffix)\",\"discoveredAt\":\"2026-08-20T00:00:00Z\",\"lastValidatedAt\":\"2026-08-20T00:00:00Z\",\"mainPath\":\"/tmp/\(suffix)\",\"availability\":\"available\",\"worktreeCount\":\(count),\"worktreeEntries\":[{\"worktreeId\":\"wt:new\",\"branchName\":\"feature/new\",\"path\":\"/tmp/feature\"}]}"
     }
 
     private static func worktree(
@@ -559,6 +696,7 @@ private final class RequestRecorder: @unchecked Sendable {
     private var details: [String: String]
     private var counts: [String: Int] = [:]
     private let includesBranches: Bool
+    private let branchInventory: String?
     private var cleaned = false
     private var responseDelay: TimeInterval
 
@@ -566,11 +704,13 @@ private final class RequestRecorder: @unchecked Sendable {
         repositoryIds: [String] = ["repository:one"],
         details: [String: String],
         responseDelay: TimeInterval = 0,
-        includesBranches: Bool = false
+        includesBranches: Bool = false,
+        branchInventory: String? = nil
     ) {
         self.repositoryIds = repositoryIds
         self.details = details
         self.includesBranches = includesBranches
+        self.branchInventory = branchInventory
         self.responseDelay = responseDelay
     }
 
@@ -579,11 +719,22 @@ private final class RequestRecorder: @unchecked Sendable {
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         return lock.withLock {
             counts[path, default: 0] += 1
+            if path.hasSuffix("/integration-acceptance"), method == "GET" {
+                return (200, #"{"state":"pending","canPromote":false,"manualAcceptance":true,"parentSessionId":"session:c3c2","reason":"INTEGRATION_ACCEPTANCE_REQUIRED"}"#)
+            }
             if path == "/worktree-management/repositories" {
-                let repositories = repositoryIds.map(WorktreeManagementLoadingTests.repository).joined(separator: ",")
+                let repositories = repositoryIds.map { id in
+                    if let detail = details[id],
+                       let body = try? JSONSerialization.jsonObject(with: Data(detail.utf8)) as? [String: Any],
+                       let repo = body["repository"], let data = try? JSONSerialization.data(withJSONObject: repo) {
+                        return String(decoding: data, as: UTF8.self)
+                    }
+                    return WorktreeManagementLoadingTests.repository(id)
+                }.joined(separator: ",")
                 return (200, "{\"repositories\":[\(repositories)]}")
             }
             if includesBranches && path.hasSuffix("/branches") {
+                if let branchInventory, method == "GET" { return (200, branchInventory) }
                 if method == "POST" {
                     cleaned = true
                     return (200, #"{"deleted":["done"],"retainedSettings":[]}"#)
