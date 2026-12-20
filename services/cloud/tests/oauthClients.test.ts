@@ -58,6 +58,39 @@ test("refuses silent native OAuth client mutation and unsafe callbacks", () => {
   }
 });
 
+test("upgrades only the original resource policy and leaves customized scopes alone", () => {
+  const database = openCloudDatabase(":memory:");
+  try {
+    const identifier = "https://corptie.example.test/v1";
+    const registry = new NativeOAuthClientRegistry(database, identifier);
+    registry.ensureFirstPartyClients();
+    const policy = () => database.prepare(
+      "SELECT allowedScopes, policyVersion FROM oauthResource WHERE identifier = ?"
+    ).get(identifier)!;
+    const initial = policy().allowedScopes;
+    const expected = JSON.parse(String(initial)) as string[];
+    assert.ok(["openid", "profile", "email", "offline_access"].every(scope => expected.includes(scope)));
+    const previous = JSON.stringify(["devices:read", "devices:write", "devices:manage", "connections:read", "connections:write"]);
+    const replace = database.prepare(
+      "UPDATE oauthResource SET allowedScopes = ?, disabled = ?, policyVersion = 1 WHERE identifier = ?"
+    );
+    replace.run(previous, 1, identifier);
+    registry.ensureFirstPartyClients();
+    assert.equal(policy().allowedScopes, previous);
+    replace.run(previous, 0, identifier);
+    registry.ensureFirstPartyClients();
+    registry.ensureFirstPartyClients();
+    assert.equal(policy().allowedScopes, initial);
+    assert.equal(policy().policyVersion, 2);
+    const limited = JSON.stringify(["devices:read"]);
+    replace.run(limited, 0, identifier);
+    registry.ensureFirstPartyClients();
+    assert.equal(policy().allowedScopes, limited);
+  } finally {
+    database.close();
+  }
+});
+
 test("first-party native clients are idempotently available without dynamic registration", () => {
   const database = openCloudDatabase(":memory:");
   try {

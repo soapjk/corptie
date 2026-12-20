@@ -765,7 +765,9 @@ struct PadPhoneAccountPage: View {
                 if fromDevices { dismiss() } else { showDevices = true }
             },
             notice: connection.accountNotice,
-            retry: retry
+            retry: retry, needsLogin: connection.cloudNeedsLogin, directoryState: connection.accountDirectory,
+            refreshDevices: { Task { await connection.refreshCloudDevices() } },
+            refreshProfile: { Task { await connection.refreshAccountProfile() } }
         )
         .navigationTitle("我的账号")
         .navigationBarTitleDisplayMode(.inline)

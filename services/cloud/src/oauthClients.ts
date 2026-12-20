@@ -30,19 +30,21 @@ export class OAuthClientConflictError extends Error {
   readonly code = "OAUTH_CLIENT_CONFLICT";
 }
 
-export class NativeOAuthClientRegistry {
-  private readonly scopes = [
-    "openid",
-    "profile",
-    "email",
-    "offline_access",
-    "devices:read",
-    "devices:write",
-    "devices:manage",
-    "connections:read",
-    "connections:write"
-  ];
+export const CLOUD_RESOURCE_SCOPES = [
+  "devices:read",
+  "devices:write",
+  "devices:manage",
+  "connections:read",
+  "connections:write"
+] as const;
 
+// The provider intersects *all* requested scopes with each resource policy,
+// including OpenID Connect scopes used by native clients and UserInfo.
+export const CLOUD_NATIVE_SCOPES = [
+  "openid", "profile", "email", "offline_access", ...CLOUD_RESOURCE_SCOPES
+] as const;
+
+export class NativeOAuthClientRegistry {
   constructor(
     private readonly database: DatabaseSync,
     private readonly resourceIdentifier: string,
@@ -50,6 +52,14 @@ export class NativeOAuthClientRegistry {
   ) {}
 
   ensureFirstPartyClients(): void {
+    // insertOnly leaves the original device-only policy in upgraded databases.
+    // Only upgrade our exact initial policy. Never replace an administrator's edits.
+    this.database.prepare(`
+      UPDATE oauthResource SET allowedScopes = ?, policyVersion = 2, updatedAt = ?
+      WHERE identifier = ? AND disabled = 0 AND policyVersion = 1
+        AND accessTokenTtl = 600 AND allowedScopes = ?
+    `).run(JSON.stringify(CLOUD_NATIVE_SCOPES), this.now().toISOString(),
+      this.resourceIdentifier, JSON.stringify(CLOUD_RESOURCE_SCOPES));
     this.register({
       clientId: "corptie-ios",
       name: "Corptie for iPhone and iPad",
@@ -92,7 +102,7 @@ export class NativeOAuthClientRegistry {
           id, identifier, name, accessTokenTtl, allowedScopes, disabled,
           createdAt, updatedAt, policyVersion
         ) VALUES (?, ?, 'Corptie API', 600, ?, 0, ?, ?, 1)
-      `).run(randomUUID(), this.resourceIdentifier, JSON.stringify(this.scopes.filter((scope) => scope.includes(":"))), timestamp, timestamp);
+      `).run(randomUUID(), this.resourceIdentifier, JSON.stringify(CLOUD_NATIVE_SCOPES), timestamp, timestamp);
       this.database.prepare(`
         INSERT INTO oauthClient(
           id, clientId, clientSecret, disabled, skipConsent, enableEndSession,
@@ -103,7 +113,7 @@ export class NativeOAuthClientRegistry {
       `).run(
         internalId,
         input.clientId,
-        JSON.stringify(this.scopes),
+        JSON.stringify(CLOUD_NATIVE_SCOPES),
         timestamp,
         timestamp,
         input.name,

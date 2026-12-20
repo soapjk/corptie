@@ -7,14 +7,9 @@ import type { CloudConfig } from "./config.js";
 import type { CloudMailer } from "./mail.js";
 import { CloudDeviceService } from "./devices.js";
 import type { AccountRevocationEvents } from "./accountSecurity.js";
+import { CLOUD_NATIVE_SCOPES, CLOUD_RESOURCE_SCOPES } from "./oauthClients.js";
 
-export const CLOUD_RESOURCE_SCOPES = [
-  "devices:read",
-  "devices:write",
-  "devices:manage",
-  "connections:read",
-  "connections:write"
-] as const;
+export { CLOUD_RESOURCE_SCOPES };
 
 export interface CloudPrincipal {
   accountId: string;
@@ -54,10 +49,10 @@ export function createCloudAuth(
   const oauthPlugin = oauthProvider({
     loginPage: "/auth/sign-in",
     consentPage: "/auth/consent",
-    scopes: ["openid", "profile", "email", "offline_access", ...CLOUD_RESOURCE_SCOPES],
+    scopes: [...CLOUD_NATIVE_SCOPES],
     resources: [{
       identifier: resourceIdentifier,
-      allowedScopes: [...CLOUD_RESOURCE_SCOPES],
+      allowedScopes: [...CLOUD_NATIVE_SCOPES],
       accessTokenTtl: 600
     }],
     resourceSeedMode: "insertOnly",

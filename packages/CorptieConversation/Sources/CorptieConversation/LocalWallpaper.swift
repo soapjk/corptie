@@ -29,7 +29,7 @@ public final class LocalWallpaperStore: ObservableObject {
         do {
             let destination = fileURL
             let data = try await Task.detached(priority: .userInitiated) {
-                try LocalWallpaperImageProcessor.jpegData(from: url)
+                try ClientImageProcessor.jpegData(from: url)
             }.value
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
@@ -51,7 +51,7 @@ public final class LocalWallpaperStore: ObservableObject {
         do {
             let destination = fileURL
             let processed = try await Task.detached(priority: .userInitiated) {
-                try LocalWallpaperImageProcessor.jpegData(from: data)
+                try ClientImageProcessor.jpegData(from: data)
             }.value
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
@@ -123,37 +123,51 @@ private enum LocalWallpaperError: LocalizedError {
     }
 }
 
-private enum LocalWallpaperImageProcessor {
-    private static let maximumPixelSize = 3072
+enum ClientImageProcessor {
 
-    static func jpegData(from url: URL) throws -> Data {
+    static func jpegData(from url: URL, avatar: Bool = false) throws -> Data {
         let allowed = url.startAccessingSecurityScopedResource()
         defer { if allowed { url.stopAccessingSecurityScopedResource() } }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw LocalWallpaperError.invalidImage
         }
-        return try jpegData(from: source)
+        return try jpegData(from: source, avatar: avatar)
     }
 
-    static func jpegData(from data: Data) throws -> Data {
+    static func jpegData(from data: Data, avatar: Bool = false) throws -> Data {
         guard data.count <= 32 * 1024 * 1024 else {
             throw LocalWallpaperError.imageTooLarge
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw LocalWallpaperError.invalidImage
         }
-        return try jpegData(from: source)
+        return try jpegData(from: source, avatar: avatar)
     }
 
-    private static func jpegData(from source: CGImageSource) throws -> Data {
+    private static func jpegData(from source: CGImageSource, avatar: Bool) throws -> Data {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: avatar ? 384 : 3072,
             kCGImageSourceShouldCacheImmediately: false
         ]
         guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw LocalWallpaperError.invalidImage
+        }
+        var image = thumbnail
+        if avatar {
+            let side = min(thumbnail.width, thumbnail.height)
+            let rect = CGRect(x: (thumbnail.width - side) / 2, y: (thumbnail.height - side) / 2, width: side, height: side)
+            guard let crop = thumbnail.cropping(to: rect),
+                  let canvas = CGContext(data: nil, width: 192, height: 192, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                throw LocalWallpaperError.invalidImage
+            }
+            canvas.interpolationQuality = .high
+            canvas.draw(crop, in: CGRect(x: 0, y: 0, width: 192, height: 192))
+            guard let square = canvas.makeImage() else { throw LocalWallpaperError.invalidImage }
+            image = square
         }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
@@ -161,7 +175,7 @@ private enum LocalWallpaperImageProcessor {
         ) else {
             throw LocalWallpaperError.encodeFailed
         }
-        CGImageDestinationAddImage(destination, thumbnail, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw LocalWallpaperError.encodeFailed
         }

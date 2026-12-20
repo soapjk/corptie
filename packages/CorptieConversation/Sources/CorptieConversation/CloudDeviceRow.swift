@@ -72,19 +72,21 @@ public struct ConnectedDeviceRow<Actions: View>: View {
     private let actions: Actions
     private let connect: (() -> Void)?
     private let hasActions: Bool
+    private let badge: String?
 
     public init(_ name: String, status: String, route: DeviceConnectionRoute? = nil,
-                state: DeviceConnectionState? = nil, hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
-        self.init(name, status: status, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, connect: connect, actions: actions)
+                state: DeviceConnectionState? = nil, hasActions: Bool = true, badge: String? = nil, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.init(name, status: status, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, badge: badge, connect: connect, actions: actions)
     }
 
     public init(_ name: String, status: String, routes: [DeviceConnectionRoute],
-                state: DeviceConnectionState? = nil, hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+                state: DeviceConnectionState? = nil, hasActions: Bool = true, badge: String? = nil, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
         self.name = name
         self.status = status
         self.state = state
         self.routes = DeviceConnectionRoute.allCases.filter(routes.contains)
         self.hasActions = hasActions
+        self.badge = badge
         self.connect = connect
         self.actions = actions()
     }
@@ -97,6 +99,11 @@ public struct ConnectedDeviceRow<Actions: View>: View {
                     .accessibilityLabel("连接 \(name)")
             } else {
                 Text(name).lineLimit(1)
+            }
+            if let badge {
+                Text(badge).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
             }
             ForEach(routes, id: \.rawValue) { route in
                 Image(systemName: route.icon).font(.callout).foregroundStyle(route.tint).fixedSize()

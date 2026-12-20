@@ -272,6 +272,7 @@ final class PadConnection {
     }
     var cloudNotice = ""
     var cloudDevices: [CloudDevice] = []
+    private(set) var accountDirectory: AccountDirectoryState = .pending
     private(set) var cloudAccountState: CloudAccountState = .signedOut
     var cloudSignedIn: Bool { cloudAccountState.hasSavedCredential }
     var cloudNeedsLogin: Bool { cloudAccountState == .reauthenticationRequired }
@@ -766,12 +767,10 @@ final class PadConnection {
             let credential = CloudCredential(tokens: tokens, identity: identity)
             resetCloudAuthGeneration()
             try await cloudVault.save(credential, configuration: configuration)
-            let priorTarget = phoneScope == nil ? nil : cloudTargetMacID
-            if phoneScope != nil {
-                disconnectProfile()
-                // An authenticated relay channel belongs to its previous identity.
-                if priorTarget != nil { invalidateRealtimeTransport() }
-            }
+            let priorTarget = cloudTargetMacID
+            disconnectProfile()
+            // An authenticated relay channel belongs to its previous identity.
+            if priorTarget != nil { invalidateRealtimeTransport() }
             cloudCredential = credential
             cloudCredentialNeedsSave = false
             cloudAccountState = .authenticated
@@ -899,9 +898,11 @@ final class PadConnection {
             do {
                 let refreshed = try await client.list()
                 guard generation == cloudAuthGeneration else { return }
+                accountDirectory = .ready
                 cloudDevices = refreshed.filter { !removedCloudDeviceIDs.contains($0.id) }
             } catch {
                 guard generation == cloudAuthGeneration else { return }
+                accountDirectory = .unavailable
                 cloudNotice = "设备已移除；设备列表暂未刷新，请稍后刷新核对。"
             }
         } catch is CancellationError {
@@ -1006,7 +1007,7 @@ final class PadConnection {
         signingOutCloud = true
         defer { busy = false; signingOutCloud = false }
         // Only a separately paired LAN session can outlive a Cloud sign-out.
-        let keepLAN = phoneScope != nil && hasIndependentLANPairing
+        let keepLAN = hasIndependentLANPairing
         resetCloudAuthGeneration()
         if !keepLAN {
             invalidateRealtimeTransport()
@@ -1020,7 +1021,7 @@ final class PadConnection {
         }
         do { try await cloudVault.remove(configuration: Self.cloudConfiguration()) }
         catch {
-            if phoneScope != nil && serverRevoked {
+            if !additionalHost && serverRevoked {
                 disconnectProfile()
                 cloudAccountState = .reauthenticationRequired
             }
@@ -1117,7 +1118,7 @@ final class PadConnection {
     }
 
     func retryCloudRestore() async {
-        guard !busy, !connected || (phoneScope != nil && cloudAccountNeedsRecovery) else { return }
+        guard !busy, !connected || (!additionalHost && cloudAccountNeedsRecovery) else { return }
         busy = true
         defer { busy = false }
         await restoreCloudConnection()
@@ -1180,7 +1181,7 @@ final class PadConnection {
             try Task.checkCancellation()
             guard generation == cloudAuthGeneration else { throw CancellationError() }
             cloudCredentialNeedsSave = false
-            if phoneScope != nil, !signingOutCloud,
+            if profileDeviceID != nil, !additionalHost, !signingOutCloud,
                let client = try? CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken) {
                 connectProfile(client, deviceID: refreshed.identity.id)
             }
@@ -1197,17 +1198,48 @@ final class PadConnection {
     }
 
     private func disconnectProfile() {
-        guard phoneScope != nil else { return }
+        guard !additionalHost else { return }
+        accountDirectory = .pending
         profileDeviceID = nil
         cloudDevices = []
         AccountProfileStore.shared.disconnect()
     }
 
-    private func connectProfile(_ client: CloudDeviceClient, deviceID: UUID) {
-        guard phoneScope != nil, !signingOutCloud else { return }
+    func connectProfile(_ client: CloudDeviceClient, deviceID: UUID) {
+        guard !additionalHost, !signingOutCloud else { return }
         if let profileDeviceID, profileDeviceID != deviceID { disconnectProfile() }
         profileDeviceID = deviceID
         AccountProfileStore.shared.connect(client: client, deviceID: deviceID)
+    }
+
+    func refreshAccountProfile() async {
+        guard !additionalHost, !busy, cloudSignedIn else { return }
+        let generation = cloudAuthGeneration
+        do {
+            let config = try Self.cloudConfiguration()
+            let credential = try await validCloudCredential(config)
+            guard generation == cloudAuthGeneration else { return }
+            if profileDeviceID != credential.identity.id {
+                let client = try CloudDeviceClient(endpoint: config.endpoint, accessToken: credential.tokens.accessToken)
+                connectProfile(client, deviceID: credential.identity.id)
+            } else {
+                AccountProfileStore.shared.refresh()
+            }
+        } catch {
+            if generation == cloudAuthGeneration { recordCloudAuthFailure(error) }
+        }
+    }
+
+    private var accountFormFactor: String? {
+        #if canImport(UIKit)
+        switch UIDevice.current.userInterfaceIdiom {
+        case .pad: "tablet"
+        case .phone: "phone"
+        default: nil
+        }
+        #else
+        nil
+        #endif
     }
 
     private func registerCloudDeviceAndRefresh(_ credential: CloudCredential, configuration: CloudOAuthConfiguration) async throws {
@@ -1223,12 +1255,13 @@ final class PadConnection {
                 id: credential.identity.id,
                 kind: .mobile,
                 displayName: credential.identity.displayName,
-                publicKey: key.publicKeyBase64
+                publicKey: key.publicKeyBase64, formFactor: accountFormFactor
             ))
             refreshed = try await client.list()
         } catch {
             guard generation == cloudAuthGeneration else { throw CancellationError() }
-            if phoneScope != nil, (error as? ClientServiceFailure)?.statusCode == 401
+            accountDirectory = .unavailable
+            if !additionalHost, (error as? ClientServiceFailure)?.statusCode == 401
                 || error as? ClientConnectionError == .httpStatus(401) {
                 throw ClientConnectionError.invalidCredential
             }
@@ -1238,6 +1271,7 @@ final class PadConnection {
         guard generation == cloudAuthGeneration, cloudCredential?.identity.id == credential.identity.id else {
             throw CancellationError()
         }
+        accountDirectory = .ready
         cloudDevices = refreshed.filter { !removedCloudDeviceIDs.contains($0.id) }
     }
 

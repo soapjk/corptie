@@ -1,8 +1,13 @@
 import CorptieClientCore
 import SwiftUI
 import WebKit
+import ImageIO
+import UniformTypeIdentifiers
+#if os(iOS)
+import PhotosUI
+#endif
 
-/// Better Auth's update-user requires a website session. The browser owns that
+/// Profile changes require a fresh interactive website session. The browser owns that
 /// short-lived session. Neither OAuth tokens nor browser cookies cross the bridge.
 @MainActor
 private final class AccountEditAuthorization: NSObject, ObservableObject, WKNavigationDelegate {
@@ -56,7 +61,7 @@ private final class AccountEditAuthorization: NSObject, ObservableObject, WKNavi
         if webView === browser { stage = .failed }
     }
 
-    func write(_ edit: AccountProfileEdit) async throws {
+    func write(_ edit: AccountProfileEdit) async throws -> String? {
         guard stage == .ready, let browser, let page = browser.url,
               endpoint.contains(page), page.path == "/account" else { throw AccountEditError.signInFailed }
 
@@ -71,22 +76,29 @@ private final class AccountEditAuthorization: NSObject, ObservableObject, WKNavi
             const { user } = await session.json();
             if (!user || user.id !== subject) return 'differentAccount';
         } catch { return 'signIn'; }
-        const result = await fetch('/api/auth/update-user', {
+        const body = { subject, name: displayName };
+        if (changesPicture) body.picture = picture || null;
+        const result = await fetch('/v1/account', {
             ...options, method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: displayName, image: picture || null })
+            body: JSON.stringify(body)
         });
-        if (result.status === 401) return 'signIn';
+        if (result.status === 401 || result.status === 403) return 'signIn';
+        if (result.status === 404) return 'upgrade';
         if (result.status >= 400 && result.status < 500) return 'rejected';
-        return result.ok && (await result.json()).status === true ? 'saved' : 'unconfirmed';
+        if (!result.ok) return 'unconfirmed';
+        const saved = await result.json();
+        if (saved.sub !== subject || saved.name !== displayName) return 'unconfirmed';
+        return 'saved:' + (saved.picture || '');
         """
         let arguments: [String: Any] = [
             "base": endpoint.baseURL.absoluteString, "subject": edit.subject,
-            "displayName": edit.name, "picture": edit.picture ?? ""
+            "displayName": edit.name, "changesPicture": edit.changesPicture, "picture": edit.picture ?? ""
         ]
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, Error>) in
             browser.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
                 switch (try? result.get()) as? String {
-                case "saved": continuation.resume()
+                case let reply? where reply.hasPrefix("saved:"): continuation.resume(returning: String(reply.dropFirst(6)))
+                case "upgrade": continuation.resume(throwing: AccountEditError.upgrade)
                 case "differentAccount": continuation.resume(throwing: AccountEditError.accountChanged)
                 case "signIn": continuation.resume(throwing: AccountEditError.signInFailed)
                 case "rejected": continuation.resume(throwing: AccountEditError.rejected)
@@ -121,6 +133,13 @@ struct AccountProfileEditor: View {
     @State private var picture: String
     @State private var change: AccountProfileEdit?
     @State private var feedback: String?
+    @State private var preview: CGImage?
+    @State private var processing = false
+    #if os(iOS)
+    @State private var photo: PhotosPickerItem?
+    #else
+    @State private var choosing = false
+    #endif
 
     init(store: AccountProfileStore, profile: CloudAccountProfile, endpoint: BackendEndpoint) {
         self.store = store
@@ -147,8 +166,9 @@ struct AccountProfileEditor: View {
                 case .failed:
                     Text("无法打开 Cloud 验证页，请检查网络后重试。")
                 case .ready:
-                    Text("将用户名设为「\(change.name)」").font(.headline)
-                    Text(change.picture ?? "使用默认头像").lineLimit(3).foregroundStyle(.secondary)
+                    avatar
+                    Text("将显示名设为「\(change.name)」").font(.headline).lineLimit(3)
+                    Text("确认后将更新同一账号下各设备的资料。").font(.callout).foregroundStyle(.secondary)
                 }
                 // Keep the verified page mounted until the confirmed write finishes.
                 AccountSignInBrowser(authorization: authorization)
@@ -157,14 +177,31 @@ struct AccountProfileEditor: View {
                     .disabled(authorization.stage != .signingIn)
                     .accessibilityHidden(authorization.stage != .signingIn)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("用户名").font(.subheadline)
-                    TextField("用户名", text: $name).corptieTextField()
-                    Text("头像地址").font(.subheadline).padding(.top, 6)
-                    TextField("HTTPS 图片地址，留空使用默认头像", text: $picture)
-                        .autocorrectionDisabled().corptieTextField()
-                    Text("请使用公开图片地址。修改资料需要在 Cloud 登录页验证同一账号。")
-                        .font(.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            avatar
+                            #if os(iOS)
+                            PhotosPicker(selection: $photo, matching: .images) { Text("更换头像") }
+                                .buttonStyle(.corptieAction)
+                            #else
+                            Button("更换头像…") { choosing = true }.buttonStyle(.corptieAction)
+                            #endif
+                            Button("使用默认头像") {
+                                preview = nil
+                                picture = ""
+                                feedback = nil
+                            }.buttonStyle(.corptieInline).disabled(picture.isEmpty)
+                        }
+                        .disabled(processing)
+                        if processing { ProgressView("正在处理图片…") }
+                        Text("显示名").font(.subheadline)
+                        TextField("显示名", text: $name).corptieTextField()
+                        Text("显示名限 1 到 100 个字符。确认保存时只上传裁剪后的头像。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("请在 Cloud 验证同一账号，然后确认保存。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             if let feedback { Text(feedback).font(.callout).foregroundStyle(.secondary) }
@@ -189,16 +226,59 @@ struct AccountProfileEditor: View {
                         } catch { feedback = error.localizedDescription }
                     }
                     .buttonStyle(.corptiePrimary)
-                    .disabled(name == (profile.name ?? "") && picture == (profile.picture ?? ""))
+                    .disabled(processing || (name == (profile.name ?? "") && picture == (profile.picture ?? "")))
                 }
             }
         }
         .padding(20)
         #if os(macOS)
-        .frame(width: 460, height: change != nil && authorization.stage == .signingIn ? 560 : 340)
+        .frame(width: 460, height: change != nil && authorization.stage == .signingIn ? 560 : 390)
+        #endif
+        #if os(iOS)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            preparePicture {
+                guard let data = try await item.loadTransferable(type: Data.self) else { throw AccountEditError.invalidPicture }
+                return try ClientImageProcessor.jpegData(from: data, avatar: true)
+            }
+            photo = nil
+        }
+        #else
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.image]) { selection in
+            switch selection {
+            case .success(let url): preparePicture { try ClientImageProcessor.jpegData(from: url, avatar: true) }
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled { feedback = AccountEditError.invalidPicture.localizedDescription }
+            }
+        }
         #endif
         .interactiveDismissDisabled(store.busy)
         .onDisappear { authorization.close() }
+    }
+
+    private var avatar: some View {
+        AccountAvatar(profile: profile, image: picture.isEmpty ? nil : preview ?? store.avatar, size: 64)
+    }
+
+    private func preparePicture(_ process: @escaping @Sendable () async throws -> Data) {
+        guard !processing else { return }
+        processing = true
+        feedback = nil
+        Task {
+            defer { processing = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { () throws -> (String, CGImage) in
+                    let data = try await process()
+                    guard data.count <= 45_000, let source = CGImageSourceCreateWithData(data as CFData, nil),
+                          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw AccountEditError.invalidPicture }
+                    return (CloudAccountProfile.jpegPrefix + data.base64EncodedString(), image)
+                }.value
+                guard store.generation == generation else { return }
+                (picture, preview) = result
+            } catch {
+                feedback = AccountEditError.invalidPicture.localizedDescription
+            }
+        }
     }
 
     private func save(_ edit: AccountProfileEdit) {

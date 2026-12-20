@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import SwiftUI
+#endif
 import Testing
 import CorptieClientCore
 @testable import CorptieConversation
@@ -51,6 +54,51 @@ struct AccountProfileStoreTests {
         let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
         return try CloudDeviceClient(endpoint: endpoint, accessToken: value)
     }
+
+    #if os(macOS)
+    @Test func accountLayoutUsesTheLoadedProfileAcrossWidthsAndAppearances() async throws {
+        _ = NSApplication.shared
+        let user = try JSONDecoder().decode(CloudAccountProfile.self, from: Data(
+            #"{"sub":"a","name":"林知夏","email":"zhixia.lin@example.test","email_verified":true,"created_at":"2026-03-18T10:00:00.000Z"}"#.utf8))
+        let source = ProfileResponses([.success(user)])
+        let store = AccountProfileStore { _ in try await source.next() }
+        store.connect(client: try client("local-fixture"), deviceID: UUID())
+        await store.refresh()?.value
+        let devices = try ["MacBook Pro", "iPhone", "iPad Air"].enumerated().map { index, name in
+            let json = """
+            {"id":"\(UUID().uuidString)","kind":"\(index == 0 ? "mac" : "mobile")","displayName":"\(name)",
+             "formFactor":"\(index == 2 ? "tablet" : "phone")","publicKeyAlgorithm":"X25519","publicKey":"key",
+             "authEpoch":1,"createdAt":795520000,"updatedAt":795520000,"lastSeenAt":795520000}
+            """
+            return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
+        }
+        for (width, scheme) in [(CGFloat(790), ColorScheme.light), (CGFloat(450), .dark)] {
+            let page = CorptieAccountView(signedIn: true, busy: false, devices: devices,
+                currentDeviceID: devices[0].id, connectedDeviceID: nil, signIn: {}, signOut: {},
+                manageDevices: {}, store: store).environment(\.colorScheme, scheme)
+            let host = NSHostingView(rootView: page)
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: width, height: 780),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+            #expect(host.bounds.width == width)
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            if let path = ProcessInfo.processInfo.environment["CORPTIE_ACCOUNT_PREVIEW_DIRECTORY"] {
+                let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("account-\(Int(width)).png"))
+            }
+        }
+        #expect(store.profile == user)
+        #expect(await source.count == 1)
+    }
+    #endif
 
     @Test func overlappingRefreshesCoalesceAndOfflineRetainsOnlyTheCurrentProfile() async throws {
         let profile = try account("a")
@@ -138,7 +186,7 @@ struct AccountProfileStoreTests {
         let generation = store.generation
         let invalid = try AccountProfileEdit(profile: b, name: "Different", picture: "")
         do {
-            try await store.save(invalid, generation: generation) { Issue.record("Wrong account reached write") }
+            try await store.save(invalid, generation: generation) { Issue.record("Wrong account reached write"); return nil }
             Issue.record("Expected an account mismatch")
         } catch let error as AccountEditError { #expect(error == .accountChanged) }
 
@@ -147,11 +195,12 @@ struct AccountProfileStoreTests {
             #expect(store.phase == .saving)
             #expect(store.refresh() == nil)
             #expect(store.profile == a)
+            return nil
         }
         #expect(store.profile == updated && store.phase == .ready)
         let missing = try AccountProfileEdit(profile: updated, name: "Missing", picture: "")
         do {
-            try await store.save(missing, generation: generation) {}
+            try await store.save(missing, generation: generation) { nil }
             Issue.record("An unconfirmed edit was reported as saved")
         } catch let error as AccountEditError { #expect(error == .unconfirmed) }
         #expect(store.profile == updated && store.phase == .unconfirmed)
@@ -166,7 +215,7 @@ struct AccountProfileStoreTests {
         await store.refresh()?.value
         let edit = try AccountProfileEdit(profile: profile, name: "New name", picture: "")
         do {
-            try await store.save(edit, generation: store.generation) {}
+            try await store.save(edit, generation: store.generation) { nil }
             Issue.record("Expected an unconfirmed save")
         } catch let error as AccountEditError { #expect(error == .unconfirmed) }
         #expect(store.phase == .unconfirmed && store.profile == profile)
@@ -187,12 +236,41 @@ struct AccountProfileStoreTests {
             try await store.save(edit, generation: store.generation) {
                 store.connect(client: try client("two"), deviceID: device)
                 await store.refresh()?.value
+                return nil
             }
             Issue.record("Expected cancellation")
         } catch is CancellationError {}
         #expect(store.profile == b && store.phase == .ready)
         let count = await responses.count
         #expect(count == 2)
+    }
+
+    @Test func normalizedAvatarMustMatchReadBackBeforePublication() async throws {
+        let original = try account("a")
+        let image = CloudAccountProfile.jpegPrefix + Data([255, 216, 255, 217]).base64EncodedString()
+        let input = try AccountProfileEdit(profile: original, name: "New", picture: image)
+        #expect(input.changesPicture)
+        let responses = ProfileResponses([.success(original), .success(try account("a", name: "New"))])
+        let store = AccountProfileStore { _ in try await responses.next() }
+        store.connect(client: try client("active"), deviceID: UUID())
+        await store.refresh()?.value
+        do {
+            try await store.save(input, generation: store.generation) { image }
+            Issue.record("A missing avatar cannot be confirmed")
+        } catch let failure as AccountEditError { #expect(failure == .unconfirmed) }
+        #expect(store.profile == original)
+        #expect(store.phase == .unconfirmed)
+    }
+
+    @Test func legacyAvatarsCanBePreservedAndRemovedButNotReplacedByExternalURLs() throws {
+        let profile = try JSONDecoder().decode(CloudAccountProfile.self, from: Data(
+            #"{"sub":"a","name":"One","picture":"https://example.test/original.jpg"}"#.utf8))
+        #expect(try !AccountProfileEdit(profile: profile, name: "Two", picture: profile.picture!).changesPicture)
+        let remove = try AccountProfileEdit(profile: profile, name: "Two", picture: "")
+        #expect(remove.changesPicture && remove.picture == nil)
+        #expect(throws: AccountEditError.invalidPicture) {
+            try AccountProfileEdit(profile: profile, name: "Two", picture: "https://example.test/other.jpg")
+        }
     }
 
     @Test func editingRejectsEmptyNamesAndNonPublicAvatarSchemes() throws {

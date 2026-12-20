@@ -206,9 +206,12 @@ try {
   await group('account', {profile:true}, async (p,shot) => {
     await click(p,'我的账号')
     await shot('profile','.account-summary')
+    await click(p,'查看保管范围')
+    await shot('scope','.modal')
+    await close(p)
     await click(p,'编辑资料')
     await shot('edit','.modal')
-    await p.locator('.modal input').last().fill('http://example.invalid')
+    await p.locator('.modal input').last().fill('   ')
     await click(p,'验证账号')
     await shot('invalid','.modal [role=alert]')
     await click(p,'取消')

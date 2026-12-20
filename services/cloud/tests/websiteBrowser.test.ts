@@ -8,6 +8,13 @@ import { authPageResponse } from "../src/authPages.js";
 // accessibility automation session. No real account or screen is accessed.
 class Element {
   textContent = "";
+  value = "";
+  open = false;
+  close() { this.open = false; }
+  showModal() { this.open = true; }
+  focus() {}
+  get content() { return this; }
+  cloneNode() { return new Element(); }
   dataset: Record<string, string> = {};
   hidden = false;
   disabled = false;
@@ -25,19 +32,20 @@ class Element {
   reset() {}
 }
 
-const session = (name = "Example") => ({ user: { id: "account:test", name, email: "example@example.test", emailVerified: true, createdAt: "2026-10-01T00:00:00Z" }, session: { token: "never-render-or-store" } });
+const session = (name = "Example") => ({ sub: "account:test", name, email: "example@example.test", email_verified: true, created_at: "2026-10-01T00:00:00Z" });
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function harness(fetcher: (path: string, options: RequestInit) => Promise<Response>) {
   const root = new Element();
-  for (const name of ["account-status", "device-status", "profile", "retry", "device-retry", "sign-out", "devices", "name", "email", "verified", "created"]) root.elements.set(`[data-${name}]`, new Element());
+  for (const name of ["account-status", "device-status", "profile", "retry", "device-retry", "sign-out", "devices", "name", "email", "verified", "created", "editor", "login", "file", "edit", "display-name", "scope", "scope-dialog",
+    "device-hint", "icon-mac", "icon-mobile", "icon-tablet", "icon-phone", "avatar", "initial", "preview", "placeholder", "manage", "count", "save", "edit-error", "choose", "verify", "default", "cancel", "refresh", "date-label"]) root.elements.set(`[data-${name}]`, new Element());
   root.elements.get("[data-profile]")!.hidden = true;
   const events = new Map<string, (...args: any[]) => unknown>();
   const navigations: string[] = [];
   const calls: Array<{ path: string; options: RequestInit }> = [];
   const context = {
     URL, AbortController, Error, console,
-    window: { location: { origin: "https://cloud.example.test", replace: (path: string) => navigations.push(path), assign: (path: string) => navigations.push(path) }, addEventListener: (name: string, callback: (...args: any[]) => unknown) => events.set(name, callback) },
+    window: { confirm: () => true, location: { origin: "https://cloud.example.test", replace: (path: string) => navigations.push(path), assign: (path: string) => navigations.push(path) }, addEventListener: (name: string, callback: (...args: any[]) => unknown) => events.set(name, callback) },
     document: { querySelector: () => root, createElement: () => new Element() },
     fetch: async (url: string, options: RequestInit) => { const path = new URL(url).pathname; calls.push({ path, options }); return fetcher(path, options); }
   };
@@ -46,18 +54,35 @@ function harness(fetcher: (path: string, options: RequestInit) => Promise<Respon
 }
 
 test("account loads only the current Cookie session, displays escaped text and fetches devices once", async () => {
-  const h = harness(async path => Response.json(path.endsWith("get-session") ? session("<script>example</script>") : { devices: [{ displayName: "<img>", kind: "mac", updatedAt: "2026-10-01", revokedAt: null }] }));
+  const h = harness(async path => Response.json(path.endsWith("/v1/account") ? session("<script>example</script>") : { devices: [{ id: "device:1", accountId: "account:test", displayName: "<img>", kind: "mac", updatedAt: "2026-10-01", revokedAt: null }] }));
   await settle();
-  assert.deepEqual(h.calls.map(c => c.path), ["/api/auth/get-session", "/v1/devices"]);
+  assert.deepEqual(h.calls.map(c => c.path), ["/v1/account", "/v1/devices"]);
   assert.ok(h.calls.every(c => c.options.credentials === "same-origin" && c.options.cache === "no-store"));
   assert.equal(h.root.elements.get("[data-name]")!.textContent, "<script>example</script>");
   assert.equal(h.root.elements.get("[data-profile]")!.hidden, false);
-  assert.equal(h.root.elements.get("[data-devices]")!.children[0]!.children[0]!.textContent, "<img>");
+  assert.equal(h.root.elements.get("[data-devices]")!.children[0]!.children[1]!.textContent, "<img>");
   assert.equal(h.root.attributes.has("aria-busy"), false);
 });
 
+test("account overview counts all active devices but previews only three", async () => {
+  const devices = ["mac","tablet","phone","mobile","revoked"].map((kind, i) => ({
+    id: String(i), accountId: "account:test", displayName: "Shared",
+    kind: kind === "mac" ? kind : "mobile", formFactor: kind, revokedAt: i === 4 ? "2026-10-01" : null
+  }));
+  const h = harness(async path => Response.json(path === "/v1/account" ? session() : { devices }));
+  await settle();
+  const el = (key: string) => h.root.elements.get("[data-" + key + "]")!;
+  assert.equal(el("count").textContent, "4");
+  assert.equal(el("devices").children.length, 3);
+  assert.match(el("device-hint").textContent, /前 3 台/);
+  assert.equal(el("devices").children[0]!.children[1]!.textContent, "Shared · 0");
+  el("manage").listeners.get("click")!();
+  assert.equal(el("devices").children.length, 4);
+  assert.doesNotMatch(el("device-hint").textContent, /前 3 台/);
+});
+
 test("anonymous account redirects without requesting any device data", async () => {
-  const h = harness(async () => Response.json(null)); await settle();
+  const h = harness(async () => Response.json({code:"AUTHENTICATION_REQUIRED"}, {status:401})); await settle();
   assert.deepEqual(h.navigations, ["/auth/sign-in"]);
   assert.equal(h.calls.length, 1); assert.equal(h.root.elements.get("[data-profile]")!.hidden, true);
 });
@@ -65,7 +90,7 @@ test("anonymous account redirects without requesting any device data", async () 
 test("account errors support retry and device failures do not hide an authenticated profile", async () => {
   let attempts = 0;
   const h = harness(async path => {
-    if (path.endsWith("get-session")) return ++attempts === 1 ? Response.json({ message: "private SQL error" }, { status: 503 }) : Response.json(session());
+    if (path.endsWith("/v1/account")) return ++attempts === 1 ? Response.json({ message: "private SQL error" }, { status: 503 }) : Response.json(session());
     return Response.json({ message: "private device error" }, { status: 503 });
   }); await settle();
   assert.equal(h.root.elements.get("[data-retry]")!.hidden, false);
@@ -85,12 +110,48 @@ test("leaving the page aborts loading and ignores a late session response", asyn
 });
 
 test("sign out uses the existing browser endpoint and never invokes device revocation", async () => {
-  const h = harness(async path => Response.json(path.endsWith("get-session") ? session() : path === "/v1/devices" ? { devices: [] } : { success: true })); await settle();
+  const h = harness(async path => Response.json(path.endsWith("/v1/account") ? session() : path === "/v1/devices" ? { devices: [] } : { success: true })); await settle();
   h.root.elements.get("[data-sign-out]")!.listeners.get("click")!(); await settle();
   assert.deepEqual(h.navigations, ["/"]);
   assert.equal(h.calls.at(-1)!.path, "/api/auth/sign-out");
   assert.equal(h.calls.at(-1)!.options.method, "POST");
   assert.ok(h.calls.every(c => c.options.method !== "DELETE"));
+});
+
+test("account editor sends only editable fields and waits for verified read-back", async () => {
+  let saved = false;
+  const h = harness(async (path, options) => {
+    if (path === "/v1/devices") return Response.json({devices: []});
+    if (options.method === "POST") {
+      assert.deepEqual(JSON.parse(String(options.body)), { subject: "account:test", name: "Grace" });
+      saved = true;
+      return Response.json(session("Grace"));
+    }
+    return Response.json(session(saved ? "Grace" : "Ada"));
+  });
+  await settle();
+  const el = (k: string) => h.root.elements.get("[data-" + k + "]")!;
+  el("edit").listeners.get("click")!();
+  el("display-name").value = "  Grace ";
+  el("display-name").listeners.get("input")!();
+  await el("save").listeners.get("click")!();
+  assert.equal(el("name").textContent,"Grace");
+  assert.equal(el("editor").open, false);
+  assert.equal(h.calls.length,4);
+  assert.equal(h.calls.at(-1)?.options.method,"GET");
+  el("scope").listeners.get("click")!();
+  assert.equal(el("scope-dialog").open, true);
+  h.events.get("pagehide")!();
+  assert.equal(el("name").textContent, "");
+  assert.equal(el("scope-dialog").open, false);
+});
+
+test("account switching during a directory read hides both sets of data", async () => {
+  const h = harness(async path => Response.json(path === "/v1/account" ? session() :
+    {devices:[{accountId:"different", displayName:"private"}]}));
+  await settle();
+  assert.equal(h.root.elements.get("[data-profile]")!.hidden,true);
+  assert.equal(h.root.elements.get("[data-devices]")!.children.length,0);
 });
 
 test("website login ignores external destinations while native login preserves signed OAuth context", async () => {

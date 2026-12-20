@@ -7,6 +7,7 @@ const publicKey = z.string().min(40).max(256).regex(/^[A-Za-z0-9+/]+={0,2}$/);
 export const registerDeviceInputSchema = z.object({
   id: z.uuid(),
   kind: z.enum(["mac", "mobile"]),
+  formFactor: z.enum(["phone", "tablet"]).optional(),
   displayName: z.string().trim().min(1).max(80),
   publicKeyAlgorithm: z.literal("X25519"),
   publicKey: publicKey
@@ -16,6 +17,7 @@ export interface CloudDevice {
   id: string;
   accountId: string;
   kind: "mac" | "mobile";
+  formFactor?: "phone" | "tablet";
   displayName: string;
   publicKeyAlgorithm: "X25519";
   publicKey: string;
@@ -33,6 +35,7 @@ interface DeviceRow {
   id: string;
   account_id: string;
   kind: "mac" | "mobile";
+  form_factor: "phone" | "tablet" | null;
   display_name: string;
   public_key_algorithm: "X25519";
   public_key: string;
@@ -50,6 +53,7 @@ function mapDevice(row: DeviceRow): CloudDevice {
     id: row.id,
     accountId: row.account_id,
     kind: row.kind,
+    ...(row.kind === "mobile" && row.form_factor ? { formFactor: row.form_factor } : {}),
     displayName: row.display_name,
     publicKeyAlgorithm: row.public_key_algorithm,
     publicKey: row.public_key,
@@ -107,10 +111,11 @@ export class CloudDeviceService {
       INSERT INTO cloud_devices(
         id, account_id, kind, display_name, public_key_algorithm, public_key,
         auth_source, auth_epoch, created_at, updated_at, last_seen_at, revoked_at,
-        authorization_session_id
-      ) VALUES (?, ?, ?, ?, ?, ?, 'cloud_account', 1, ?, ?, ?, NULL, ?)
+        authorization_session_id, form_factor
+      ) VALUES (?, ?, ?, ?, ?, ?, 'cloud_account', 1, ?, ?, ?, NULL, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         kind = excluded.kind,
+        form_factor = excluded.form_factor,
         display_name = excluded.display_name,
         public_key_algorithm = excluded.public_key_algorithm,
         public_key = excluded.public_key,
@@ -129,7 +134,8 @@ export class CloudDeviceService {
       timestamp,
       timestamp,
       timestamp,
-      authorizationSessionId
+      authorizationSessionId,
+      input.kind === "mobile" ? input.formFactor ?? null : null
     );
 
     const device = this.getForAccount(accountId, storedId);

@@ -244,7 +244,7 @@ case "${command}" in
     trap 'rm -rf "${staging}"' EXIT HUP INT TERM
     git -C "${PROJECT_ROOT}" archive "${resolved}" services/cloud | tar -x -C "${staging}"
     (cd "${staging}/services/cloud" && managed_npm ci && managed_npm run build && managed_npm test && managed_npm prune --omit=dev)
-    printf '2\n' > "${staging}/services/cloud/schema-version"
+    printf '3\n' > "${staging}/services/cloud/schema-version"
     printf '%s\n' "${resolved}" > "${staging}/services/cloud/revision"
     chmod -R go-w "${staging}/services/cloud"
     mv "${staging}/services/cloud" "${release}"

@@ -11,26 +11,30 @@ export function publicPicture(value: string) {
     return url.protocol === 'https:' && !url.username && !url.password && !!url.hostname
   } catch { return false }
 }
+export function thumbnail(value: string) {
+  return value.length <= 60023 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value) &&
+    Buffer.from(value.slice(23), 'base64').subarray(-2).equals(Buffer.from([255,217]))
+}
 const revision = z.uuid()
 export const accountAction = z.discriminatedUnion('op', [
   z.strictObject({ op: z.enum(['restore','login']) }),
-  z.strictObject({ op: z.literal('logout'), revision }),
+  z.strictObject({ op: z.enum(['logout','recover']), revision }),
   z.strictObject({ op: z.literal('revoke'), revision, id: z.uuid() }),
   z.strictObject({ op: z.literal('edit'), revision, edit: z.strictObject({
-    name: z.string().trim().min(1).max(100).regex(/^[^\r\n\u2028\u2029]+$/),
-    picture: z.string().trim().max(2048).refine(value => !value || publicPicture(value))
+    name: z.string().trim().min(1).refine(v => [...v].length <= 100 && !/[\p{Cc}\u2028\u2029]/u.test(v)),
+    picture: z.string().trim().max(60023).refine(value => !value || publicPicture(value) || thumbnail(value))
   }) })
 ])
 const user = z.object({ id: z.string().trim().min(1), name: z.string().nullish(), email: z.string(),
-  emailVerified: z.boolean().optional(), image: z.string().nullish() })
+  emailVerified: z.boolean().optional(), createdAt: z.string().optional(), image: z.string().nullish() })
 const session = z.object({ user }).nullable()
 const device = z.object({ id: z.uuid(), kind: z.enum(['mac','mobile']), displayName: z.string(),
-  lastSeenAt: z.string(), revokedAt: z.string().nullable() })
+  formFactor: z.string().optional(), createdAt: z.string().optional(), lastSeenAt: z.string(), revokedAt: z.string().nullable() })
 const directory = z.object({ devices: z.array(device) })
 type User = z.infer<typeof user>
 function profile(value: User) {
-  return { name: value.name ?? '', email: value.email, verified: !!value.emailVerified,
-    picture: value.image && publicPicture(value.image) ? value.image : '' }
+  return { name: value.name ?? '', email: value.email, verified: value.emailVerified, createdAt: value.createdAt,
+    picture: value.image && (publicPicture(value.image) || thumbnail(value.image)) ? value.image : '' }
 }
 
 // Only the trusted main process supplies this transport. The web session is
@@ -41,7 +45,8 @@ export interface AccountTransport {
   clear(): Promise<void>
   read(): Promise<unknown>
   devices(): Promise<unknown>
-  edit(subject: string, edit: ProfileEdit): Promise<void>
+  recover?(): Promise<void>
+  edit(subject: string, edit: ProfileEdit, changed: boolean): Promise<ProfileEdit | void>
   revoke(id: string, subject: string, label: string): Promise<unknown>
   signOut(): Promise<void>
 }
@@ -90,6 +95,12 @@ export class AccountStore {
     if ('revision' in input && input.revision !== this.state.revision) throw new Error('ACCOUNT_CHANGED')
     this.busy = true
     try {
+      let confirmed: ProfileEdit | undefined
+      if (input.op === 'recover') {
+        if (!this.state.profile || !this.transport.recover) throw new Error('ACCOUNT_VERIFY')
+        await this.transport.recover()
+        return this.state
+      }
       if (input.op === 'logout') {
         let issue: Account['issue']
         try { await this.transport.signOut() } catch { issue = 'logout' }
@@ -105,10 +116,13 @@ export class AccountStore {
         return this.reset(this.subject ? 'expired' : undefined)
       }
       if (input.op === 'revoke' || input.op === 'edit') {
-        if (!this.subject || !this.state.profile || this.state.issue === 'unconfirmed') throw new Error('ACCOUNT_CHANGED')
+        if (!this.subject || !this.state.profile || this.state.issue === 'unconfirmed' || this.state.issue === 'offline') throw new Error('ACCOUNT_CHANGED')
         if (session.parse(await this.transport.read())?.user.id !== this.subject) return await this.expire()
-        if (input.op === 'edit') await this.transport.edit(this.subject, input.edit)
-        else {
+        if (input.op === 'edit') {
+          const changed = input.edit.picture !== this.state.profile.picture
+          if (changed && input.edit.picture && !thumbnail(input.edit.picture)) throw new Error('ACCOUNT_REJECTED')
+          confirmed = await this.transport.edit(this.subject, input.edit, changed) || input.edit
+        } else {
           const item = this.state.devices.find(row => row.id === input.id)
           if (!item) throw new Error('DEVICE_CHANGED')
           const result = z.object({ device }).safeParse(await this.transport.revoke(item.id, this.subject, item.displayName))
@@ -116,7 +130,7 @@ export class AccountStore {
             throw new Error('ACCOUNT_UNCONFIRMED')
         }
       }
-      return await this.load(input.op === 'edit' ? input.edit : undefined, input.op === 'revoke' ? input.id : undefined)
+      return await this.load(confirmed, input.op === 'revoke' ? input.id : undefined)
     } catch (e) {
       const code = e instanceof Error ? e.message : ''
       if (code === 'ACCOUNT_EXPIRED') return this.reset('expired')
@@ -124,6 +138,9 @@ export class AccountStore {
       if (['ACCOUNT_CHANGED','ACCOUNT_CANCELLED','ACCOUNT_REJECTED','ACCOUNT_VERIFY','DEVICE_CHANGED','RECENT_AUTHENTICATION_REQUIRED'].includes(code)) throw e
       if (input.op === 'edit' || input.op === 'revoke')
         return this.state = { ...this.state, issue: 'unconfirmed', devices: [] }
+      if (this.subject && this.state.profile && input.op === 'restore' && !(e instanceof z.ZodError)) {
+        return this.state = { ...this.state, revision: randomUUID(), issue: 'offline' }
+      }
       return this.reset('offline')
     } finally { this.busy = false }
   }

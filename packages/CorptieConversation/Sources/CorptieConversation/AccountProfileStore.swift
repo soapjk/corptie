@@ -7,14 +7,19 @@ struct AccountProfileEdit: Equatable {
     let subject: String
     let name: String
     let picture: String?
+    let changesPicture: Bool
 
     init(profile: CloudAccountProfile, name: String, picture: String) throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let picture = picture.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 100, !name.contains(where: \.isNewline) else {
+        guard !name.isEmpty, name.unicodeScalars.count <= 100, !name.contains(where: \.isNewline),
+              name.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw AccountEditError.invalidName
         }
-        guard picture.isEmpty || CloudAccountProfile.pictureURL(picture) != nil else { throw AccountEditError.invalidPicture }
+        changesPicture = (profile.picture ?? "") != picture
+        guard !changesPicture || picture.isEmpty || CloudAccountProfile.jpegData(picture) != nil else {
+            throw AccountEditError.invalidPicture
+        }
         subject = profile.id
         self.name = name
         self.picture = picture.isEmpty ? nil : picture
@@ -26,14 +31,15 @@ struct AccountProfileEdit: Equatable {
 }
 
 enum AccountEditError: LocalizedError, Equatable {
-    case invalidName, invalidPicture, accountChanged, signInFailed, rejected, unconfirmed
+    case invalidName, invalidPicture, accountChanged, signInFailed, rejected, unconfirmed, upgrade
 
     var errorDescription: String? {
         switch self {
-        case .invalidName: "请填写 1 到 100 个字符的单行用户名。"
-        case .invalidPicture: "请使用不含登录信息的 HTTPS 图片地址，或留空以使用默认头像。"
+        case .invalidName: "请填写 1 到 100 个字符的单行显示名。"
+        case .invalidPicture: "无法使用这张图片，请选择其他图片。"
         case .accountChanged: "登录账号与当前资料不一致。请返回后使用同一账号验证。"
         case .signInFailed: "无法验证账号。请检查网络后重试。"
+        case .upgrade: "当前 Cloud 版本不支持修改资料，请升级服务后重试。"
         case .rejected: "Cloud 未接受修改，请检查资料后重试。"
         case .unconfirmed: "暂时无法确认修改结果。请先刷新账号资料，核对后再编辑。"
         }
@@ -127,7 +133,7 @@ public final class AccountProfileStore: ObservableObject {
     }
 
     @discardableResult
-    func refresh() -> Task<Void, Never>? {
+    public func refresh() -> Task<Void, Never>? {
         if let request { return request }
         guard let client, phase != .saving else { return nil }
         let owner = generation
@@ -173,16 +179,24 @@ public final class AccountProfileStore: ObservableObject {
         }
     }
 
-    /// The Cloud website owns the interactive session required by update-user.
+    /// Only a freshly authenticated website session may submit changes.
     /// Commit only a verified read-back from the app's own OAuth authorization.
     func save(_ edit: AccountProfileEdit, generation owner: UUID,
-              write: @MainActor () async throws -> Void) async throws {
+              write: @MainActor () async throws -> String?) async throws {
         guard generation == owner, let client, profile?.id == edit.subject, phase == .ready else {
             throw AccountEditError.accountChanged
         }
         phase = .saving
+        let expected: AccountProfileEdit
         do {
-            try await write()
+            let savedPicture = try await write()
+            if edit.changesPicture, edit.picture != nil {
+                guard let savedPicture, CloudAccountProfile.jpegData(savedPicture) != nil,
+                      let profile else { throw AccountEditError.unconfirmed }
+                expected = try AccountProfileEdit(profile: profile, name: edit.name, picture: savedPicture)
+            } else {
+                expected = edit
+            }
         } catch {
             guard generation == owner else { throw CancellationError() }
             phase = error as? AccountEditError == .unconfirmed ? .unconfirmed : .ready
@@ -204,11 +218,11 @@ public final class AccountProfileStore: ObservableObject {
             phase = .needsLogin
             throw AccountEditError.accountChanged
         }
-        publish(updated)
-        guard edit.matches(updated) else {
+        guard expected.matches(updated) else {
             phase = .unconfirmed
             throw AccountEditError.unconfirmed
         }
+        publish(updated)
         phase = .ready
     }
 }

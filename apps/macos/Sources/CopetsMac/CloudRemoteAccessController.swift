@@ -84,6 +84,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
     @Published private(set) var busy = false
     @Published private(set) var restoring = false
     @Published private(set) var devices: [CloudDevice] = []
+    @Published private(set) var accountDirectory: AccountDirectoryState = .pending
     @Published private(set) var currentDeviceID: UUID?
     @Published private(set) var status = "尚未登录 Corptie Cloud"
 
@@ -113,6 +114,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         if let previous = currentDeviceID, previous != current.identity.id {
             stopAgent()
             AccountProfileStore.shared.disconnect()
+            accountDirectory = .pending
             devices = []
             directoryPolicy.invalidate()
             removedCloudDeviceIDs.removeAll()
@@ -139,6 +141,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         stopAgent()
         AccountProfileStore.shared.disconnect()
         directoryPolicy.invalidate()
+        accountDirectory = .pending
         devices = []
         credential = nil
         credentialGeneration = nil
@@ -192,6 +195,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         guard !busy, !restoring else { return }
         busy = true
         accountNotice = nil
+        let keepRemoteOff = signedIn && !enabled
         var installedNewLogin = false
         defer { busy = false }
         do {
@@ -217,6 +221,12 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             restored = true
             try install(next, generation: savedGeneration, configuration: configuration)
             installedNewLogin = true
+            if keepRemoteOff {
+                status = "已登录，远程连接已关闭"
+                // Reauthorization may leave signedIn unchanged, so the page task won't restart.
+                await readAccountDevices()
+                return
+            }
             enabled = true
             CorptieAppEnvironment.userDefaults.set(true, forKey: "cloudRemoteAccessEnabled")
             try await registerAndLoad(next, configuration: configuration)
@@ -256,9 +266,34 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         try await registerAndLoad(current, configuration: configuration)
     }
 
-    func loadAccountDevicesIfNeeded() async {
-        // Reading the account overview must never enable or register a relay.
-        guard signedIn, !enabled, !busy, devices.isEmpty else { return }
+    func refreshAccountProfile() async {
+        guard signedIn, !busy, !restoring else { return }
+        let auth = cloudAuthGeneration
+        do {
+            _ = try await validCredential(Self.configuration())
+            guard auth == cloudAuthGeneration else { return }
+            accountNotice = nil
+            AccountProfileStore.shared.refresh()
+        } catch {
+            guard auth == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
+            accountNotice = "暂时无法刷新账号资料，请稍后重试。"
+        }
+    }
+
+    func loadAccountDevicesIfNeeded(force: Bool = false) async {
+        // Preserve the active relay’s directory reconciliation on explicit retry.
+        // When remote access is off, never enable or register a relay from the overview.
+        guard signedIn, !busy else { return }
+        if enabled {
+            if force { await refreshDeviceDirectory() }
+            return
+        }
+        guard force || devices.isEmpty else { return }
+        await readAccountDevices()
+    }
+
+    private func readAccountDevices() async {
+        accountDirectory = .pending
         let auth = cloudAuthGeneration
         do {
             let configuration = try Self.configuration()
@@ -266,12 +301,13 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken)
             let list = try await client.list()
             guard !Task.isCancelled, auth == cloudAuthGeneration, !enabled else { return }
+            accountDirectory = .ready
             accountNotice = nil
             devices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
         } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled, auth == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
-            accountNotice = "设备概览暂时不可用，请在设备接入页刷新。"
+            guard !Task.isCancelled, auth == cloudAuthGeneration, !enabled, !requireLoginIfExpired(error) else { return }
+            accountDirectory = .unavailable
         }
     }
 
@@ -285,6 +321,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         } catch is CancellationError {
         } catch {
             guard generation == cloudAuthGeneration, !requireLoginIfExpired(error) else { return }
+            accountDirectory = .unavailable
             status = "设备列表暂未刷新，请稍后重试；现有连接和凭据已保留。"
         }
     }
@@ -353,6 +390,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         needsLogin = false
         enabled = false
         connected = false
+        accountDirectory = .pending
         devices = []
         currentDeviceID = nil
         CorptieAppEnvironment.userDefaults.removeObject(forKey: "cloudRemoteAccessEnabled")
@@ -419,6 +457,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                         break
                     }
                     if stage != "local-admin", self.requireLoginIfExpired(error) { return }
+                    if self.accountDirectory == .pending { self.accountDirectory = .unavailable }
                     self.status = "Cloud 连接中断，正在自动重连…"
                     do { try await Task.sleep(for: .seconds(delay)) } catch { break }
                     delay = min(delay * 2, 30)
@@ -546,6 +585,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
         try Task.checkCancellation()
         guard generation == cloudAuthGeneration, directory == directoryGeneration,
               credential?.identity.id == current.identity.id else { throw CancellationError() }
+        accountDirectory = .ready
         devices = refreshedDevices.filter { !removedCloudDeviceIDs.contains($0.id) }
         accountNotice = nil
         directoryPolicy.reconciled(current.identity.id)
