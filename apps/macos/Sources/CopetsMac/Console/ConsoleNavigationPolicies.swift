@@ -286,9 +286,11 @@ struct ConsoleGroupStatusIndicators: View {
     let hasUnread: Bool
 
     var body: some View {
-        if !isExpanded {
-            if isProcessing { TaskActivityIndicator(activity: .processing, runningColor: .green) }
-            if hasUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
+        if !isExpanded && (isProcessing || hasUnread) {
+            HStack(spacing: 6) {
+                if isProcessing { TaskActivityIndicator(activity: .processing, runningColor: .green) }
+                if hasUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
+            }
         }
     }
 }

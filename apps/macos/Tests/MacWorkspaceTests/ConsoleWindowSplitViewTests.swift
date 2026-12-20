@@ -280,9 +280,33 @@ struct ConsoleWindowSplitViewTests {
         window.close()
     }
     @Test
-    func sidebarOccupiesFullWindowAndCollapsedDividerRemainsReachable() throws {
+    func collapsedProjectIndicatorsSeparateOnlyWhenBothArePresent() {
+        _ = NSApplication.shared
+        func width(_ processing: Bool, _ unread: Bool, expanded: Bool = false) -> CGFloat {
+            NSHostingView(rootView: ConsoleGroupStatusIndicators(isExpanded: expanded,
+                isProcessing: processing, hasUnread: unread).fixedSize()).fittingSize.width
+        }
+        let ring = width(true, false), dot = width(false, true)
+        #expect(ring == TaskActivityIndicator.size)
+        #expect(dot == ProjectOutlineMetrics.unreadDotDiameter)
+        #expect(width(true, true) == ring + dot + 6)
+        #expect(width(false, false) == 0)
+        #expect(width(true, true, expanded: true) == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func sidebarOccupiesFullWindowAndCollapsedDividerRemainsReachable(shared: Bool) throws {
         _ = NSApplication.shared
         let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Messages"))
+        let suite = "ConsoleWindowSplitViewTests.divider.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let state = MainSidebar(defaults: defaults)
+        defer { withExtendedLifetime(state) {} }
+        if shared {
+            controller.sharedSidebar = state
+            state.controller = controller
+        }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -301,6 +325,8 @@ struct ConsoleWindowSplitViewTests {
         #expect(frame.maxY > window.contentLayoutRect.maxY)
         #expect(window.toolbar == nil)
         #expect(sidebar.canCollapse)
+        #expect(!sidebar.canCollapseFromWindowResize)
+        #expect(sidebar.minimumThickness == MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
         sidebar.isCollapsed = true
         controller.view.layoutSubtreeIfNeeded()
         #expect(!controller.splitView(controller.splitView, shouldHideDividerAt: 0))
