@@ -1,8 +1,85 @@
 import Foundation
 import Testing
+import CorptieConversation
 @testable import CorptieMobileState
 
 struct PadStandardTimelinePolicyTests {
+    @MainActor @Test func lateHistoryWaitsForIdleWithoutFreezingNewRepliesOrDeletes() {
+        let motion = PadTimelineMotion()
+        let before = ["a", "b"]
+        let after = (0..<100).map { "history:\($0)" } + before + ["c"]
+        motion.begin(firstRowID: before.first)
+        #expect(motion.presentedIDs(before) == before)
+        #expect(motion.presentedIDs(after) == ["a", "b", "c"])
+        #expect(motion.presentedIDs(["b", "c"]) == ["b", "c"])
+        motion.end()
+        #expect(motion.presentedIDs(after) == after)
+        #expect(PadStandardTimelinePolicy.prependsHistory(
+            previous: ["__history__"] + before, current: ["__history__"] + after))
+        #expect(!PadStandardTimelinePolicy.prependsHistory(previous: before, current: before + ["c"]))
+        #expect(!PadStandardTimelinePolicy.prependsHistory(previous: ["__history__"], current: after))
+        #expect(!PadStandardTimelinePolicy.prependsHistory(previous: before, current: ["x", "y", "z"]))
+    }
+
+    @MainActor @Test func coldAndStreamingBodiesStayStableUntilMotionEnds() async throws {
+        let worker = ConversationMessageRenderer()
+        let motion = PadTimelineMotion()
+        let rendering = PadMessageRendering(worker: worker, motion: motion) {}
+        let initial = ConversationMessageRenderer.Request(sessionID: "s", messageID: "row",
+            text: "开始", style: .agent, typography: .codexReading)
+        let append = ConversationMessageRenderer.Request(sessionID: "s", messageID: "row",
+            text: initial.text + String(repeating: "长回复内容。", count: 150), style: .agent, typography: .codexReading)
+        let row = PadMessageBody()
+        #expect(row.visible(for: initial, worker: worker) == nil)
+        motion.begin(firstRowID: "row")
+        let cold = try await worker.layout(worker.prepare(initial), width: 300)
+        let commit = Task { await row.publish(cold, in: rendering) }
+        await Task.yield()
+        // A SwiftUI re-evaluation must not pick up the worker's newer cache hit.
+        #expect(row.visible(for: initial, worker: worker) == nil)
+        motion.end()
+        await commit.value
+        let reused = PadMessageBody()
+        #expect(reused.visible(for: initial, worker: worker)?.content === cold.content)
+        motion.begin(firstRowID: "row")
+        let long = try await worker.layout(worker.prepare(append), width: 300)
+        let fragment = try #require(long.fragments.first)
+        #expect(fragment.height > 600)
+        let update = Task { await reused.publish(long, in: rendering) }
+        await Task.yield()
+        #expect(reused.visible(for: append, worker: worker)?.content === cold.content)
+        // A second drag can start before the resumed task runs.
+        motion.end()
+        motion.begin(firstRowID: "row")
+        await Task.yield()
+        #expect(reused.visible(for: append, worker: worker)?.content === cold.content)
+        motion.end()
+        await update.value
+        #expect(reused.visible(for: append, worker: worker)?.content === long.content)
+        #expect(reused.visible(for: initial, worker: worker) == nil)
+    }
+
+    @MainActor @Test func recycledRowCancelsPendingPublicationEvenDuringAnOngoingDrag() async throws {
+        let worker = ConversationMessageRenderer()
+        let motion = PadTimelineMotion()
+        let rendering = PadMessageRendering(worker: worker, motion: motion) {
+            Issue.record("A cancelled row must never capture the reading position")
+        }
+        let row = PadMessageBody()
+        let request = ConversationMessageRenderer.Request(sessionID: "s", messageID: "a",
+            text: "旧消息", style: .agent, typography: .codexReading)
+        #expect(row.visible(for: request, worker: worker) == nil)
+        let result = try await worker.layout(worker.prepare(request), width: 300)
+        motion.begin(firstRowID: "a")
+        let old = Task { await row.publish(result, in: rendering) }
+        await Task.yield()
+        old.cancel()
+        await old.value
+        #expect(motion.active)
+        motion.end()
+        #expect(row.visible(for: request, worker: worker) == nil)
+    }
+
     @Test func bottomBounceWithoutGeometryCallbackKeepsFollowingThroughKeyboardChange() {
         var policy = PadStandardTimelinePolicy()
         policy.beginInteraction(bottom: true)

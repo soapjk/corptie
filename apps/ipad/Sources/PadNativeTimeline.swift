@@ -23,6 +23,7 @@ struct PadNativeTimelineRowVersion: Equatable, Sendable {
 /// Only presentation transitions are observed. Offsets never invalidate SwiftUI.
 @MainActor @Observable
 final class PadNativeTimelineHandle {
+    @ObservationIgnored let motion = PadTimelineMotion()
     var showsJump = false
     var composerHeight: CGFloat = 0
     var hasNewMessagesBelow = false
@@ -111,7 +112,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     private var input: PadNativeTimeline<Row, Composer>
     private let owner = UUID()
     private let messageRenderer = ConversationMessageRenderer()
-    private lazy var rendering = PadMessageRendering(worker: messageRenderer) { [weak self] in
+    private lazy var rendering = PadMessageRendering(worker: messageRenderer, motion: input.handle.motion) { [weak self] in
         guard let self, !self.detached, !self.suspended, self.placed,
               !self.userScrolling, !self.following, self.pendingRestore == nil else { return }
         self.pendingRestore = self.position()
@@ -373,6 +374,8 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if input.handle.owner == owner { input.handle.motion.end() }
+        userScrolling = false
         resizeObservers.removeAll()
         interactiveResize = false
         previewDeadline = nil
@@ -457,16 +460,13 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         input.handle.currentPosition = { [weak self] in self?.position() }
         input.handle.scrollbarInteraction = { [weak self] active in
             guard let self else { return }
-            self.userScrolling = active
             if active {
-                self.interruptPreview()
-                self.intentRevision &+= 1
-                self.input.onUserInteraction()
+                self.beginInteraction()
                 self.following = false
-                self.pendingRestore = nil
-                self.settledRestore = nil
+            } else {
+                self.following = self.geometry.isAtBottom
+                self.endInteraction()
             }
-            else { self.following = self.geometry.isAtBottom; self.flushImageGeometryChanges(); self.save() }
             self.chatLayout.keepContentOffsetAtBottomOnBatchUpdates = self.following
         }
     }
@@ -562,6 +562,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         collection.panGestureRecognizer.isEnabled = true
         collection.setContentOffset(collection.contentOffset, animated: false)
         userScrolling = false
+        input.handle.motion.end()
         following = true
         unreadBelow = false
         pendingRestore = nil
@@ -960,8 +961,14 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        beginInteraction()
+    }
+    private func beginInteraction() {
         interruptPreview()
         intentRevision &+= 1
+        let first = input.ids.first { $0 != "__history__" }
+        input.handle.motion.begin(firstRowID: first)
+        if first != nil { placed = true }
         input.onUserInteraction()
         userScrolling = true
         pendingRestore = nil
@@ -982,6 +989,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { endInteraction() }
     private func endInteraction() {
         userScrolling = false
+        input.handle.motion.end()
         flushImageGeometryChanges()
         reconcileLayout()
         save()
@@ -1007,6 +1015,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
         imageGeometryCommits.removeAll()
         commits.forEach { $0() }
         if input.handle.owner == owner {
+            input.handle.motion.end()
             input.handle.owner = nil
             input.handle.jump = nil
             input.handle.scrollToEntry = nil

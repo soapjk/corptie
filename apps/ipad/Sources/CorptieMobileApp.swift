@@ -811,7 +811,7 @@ struct ConversationView: View {
 
     private func conversationContent(actionsHeight: CGFloat) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
-        let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
+        let timeline = PadNativeTimeline(ids: ["__history__"] + nativeTimeline.motion.presentedIDs(visibleTimelineEntryIDs),
             versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
             savedPosition: readingScope == nativeScope ? savedNativePosition
                 : workspace.readingPosition(serverID: nativeScope[0], deviceID: nativeScope[1], sessionID: nativeScope[2]),
@@ -830,7 +830,7 @@ struct ConversationView: View {
                 nativeUnderfilled = underfilled
             },
             onSave: { persistNativePosition($0, scope: nativeScope) },
-            onUserInteraction: { preserveSavedPosition = false },
+            onUserInteraction: { takeTimelineControl() },
             onVisibleFrames: { _, _ in })
         return Group {
             if showsShadowHistoryInline {
@@ -895,8 +895,9 @@ struct ConversationView: View {
             requestNativeHistoryIfNeeded()
         }
         .onChange(of: workspace.scrollRequest) {
+            takeTimelineControl()
+            cancelNativeHistory()
             workspace.returnToLatestMessages()
-            preserveSavedPosition = false
             explicitJumpRevision &+= 1
             nativeTimeline.jump?()
         }
@@ -1041,11 +1042,11 @@ struct ConversationView: View {
     private func locateReplyAction(_ reply: ConversationMessageReply?) -> (() -> Void)? {
         guard let reply else { return nil }
         return {
+            takeTimelineControl()
             cancelNativeHistory()
             Task { @MainActor in
                 guard let rowID = await workspace.locateMessage(reply.replyToMessageId, connection: connection),
                       workspace.selection == sessionID else { return }
-                preserveSavedPosition = false
                 nativeTimeline.scrollToEntry?(rowID)
             }
         }
@@ -1172,6 +1173,16 @@ struct ConversationView: View {
             deviceID: readingScope[1], sessionID: readingScope[2])
     }
 
+    // A user may start reading cached rows while the initial bookmark is
+    // still paging in. The last position they chose now owns this page.
+    private func takeTimelineControl() {
+        preserveSavedPosition = false
+        if !timelineReady {
+            savedNativePosition = nil
+            timelineReady = true
+        }
+    }
+
     private func prepareNativeTimeline() async {
         cancelNativeHistory()
         timelineReady = false
@@ -1181,10 +1192,10 @@ struct ConversationView: View {
         savedNativePosition = workspace.readingPosition(serverID: scope[0],
             deviceID: scope[1], sessionID: scope[2])
         await workspace.waitForRealtimeTimelineOrFallback(connection)
-        guard !Task.isCancelled, readingScope == scope, workspace.selection == sessionID else { return }
+        guard !Task.isCancelled, !timelineReady, readingScope == scope, workspace.selection == sessionID else { return }
         if let saved = savedNativePosition, !saved.followsLatest, saved.entryID != nil {
             for _ in 0..<20 {
-                guard !Task.isCancelled, readingScope == scope, workspace.selection == sessionID else { return }
+                guard !Task.isCancelled, !timelineReady, readingScope == scope, workspace.selection == sessionID else { return }
                 if let target = saved.resolvingRowID(workspace.resolveTimelineRowID).entryID,
                    workspace.displayEntryByID[target] != nil || workspace.automationRows.byID[target] != nil { break }
                 guard !connection.busy, !workspace.isLoadingEarlier,
@@ -1192,7 +1203,7 @@ struct ConversationView: View {
                 await workspace.loadEarlierMessagesIfNeeded(connection)
                 guard workspace.historyRequestCursor != cursor else { break }
             }
-            guard !Task.isCancelled, readingScope == scope, workspace.selection == sessionID else { return }
+            guard !Task.isCancelled, !timelineReady, readingScope == scope, workspace.selection == sessionID else { return }
             if let target = saved.resolvingRowID(workspace.resolveTimelineRowID).entryID,
                workspace.displayEntryByID[target] != nil || workspace.automationRows.byID[target] != nil {
                 savedNativePosition = saved.resolvingRowID(workspace.resolveTimelineRowID)
@@ -1214,16 +1225,25 @@ struct ConversationView: View {
 
     private func requestNativeHistoryIfNeeded() {
         guard timelineReady, nativeHistoryTask == nil,
-              historyAutoLoadGate.requestCursor(scope: sessionID, before: workspace.historyRequestCursor,
+              let cursor = historyAutoLoadGate.requestCursor(scope: sessionID, before: workspace.historyRequestCursor,
                 nearTop: nativeNearTop, userInitiated: nativeHistoryUserInitiated,
                 underfilled: nativeUnderfilled, isLoading: workspace.isLoadingEarlier,
-                connectionBusy: connection.busy) != nil else { return }
+                connectionBusy: connection.busy) else { return }
         let generation = nativeHistoryGeneration
         let scope = readingScope
         if !nativeUnderfilled { nativeHistoryUserInitiated = false }
         // Ending a drag must not cancel the page it requested. Only leaving
         // this scope cancels it; underfilled auto-fill is capped by the gate.
         nativeHistoryTask = Task {
+            // A resident page can insert a hundred messages synchronously.
+            // Let the finger and any inertia finish before expanding it.
+            await nativeTimeline.motion.waitUntilIdle()
+            guard !Task.isCancelled, generation == nativeHistoryGeneration, scope == readingScope else { return }
+            guard nativeNearTop || nativeUnderfilled, cursor == workspace.historyRequestCursor else {
+                nativeHistoryTask = nil
+                requestNativeHistoryIfNeeded()
+                return
+            }
             await workspace.loadEarlierMessagesIfNeeded(connection)
             guard !Task.isCancelled, generation == nativeHistoryGeneration, scope == readingScope else { return }
             nativeHistoryTask = nil
@@ -1418,8 +1438,9 @@ struct ConversationView: View {
     @ViewBuilder private var jumpToLatestControl: some View {
         if nativeTimeline.showsJump || workspace.isNavigatingHistory {
             ConversationJumpToLatestButton(diameter: 36, label: "跳到最新消息", unread: nativeTimeline.hasNewMessagesBelow) {
+                takeTimelineControl()
+                cancelNativeHistory()
                 workspace.returnToLatestMessages()
-                preserveSavedPosition = false
                 explicitJumpRevision &+= 1
                 nativeTimeline.jump?()
             }
@@ -2438,7 +2459,7 @@ struct MobileMessageBubble: View {
     @State private var selectedGallery: MobileImageGalleryPreview?
     @State private var linkFailed = false
     @Environment(\.padMessageRendering) private var rendering
-    @State private var rendered: ConversationMessageRenderer.Snapshot?
+    @State private var messageBody = PadMessageBody()
 
     private struct RenderKey: Equatable {
         let request: ConversationMessageRenderer.Request
@@ -2529,9 +2550,7 @@ struct MobileMessageBubble: View {
         let key = RenderKey(request: request, lane: laneWidth, geometry: imageGeometries, fullLane: usesFullLane,
                             suggestions: !suggestedReplies.isEmpty, handlers: message.messageHandlers?.isEmpty == false,
                             voice: message.audio != nil)
-        let ready = rendered.flatMap { snapshot in
-            snapshot.content.request.canDisplayWhilePreparing(request) ? snapshot : nil
-        }
+        let ready = messageBody.visible(for: request, worker: rendering.worker)
         let blocks = ready?.fragments ?? []
         let resourceLinks = localResources.filter { !$0.isImage }.prefix(8)
         let cardWidth = resolvedCardWidth(ready?.content, geometry: key.geometry)
@@ -2586,7 +2605,15 @@ struct MobileMessageBubble: View {
                         .id([resourceSessionID, message.id, connection.serverID, connection.deviceID ?? ""])
                     }
                     if ready == nil && !displayText.isEmpty {
-                        Color.clear.frame(height: 22).accessibilityHidden(true)
+                        // A first visit can miss the cache. Let the system wrap
+                        // the placeholder at the real width instead of squeezing
+                        // a whole reply into one line during a fling.
+                        Text(verbatim: displayText)
+                            .font(.system(size: request.typography.bodySize(for: request.style)))
+                            .lineSpacing(request.typography.lineSpacing)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .redacted(reason: .placeholder)
+                            .accessibilityHidden(true)
                     }
                     ForEach(blocks) { fragment in
                         let boundary = fragment.boundary
@@ -2676,12 +2703,15 @@ struct MobileMessageBubble: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation-message")
         .task(id: key) {
+            if let ready, ready.content.request == request,
+               ready.gallery(matching: key.geometry, width: cardWidth - MessageBubbleWidthPolicy.horizontalPadding) != nil {
+                return
+            }
             guard let content = try? await rendering.worker.prepare(request), !Task.isCancelled else { return }
             let width = resolvedCardWidth(content, geometry: key.geometry) - MessageBubbleWidthPolicy.horizontalPadding
             guard let result = try? await rendering.worker.layout(content, width: width, images: key.geometry),
                   !Task.isCancelled else { return }
-            rendering.willUpdate()
-            rendered = result
+            await messageBody.publish(result, in: rendering)
         }
         .sheet(item: $forkSelection) { selection in
             ConversationForkSheet(selection: selection, localize: { NSLocalizedString($0, comment: "") }, load: {
