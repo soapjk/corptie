@@ -6,6 +6,15 @@ struct ClientDeviceInventory: Decodable {
     let state: String?
     let address: String?
     let errorCode: String?
+    enum PairingAction { case enable, invite, troubleshoot, unavailable }
+    var pairingAction: PairingAction {
+        switch state {
+        case "disabled": .enable
+        case "ready", nil: .invite // Legacy manually configured listener.
+        case "error": .troubleshoot
+        default: .unavailable
+        }
+    }
     struct Device: Decodable, Identifiable {
         let id: String
         let name: String
@@ -61,7 +70,8 @@ struct ClientDeviceInventory: Decodable {
     let pending: [Pending]
 }
 
-struct ClientDeviceInvite: Decodable {
+struct ClientDeviceInvite: Decodable, Identifiable {
+    var id: String { pairingId }
     let address: String?
     let certificate: String?
     let pairingId: String
@@ -138,6 +148,10 @@ struct ClientDevicesSettingsView: View {
     }
 
     @State private var showSharing = false
+    private enum Destination: Hashable {
+        case cloud, lan, pending(String)
+    }
+    @State private var destination: Destination?
     @State private var hosts: [SSHConnectionResource] = []
     private struct ShareTarget: Identifiable {
         let device: ClientDeviceInventory.Device
@@ -151,7 +165,32 @@ struct ClientDevicesSettingsView: View {
     @State private var hostError: String?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            deviceForm
+                .onChange(of: destination) { _, target in
+                    guard let target else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                    destination = nil
+                }
+        }
+        .sheet(item: $invite) { current in
+            pairingSheet(current)
+        }
+        .sheet(isPresented: $showHostSetup, onDismiss: {
+            Task {
+                await loadHosts()
+                await AppStateStore.shared.deviceProjects.discover(loadProjects: false)
+            }
+        }) {
+            SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true, initialConnection: selectedSSHConnection)
+        }
+    }
+
+    private var deviceForm: some View {
         Form {
+            Section(L10n("添加设备")) {
+                additionButtons
+            }
             if let inventory, !inventory.pending.isEmpty {
                 Section("待批准") {
                     ForEach(inventory.pending) { item in
@@ -166,6 +205,7 @@ struct ClientDevicesSettingsView: View {
                             Button("批准") { confirmation = Action(id: item.pairingId, name: item.name, revoke: false) }
                                 .buttonStyle(.corptieAction)
                         }
+                        .id(Destination.pending(item.pairingId))
                     }
                 }
             }
@@ -196,29 +236,6 @@ struct ClientDevicesSettingsView: View {
                 }
                 if let inventory, hosts.isEmpty, inventory.devices.allSatisfy(\.revoked) {
                     Text("暂无已配对设备").foregroundStyle(.secondary)
-                }
-                Menu("连接新设备") {
-                    Button("通过 SSH 添加…") { selectedSSHConnection = nil; showHostSetup = true }
-                    Button("局域网配对…") {
-                        showSharing = true
-                        Task {
-                            if inventory?.state == "disabled" { await configure("enable") }
-                            else if inventory?.state == "ready" { await generateInvite() }
-                        }
-                    }
-                    Button("通过 Cloud 账号连接…") {
-                        if cloud.signedIn { showSharing = true }
-                        else { AppTabRouter.shared.openAccount() }
-                    }
-                }
-                .corptieMenuStyle()
-                .sheet(isPresented: $showHostSetup, onDismiss: {
-                    Task {
-                        await loadHosts()
-                        await AppStateStore.shared.deviceProjects.discover(loadProjects: false)
-                    }
-                }) {
-                    SSHWorkspaceSetupView(workspaceId: .constant(nil), hostSetup: true, initialConnection: selectedSSHConnection)
                 }
                 if let hostError { Text(hostError).foregroundStyle(.secondary) }
                 if inventory == nil, let message { Text(message).foregroundStyle(.secondary) }
@@ -287,6 +304,7 @@ struct ClientDevicesSettingsView: View {
                         Toggle("通过 Corptie Cloud 共享", isOn: Binding(
                             get: { cloud.enabled }, set: { cloud.setEnabled($0) }
                         )).disabled(cloud.busy || cloud.restoring)
+                            .id(Destination.cloud)
                         Text(cloud.status).font(.caption).foregroundStyle(.secondary)
                     } else {
                         Button("前往我的账号") { AppTabRouter.shared.openAccount() }
@@ -321,6 +339,13 @@ struct ClientDevicesSettingsView: View {
             while !Task.isCancelled && Date().timeIntervalSince1970 * 1000 < invite.expiresAt {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 await refresh()
+                guard !Task.isCancelled, self.invite?.id == invite.id else { return }
+                if inventory?.pending.contains(where: { $0.pairingId == invite.id }) == true {
+                    // Keep approval in the existing, explicitly confirmed management row.
+                    self.invite = nil
+                    destination = .pending(invite.id)
+                    return
+                }
             }
         }
         .onDisappear { invite = nil }
@@ -369,6 +394,50 @@ struct ClientDevicesSettingsView: View {
         } message: {
             Text("\(deletion?.name ?? "")\n\(deletion?.id ?? "")\n仅删除本机已撤销的配对记录，不会恢复访问权限，也不会删除会话或消息。此操作不可撤销；再次接入需要重新授权。")
         }
+    }
+
+    private var additionButtons: some View {
+        let action = inventory?.pairingAction ?? .unavailable
+        let detail: String = switch action {
+        case .enable: L10n("开启接入并显示二维码")
+        case .invite: L10n("显示二维码供移动端扫描")
+        case .troubleshoot: L10n("查看接入问题")
+        case .unavailable:
+            inventory?.state == "preview" ? L10n("只读预览，无法接入") :
+                (message == nil ? L10n("正在准备设备接入…") : L10n("设备接入暂不可用"))
+        }
+        let cloudDetail = if cloud.restoring {
+            L10n("正在恢复账号…")
+        } else if !cloud.signedIn {
+            L10n("先登录 Corptie Cloud")
+        } else {
+            cloud.enabled ? L10n("管理这台 Mac 的共享") : L10n("让同账号设备访问本机")
+        }
+        return DeviceAdditionButtons([
+            .init(.ssh, title: L10n("添加 SSH 主机"), detail: L10n("输入命令或选择 Host")) {
+                selectedSSHConnection = nil
+                showHostSetup = true
+            },
+            .init(.lan, title: L10n("局域网配对"), detail: detail, enabled: !busy && action != .unavailable) {
+                switch action {
+                case .enable: Task { await configure("enable") }
+                case .invite: Task { await generateInvite() }
+                case .troubleshoot:
+                    showSharing = true
+                    destination = .lan
+                case .unavailable: break
+                }
+            },
+            .init(.cloud, title: L10n("Cloud 共享"), detail: cloudDetail,
+                  enabled: !cloud.busy && !cloud.restoring) {
+                if cloud.signedIn {
+                    showSharing = true
+                    destination = .cloud
+                } else {
+                    AppTabRouter.shared.openAccount()
+                }
+            }
+        ])
     }
 
     @ViewBuilder private func deviceActions(_ item: ClientDeviceInventory.Device) -> some View {
@@ -451,7 +520,7 @@ struct ClientDevicesSettingsView: View {
         Section("局域网配对") {
             Text("让同一局域网内的设备访问这台 Mac。扫码申请并经你批准后，设备即可使用客户端提供的全部功能。")
                 .font(.callout).foregroundStyle(.secondary)
-            Text(statusText).font(.callout)
+            Text(statusText).font(.callout).id(Destination.lan)
             HStack {
                 if inventory?.state == "disabled" || inventory?.state == "error" {
                     Button(inventory?.state == "error" ? "重试开启" : "开启设备接入") { Task { await configure("enable") } }
@@ -470,17 +539,6 @@ struct ClientDevicesSettingsView: View {
             if inventory?.state == "error", ["NETWORK_CHANGED", "CERTIFICATE_EXPIRED"].contains(inventory?.errorCode ?? "") {
                 Button("重新配置连接…") { confirmReset = true }.buttonStyle(.corptieAction)
             }
-            if let invite {
-                DevicePairingQRCodeView(invite: invite).id(invite.pairingId)
-                DisclosureGroup("一次性配对信息（请勿公开分享）") {
-                    Text("服务器标识：\(invite.serverId)").textSelection(.enabled)
-                    Text("申请 ID：\(invite.pairingId)").textSelection(.enabled)
-                    Text("配对密钥：\(invite.pairingSecret)").textSelection(.enabled)
-                    Text("有效期至 \(Date(timeIntervalSince1970: invite.expiresAt / 1000).formatted(date: .omitted, time: .standard))")
-                    Text("请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。")
-                        .foregroundStyle(.secondary)
-                }.font(.caption)
-            }
         }
         if let inventory {
             let revoked = inventory.devices.filter(\.revoked)
@@ -494,6 +552,31 @@ struct ClientDevicesSettingsView: View {
                 }
             }
         }
+    }
+
+    private func pairingSheet(_ invite: ClientDeviceInvite) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n("局域网配对")).font(.title3.bold())
+            ScrollView {
+                DevicePairingQRCodeView(invite: invite).id(invite.pairingId)
+                DisclosureGroup("一次性配对信息（请勿公开分享）") {
+                    Text("服务器标识：\(invite.serverId)").textSelection(.enabled)
+                    Text("申请 ID：\(invite.pairingId)").textSelection(.enabled)
+                    Text("配对密钥：\(invite.pairingSecret)").textSelection(.enabled)
+                    Text("有效期至 \(Date(timeIntervalSince1970: invite.expiresAt / 1000).formatted(date: .omitted, time: .standard))")
+                    Text("请只扫描你自己的 Mac 显示的二维码，并核对待批准设备。")
+                        .foregroundStyle(.secondary)
+                }.font(.caption)
+            }
+            HStack {
+                Spacer()
+                Button(L10n("Done")) { self.invite = nil }
+                    .buttonStyle(.corptieAction)
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 430, height: 550)
     }
 
     private func perform(_ operation: (String) async throws -> Void) async {
@@ -546,6 +629,10 @@ struct ClientDevicesSettingsView: View {
         }
         await refresh()
         if action != "disable", inventory?.state == "ready" { await generateInvite() }
+        if inventory?.state == "error" {
+            showSharing = true
+            destination = .lan
+        }
     }
     private func generateInvite() async {
         await perform { root in

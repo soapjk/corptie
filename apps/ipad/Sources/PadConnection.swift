@@ -273,6 +273,9 @@ final class PadConnection {
     var cloudNotice = ""
     var cloudDevices: [CloudDevice] = []
     private(set) var accountDirectory: AccountDirectoryState = .pending
+    var availableCloudMacs: [CloudDevice] {
+        cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil && $0.id != cloudCurrentDeviceID }
+    }
     private(set) var cloudAccountState: CloudAccountState = .signedOut
     var cloudSignedIn: Bool { cloudAccountState.hasSavedCredential }
     var cloudNeedsLogin: Bool { cloudAccountState == .reauthenticationRequired }
@@ -798,7 +801,8 @@ final class PadConnection {
         }
     }
 
-    func connectCloud(to mac: CloudDevice) async {
+    @discardableResult
+    func connectCloud(to mac: CloudDevice) async -> Bool {
         await performCloud {
             try await connectCloudImpl(to: mac)
             cloudNotice = "已连接 \(mac.displayName)。"
@@ -831,18 +835,23 @@ final class PadConnection {
         }
     }
 
-    private func performCloud(_ operation: () async throws -> Void) async {
-        guard !busy else { return }
+    @discardableResult
+    private func performCloud(_ operation: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }
         busy = true
         cloudNotice = ""
         defer { busy = false }
-        do { try await operation() }
-        catch is CancellationError { }
-        catch {
+        do {
+            try await operation()
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
             recordCloudAuthFailure(error)
             cloudNotice = cloudSignedIn
                 ? "账号已登录，但连接 Mac 或同步设备失败：\(Self.explainCloudSignIn(error))"
                 : Self.explainCloudSignIn(error)
+            return false
         }
     }
 

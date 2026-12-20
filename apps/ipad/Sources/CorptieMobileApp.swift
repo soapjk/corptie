@@ -118,12 +118,30 @@ struct PairingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var scanner: Scanner?
     @State private var scannedPayload: String?
+    @State private var initialScanFinished = false
+    @State private var manualExpanded = false
     @State private var cloudSignIn = CloudSignInSession()
     @State private var cloudRevocation: CloudDevice?
     @State private var cloudLoginTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     private enum Scanner: String, Identifiable { case camera; var id: String { rawValue } }
     var body: some View {
+        if addingLANHost && !initialScanFinished {
+            // The device page already presented a sheet. Swap its contents instead
+            // of stacking a camera sheet on top of a second choice of method.
+            PairingScannerView { payload in
+                initialScanFinished = true
+                consumeScan(payload)
+            } onManual: {
+                manualExpanded = true
+                initialScanFinished = true
+            }
+        } else {
+            pairingForm
+        }
+    }
+
+    private var pairingForm: some View {
         NavigationStack {
             Form {
                 Section {
@@ -143,7 +161,7 @@ struct PairingView: View {
                     Section("Corptie Cloud") {
                         if connection.cloudSignedIn {
                             Label(connection.cloudAccountStatus, systemImage: "person.crop.circle")
-                            let macs = connection.cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
+                            let macs = connection.availableCloudMacs
                             if macs.isEmpty && connection.cloudAccountState == .authenticated {
                                 ContentUnavailableView {
                                     Label("没有可连接的 Mac", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
@@ -251,7 +269,7 @@ struct PairingView: View {
                             }
                         }
                     }
-                    DisclosureGroup("手动连接（高级）") {
+                    DisclosureGroup("手动连接（高级）", isExpanded: $manualExpanded) {
                         TextField("HTTPS 地址（含端口）", text: $connection.address)
                             .keyboardType(.URL)
                             .disabled(connection.claim != nil)
@@ -288,9 +306,9 @@ struct PairingView: View {
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .disabled(connection.busy)
-            .navigationTitle(addingLANHost ? "添加局域网主机" : "连接 Corptie")
+            .navigationTitle(addingLANHost ? "添加局域网主机" : (cloudOnly ? "登录 Corptie Cloud" : "连接 Corptie"))
             .toolbar {
-                if addingLANHost { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
+                if addingLANHost || cloudOnly { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
             }
             .onChange(of: connection.connected) { _, connected in
                 if addingLANHost, connected { dismiss() }
@@ -300,8 +318,18 @@ struct PairingView: View {
                 if !addingLANHost, scenePhase == .active { await connection.runCloudAccountRecovery() }
             }
             .onDisappear { cloudLoginTask?.cancel(); cloudLoginTask = nil }
-            .sheet(item: $scanner, onDismiss: consumeScan) { _ in
-                PairingScannerView(onScan: { scannedPayload = $0 })
+            .sheet(item: $scanner, onDismiss: {
+                guard let payload = scannedPayload else { return }
+                scannedPayload = nil
+                consumeScan(payload)
+            }) { _ in
+                PairingScannerView { payload in
+                    scannedPayload = payload
+                    scanner = nil
+                } onManual: {
+                    manualExpanded = true
+                    scanner = nil
+                }
             }
             .alert("移除 Cloud 设备？", isPresented: Binding(
                 get: { cloudRevocation != nil }, set: { if !$0 { cloudRevocation = nil } }
@@ -326,9 +354,7 @@ struct PairingView: View {
         }
     }
 
-    private func consumeScan() {
-        guard let payload = scannedPayload else { return }
-        scannedPayload = nil
+    private func consumeScan(_ payload: String) {
         do {
             try connection.applyPairingCode(payload)
             Task { await connection.requestPairing() }

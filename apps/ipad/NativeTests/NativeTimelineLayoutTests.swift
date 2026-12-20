@@ -198,7 +198,7 @@ import CorptieConversation
         })
         return .init(ids: ids, versions: versions, ready: true, savedPosition: saved,
             jumpRevision: 0, keyboard: .init(), handle: handle,
-            imageStore: imageStore,
+            imageStore: imageStore, dynamicTypeSize: .large,
             row: { id, width in
                 let index = Int(id.split(separator: ":").last!)!
                 return AnyView(Text(id).frame(width: width, height: index == count - 1 ? tailHeight : CGFloat(40 + index % 7 * 35) + heightAdjustment))
@@ -510,7 +510,7 @@ import CorptieConversation
         let ids = (0..<159).map { "older:\($0)" } + [message.id]
         let timeline = PadNativeTimeline<AnyView, AnyView>(ids: ids, versions: [message.id: .init(messages: [message])],
             ready: true, savedPosition: nil, jumpRevision: 0, keyboard: .init(), handle: handle,
-            imageStore: images, tracksVisibleFrames: false, resizeMode: mode,
+            imageStore: images, tracksVisibleFrames: false, resizeMode: mode, dynamicTypeSize: .large,
             row: { [weak self] id, width in
                 guard id == message.id else { return AnyView(Text(id).frame(width: width, height: 50)) }
                 return AnyView(MobileMessageBubble(message: message, openHandlerSession: { _ in self?.actionCount += 1 },

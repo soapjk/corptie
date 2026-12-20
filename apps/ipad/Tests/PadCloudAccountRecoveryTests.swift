@@ -7,6 +7,49 @@ import CorptieClientSecurity
 
 @Suite(.serialized) @MainActor
 struct PadCloudAccountRecoveryTests {
+    @Test func pickerKeepsDistinctActiveMacsAndDoesNotReportBusyOrInvalidConnectionsAsSuccessful() async throws {
+        func device(_ kind: String, revoked: Bool = false) throws -> CloudDevice {
+            let json = """
+            {"id":"\(UUID().uuidString)","kind":"\(kind)","displayName":"Studio","publicKeyAlgorithm":"X25519",
+             "publicKey":"test","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,"revokedAt":\(revoked ? "1" : "null")}
+            """
+            return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
+        }
+        let connection = PadConnection()
+        let first = try device("mac"), second = try device("mac")
+        let removed = try device("mac", revoked: true), phone = try device("mobile")
+        connection.cloudDevices = [phone, removed]
+        #expect(connection.availableCloudMacs.isEmpty)
+        connection.cloudDevices += [first, second]
+        #expect(connection.availableCloudMacs == [first, second])
+        connection.busy = true
+        let busy = await connection.connectCloud(to: first)
+        #expect(!busy)
+        connection.busy = false
+        let rejected = await connection.connectCloud(to: removed)
+        #expect(!rejected)
+        #expect(connection.connectedCloudMacID == nil)
+    }
+
+    @Test func accountRetryKeepsCurrentLANHostOnPhoneAndPad() async {
+        for phone in [false, true] {
+            var reads = 0
+            let connection = PadConnection(cloudAuthDependencies: .init(load: { _ in
+                reads += 1
+                if reads == 1 { throw CredentialVaultError.keychain(-25308) }
+                return nil
+            }, save: { _, _ in }, refresh: { tokens, _ in tokens }),
+            phoneScope: phone ? PadPhoneDeviceScope() : nil)
+            connection.connected = true
+            connection.serverID = "lan-host"
+            await connection.restoreCloudConnection()
+            #expect(connection.cloudAccountState == .storageUnavailable)
+            await connection.retryCloudRestore()
+            #expect(reads == 2 && connection.cloudAccountState == .signedOut)
+            #expect(connection.connected && connection.serverID == "lan-host")
+        }
+    }
+
     private func saved() throws -> CloudCredential {
         CloudCredential(tokens: try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
             #"{"accessToken":"test-access","refreshToken":"test-refresh","tokenType":"Bearer","expiresAt":-10000000000,"scope":"openid"}"#.utf8)),

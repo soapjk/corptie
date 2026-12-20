@@ -1,8 +1,46 @@
 import Foundation
+import SwiftUI
 import Testing
+import CorptieConversation
 @testable import CorptieMac
 
 struct ClientDevicesSettingsTests {
+    @Test func pairingButtonRespectsListenerState() throws {
+        let cases: [(String?, ClientDeviceInventory.PairingAction)] = [
+            ("disabled", .enable), ("ready", .invite), (nil, .invite),
+            ("error", .troubleshoot), ("preview", .unavailable), ("initializing", .unavailable),
+            ("starting", .unavailable), ("future-state", .unavailable)
+        ]
+        for (state, action) in cases {
+            var fields: [String: Any] = ["devices": [], "pending": []]
+            fields["state"] = state
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            let inventory = try JSONDecoder().decode(ClientDeviceInventory.self, from: data)
+            #expect(inventory.pairingAction == action)
+        }
+    }
+
+    @MainActor @Test func buttonsReflowWithoutInitiatingConnections() {
+        var invocations = 0
+        let buttons = DeviceAdditionButtons([
+            .init(.ssh, title: "添加 SSH 主机", detail: "输入命令或选择 Host") { invocations += 1 },
+            .init(.lan, title: "局域网配对", detail: "显示二维码供移动端扫描") { invocations += 1 },
+            .init(.cloud, title: "Cloud 共享", detail: "让同账号设备访问本机") { invocations += 1 }
+        ])
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingController(rootView: buttons.environment(\.colorScheme, scheme))
+            @MainActor func size(_ width: CGFloat) -> NSSize {
+                host.sizeThatFits(in: NSSize(width: width, height: 1000))
+            }
+            let wide = size(760)
+            let narrow = size(290)
+            #expect(wide.width <= 761 && wide.height > 0)
+            #expect(narrow.width <= 291 && narrow.height > 2 * wide.height)
+            #expect(size(760) == wide)
+        }
+        #expect(invocations == 0)
+    }
+
     @Test func deviceInventoryDecodesPendingAndRevokedWithoutCredentials() throws {
         let data = Data(#"{"devices":[{"id":"d","name":"iPad","revoked":true,"authSource":"local_pairing"}],"pending":[{"pairingId":"p","name":"New iPad","expiresAt":1}]}"#.utf8)
         let result = try JSONDecoder().decode(ClientDeviceInventory.self, from: data)
@@ -14,6 +52,10 @@ struct ClientDevicesSettingsTests {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/CopetsMac")
         let view = try String(contentsOf: root.appendingPathComponent("ClientDevicesSettingsView.swift"), encoding: .utf8)
+        #expect(!view.contains("Menu(\"连接新设备\")"))
+        #expect(view.contains(".sheet(item: $invite)"))
+        #expect(view.contains("Destination.cloud"))
+        #expect(view.contains("selectedSSHConnection = nil"))
         #expect(view.contains("guard endpoint.isLoopback"))
         #expect(view.contains("BackendTransport(endpoint: endpoint, bearerToken: secret)"))
         #expect(view.contains(".onDisappear { invite = nil }"))
@@ -21,7 +63,9 @@ struct ClientDevicesSettingsTests {
         #expect(!view.contains("UserDefaults"))
         #expect(view.contains("approved: false"))
         #expect(view.contains(".alert("))
-        #expect(view.contains("Button(\"删除\", role: .destructive) { deletion = item }"))
+        #expect(view.contains("Button(\"删除记录…\", role: .destructive) { deletion = item }"))
+        #expect(view.contains("Button(\"删除\", role: .destructive) {"))
+        #expect(view.contains("await deleteRevokedDevice(device.id)"))
         #expect(view.contains("action: \"delete\", body: [\"deviceId\": id]"))
         #expect(view.contains("仅删除本机已撤销的配对记录"))
         #expect(view.contains("客户端提供的全部功能"))
