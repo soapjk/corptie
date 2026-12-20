@@ -131,12 +131,10 @@ struct MainWindowAndSidebarStateTests {
         )
         #expect(mainTab.contains("systemName: windowState.isPinned ? \"pin.fill\" : \"pin\""))
         #expect(mainTab.contains("isActive: windowState.isPinned"))
-        #expect(!mainTab.contains("MainWindowSidebarToggleButton(sidebarState: sidebarState)"))
-        #expect(!mainTab.contains("MainWindowSidebarNSButton"))
         #expect(mainTab.contains(".environmentObject(router.sidebarState(for: tab))"))
 
         #expect(mainTab.contains("sharedSidebar: MainSidebar.shared"))
-        #expect(mainTab.contains("MainSidebarHeading(selection: selection)"))
+        #expect(mainTab.components(separatedBy: "MainSidebarHeading(selection: selection)").count == 2)
         let warRoom = try String(contentsOf: sourceRoot.appendingPathComponent("WarRoomView.swift"), encoding: .utf8)
         #expect(warRoom.contains("NavigationSplitView(columnVisibility: $sidebarState.visibility)"))
         let worktrees = try String(contentsOf: sourceRoot.appendingPathComponent("WorktreeManagementView.swift"), encoding: .utf8)

@@ -35,7 +35,7 @@ public struct AccountIdentityLabel: View {
         var avatarSize: CGFloat {
             switch self {
             case .phoneWorkbench: 44
-            case .desktopWorkbench: 22
+            case .desktopWorkbench: 32
             case .settings: 34
             }
         }
@@ -60,23 +60,41 @@ public struct AccountIdentityLabel: View {
         return "我的账号"
     }
 
+    static func maskedEmail(_ value: String?) -> String? {
+        guard let email = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let at = email.firstIndex(of: "@"), at != email.startIndex,
+              email.index(after: at) != email.endIndex, at == email.lastIndex(of: "@"),
+              !email.contains(where: \.isWhitespace) else { return nil }
+        // Always conceal at least one character, even for short addresses.
+        return "\(email[..<at].dropLast().prefix(3))•••\(email[at...])"
+    }
+
     public var body: some View {
-        HStack(spacing: style == .desktopWorkbench ? 4 : 10) {
+        HStack(spacing: 10) {
             AccountAvatar(profile: profile, image: store.avatar, size: style.avatarSize)
                 .fixedSize().layoutPriority(1)
             switch style {
             case .phoneWorkbench:
                 Text(name)
             case .desktopWorkbench:
-                Text(name).font(.system(size: 12, weight: .medium))
-                    .frame(minWidth: 0, alignment: .leading)
+                let email = store.phase == .needsLogin ? nil : Self.maskedEmail(profile?.email)
+                let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(displayName.isEmpty || Self.maskedEmail(displayName) != nil ? "我的账号" : displayName)
+                        .font(.system(size: email == nil ? 16 : 14.5, weight: .semibold))
+                    if let email {
+                        Text(verbatim: email)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .truncationMode(.middle)
+                    }
+                }
             case .settings:
                 Text(name).font(.body.weight(.medium))
             }
         }
         .lineLimit(1).truncationMode(.tail)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(name))
     }
 }
 

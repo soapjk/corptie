@@ -265,10 +265,9 @@ struct DetachedChatWindowTests {
     }
 
     @Test
-    func mainWindowNoLongerRendersTheSidebarToggle() throws {
-        let source = try contents(of: "MainTabView.swift")
-
-        #expect(!source.contains("MainWindowSidebarToggleButton(sidebarState: sidebarState)"))
+    func detachedWindowDoesNotInstallTheMainSidebarHeading() throws {
+        let source = try contents(of: "DetachedChatWindowManager.swift")
+        #expect(!source.contains("MainSidebarHeading("))
     }
 
     private func contents(of fileName: String) throws -> String {

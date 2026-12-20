@@ -127,8 +127,7 @@ extension UnifiedConsoleView {
             .environment(\.consoleTrailingDisclosure, showsDisclosure || showsPage ? AnyView(
                 HStack(spacing: showsHoverFeedback ? 4 : 0) {
                     if showsDisclosure {
-                        ConsoleRowDisclosureButton(isExpanded: isExpanded,
-                            summary: task.hierarchy?.disclosureSummary(fallbackRunning: sessionIndexStore.runningChildrenByParent[task.id] ?? 0)) {
+                        ConsoleRowDisclosureButton(isExpanded: isExpanded) {
                             let wasExpanded = expandedParentTaskIDs.contains(task.id)
                             withAnimation(reduceOutlineMotion ? nil : .default) {
                                 if wasExpanded { expandedParentTaskIDs.remove(task.id) }

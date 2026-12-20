@@ -569,16 +569,14 @@ struct ConsoleDisclosureChevron: View {
 
 /// One disclosure control for task children and session children.
 struct ConsoleRowDisclosureButton: View {
+    @Environment(\.consoleChildProgress) private var progress
     let isExpanded: Bool
-    var summary: String? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                if let summary {
-                    Text(summary).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                }
+                progress
                 ConsoleDisclosureChevron(isExpanded: isExpanded)
             }
             .frame(minWidth: 24, minHeight: 24)
@@ -586,5 +584,6 @@ struct ConsoleRowDisclosureButton: View {
         }
         .buttonStyle(.corptieInline)
         .accessibilityLabel(L10n(isExpanded ? "收起" : "展开"))
+        .accessibilityValue(Text(progress?.accessibilitySummary ?? ""))
     }
 }

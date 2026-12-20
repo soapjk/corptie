@@ -172,23 +172,24 @@ struct ConsoleWindowSplitViewTests {
                 print("WINDOW_PREVIEW_actions=" + bytes.base64EncodedString())
             }
         }
-        func actionFrame(_ node: NSObject) -> NSRect? {
-            if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
-               node.value(forKey: "accessibilityIdentifier") as? String == "session.detail.actions" {
-                return (node as AnyObject).accessibilityFrame?()
-            }
-            guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
-            for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
-                if let rect = actionFrame(child) { return rect }
-            }
-            return nil
-        }
-        let action = try #require(actionFrame(host))
+        let actions = try #require(element("session.detail.actions", in: host))
+        let actionRect: NSRect? = (actions as AnyObject).accessibilityFrame?()
+        let action = try #require(actionRect)
         let gap = window.frame.maxX - action.maxX
         // Accessibility exposes the ellipsis glyph, centered inside the 28 pt menu.
         let buttonGap = window.frame.maxX - action.midX - 14
         #expect(abs(buttonGap - MainWindowLayoutMetrics.titlebarTrailingInset) <= 1)
         #expect(gap >= 0 && gap <= 24)
+    }
+
+    private func element(_ identifier: String, in node: NSObject) -> NSObject? {
+        if node.responds(to: #selector(NSAccessibilityProtocol.accessibilityIdentifier)),
+           node.value(forKey: "accessibilityIdentifier") as? String == identifier { return node }
+        guard node.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)) else { return nil }
+        for child in node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] {
+            if let match = element(identifier, in: child) { return match }
+        }
+        return nil
     }
 
     @Test
@@ -204,7 +205,8 @@ struct ConsoleWindowSplitViewTests {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         let state = MainWindowResizeState()
-        let surface = MainWindowSurfaceContainer(rootView: MainWindowContentView().environmentObject(state), resizeState: state)
+        let surface = MainWindowSurfaceContainer(rootView: MainWindowContentView().environmentObject(state)
+            .environment(\.accessibilityEnabled, true), resizeState: state)
         surface.frame = try #require(window.contentView).bounds
         window.contentView = surface
         defer { window.close() }
@@ -238,9 +240,6 @@ struct ConsoleWindowSplitViewTests {
         let sidebar = try #require(split.arrangedSubviews.first)
         #expect(abs(sidebar.convert(sidebar.bounds, to: surface).maxY - surface.bounds.maxY) < 1)
         #expect(abs(rect.maxY - surface.bounds.maxY) < 1)
-        #expect(!descendants(surface).compactMap { $0 as? NSButton }.contains {
-            $0.accessibilityIdentifier() == "main-window.sidebar"
-        })
         let frameView = try #require(surface.superview)
         let lights = try [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map {
             try #require(window.standardWindowButton($0))
@@ -284,20 +283,22 @@ struct ConsoleWindowSplitViewTests {
             }
         }
         capture("open")
-        func setCollapsed(_ collapsed: Bool) async throws {
-            MainSidebar.shared.controller?.setProjectColumnCollapsed(collapsed)
+        func pressToggle(expectingCollapsed collapsed: Bool) async throws {
+            let button = try #require(element("main-window.sidebar", in: surface.hostingView))
+            let pressed = (button as AnyObject).accessibilityPerformPress?()
+            try #require(pressed == true)
             try await waitForLayout {
                 MainSidebar.shared.collapsed == collapsed && MainSidebar.shared.animationTarget == nil &&
                     (collapsed ? detail.frame.width >= split.bounds.width - split.dividerThickness - 1
                                : sidebar.frame.width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
             }
         }
-        try await setCollapsed(true)
+        try await pressToggle(expectingCollapsed: true)
         checkColumns()
         #expect(MainSidebar.shared.collapsed)
         #expect(lights.map { $0.convert($0.bounds, to: surface) } == initial)
         capture("closed")
-        try await setCollapsed(false)
+        try await pressToggle(expectingCollapsed: false)
         checkColumns()
         #expect(!MainSidebar.shared.collapsed)
         #expect(window.titlebarAppearsTransparent)
@@ -320,12 +321,13 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test(arguments: [false, true])
-    func sidebarOccupiesFullWindowAndCollapsedDividerRemainsReachable(shared: Bool) throws {
+    func fullHeightSidebarOnlyResizesFromTheDivider(shared: Bool) throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Messages"))
         let suite = "ConsoleWindowSplitViewTests.divider.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"),
+            detail: Text("Messages"), defaults: defaults)
         let state = MainSidebar(defaults: defaults)
         defer { withExtendedLifetime(state) {} }
         if shared {
@@ -349,14 +351,21 @@ struct ConsoleWindowSplitViewTests {
         #expect(abs(frame.height - controller.splitView.bounds.height) < 1)
         #expect(frame.maxY > window.contentLayoutRect.maxY)
         #expect(window.toolbar == nil)
-        #expect(sidebar.canCollapse)
+        #expect(!sidebar.canCollapse)
         #expect(!sidebar.canCollapseFromWindowResize)
+        #expect(!sidebar.isSpringLoaded)
+        #expect(!controller.splitView(controller.splitView, canCollapseSubview: sidebar.viewController.view))
         #expect(sidebar.minimumThickness == MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
-        sidebar.isCollapsed = true
+        controller.splitView.setPosition(0, ofDividerAt: 0)
         controller.view.layoutSubtreeIfNeeded()
-        #expect(!controller.splitView(controller.splitView, shouldHideDividerAt: 0))
-        #expect(controller.splitView(controller.splitView, additionalEffectiveRectOfDividerAt: 0).width >= 6)
-        sidebar.isCollapsed = false
+        #expect(!sidebar.isCollapsed)
+        #expect(sidebar.viewController.view.frame.width >= sidebar.minimumThickness)
+        controller.setProjectColumnCollapsed(true)
+        controller.view.layoutSubtreeIfNeeded()
+        #expect(sidebar.isCollapsed)
+        #expect(controller.splitView(controller.splitView, shouldHideDividerAt: 0))
+        #expect(controller.splitView(controller.splitView, additionalEffectiveRectOfDividerAt: 0).isEmpty)
+        controller.setProjectColumnCollapsed(false)
         controller.view.layoutSubtreeIfNeeded()
         #expect(!sidebar.isCollapsed)
         window.close()
@@ -388,7 +397,7 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
-    func nativeDividerCollapseAndRestoreRetainWidthAndHostedContent() throws {
+    func sidebarButtonCollapseAndRestoreRetainWidthAndHostedContent() throws {
         _ = NSApplication.shared
         let suite = "ConsoleWindowSplitViewTests.collapse.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -414,14 +423,13 @@ struct ConsoleWindowSplitViewTests {
         #expect(controller.splitViewItems[0].isCollapsed)
         #expect(window.contentMinSize.width == 372)
         #expect(children[1].view.frame.width >= before + 399)
-        #expect(!controller.splitView(controller.splitView, shouldHideDividerAt: 0))
+        #expect(controller.splitView(controller.splitView, shouldHideDividerAt: 0))
         for width in [1800.0, 1100.0, 1400.0] {
             window.setContentSize(.init(width: width, height: 800))
             controller.view.layoutSubtreeIfNeeded()
             #expect(controller.splitViewItems[0].isCollapsed)
             let edge = controller.splitView(controller.splitView, additionalEffectiveRectOfDividerAt: 0)
-            #expect(edge.minX == 0 && edge.width >= 6)
-            #expect(edge.height == controller.splitView.bounds.height)
+            #expect(edge.isEmpty)
         }
         controller.setProjectColumnCollapsed(false)
         controller.view.layoutSubtreeIfNeeded()
@@ -463,7 +471,7 @@ struct ConsoleWindowSplitViewTests {
         let commits = controller.detailRootCommitCount
         let updates = controller.contentUpdateCount
         let expandedX = detailRegion.frame.minX
-        let collapsedX = controller.splitView.dividerThickness
+        let collapsedX: CGFloat = 0
         let screen = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let activeDisplay = CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0
         print("WORK_COLUMN_DISPLAY active=\(activeDisplay)")

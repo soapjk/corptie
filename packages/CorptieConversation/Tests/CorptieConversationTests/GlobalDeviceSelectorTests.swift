@@ -43,7 +43,11 @@ struct GlobalDeviceSelectorTests {
             }
         }
         #expect(AccountIdentityLabel.Style.phoneWorkbench.avatarSize == 44)
-        #expect(AccountIdentityLabel.Style.desktopWorkbench.avatarSize <= 28)
+        #expect(AccountIdentityLabel.Style.desktopWorkbench.avatarSize == 32)
+        #expect(AccountIdentityLabel.maskedEmail(" linmu@example.com ") == "lin•••@example.com")
+        #expect(AccountIdentityLabel.maskedEmail("a@example.com") == "•••@example.com")
+        #expect(AccountIdentityLabel.maskedEmail("a@@example.com") == nil)
+        #expect(AccountIdentityLabel.maskedEmail(nil) == nil)
     }
 
     @Test func accountOverviewPrioritizesTheCurrentAndConnectedDevicesOnlyOnce() throws {

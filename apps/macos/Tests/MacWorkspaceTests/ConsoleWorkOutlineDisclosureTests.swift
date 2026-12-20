@@ -92,14 +92,14 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 .environment(\.consoleTrailingDisclosure, expandedControl ? AnyView(
                     ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }) : nil)
                 .environment(\.layoutDirection, .leftToRight))
-                let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 300, height: 32),
+                let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 300, height: 48),
                     styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = host
                 window.orderBack(nil)
                 defer { window.orderOut(nil); window.contentView = nil }
                 for width: CGFloat in [200, 460] {
-                    window.setContentSize(.init(width: width, height: 32))
+                    window.setContentSize(.init(width: width, height: 48))
                     host.layoutSubtreeIfNeeded()
                     let image = try XCTUnwrap(avatar(in: host))
                     let bounds = image.convert(image.bounds, to: host)
@@ -140,7 +140,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                     ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }))
                 .environment(\.colorScheme, .light)
                 .environment(\.layoutDirection, .leftToRight))
-        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: 44),
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: 48),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -172,8 +172,8 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         try send(.leftMouseDown, 75, 2)
         try send(.leftMouseUp, 75, 2)
         XCTAssertEqual(opens, 2)
-        try send(.leftMouseDown, 288, 22)
-        try send(.leftMouseUp, 288, 22)
+        try send(.leftMouseDown, 279, 14)
+        try send(.leftMouseUp, 279, 14)
         XCTAssertEqual(disclosures, 1)
         try send(.leftMouseDown, 75, 22, flags: .control)
         try send(.leftMouseDragged, 88, 22)
@@ -183,8 +183,10 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         try send(.rightMouseDragged, 88, 22)
         try send(.rightMouseUp, 88, 22)
         XCTAssertEqual(opens, 2)
-        try send(.leftMouseDown, 75, 22)
-        try send(.leftMouseUp, 75, 22)
+        // The title line directly above the chevron still belongs to the session.
+        try send(.leftMouseDown, 279, 35)
+        try send(.leftMouseUp, 279, 35)
+        XCTAssertEqual(disclosures, 1)
         XCTAssertEqual(opens, 3)
     }
 

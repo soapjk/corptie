@@ -70,6 +70,7 @@ extension EnvironmentValues {
     @Entry var consoleCardPosition = ConsoleCardPosition()
     @Entry var consoleSessionCardHandlesFeedback = false
     @Entry var consoleTrailingDisclosure: AnyView? = nil
+    @Entry var consoleChildProgress: ConsoleChildProgress? = nil
 }
 
 struct ConsoleOutlineRowSurface: ViewModifier {

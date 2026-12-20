@@ -213,7 +213,7 @@ enum ConsoleSessionItemLayout {
         }
     }
 
-    var height: CGFloat { 32 }
+    var height: CGFloat { 48 }
 }
 
 /// Subscribe only to the matching terminal and to role/catalog changes.
@@ -306,21 +306,12 @@ struct ConsoleSessionListItem: View {
         return SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
     }
 
-    private var titleAccessory: AnyView? {
+    @ViewBuilder private var contextLabels: some View {
         let name = (session?.id ?? task?.id).flatMap { AppStateStore.shared.deviceProjects.deviceName(for: $0) }
-        guard name != nil || projectName != nil else { return nil }
-        return AnyView(HStack(spacing: 5) {
-            if let name { ProjectDeviceBadge(name: name) }
-            if let projectName {
-                Text(projectName).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 76)
-            }
-        })
-    }
-
-    private var statusIndicators: some View {
-        HStack(spacing: 4) { statusContents }
-            .fixedSize(horizontal: true, vertical: false)
-            .layoutPriority(1)
+        if let name { ProjectDeviceBadge(name: name) }
+        if let projectName {
+            Text(projectName).font(.caption).foregroundStyle(.secondary).frame(maxWidth: 76)
+        }
     }
 
     @ViewBuilder private var statusContents: some View {
@@ -346,7 +337,7 @@ struct ConsoleSessionListItem: View {
             activityCapsule(String(count), color: Color(red: 0.02, green: 0.43, blue: 0.45),
                             description: L10nFormat("%lld request shadows running", count))
         }
-        if runningChildren > 0 {
+        if runningChildren > 0 && (trailingDisclosure == nil || (task?.hierarchy?.childCount ?? 0) == 0) {
             activityCapsule(String(runningChildren), color: .purple,
                             description: L10nFormat("%lld subtasks running", runningChildren))
         }
@@ -370,61 +361,91 @@ struct ConsoleSessionListItem: View {
         return activity
     }
 
+    @ViewBuilder private var rowActions: some View {
+        let action = trailingAction
+        if let activity = action, let target = activity.deliveryTarget {
+            OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
+                OutlineActivityLabel(activity: activity).padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("task.deliveryStatus." + target.taskId)
+        } else if let task, let activity = action, let sessionId = activity.sessionId {
+            Button {
+                AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
+            } label: {
+                OutlineActivityLabel(activity: activity).padding(.vertical, 4)
+            }
+            .accessibilityIdentifier("task.conflictStatus." + task.id)
+        }
+        if let trailingDisclosure {
+            trailingDisclosure.environment(\.consoleChildProgress,
+                ConsoleChildProgress(hierarchy: task?.hierarchy, runningChildren: runningChildren, isActive: isActive))
+        }
+    }
+
+    private func statusText(_ activity: TaskSessionActivity) -> String {
+        switch activity {
+        case .processing: L10n("执行中")
+        case .idle: L10n("已完成")
+        case .waitingForInput: L10n("等待确认")
+        case .failed: L10n("执行失败")
+        case .paused, .interrupted, .noSession: activity.label
+        case .unknown: L10n("状态暂不可用")
+        }
+    }
+
     var body: some View {
         let activity = sessionActivity
-        let action = trailingAction
-        let hasControls = action != nil || trailingDisclosure != nil
-        HStack(spacing: 0) {
-            Button(action: onOpen) {
-                ProjectOutlineSessionRow(title, activity: activity, lifecycleState: task?.lifecycleState ?? "",
-                    isActive: isActive, activityLabel: L10nFormat("Session: %@", activity.label),
-                    isUnread: false, titleFont: .system(size: 14, weight: isSelected ? .medium : .regular),
-                    hidesIdleIndicator: true, runningColor: .green, titleAccessory: titleAccessory) {
-                    statusIndicators.font(.caption)
-                    if activity == .waitingForInput || activity == .failed {
-                        Text(activity == .failed ? "执行失败" : "等待确认")
-                            .font(.caption).foregroundStyle(activity == .failed ? Color.red : Color.orange)
-                    }
-                    if isUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
-                    if !hasControls { roleAvatar }
+        let status = statusText(activity)
+        VStack(spacing: 2) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+                if let timestamp = session?.lastMessageAt {
+                    ConsoleSessionTime(timestamp: timestamp)
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
-                .padding(.trailing, hasControls ? 0 : ConsoleSessionItemLayout.avatarTrailingInset)
-                .padding(.vertical, inProjectOutline || inCard ? 0 : (layout == .chat || layout == .listedTask ? 2 : 6))
-                .frame(height: inProjectOutline && !inCard ? layout.height : nil)
-                .frame(maxHeight: inCard ? .infinity : nil)
-                .contentShape(Rectangle())
+            }
+            .allowsHitTesting(false)
+            HStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    TaskActivityIndicator(activity: activity, lifecycleState: task?.lifecycleState ?? "",
+                        label: status, isActive: isActive, runningColor: .green)
+                        .accessibilityHidden(true)
+                    Text(status)
+                        .foregroundStyle(activity == .processing ? Color.green : activity.color)
+                        .accessibilityHidden(true)
+                        .layoutPriority(1)
+                    if isUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
+                    statusContents
+                    contextLabels
+                }
+                .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                rowActions
+                if let roleAvatar { roleAvatar.allowsHitTesting(false) }
+            }
+            .font(.system(size: 11.5))
+            .frame(height: 18)
+        }
+        .lineLimit(1)
+        .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
+        .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
+        .padding(.leading, inProjectOutline && !inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0)
+        .frame(height: inCard ? nil : layout.height)
+        .frame(maxHeight: inCard ? .infinity : nil)
+        // Keep the entire card selectable behind the independent second-line actions.
+        .background {
+            Button(action: onOpen) {
+                Color.clear.contentShape(Rectangle())
             }
             .buttonStyle(SessionSelectionPressStyle(rowFeedback: inCard))
-            if let activity = action, let target = activity.deliveryTarget {
-                OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
-                    OutlineActivityLabel(activity: activity).padding(.vertical, 4)
-                }
-                .accessibilityIdentifier("task.deliveryStatus." + target.taskId)
-            } else if let task, let activity = action, let sessionId = activity.sessionId {
-                Button {
-                    AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
-                } label: {
-                    OutlineActivityLabel(activity: activity).padding(.vertical, 4)
-                }
-                .accessibilityIdentifier("task.conflictStatus." + task.id)
-            }
-            if let trailingDisclosure { trailingDisclosure }
-            // Keep controls independent of the selection button, with the avatar at the same edge.
-            if hasControls, let roleAvatar {
-                Button(action: onOpen) {
-                    roleAvatar
-                        .padding(.leading, 4)
-                        .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
-                        .frame(maxHeight: inCard ? .infinity : nil)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SessionSelectionPressStyle(rowFeedback: inCard))
-                .focusable(false)
-                .accessibilityLabel(roleAvatar.identity.roleHelp)
-            }
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(status))
         }
         .buttonStyle(.corptieInline)
         .onReceive(ConsoleRowPresentation.updates(session.map { .init($0) }, state: .shared,
@@ -432,10 +453,57 @@ struct ConsoleSessionListItem: View {
             if presentation != next { presentation = next }
         }
         .consoleHoverFeedback(enabled: showsHoverFeedback, isSelected: isSelected)
-        .padding(.leading, inProjectOutline && !inCard ? ConsoleSessionItemLayout.compactLeadingInset : 0)
         .disabled(task?.deletionStatus == "deleting")
-        .help([title, outlineActivity.map { L10n($0.title) } ?? activity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
+        .help([title, outlineActivity.map { L10n($0.title) } ?? status,
+               outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }].compactMap { $0 }.joined(separator: " · "))
+    }
+}
 
+private struct ConsoleSessionTime: View {
+    @Environment(\.calendar) private var calendar
+    let timestamp: String
+
+    var body: some View {
+        if let date = ConversationTimestampText.date(from: timestamp) {
+            if calendar.isDateInToday(date) {
+                Text(date, format: .dateTime.hour().minute())
+            } else if calendar.isDateInYesterday(date) {
+                Text(L10n("昨天"))
+            } else {
+                Text(date, format: .dateTime.month(.defaultDigits).day())
+            }
+        }
+    }
+}
+
+/// Both the native outline and task list place progress inside their disclosure button.
+struct ConsoleChildProgress: View {
+    let description: String
+    let runningCount: Int
+    let isActive: Bool
+
+    init?(hierarchy: TaskHierarchySummary?, runningChildren: Int, isActive: Bool) {
+        guard let hierarchy else { return nil }
+        let batch = hierarchy.reclamationBatch
+        let reclaiming = batch.map { $0.completed < $0.total } ?? false
+        guard hierarchy.childCount > 0 || reclaiming else { return nil }
+        let needsDetail = reclaiming || (hierarchy.decisionChildCount ?? 0) > 0
+        self.description = needsDetail
+            ? hierarchy.disclosureSummary(fallbackRunning: runningChildren)
+            : L10nFormat("子会话 %lld/%lld", hierarchy.completedChildCount, hierarchy.childCount)
+        self.runningCount = needsDetail ? 0 : (hierarchy.runningChildCount ?? runningChildren)
+        self.isActive = isActive
+    }
+
+    var accessibilitySummary: String {
+        runningCount > 0 ? L10nFormat("%lld subtasks running", runningCount) + " · " + description : description
+    }
+
+    var body: some View {
+        if runningCount > 0 {
+            TaskActivityIndicator(activity: .processing, label: L10n("执行中"), isActive: isActive, runningColor: .green)
+        }
+        Text(description).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
     }
 }
 

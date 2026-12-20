@@ -732,6 +732,9 @@
 "条件任务" = "Condition task";
 "进程退出任务" = "Process-exit task";
 "等待确认" = "Awaiting Confirmation";
+"昨天" = "Yesterday";
+"子会话 %lld/%lld" = "Subsessions %lld/%lld";
+"状态暂不可用" = "Status unavailable";
 "等待处理" = "Awaiting Processing";
 "未知角色" = "Unknown Role";
 "当前角色" = "Current Role";

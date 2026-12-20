@@ -10,7 +10,7 @@ final class SessionListRowStyleTests: XCTestCase {
         let turn = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(
             #"{"turnId":"turn","bindingId":"binding","status":"running","startedAt":"2026-01-01T00:00:00Z"}"#.utf8))
         func rowWidth(_ status: TaskStatus, unread: Bool) -> CGFloat {
-            let session = TaskSession(id: "session:status-width", title: "项目讨论", agent: "Fixture",
+            let session = TaskSession(id: "session:status-width", title: "徒步路线规划与离线地图多设备同步", agent: "Fixture",
                 roleId: nil, sessionKind: .projectChat, status: status,
                 executionTurn: status == .running ? turn : nil,
                 progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
@@ -18,11 +18,13 @@ final class SessionListRowStyleTests: XCTestCase {
                 sortOrder: 0, capabilities: nil, external: nil)
             let row = ConsoleSessionListItem(showsHoverFeedback: false, title: session.title,
                 session: session, isUnread: unread, isActive: false, onOpen: {})
-            return NSHostingView(rootView: row.fixedSize()).fittingSize.width
+            let size = NSHostingView(rootView: row.fixedSize()).fittingSize
+            XCTAssertEqual(size.height, 48, accuracy: 0.5)
+            return size.width
         }
         let idleWidth = rowWidth(.complete, unread: false)
         let unreadWidth = rowWidth(.complete, unread: true)
-        XCTAssertGreaterThan(unreadWidth, idleWidth)
+        XCTAssertEqual(unreadWidth, idleWidth, accuracy: 0.5)
         XCTAssertEqual(rowWidth(.running, unread: false), idleWidth, accuracy: 0.5)
         XCTAssertEqual(rowWidth(.running, unread: true), unreadWidth, accuracy: 0.5)
     }
@@ -62,10 +64,13 @@ final class SessionListRowStyleTests: XCTestCase {
                     XCTAssertEqual(surface.height, ConsoleSessionItemLayout.groupedTask.height, accuracy: 0.5)
                     let ring = try XCTUnwrap(runningRing(in: host))
                     let ringFrame = ring.convert(ring.bounds, to: host)
-                    XCTAssertGreaterThan(ringFrame.minX, button.minX + ConsoleSessionItemLayout.titleLeadingInset,
-                        "The running indicator must follow the title even in a narrow column")
+                    // The outline inset is inside the button, before the title's own padding.
+                    let titleX = button.minX + ConsoleSessionItemLayout.compactLeadingInset
+                        + ConsoleSessionItemLayout.titleLeadingInset
+                    XCTAssertEqual(ringFrame.minX, titleX,
+                        accuracy: 0.5, "The running indicator stays at the start of the second line")
                     let ringY = ringFrame.midY
-                    XCTAssertGreaterThan(host.isFlipped ? surface.midY - ringY : ringY - surface.midY, 5)
+                    XCTAssertGreaterThan(host.isFlipped ? ringY - surface.midY : surface.midY - ringY, 5)
                     XCTAssertGreaterThan(button.width, 0)
                     XCTAssertTrue(surface.divided(atDistance: 8, from: .minXEdge).remainder.contains(button),
                         "Title/button and status must fit inside the background: \(button) in \(surface)")
@@ -85,15 +90,15 @@ final class SessionListRowStyleTests: XCTestCase {
         var count = 0
         let host = NSHostingView(rootView: ConsoleSessionListItem(inProjectOutline: true, title: "项目讨论",
             isUnread: false, isActive: true, onOpen: { count += 1 }))
-        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 240, height: 34),
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 240, height: 48),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        for (index, point) in [NSPoint(x: 80, y: 3), NSPoint(x: 12, y: 17),
-                               NSPoint(x: 236, y: 17), NSPoint(x: 80, y: 31)].enumerated() {
+        for (index, point) in [NSPoint(x: 80, y: 3), NSPoint(x: 12, y: 14),
+                               NSPoint(x: 236, y: 34), NSPoint(x: 80, y: 45)].enumerated() {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
