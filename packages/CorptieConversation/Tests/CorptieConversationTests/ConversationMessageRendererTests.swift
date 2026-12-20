@@ -15,6 +15,26 @@ struct ConversationMessageRendererTests {
         .init(sessionID: session, messageID: "id", text: text, style: style, typography: .codexReading)
     }
 
+    @Test func remountedRowOnlyReusesTheCurrentCompleteSnapshot() async throws {
+        let worker = ConversationMessageRenderer()
+        let first = Self.request("长回复内容")
+        let content = try await worker.prepare(first)
+        #expect(worker.cachedSnapshot(for: first) == nil)
+        let layout = try await worker.layout(content, width: 330)
+        #expect(worker.cachedSnapshot(for: first)?.content === layout.content)
+        #expect(worker.cachedSnapshot(for: Self.request(first.text, session: "other")) == nil)
+        #expect(worker.cachedSnapshot(for: Self.request(first.text, style: .user)) == nil)
+        let revision = Self.request(first.text + "，更新")
+        #expect(worker.cachedSnapshot(for: revision) == nil)
+        let replacement = try await worker.prepare(revision)
+        _ = try await worker.layout(replacement, width: 200)
+        _ = try await worker.layout(content, width: 330)
+        #expect(worker.cachedSnapshot(for: first) == nil)
+        #expect(worker.cachedSnapshot(for: revision)?.width == 200)
+        await worker.removeAll()
+        #expect(worker.cachedSnapshot(for: revision) == nil)
+    }
+
     @Test func richContentUsesOneWidthAndPreservesSource() async throws {
         let source = """
         **结果** [说明](https://example.com)

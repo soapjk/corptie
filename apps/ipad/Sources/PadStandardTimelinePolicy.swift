@@ -1,4 +1,89 @@
 import Foundation
+import Observation
+import CorptieConversation
+
+/// Shared by the mounted rows and the history loader. Only completed work
+/// waits here. Scrolling never waits for Markdown, images or a network read.
+@MainActor @Observable final class PadTimelineMotion {
+    private(set) var active = false
+    @ObservationIgnored private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var firstRowID: String?
+
+    func begin(firstRowID: String?) {
+        self.firstRowID = firstRowID
+        active = true
+    }
+
+    // A network page requested earlier can finish during a new gesture.
+    // Observe motion only when the leading row changes. Live tail updates
+    // and removal of the old row still pass through immediately.
+    func presentedIDs(_ ids: [String]) -> [String] {
+        guard let firstRowID, firstRowID != ids.first, active,
+              let start = ids.firstIndex(of: firstRowID) else { return ids }
+        return Array(ids[start...])
+    }
+
+    func end() {
+        firstRowID = nil
+        active = false
+        guard !waiters.isEmpty else { return }
+        let ready = waiters
+        waiters.removeAll(keepingCapacity: true)
+        for waiter in ready.values { waiter.resume() }
+    }
+
+    /// A reused row cancels its own task. Never keep the old body alive
+    /// until the end of a potentially long drag.
+    func waitUntilIdle() async {
+        while active && !Task.isCancelled {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { waiters[id] = $0 }
+            } onCancel: {
+                Task { @MainActor in self.waiters.removeValue(forKey: id)?.resume() }
+            }
+        }
+    }
+}
+
+/// One worker and one reading-position callback for the life of a timeline.
+struct PadMessageRendering: Equatable, Sendable {
+    let worker: ConversationMessageRenderer
+    let motion: PadTimelineMotion?
+    let willUpdate: @MainActor @Sendable () -> Void
+    static let fallback = Self(worker: ConversationMessageRenderer(), motion: nil, willUpdate: {})
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.worker === rhs.worker }
+}
+
+/// Keep the presented version separate from the worker's newest layout.
+/// In particular, an unrelated view refresh during a drag must not install
+/// a newly cached result before the row's task is allowed to publish it.
+@MainActor @Observable final class PadMessageBody {
+    typealias Snapshot = ConversationMessageRenderer.Snapshot
+    @ObservationIgnored private var mounted = false
+    @ObservationIgnored private var initial: Snapshot?
+    private var published: Snapshot?
+
+    func visible(for request: ConversationMessageRenderer.Request,
+                 worker: ConversationMessageRenderer) -> Snapshot? {
+        if !mounted {
+            mounted = true
+            initial = worker.cachedSnapshot(for: request)
+        }
+        guard let body = published ?? initial,
+              body.content.request.canDisplayWhilePreparing(request) else { return nil }
+        return body
+    }
+
+    func publish(_ snapshot: Snapshot, in rendering: PadMessageRendering) async {
+        if let motion = rendering.motion { await motion.waitUntilIdle() }
+        guard !Task.isCancelled else { return }
+        rendering.willUpdate()
+        initial = nil
+        published = snapshot
+    }
+}
 
 /// Local-only numeric/boolean snapshots. No message, session or account data.
 struct PadTimelineDiagnosticRecord: Codable, Sendable {
@@ -102,6 +187,12 @@ struct PadStandardTimelinePolicy: Equatable {
     static func bottomReached(visibleBottom: CGFloat, contentHeight: CGFloat) -> Bool {
         guard visibleBottom.isFinite, contentHeight.isFinite else { return false }
         return visibleBottom >= contentHeight - 1
+    }
+    static func prependsHistory(previous: [String], current: [String]) -> Bool {
+        guard current.count > previous.count,
+              let first = previous.first(where: { $0 != "__history__" }),
+              current.first(where: { $0 != "__history__" }) != first else { return false }
+        return current.contains(first)
     }
     static func restorationAnchor(minY: CGFloat, viewportHeight: CGFloat, rowHeight: CGFloat) -> CGFloat? {
         let denominator = viewportHeight - rowHeight

@@ -38,7 +38,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                             .id(id)
                     }
                 }
-                .environment(\.padMessageRendering, PadMessageRendering(worker: reader.worker) {
+                .environment(\.padMessageRendering, PadMessageRendering(worker: reader.worker, motion: input.handle.motion) {
                     guard placed, !policy.interacting, !policy.followsLatest,
                           pendingRestore == nil else { return }
                     pendingRestore = readingPosition()
@@ -94,18 +94,13 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
             .onScrollPhaseChange { _, phase, context in
                 diagnose("phase-\(String(describing: phase))-before")
                 if phase == .interacting {
-                    pendingRestore = nil
-                    policy.beginInteraction(bottom: PadStandardTimelinePolicy.bottomReached(
+                    beginInteraction(bottom: PadStandardTimelinePolicy.bottomReached(
                         visibleBottom: context.geometry.visibleRect.maxY,
                         contentHeight: context.geometry.contentSize.height))
-                    input.onUserInteraction()
-                } else if phase == .idle {
-                    policy.endInteraction(bottom: PadStandardTimelinePolicy.bottomReached(
+                } else if phase == .idle && !reader.draggingThumb {
+                    endInteraction(bottom: PadStandardTimelinePolicy.bottomReached(
                         visibleBottom: context.geometry.visibleRect.maxY,
-                        contentHeight: context.geometry.contentSize.height),
-                        keyboardChanging: input.keyboard.isChanging)
-                    flushImageGeometryChanges()
-                    save()
+                        contentHeight: context.geometry.contentSize.height))
                     bindFollowingTail()
                 }
                 input.onNearTop(metrics.nearTop, policy.interacting, metrics.underfilled)
@@ -122,7 +117,7 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 }
             }
             .onPreferenceChange(StandardTimelineFrames.self) { frames in
-                let bookmark = pendingRestore ?? readingPosition()
+                let bookmark = policy.interacting ? nil : pendingRestore ?? readingPosition()
                 reader.frames = frames
                 restoreArchivedAnchor(bookmark)
                 finishRestorationIfRealized(); publishPresentation()
@@ -162,8 +157,17 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
                 attach()
                 // A commentary row can become a process child. Resolve the
                 // old visible identity before treating it as missing history.
-                restoreArchivedAnchor(pendingRestore ?? readingPosition())
-                if let target = pendingRestore?.entryID, current.contains(target) {
+                let bookmark = pendingRestore ?? readingPosition()
+                restoreArchivedAnchor(bookmark)
+                if !policy.interacting, !policy.followsLatest, !input.keyboard.isChanging,
+                   let bookmark, let id = bookmark.entryID,
+                   PadStandardTimelinePolicy.prependsHistory(previous: previous, current: current),
+                   let frame = reader.frames[id], current.contains(id) {
+                    // The same row can be partially visible. Preserve that
+                    // fraction directly, without first snapping it to the top.
+                    align(bookmark, id: id, frame: frame)
+                } else if !policy.interacting, let target = pendingRestore?.entryID,
+                          reader.frames[target] == nil, current.contains(target) {
                     withoutAnimation { position.scrollTo(id: target, anchor: .top) }
                 }
                 // Rebind a previous explicit ID target when a new tail arrives.
@@ -182,6 +186,20 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
             .onDisappear { diagnose("disappear"); save(); detach() }
         }
     }
+    private func beginInteraction(bottom: Bool? = nil) {
+        let first = input.ids.first { $0 != "__history__" }
+        input.handle.motion.begin(firstRowID: first)
+        if first != nil { placed = true }
+        pendingRestore = nil
+        policy.beginInteraction(bottom: bottom)
+        input.onUserInteraction()
+    }
+    private func endInteraction(bottom: Bool? = nil) {
+        policy.endInteraction(bottom: bottom, keyboardChanging: input.keyboard.isChanging)
+        input.handle.motion.end()
+        flushImageGeometryChanges()
+        save()
+    }
     private func publishPresentation() {
         let show = placed && policy.showsJump(hasMessages: input.ids.contains { $0 != "__history__" },
             keyboardVisible: input.keyboard.isVisible, keyboardChanging: input.keyboard.isChanging)
@@ -197,6 +215,8 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         }
         input.handle.jump = {
             diagnose("jump-before")
+            reader.draggingThumb = false
+            input.handle.motion.end()
             pendingRestore = nil; policy.jump()
             flushImageGeometryChanges()
             // An explicit jump owns the viewport immediately, even during a
@@ -226,8 +246,9 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
         }
         input.handle.currentPosition = { readingPosition() }
         input.handle.scrollbarInteraction = { active in
-            if active { pendingRestore = nil; policy.beginInteraction(); input.onUserInteraction() }
-            else { policy.endInteraction(); flushImageGeometryChanges(); save() }
+            reader.draggingThumb = active
+            if active { beginInteraction() }
+            else { endInteraction() }
         }
     }
     private func flushImageGeometryChanges() {
@@ -241,6 +262,9 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
     }
     private func detach() {
         guard input.handle.owner == owner else { return }
+        reader.draggingThumb = false
+        input.handle.motion.end()
+        policy.endInteraction()
         if imageStore?.geometryOwner == owner {
             imageStore?.commitGeometry = nil; imageStore?.geometryOwner = nil
         }
@@ -284,12 +308,16 @@ struct PadStandardTimeline<Row: View, Composer: View>: View {
               !policy.interacting, !input.keyboard.isChanging, metrics.readingRect.height > 0 else { return }
         // One alignment after ID realization, never continuous anchor correction.
         pendingRestore = nil
-        if let anchor = PadStandardTimelinePolicy.restorationAnchor(minY: CGFloat(bookmark.minY),
-            viewportHeight: metrics.readingRect.height, rowHeight: frame.height) {
-            withoutAnimation { position.scrollTo(id: id, anchor: UnitPoint(x: 0.5, y: anchor)) }
+        if abs(frame.minY - metrics.readingRect.minY - CGFloat(bookmark.minY)) > 0.5 {
+            align(bookmark, id: id, frame: frame)
         }
         policy.restored()
         diagnose("restoration-completed")
+    }
+    private func align(_ bookmark: PadTimelineReadingPosition, id: String, frame: CGRect) {
+        let y = PadStandardTimelinePolicy.restorationAnchor(minY: CGFloat(bookmark.minY),
+            viewportHeight: metrics.readingRect.height, rowHeight: frame.height) ?? 0
+        withoutAnimation { position.scrollTo(id: id, anchor: UnitPoint(x: 0.5, y: y)) }
     }
     private func diagnose(_ event: String, limited: Bool = false,
                           previous: PadStandardTimelinePolicy? = nil) {
@@ -360,6 +388,7 @@ private struct StandardTimelineMetrics: Equatable {
     }
 }
 @MainActor @Observable private final class StandardTimelineReader {
+    @ObservationIgnored var draggingThumb = false
     @ObservationIgnored lazy var worker = ConversationMessageRenderer()
     @ObservationIgnored var imageGeometryCommits: [@MainActor () -> Void] = []
     @ObservationIgnored var lastDiagnosticSample: TimeInterval = 0

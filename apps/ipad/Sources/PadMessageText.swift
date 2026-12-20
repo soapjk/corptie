@@ -3,15 +3,6 @@ import UIKit
 import CorptieConversation
 import CorptieClientCore
 
-/// One worker and one reading-position callback for the life of a timeline.
-struct PadMessageRendering: Equatable, Sendable {
-    let worker: ConversationMessageRenderer
-    let willUpdate: @MainActor @Sendable () -> Void
-    static let fallback = Self(worker: ConversationMessageRenderer(), willUpdate: {})
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.worker === rhs.worker }
-}
-
 extension EnvironmentValues {
     @Entry var conversationLiveInsertionTime: CFTimeInterval? = nil
     @Entry var padResizeLane: PadTimelineLane? = nil

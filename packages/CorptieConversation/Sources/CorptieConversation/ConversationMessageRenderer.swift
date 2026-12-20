@@ -87,29 +87,56 @@ public actor ConversationMessageRenderer {
         }
     }
 
-    private final class Entry {
+    private final class Entry: Sendable {
         let content: Content
-        var snapshot: Snapshot?
-        init(_ content: Content) { self.content = content }
+        let snapshot: Snapshot?
+        init(_ content: Content, snapshot: Snapshot? = nil) {
+            self.content = content
+            self.snapshot = snapshot
+        }
     }
 
-    private let entries = NSCache<NSString, Entry>()
+    // NSCache supports concurrent lookups. Publish whole immutable entries
+    // so a remounted row can reuse its layout before its first size proposal.
+    private final class LayoutCache: @unchecked Sendable {
+        private let storage = NSCache<NSString, Entry>()
+
+        init() {
+            storage.countLimit = 128
+            storage.totalCostLimit = 12 * 1024 * 1024
+        }
+
+        subscript(_ id: String) -> Entry? { storage.object(forKey: id as NSString) }
+
+        func store(_ content: Content, snapshot: Snapshot? = nil) {
+            guard content.cost <= storage.totalCostLimit else { return }
+            storage.setObject(Entry(content, snapshot: snapshot),
+                              forKey: content.request.messageID as NSString, cost: content.cost)
+        }
+
+        func removeAll() { storage.removeAllObjects() }
+    }
+    private nonisolated let entries = LayoutCache()
     private let formulas = NSCache<NSString, Text>()
     private var lines = MessageMarkdown.LineCache()
     private let prepareLinks: @Sendable (String) -> String
 
     public init(prepareLinks: @escaping @Sendable (String) -> String = { $0 }) {
         self.prepareLinks = prepareLinks
-        entries.countLimit = 128
-        entries.totalCostLimit = 12 * 1024 * 1024
         formulas.countLimit = 64
         formulas.totalCostLimit = 4 * 1024 * 1024
     }
 
     var reusedLineCount: Int { lines.hits }
 
+    public nonisolated func cachedSnapshot(for request: Request) -> Snapshot? {
+        guard let snapshot = entries[request.messageID]?.snapshot,
+              snapshot.content.request == request else { return nil }
+        return snapshot
+    }
+
     public func removeAll() {
-        entries.removeAllObjects()
+        entries.removeAll()
         formulas.removeAllObjects()
         lines = MessageMarkdown.LineCache()
     }
@@ -118,8 +145,7 @@ public actor ConversationMessageRenderer {
     /// text, style and metrics. An offset alone cannot identify a streamed edit.
     public func prepare(_ request: Request) async throws -> Content {
         try Task.checkCancellation()
-        let key = request.messageID as NSString
-        let previous = entries.object(forKey: key)?.content
+        let previous = entries[request.messageID]?.content
         if let previous, previous.request == request { return previous }
         let text = request.text
         let rich = text.contains("|") || text.contains("corptie-chart")
@@ -166,9 +192,7 @@ public actor ConversationMessageRenderer {
             blocks.contains { if case .markdown = $0.content { return false }; return true }
         let content = Content(request, fullWidth: fullWidth, fragments: result)
         try Task.checkCancellation()
-        if content.cost <= entries.totalCostLimit {
-            entries.setObject(Entry(content), forKey: key, cost: content.cost)
-        }
+        entries.store(content)
         return content
     }
 
@@ -182,7 +206,7 @@ public actor ConversationMessageRenderer {
         let width = proposed.isFinite ? max(1, proposed) : MessageBubbleWidthPolicy.fullWidthBody
         let tableWidth = tableWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? width
         let request = content.request
-        let entry = entries.object(forKey: request.messageID as NSString)
+        let entry = entries[request.messageID]
         if let ready = entry?.snapshot, ready.content === content, ready.width == width,
            ready.tableWidth == tableWidth, ready.geometries == images { return ready }
         var fragments = content.fragments
@@ -209,7 +233,9 @@ public actor ConversationMessageRenderer {
         let ready = Snapshot(content: content, width: width, fragments: fragments,
             images: MessageImageGalleryLayout.layout(geometries: images, width: width), geometries: images,
             tableWidth: tableWidth)
-        if entry?.content === content { entry?.snapshot = ready }
+        if entries[request.messageID]?.content === content {
+            entries.store(content, snapshot: ready)
+        }
         return ready
     }
 

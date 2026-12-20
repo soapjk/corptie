@@ -11,9 +11,9 @@ import UIKit
     private var handle = PadNativeTimelineHandle()
     private var frames: [String: CGRect] = [:]
     private let imageStore = PadMessageImageStore()
-    private func input(count: Int = 180, height: CGFloat = 120,
+    private func input(count: Int = 180, height: CGFloat = 120, first: Int = 0, ready: Bool = true,
                        saved: PadTimelineReadingPosition? = nil) -> PadNativeTimeline<AnyView, AnyView> {
-        .init(ids: (0..<count).map { "row:\($0)" }, versions: [:], ready: true,
+        .init(ids: (first..<count).map { "row:\($0)" }, versions: [:], ready: ready,
             savedPosition: saved, jumpRevision: 0, keyboard: .init(), handle: handle,
             imageStore: imageStore,
             row: { id, width in
@@ -24,9 +24,9 @@ import UIKit
             onScrollView: { self.scroll = $0 }, onNearTop: { _, _, _ in }, onSave: { _ in },
             onUserInteraction: {}, onVisibleFrames: { frames, _ in self.frames = frames })
     }
-    private func start() async throws {
+    private func start(first: Int = 0, ready: Bool = true) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        host = UIHostingController(rootView: PadStandardTimeline(input: input(), contentRevision: 1))
+        host = UIHostingController(rootView: PadStandardTimeline(input: input(first: first, ready: ready), contentRevision: 1))
         window = UIWindow(windowScene: scene)
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -108,6 +108,43 @@ import UIKit
         try assertBottom()
         XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
     }
+    func testPrependingOneHundredRowsKeepsThePartiallyVisibleReadingPosition() async throws {
+        try await start(first: 100)
+        handle.scrollToEntry?("row:120")
+        await settle()
+        let scroll = try XCTUnwrap(scroll)
+        handle.scrollbarInteraction?(true)
+        handle.scrollToOffset?(scroll.contentOffset.y + 18)
+        await settle()
+        handle.scrollbarInteraction?(false)
+        await settle()
+        let before = try XCTUnwrap(handle.currentPosition?())
+        XCTAssertEqual(before.entryID, "row:120")
+        XCTAssertEqual(before.minY, -18, accuracy: 3)
+        host.rootView = PadStandardTimeline(input: input(), contentRevision: 1)
+        await settle()
+        let after = try XCTUnwrap(handle.currentPosition?())
+        XCTAssertEqual(after.entryID, before.entryID)
+        XCTAssertEqual(after.minY, before.minY, accuracy: 3)
+    }
+
+    func testLateInitialBookmarkCannotOverrideAReaderGesture() async throws {
+        try await start(ready: false)
+        handle.scrollbarInteraction?(true)
+        handle.scrollToOffset?(800)
+        await settle()
+        handle.scrollbarInteraction?(false)
+        await settle()
+        let before = try XCTUnwrap(handle.currentPosition?())
+        let stale = PadTimelineReadingPosition(followsLatest: false, entryID: "row:120", minY: 0)
+        host.rootView = PadStandardTimeline(input: input(saved: stale), contentRevision: 1)
+        await settle()
+        let after = try XCTUnwrap(handle.currentPosition?())
+        XCTAssertNotEqual(before.entryID, stale.entryID)
+        XCTAssertEqual(after.entryID, before.entryID)
+        XCTAssertEqual(after.minY, before.minY, accuracy: 3)
+    }
+
     func testLocalRowBookmarkSurvivesNewHostingTree() async throws {
         try await start()
         handle.scrollToEntry?("row:120"); await settle()

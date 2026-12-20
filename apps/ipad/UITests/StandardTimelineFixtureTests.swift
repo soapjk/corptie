@@ -20,6 +20,25 @@ final class StandardTimelineFixtureTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, file: file, line: line)
         XCTAssertFalse(app.buttons["conversation-jump-to-latest"].exists, file: file, line: line)
     }
+    @MainActor func testSmallDragsKeepTheSameMarkdownCardUnderTheFinger() throws {
+        let app = try open()
+        assertDocked(app)
+        let timeline = app.scrollViews["conversation-timeline"]
+        let card = app.otherElements["conversation-latest-entry"].firstMatch
+        let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        let distance: CGFloat = 48
+        // Hold at the destination to remove release velocity from the result.
+        for _ in 0..<3 {
+            let y = card.frame.minY
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.35)
+            XCTAssertTrue(card.exists)
+            XCTAssertEqual(card.frame.minY - y, distance, accuracy: 20)
+        }
+        app.buttons["conversation-jump-to-latest"].tap()
+        assertDocked(app)
+    }
+
     @MainActor func testRealFingerHistoryFlickAndSingleJump() throws {
         let app = try open(); assertDocked(app)
         let timeline = app.scrollViews["conversation-timeline"]
@@ -138,11 +157,20 @@ final class StandardTimelineFixtureTests: XCTestCase {
     @MainActor func testDraggingWhileReplyStreamsKeepsHistoryPosition() throws {
         let app = try open()
         app.buttons["standard-fixture-stream"].tap()
-        app.scrollViews["conversation-timeline"].swipeDown()
+        let timeline = app.scrollViews["conversation-timeline"]
+        let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 140)),
+                    withVelocity: .slow, thenHoldForDuration: 0.25)
         let jump = app.buttons["conversation-jump-to-latest"]
         XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        let rows = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation-entry-message:standard:"))
+        let row = try XCTUnwrap(rows.allElementsBoundByIndex.first { $0.frame.intersects(timeline.frame) })
+        let id = row.identifier, y = row.frame.minY
         Thread.sleep(forTimeInterval: 1.3)
         XCTAssertTrue(jump.exists)
+        let settled = app.otherElements[id].firstMatch
+        XCTAssertTrue(settled.exists)
+        XCTAssertEqual(settled.frame.minY, y, accuracy: 3)
     }
     @MainActor func testStreamingReplyAndLocalImageProcessCards() throws {
         let app = try open()

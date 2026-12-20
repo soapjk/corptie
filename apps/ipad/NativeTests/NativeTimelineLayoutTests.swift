@@ -333,6 +333,33 @@ import CorptieConversation
         assertBottom()
     }
 
+    func testShortDragAndInertiaHoldHistoryUntilTheSameRowCanBeRestored() async throws {
+        try await start()
+        let initial = input(first: 100)
+        controller.update(initial)
+        await settle()
+        handle.scrollToEntry?("row:120")
+        await settle()
+        controller.scrollViewWillBeginDragging(scroll)
+        scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y + 18), animated: false)
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        let page = input()
+        XCTAssertEqual(handle.motion.presentedIDs(page.ids), initial.ids)
+        let before = try XCTUnwrap(handle.currentPosition?())
+        XCTAssertEqual(before.entryID, "row:120")
+        XCTAssertEqual(before.minY, -18, accuracy: 2)
+        controller.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(handle.motion.presentedIDs(page.ids), page.ids)
+        controller.update(page)
+        await settle()
+        let after = try XCTUnwrap(handle.currentPosition?())
+        XCTAssertEqual(after.entryID, before.entryID)
+        XCTAssertEqual(after.minY, before.minY, accuracy: 2)
+        handle.jump?()
+        await settle()
+        assertBottom()
+    }
+
     func testSnapshotDuringUserScrollDoesNotRestoreOldReadingAnchor() async throws {
         try await start()
         controller.scrollViewWillBeginDragging(scroll)
