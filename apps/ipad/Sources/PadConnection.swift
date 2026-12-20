@@ -109,6 +109,7 @@ final class PadConnection {
         var load: @MainActor (CloudOAuthConfiguration) async throws -> CloudCredential?
         var save: @MainActor (CloudCredential, CloudOAuthConfiguration) async throws -> Void
         var refresh: @MainActor (CloudOAuthTokens, CloudOAuthConfiguration) async throws -> CloudOAuthTokens
+        var deviceClient: CloudDeviceClient? = nil
     }
     struct LANAuthDependencies {
         var load: @MainActor (BackendEndpoint, String) async throws -> DeviceCredentials?
@@ -778,7 +779,7 @@ final class PadConnection {
             cloudCredentialNeedsSave = false
             cloudAccountState = .authenticated
             if !connected { UserDefaults.standard.set("cloud", forKey: "connectionMode") }
-            try await registerCloudDeviceAndRefresh(credential, configuration: configuration)
+            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return }
             let macs = cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
             if let priorTarget {
                 guard let mac = macs.first(where: { $0.id == priorTarget }) else {
@@ -827,7 +828,7 @@ final class PadConnection {
         await performCloud {
             let configuration = try Self.cloudConfiguration()
             let credential = try await validCloudCredential(configuration)
-            try await registerCloudDeviceAndRefresh(credential, configuration: configuration)
+            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return }
             cloudAccountState = .authenticated
             cloudNotice = cloudDevices.contains { $0.kind == .mac && $0.revokedAt == nil }
                 ? "设备列表已更新，请选择要连接的 Mac。"
@@ -903,6 +904,7 @@ final class PadConnection {
             cloudDevices.removeAll { $0.id == device.id }
             retireCloudMac(device.id)
             cloudNotice = "已移除 \(device.displayName) 的 Cloud 访问。"
+            guard accountDirectory != .registrationRequiresLogin else { return }
             // A failed refresh must not turn a confirmed revocation into a failure.
             do {
                 let refreshed = try await client.list()
@@ -946,6 +948,10 @@ final class PadConnection {
     }
 
     private func connectCloudImpl(to mac: CloudDevice) async throws {
+        guard accountDirectory != .registrationRequiresLogin else {
+            cloudNotice = "请在“我的账号”中重新登录以登记本机。"
+            throw CancellationError()
+        }
         guard mac.kind == .mac, mac.revokedAt == nil, !removedCloudDeviceIDs.contains(mac.id) else {
             throw ClientConnectionError.invalidResponse
         }
@@ -1023,7 +1029,8 @@ final class PadConnection {
             cloudTargetMacID = nil
         }
         var serverRevoked = false
-        if let configuration = try? Self.cloudConfiguration(),
+        let blocked = accountDirectory == .registrationRequiresLogin
+        if !blocked, let configuration = try? Self.cloudConfiguration(),
            let current = try? await validCloudCredential(configuration),
            let client = try? CloudDeviceClient(endpoint: configuration.endpoint, accessToken: current.tokens.accessToken) {
             serverRevoked = (try? await client.revokeCurrent()) != nil
@@ -1054,7 +1061,7 @@ final class PadConnection {
             UserDefaults.standard.removeObject(forKey: "connectionMode")
         }
         UserDefaults.standard.removeObject(forKey: "cloudMacID")
-        let result = serverRevoked
+        let result = blocked ? "已退出本机 Cloud 登录，其他设备授权已保留。" : serverRevoked
             ? "已退出 Corptie Cloud，并撤销此设备的登录。"
             : "已退出本机 Cloud 登录；离线时无法确认服务端撤销状态。"
         if keepLAN { cloudNotice = result } else { notice = result }
@@ -1079,7 +1086,7 @@ final class PadConnection {
             let credential = try await validCloudCredential(configuration)
             try Task.checkCancellation()
             guard generation == cloudAuthGeneration else { return }
-            try await registerCloudDeviceAndRefresh(credential, configuration: configuration)
+            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return }
             if !connected, UserDefaults.standard.string(forKey: "connectionMode") == "cloud" {
                 let macs = cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
                 let remembered = UserDefaults.standard.string(forKey: "cloudMacID").flatMap(UUID.init(uuidString:))
@@ -1251,22 +1258,29 @@ final class PadConnection {
         #endif
     }
 
-    private func registerCloudDeviceAndRefresh(_ credential: CloudCredential, configuration: CloudOAuthConfiguration) async throws {
+    private func registerCloudDeviceAndRefresh(_ credential: CloudCredential, configuration: CloudOAuthConfiguration) async throws -> Bool {
         let generation = cloudAuthGeneration
         let key = try CloudRelayDeviceKey(rawRepresentation: credential.identity.privateKey)
-        let client = try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: credential.tokens.accessToken)
+        let client = try cloudAuthDependencies?.deviceClient ?? CloudDeviceClient(
+            endpoint: configuration.endpoint, accessToken: credential.tokens.accessToken
+        )
         if profileDeviceID != credential.identity.id {
             connectProfile(client, deviceID: credential.identity.id)
         }
-        let refreshed: [CloudDevice]
+        let result: CloudDeviceClient.Directory
         do {
-            _ = try await client.register(.init(
-                id: credential.identity.id,
-                kind: .mobile,
-                displayName: credential.identity.displayName,
-                publicKey: key.publicKeyBase64, formFactor: accountFormFactor
-            ))
-            refreshed = try await client.list()
+            if accountDirectory == .registrationRequiresLogin {
+                result = .registrationRequiresLogin(try? await client.list())
+            } else {
+                result = try await client.registerAndList(.init(
+                    id: credential.identity.id,
+                    kind: .mobile,
+                    displayName: credential.identity.displayName,
+                    publicKey: key.publicKeyBase64, formFactor: accountFormFactor
+                ))
+            }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             guard generation == cloudAuthGeneration else { throw CancellationError() }
             accountDirectory = .unavailable
@@ -1280,8 +1294,18 @@ final class PadConnection {
         guard generation == cloudAuthGeneration, cloudCredential?.identity.id == credential.identity.id else {
             throw CancellationError()
         }
-        accountDirectory = .ready
-        cloudDevices = refreshed.filter { !removedCloudDeviceIDs.contains($0.id) }
+        switch result {
+        case .registrationRequiresLogin(let list):
+            if let list { cloudDevices = list.filter { !removedCloudDeviceIDs.contains($0.id) } }
+            accountDirectory = .registrationRequiresLogin
+            cloudAccountState = .authenticated
+            cloudNotice = "请在“我的账号”中重新登录以登记本机。"
+            return false
+        case .registered(let list):
+            accountDirectory = .ready
+            cloudDevices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
+            return true
+        }
     }
 
     @ObservationIgnored private var hostCommands: PadEntityCommandState?

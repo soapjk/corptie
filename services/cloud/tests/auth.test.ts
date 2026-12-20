@@ -2,6 +2,7 @@ import { loadDownloadCatalog } from "../src/downloads.js";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
+import { get, type IncomingMessage } from "node:http";
 import { createServer } from "node:net";
 import test from "node:test";
 import { createCloudApplication } from "../src/application.js";
@@ -184,14 +185,17 @@ test("native OAuth preserves profile scopes and separates account edits from dev
         headers: { cookie }, redirect: "manual"
       });
       assert.equal(authorization.status, 200);
-      const callback = new URL((await authorization.json() as { url: string }).url);
+      return exchange(new URL((await authorization.json() as { url: string }).url), "corptie-ios");
+    }
+    async function exchange(callback: URL, clientId: string) {
       assert.equal(callback.protocol, "corptie:");
+      assert.equal(callback.searchParams.get("state"), query.get("state"));
       const code = callback.searchParams.get("code");
       assert.ok(code);
       const token = await fetch(`${baseUrl}/api/auth/oauth2/token`, {
         method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
-          grant_type: "authorization_code", client_id: "corptie-ios", code,
+          grant_type: "authorization_code", client_id: clientId, code,
           redirect_uri: "corptie://oauth/callback", code_verifier: verifier, resource: `${baseUrl}/v1`
         })
       });
@@ -275,6 +279,59 @@ test("native OAuth preserves profile scopes and separates account edits from dev
     });
     assert.equal(listed.status, 200);
     assert.equal((await listed.json() as {devices: { formFactor: string }[]}).devices[0]?.formFactor, "phone");
+
+    // A client that already saved a new identity must be able to sign in
+    // without logging out (which would revoke the original device).
+    const mac = {
+      id: "b499c616-d2e2-4ace-b059-415ea5b0e8e4", kind: "mac", displayName: "Test Mac",
+      publicKeyAlgorithm: "X25519", publicKey: Buffer.alloc(32, 8).toString("base64")
+    };
+    const registerMac = (token: string) => fetch(baseUrl + "/v1/devices", {
+      method: "POST", headers: { ...headers, authorization: "Bearer " + token }, body: JSON.stringify(mac)
+    });
+    const denied = await registerMac(accessToken);
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json() as { code: string }).code, "DEVICE_SESSION_BOUND");
+    assert.equal((await scopedRead("openid profile devices:read")).status, 200);
+    const devicesURL = baseUrl + "/v1/devices";
+    const readDevices = async () => {
+      const result = await fetch(devicesURL, { headers: authHeaders });
+      assert.equal(result.status, 200);
+      return (await result.json() as { devices: { id: string; publicKey: string; revokedAt: string | null }[] }).devices;
+    };
+    assert.deepEqual((await readDevices()).map(d => d.id), [device.id]);
+    query.set("scope", "openid profile email offline_access devices:read devices:write devices:manage");
+    for (const client of ["corptie-ios", "corptie-macos"]) {
+      query.set("client_id", client);
+      // fetch adds Sec-Fetch-Mode: cors, which asks the provider for JSON.
+      // Exercise the same top-level redirect as ASWebAuthenticationSession.
+      const login = await new Promise<IncomingMessage>((resolve, reject) => {
+        get(baseUrl + "/api/auth/oauth2/authorize?" + query, {
+          headers: { cookie, accept: "text/html", "sec-fetch-mode": "navigate" }
+        }, resolve).on("error", reject);
+      });
+      login.resume();
+      assert.equal(login.statusCode, 302);
+      assert.ok(login.headers.location);
+      const page = new URL(login.headers.location, baseUrl);
+      assert.equal(page.pathname, "/auth/sign-in");
+      assert.equal(page.searchParams.get("prompt"), "login");
+      assert.equal((await fetch(page)).status, 200);
+      if (client === "corptie-ios") continue;
+      const fresh = await fetch(baseUrl + "/api/auth/sign-in/email", {
+        method: "POST", headers: { ...headers, cookie },
+        body: JSON.stringify({ email, password, oauth_query: page.searchParams.toString() })
+      });
+      assert.equal(fresh.status, 200);
+      const freshToken = await exchange(new URL((await fresh.json() as { url: string }).url), client);
+      assert.equal((await registerMac(freshToken)).status, 201);
+      assert.equal((await registerMac(freshToken)).status, 201);
+    }
+    const after = await readDevices();
+    assert.equal(after.length, 2);
+    assert.ok(after.every(d => d.revokedAt === null));
+    assert.equal(after.find(d => d.id === device.id)?.publicKey, device.publicKey);
+    assert.equal(after.find(d => d.id === mac.id)?.publicKey, mac.publicKey);
     const remove = () => fetch(`${baseUrl}/v1/devices/${device.id}`, {
       method: "DELETE", headers: { authorization: `Bearer ${accessToken}` }
     });

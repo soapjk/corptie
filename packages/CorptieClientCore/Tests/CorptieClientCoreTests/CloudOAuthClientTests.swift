@@ -116,6 +116,37 @@ struct CloudOAuthClientTests {
         #expect(DeviceStubProtocol.path == "/v1/devices/current")
     }
 
+    @Test func boundSessionReadsDirectoryWithoutAuthorizingTheRelayOrRetryingTheWrite() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RegistrationStub.self]
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-only", configuration: configuration)
+        let device = CloudDeviceRegistration(id: UUID(), kind: .mac, displayName: "Test Mac", publicKey: "test")
+        for (status, code) in [(403, "DEVICE_SESSION_BOUND"), (409, "DEVICE_CONFLICT")] {
+            RegistrationStub.post = (status, code)
+            RegistrationStub.requests = []
+            RegistrationStub.readable = true
+            guard case .registrationRequiresLogin(let devices) = try await client.registerAndList(device) else {
+                Issue.record("A conflicting registration must not start a relay")
+                return
+            }
+            #expect(devices?.first?.displayName == "Existing")
+            #expect(RegistrationStub.requests == ["POST", "GET"])
+        }
+        RegistrationStub.readable = false
+        guard case .registrationRequiresLogin(nil) = try await client.registerAndList(device) else {
+            Issue.record("Read failure must not cause a registration retry")
+            return
+        }
+        for (status, code) in [(403, "AUTHORIZATION_DENIED"), (409, "OTHER"), (503, "UNAVAILABLE")] {
+            RegistrationStub.post = (status, code)
+            RegistrationStub.requests = []
+            await #expect(throws: ClientServiceFailure(statusCode: status, code: code)) {
+                try await client.registerAndList(device)
+            }
+            #expect(RegistrationStub.requests == ["POST"])
+        }
+    }
+
     @Test func userInfoUsesTheExistingCloudAuthorizationAndRequiresASubject() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [DeviceStubProtocol.self]
@@ -192,6 +223,29 @@ private final class OAuthStubProtocol: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(Self.response.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class RegistrationStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var post = (403, "DEVICE_SESSION_BOUND")
+    nonisolated(unsafe) static var readable = true
+    nonisolated(unsafe) static var requests: [String] = []
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        #expect(request.url?.path == "/v1/devices")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
+        Self.requests.append(request.httpMethod ?? "")
+        let read = request.httpMethod == "GET"
+        let status = read ? (Self.readable ? 200 : 503) : Self.post.0
+        let body = status == 200
+            ? #"{"devices":[{"id":"11111111-1111-1111-1111-111111111111","kind":"mac","displayName":"Existing","publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"2026-10-03T00:00:00.000Z","updatedAt":"2026-10-03T00:00:00.000Z","lastSeenAt":"2026-10-03T00:00:00.000Z","revokedAt":null}]}"#
+            : #"{"code":"\#(Self.post.1)"}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
+            httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}

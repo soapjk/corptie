@@ -14,7 +14,7 @@ final class CloudSignInSession: NSObject, ASWebAuthenticationPresentationContext
         do {
             let url = try await connection.prepareCloudSignIn()
             try Task.checkCancellation()
-            start(url: url) { result in
+            start(url: url, ephemeral: true) { result in
                 switch result {
                 case .success(let callback):
                     Task { await connection.completeCloudSignIn(callback: callback, deviceName: UIDevice.current.name) }
