@@ -120,29 +120,33 @@ extension UnifiedConsoleView {
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
             || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
-        return HStack(spacing: showsHoverFeedback ? 4 : 0) {
-            taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)
-            if hasChildren || task.hierarchy?.reclamationBatch != nil {
-                ConsoleRowDisclosureButton(isExpanded: isExpanded,
-                    summary: task.hierarchy?.disclosureSummary(fallbackRunning: sessionIndexStore.runningChildrenByParent[task.id] ?? 0)) {
-                    let wasExpanded = expandedParentTaskIDs.contains(task.id)
-                    withAnimation(reduceOutlineMotion ? nil : .default) {
-                        if wasExpanded { expandedParentTaskIDs.remove(task.id) }
-                        else { expandedParentTaskIDs.insert(task.id) }
+        let showsDisclosure = hasChildren || task.hierarchy?.reclamationBatch != nil
+        let showsPage = expandedParentTaskIDs.contains(task.id)
+            && (entityClient.childState.errors[task.id] != nil || entityClient.taskChildrenCursors[task.id] != nil)
+        return taskRow(task, showsHoverFeedback: showsHoverFeedback, projectName: projectName)
+            .environment(\.consoleTrailingDisclosure, showsDisclosure || showsPage ? AnyView(
+                HStack(spacing: showsHoverFeedback ? 4 : 0) {
+                    if showsDisclosure {
+                        ConsoleRowDisclosureButton(isExpanded: isExpanded,
+                            summary: task.hierarchy?.disclosureSummary(fallbackRunning: sessionIndexStore.runningChildrenByParent[task.id] ?? 0)) {
+                            let wasExpanded = expandedParentTaskIDs.contains(task.id)
+                            withAnimation(reduceOutlineMotion ? nil : .default) {
+                                if wasExpanded { expandedParentTaskIDs.remove(task.id) }
+                                else { expandedParentTaskIDs.insert(task.id) }
+                            }
+                            if !wasExpanded {
+                                Task { await entityClient.loadTaskChildren(task) }
+                            }
+                        }
+                        .accessibilityLabel(L10n(isExpanded ? "收起子会话" : "展开子会话"))
+                        .accessibilityIdentifier("task.subtasks.toggle.\(task.id)")
+                        .disabled(nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    if !wasExpanded {
-                        Task { await entityClient.loadTaskChildren(task) }
+                    if showsPage {
+                        childPageControl(task)
                     }
                 }
-                .accessibilityLabel(L10n(isExpanded ? "收起子会话" : "展开子会话"))
-                .accessibilityIdentifier("task.subtasks.toggle.\(task.id)")
-                .disabled(nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            if expandedParentTaskIDs.contains(task.id),
-               entityClient.childState.errors[task.id] != nil || entityClient.taskChildrenCursors[task.id] != nil {
-                childPageControl(task)
-            }
-        }
+            ) : nil)
     }
 
     func hierarchyTasks(_ tasks: [CorptieTask]) -> [CorptieTask] {
