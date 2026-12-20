@@ -120,17 +120,31 @@ public struct AccountIdentityLabel: View {
     }
 }
 
+// The account labels are Chinese even on devices using an English region.
+let accountDateStyle = Date.FormatStyle.dateTime.year().month().day()
+    .locale(String(localized: "注册时间") == "注册时间" ? Locale(identifier: "zh_CN") : .autoupdatingCurrent)
+
 public enum AccountDirectoryState: Sendable {
     case pending, ready, unavailable, registrationRequiresLogin
+
+    public func message(hasRecords: Bool) -> String? {
+        switch self {
+        case .pending: hasRecords ? nil : "正在加载设备…"
+        case .ready: hasRecords ? nil : "还没有登记设备。"
+        case .unavailable: hasRecords ? "设备列表暂未刷新，当前显示上次读取的记录。" : "暂时无法加载设备列表。"
+        case .registrationRequiresLogin: "本机登记冲突，请重新登录以恢复远程连接。"
+        }
+    }
 }
 
 @MainActor
 public struct CorptieAccountView: View {
     private let signedIn: Bool
     private let busy: Bool
-    private let devices: [CloudDevice]
-    private let currentDeviceID: UUID?
-    private let connectedDeviceID: UUID?
+    private let directory: AccountDeviceDirectory
+    private let host: AccountHostPresentation?
+    private let targetNotice: String?
+    private let retryTarget: (() -> Void)?
     private let signIn: @MainActor () -> Void
     private let signOut: @MainActor () -> Void
     private let manageDevices: @MainActor () -> Void
@@ -146,8 +160,8 @@ public struct CorptieAccountView: View {
     @State private var editing = false
     @State private var confirmingSignOut = false
 
-    public init(signedIn: Bool, busy: Bool, devices: [CloudDevice],
-                currentDeviceID: UUID?, connectedDeviceID: UUID?,
+    public init(signedIn: Bool, busy: Bool, directory: AccountDeviceDirectory,
+                host: AccountHostPresentation? = nil, targetNotice: String? = nil, retryTarget: (() -> Void)? = nil,
                 signIn: @escaping @MainActor () -> Void, signOut: @escaping @MainActor () -> Void,
                 manageDevices: @escaping @MainActor () -> Void,
                 notice: String? = nil, retry: (() -> Void)? = nil,
@@ -161,9 +175,10 @@ public struct CorptieAccountView: View {
         self.refreshProfile = refreshProfile
         self.signedIn = signedIn
         self.busy = busy
-        self.devices = devices
-        self.currentDeviceID = currentDeviceID
-        self.connectedDeviceID = connectedDeviceID
+        self.directory = directory
+        self.host = host
+        self.targetNotice = targetNotice
+        self.retryTarget = retryTarget
         self.signIn = signIn
         self.signOut = signOut
         self.manageDevices = manageDevices
@@ -171,7 +186,7 @@ public struct CorptieAccountView: View {
         self.retry = retry
     }
 
-    private var expired: Bool { needsLogin || (signedIn && store.phase == .needsLogin) }
+    private var expired: Bool { needsLogin || (signedIn && store.requiresProfileLogin) }
     private var requiresLogin: Bool { !signedIn || expired }
     private var profile: CloudAccountProfile? { requiresLogin ? nil : store.profile }
 
@@ -180,18 +195,13 @@ public struct CorptieAccountView: View {
             Section {
                 if let profile {
                     identity(profile)
-                } else {
+                } else if retry == nil || expired {
                     loadState
                 }
-                if let notice, !notice.isEmpty {
-                    Text(notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                if let retry {
-                    Button("重试恢复", action: retry).buttonStyle(.corptieActionRow).disabled(busy)
-                }
-                if let message = profileNotice, profile != nil {
-                    Label(message, systemImage: "exclamationmark.circle").font(.callout)
-                        .foregroundStyle(.secondary)
+                if !expired, let notice, !notice.isEmpty {
+                    noticeRow(notice, actionTitle: "重试", action: retry)
+                } else if let message = profileNotice, profile != nil {
+                    noticeRow(message)
                 }
             }.listRowBackground(Color.clear)
             if let profile { details(profile) }
@@ -229,6 +239,21 @@ public struct CorptieAccountView: View {
             presentingScope = false
             editing = false
             confirmingSignOut = false
+        }
+    }
+
+    @ViewBuilder
+    private func noticeRow(_ message: String, actionTitle: LocalizedStringKey = "重试", action: (() -> Void)? = nil) -> some View {
+        let label = Text(message).font(.callout).foregroundStyle(.secondary)
+        if let action {
+            let button = Button(actionTitle, action: action).buttonStyle(.corptieInline)
+                .disabled(busy || store.phase == .saving)
+            ViewThatFits(in: .horizontal) {
+                HStack { label.fixedSize(); Spacer(minLength: 8); button.fixedSize() }
+                VStack(alignment: .leading, spacing: 8) { label; button }
+            }
+        } else {
+            label
         }
     }
 
@@ -279,30 +304,25 @@ public struct CorptieAccountView: View {
             .help("刷新资料")
     }
 
-    private var loadState: some View {
-        VStack(spacing: 10) {
-            if requiresLogin {
-                Image(systemName: expired ? "lock" : "person.crop.circle").font(.largeTitle).foregroundStyle(.secondary)
+    @ViewBuilder private var loadState: some View {
+        if requiresLogin {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(expired ? "登录已失效" : "Corptie Cloud").font(.title3.bold())
-                if notice == nil { Text("登录后可以编辑个人资料，查看已登记的设备。").foregroundStyle(.secondary) }
-                Button(expired ? "重新登录" : "登录 Corptie Cloud", action: signIn)
-                    .fontWeight(.semibold)
-                    .buttonStyle(.corptieActionRow).disabled(busy)
-            } else if store.busy || (store.phase == .signedOut && busy) {
-                ProgressView("正在加载账号资料…")
-            } else {
-                Image(systemName: "exclamationmark.circle").font(.title).foregroundStyle(.secondary)
-                Text(store.phase == .restricted ? "没有读取资料的权限" : "暂时无法加载资料").font(.headline)
-                if let message = profileNotice { Text(message).foregroundStyle(.secondary) }
-                if store.phase == .restricted {
-                    Button("检查授权", action: signIn).buttonStyle(.corptieAction).disabled(busy)
-                } else if retry == nil && (store.accountEndpoint != nil || refreshProfile != nil) {
-                    Button("重试") {
-                        if let refreshProfile { refreshProfile() } else { store.refresh() }
-                    }.buttonStyle(.corptiePrimary).disabled(busy)
+                if !expired && notice == nil {
+                    Text("登录后可以编辑个人资料，查看已登记的设备。").foregroundStyle(.secondary)
                 }
+                Button(expired ? "重新登录" : "登录 Corptie Cloud", action: signIn)
+                    .buttonStyle(.corptiePrimary).disabled(busy)
+            }.padding(.vertical, 8)
+        } else if store.busy || (store.phase == .signedOut && busy) {
+            ProgressView("正在加载账号资料…")
+        } else if store.phase == .restricted {
+            noticeRow("没有读取资料的权限", actionTitle: "检查授权", action: signIn)
+        } else {
+            noticeRow("暂时无法加载资料。") {
+                if let refreshProfile { refreshProfile() } else { store.refresh() }
             }
-        }.frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.vertical, 16)
+        }
     }
 
     private var profileNotice: String? {
@@ -316,97 +336,95 @@ public struct CorptieAccountView: View {
         }
     }
 
+    private func securityActionRow(title: LocalizedStringKey, icon: String, value: LocalizedStringKey,
+                                   accessory: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            let label = Label(title, systemImage: icon).foregroundStyle(.primary)
+            let trailing = HStack(spacing: 6) {
+                Text(value)
+                Image(systemName: accessory).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { label.fixedSize(); Spacer(minLength: 8); trailing.fixedSize() }
+                VStack(alignment: .leading, spacing: 6) { label; trailing }
+            }
+        }.corptieFormRow()
+    }
+
     private func details(_ profile: CloudAccountProfile) -> some View {
         Section("账号与安全") {
-            LabeledContent {
-                Button("查看保管范围", systemImage: "chevron.right") { presentingScope = true }
-                    .buttonStyle(.corptieInline)
-            } label: { Label("云端资料", systemImage: "icloud") }
+            securityActionRow(title: "云端资料", icon: "icloud", value: "查看保管范围", accessory: "chevron.right") {
+                presentingScope = true
+            }.accessibilityIdentifier("account.cloud.scope")
             if let url = store.accountEndpoint?.baseURL.appending(path: "auth/recover") {
-                LabeledContent {
-                    Button("重置密码", systemImage: "arrow.up.right") { openURL(url) }
-                        .buttonStyle(.corptieInline).disabled(busy || store.phase == .offline)
-                } label: { Label("登录密码", systemImage: "lock") }
+                securityActionRow(title: "登录密码", icon: "lock", value: "重置密码", accessory: "arrow.up.right") {
+                    openURL(url)
+                }.disabled(busy || store.phase == .offline)
+                    .accessibilityIdentifier("account.password.recover")
             }
             if let value = profile.createdAt,
                let date = (try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)))
                 ?? (try? Date(value, strategy: .iso8601)) {
                 LabeledContent {
-                    Text(date, format: .dateTime.year().month().day()).foregroundStyle(.secondary)
-                } label: { Label("注册时间", systemImage: "calendar") }
+                    Text(date, format: accountDateStyle).foregroundStyle(.secondary)
+                } label: { Label("注册时间", systemImage: "calendar").foregroundStyle(.primary) }
             }
         }
     }
 
     private var deviceOverview: some View {
-        let groups = CloudRegistrationGroup.groups(requiresLogin ? [] : devices, current: currentDeviceID, connected: connectedDeviceID)
-        let registrationCount = groups.reduce(0) { $0 + $1.registrations.count }
-        let preview = Self.preview(groups.map(\.primary), current: currentDeviceID, connected: connectedDeviceID)
-        let registrationBlocked = directoryState == .registrationRequiresLogin
+        let visible = requiresLogin ? AccountDeviceDirectory.empty : directory
+        let hasRecords = visible.registrationCount > 0
         return Section {
-            if !requiresLogin && registrationBlocked {
-                LabeledContent {
-                    Button("重新登录", action: signIn).buttonStyle(.corptieAction)
-                        .disabled(busy || store.phase == .saving)
-                } label: {
-                    Text("本机登记冲突，请重新登录以恢复远程连接。").foregroundStyle(.secondary)
-                }
+            if let host, !visible.includes(host), !requiresLogin || host.route == .lan {
+                ConnectedDeviceRow(host.name, status: host.status, state: host.state, hasActions: false) { EmptyView() }
             }
             if requiresLogin {
-                Text(connectedDeviceID == nil ? "无需登录也可管理局域网配对。" : "正在使用独立的设备连接，登录后可查看 Cloud 设备。").foregroundStyle(.secondary)
-            } else if directoryState == .unavailable {
-                HStack {
-                    Text("暂时无法加载设备。").foregroundStyle(.secondary)
-                    Spacer()
-                    if let refreshDevices {
-                        Button("重试", action: refreshDevices).buttonStyle(.corptieAction).disabled(busy)
+                Text("无需登录也可管理独立的局域网配对。").foregroundStyle(.secondary)
+            } else {
+                if retry == nil, let message = directoryState.message(hasRecords: hasRecords) {
+                    switch directoryState {
+                    case .registrationRequiresLogin:
+                        noticeRow(message, actionTitle: "重新登录", action: signIn)
+                    case .unavailable:
+                        noticeRow(message, action: refreshDevices)
+                    case .pending:
+                        ProgressView(message)
+                    case .ready:
+                        noticeRow(message)
                     }
                 }
-            } else if directoryState == .pending && groups.isEmpty && retry == nil {
-                ProgressView("正在加载设备…")
-            } else if directoryState == .pending && groups.isEmpty {
-                Text("恢复登录后可查看设备。").foregroundStyle(.secondary)
-            } else if groups.isEmpty && !registrationBlocked {
-                Text("还没有登记设备。").foregroundStyle(.secondary)
-            } else {
-                ForEach(preview) { device in
-                    let count = groups.first { $0.id == device.id }?.registrations.count ?? 1
-                    let duplicate = groups.contains { $0.id != device.id && $0.primary.displayName == device.displayName }
-                    let name = device.displayName + (duplicate ? " · " + String(device.id.uuidString.prefix(8)) : "")
-                    let badge = device.id == currentDeviceID ? "本机" : (device.id == connectedDeviceID ? "当前连接" : nil)
-                    ConnectedDeviceRow(name, status: count > 1 ? "\(count) 条同名登记" :
-                        device.createdAt.formatted(date: .abbreviated, time: .omitted) + " 登记",
-                        badge: DeviceBadge(device: device, current: device.id == currentDeviceID),
-                        hasActions: false, statusBadge: badge) { EmptyView() }
-                        .padding(.vertical, 4)
+                if let targetNotice, directoryState == .ready, retry == nil {
+                    noticeRow(targetNotice, actionTitle: "重连", action: retryTarget)
+                }
+                ForEach(visible.preview) { group in
+                    let device = group.primary
+                    let current = device.id == visible.current
+                    let active = host?.registrationID == device.id ? host : nil
+                    let detail = group.registrations.count > 1 ? "\(group.registrations.count) 条同名登记" :
+                        device.createdAt.formatted(accountDateStyle) + " 登记"
+                    ConnectedDeviceRow(device.displayName, status: active?.status ?? detail,
+                        badge: DeviceBadge(device: device, current: current),
+                        hasActions: false, statusBadge: current ? "本机" : (active != nil && group.registrations.count > 1 ? detail : nil)) {
+                        EmptyView()
+                    }.padding(.vertical, 4)
                 }
             }
         } header: {
             HStack {
                 Text(requiresLogin ? "设备接入" : "账号设备").font(.headline)
-                if !requiresLogin && (directoryState == .ready || (registrationBlocked && !groups.isEmpty)) {
-                    Text("\(registrationCount) 条登记").foregroundStyle(.secondary)
+                if !requiresLogin && (directoryState == .ready || hasRecords) {
+                    Text("\(visible.registrationCount) 条登记").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("管理设备", action: manageDevices).buttonStyle(.corptieLink)
+                    .accessibilityIdentifier("account.devices.manage")
             }
         } footer: {
-            if !groups.isEmpty && (directoryState == .ready || registrationBlocked) {
-                Text(groups.count > preview.count ? "仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。" : "如果设备丢失，可在“管理设备”中撤销授权。")
+            if hasRecords {
+                Text(visible.groups.count > visible.preview.count ? "仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。" : "如果设备丢失，可在“管理设备”中撤销授权。")
             }
         }
-    }
-
-    static func preview(_ active: [CloudDevice], current: UUID?, connected: UUID?) -> [CloudDevice] {
-        var rows: [CloudDevice] = []
-        for id in [current, connected].compactMap({ $0 }) where !rows.contains(where: { $0.id == id }) {
-            if let device = active.first(where: { $0.id == id }) { rows.append(device) }
-        }
-        for device in active where device.id != current && device.id != connected {
-            rows.append(device)
-            if rows.count == 3 { break }
-        }
-        return rows
     }
 }
 

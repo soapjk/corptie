@@ -1,8 +1,17 @@
 import SwiftUI
 import CorptieClientCore
 
-public enum DeviceConnectionRoute: String, CaseIterable {
+public enum DeviceConnectionRoute: String, CaseIterable, Sendable {
     case ssh, cloud, lan, relay
+
+    public var name: String {
+        switch self {
+        case .relay: "经主机转接"
+        case .ssh: "SSH"
+        case .cloud: "Cloud"
+        case .lan: "局域网"
+        }
+    }
 
     var tint: Color {
         switch self {
@@ -32,15 +41,14 @@ public enum DeviceConnectionRoute: String, CaseIterable {
     }
 }
 
-public enum DeviceConnectionState {
-    case online, offline, connecting, unknown
+public enum DeviceConnectionState: Sendable {
+    case online, offline, connecting
 
     var tint: Color {
         switch self {
         case .online: .green
         case .offline: .orange
         case .connecting: .blue
-        case .unknown: .secondary
         }
     }
 
@@ -49,7 +57,6 @@ public enum DeviceConnectionState {
         case .online: "checkmark.circle.fill"
         case .offline: "wifi.slash"
         case .connecting: "arrow.triangle.2.circlepath"
-        case .unknown: "questionmark.circle"
         }
     }
 
@@ -58,7 +65,6 @@ public enum DeviceConnectionState {
         case .online: "已连接"
         case .offline: "连接已离线"
         case .connecting: "正在连接"
-        case .unknown: "连接状态未知"
         }
     }
 }
@@ -93,15 +99,15 @@ public struct ConnectedDeviceRow<Actions: View>: View {
         self.actions = actions()
     }
 
-    public var body: some View {
-        HStack {
+    private var identity: some View {
+        HStack(spacing: 6) {
             badge
             if let connect {
-                Button(action: connect) { Text(name).lineLimit(1) }
+                Button(action: connect) { Text(name).lineLimit(1).truncationMode(.middle) }
                     .buttonStyle(.corptieInline)
                     .accessibilityLabel("连接 \(name)")
             } else {
-                Text(name).lineLimit(1)
+                Text(name).lineLimit(1).truncationMode(.middle)
             }
             if let badge = statusBadge {
                 Text(badge).font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -112,18 +118,33 @@ public struct ConnectedDeviceRow<Actions: View>: View {
                 Image(systemName: route.icon).font(.callout).foregroundStyle(route.tint).fixedSize()
                     .accessibilityLabel(Text(route.label)).help(Text(route.label))
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                if let state {
-                    Image(systemName: state.symbol)
-                        .foregroundStyle(state.tint)
-                        .fixedSize()
-                        .accessibilityLabel(Text(state.label))
-                        .help(Text(state.label))
+        }
+    }
+
+    private var detail: some View {
+        HStack(spacing: 4) {
+            if let state {
+                Image(systemName: state.symbol).foregroundStyle(state.tint)
+                    .accessibilityLabel(Text(state.label)).help(Text(state.label))
+            }
+            Text(status)
+        }.font(.caption).foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+    }
+
+    public var body: some View {
+        HStack {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    identity.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    detail.fixedSize(horizontal: true, vertical: false)
                 }
-                Text(status)
-            }.font(.caption).foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
+                VStack(alignment: .leading, spacing: 4) {
+                    identity
+                    detail
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
             if hasActions {
                 Menu { actions } label: { Image(systemName: "ellipsis.circle") }.corptieIconMenuStyle()
                     .menuIndicator(.hidden)
@@ -158,11 +179,68 @@ struct CloudRegistrationGroup: Identifiable {
         }
     }
 
-    func status(current: UUID?, connected: UUID?) -> String {
-        let state = id == current ? "本机" : (id == connected ? "当前连接" : nil)
+    func status(current: UUID?, connected: UUID?, route: DeviceConnectionRoute? = nil) -> String {
+        let active = route.map { "当前连接 · \($0.name)" } ?? "当前连接"
+        let state = id == current ? "本机" : (id == connected ? active : nil)
         guard registrations.count > 1 else { return state ?? "已登记" }
         let count = "\(registrations.count) 条同名登记"
         return state.map { "\($0) · \(count)" } ?? count
+    }
+}
+
+/// This describes the committed transport. It never grants access or selects a host.
+public struct AccountHostPresentation: Equatable, Sendable {
+    public let name: String
+    public let registrationID: UUID?
+    public let route: DeviceConnectionRoute?
+    public let state: DeviceConnectionState
+
+    public init(name: String, registrationID: UUID?, route: DeviceConnectionRoute?, state: DeviceConnectionState) {
+        self.name = name
+        self.registrationID = registrationID
+        self.route = route
+        self.state = state
+    }
+
+    public var status: String {
+        switch state {
+        case .connecting: "正在连接"
+        case .offline: "正在重连"
+        case .online: route.map { "当前连接 · \($0.name)" } ?? "当前主机"
+        }
+    }
+
+    public var connectedID: UUID? { state == .online && route != nil ? registrationID : nil }
+}
+
+/// Prepared when the owner publishes registrations or changes the verified host.
+/// The overview and the full directory use exactly the same groups and ordering.
+public struct AccountDeviceDirectory: Sendable {
+    let groups: [CloudRegistrationGroup]
+    let preview: ArraySlice<CloudRegistrationGroup>
+    public let current: UUID?
+    public let preferred: UUID?
+    public let registrationCount: Int
+    public static let empty = prepare([], current: nil, preferred: nil)
+
+    public static func prepare(_ devices: [CloudDevice], current: UUID?, preferred: UUID?) -> Self {
+        let source = CloudRegistrationGroup.groups(devices, current: current, connected: preferred)
+        var groups: [CloudRegistrationGroup] = []
+        groups.reserveCapacity(source.count)
+        if let first = source.first(where: { $0.id == current }) { groups.append(first) }
+        let target = preferred != current ? source.first(where: { $0.id == preferred }) : nil
+        if let target { groups.append(target) }
+        var count = 0
+        for group in source {
+            count += group.registrations.count
+            if group.id != current && group.id != preferred { groups.append(group) }
+        }
+        return Self(groups: groups, preview: groups.prefix(3), current: current,
+                    preferred: target?.id, registrationCount: count)
+    }
+
+    public func includes(_ host: AccountHostPresentation) -> Bool {
+        preferred != nil && preferred == host.registrationID
     }
 }
 
@@ -170,6 +248,7 @@ public struct CloudDeviceRows<Row: View>: View {
     private let groups: [CloudRegistrationGroup]
     private let current: UUID?
     private let connected: UUID?
+    private let route: DeviceConnectionRoute?
     private let row: (CloudDevice, Bool) -> Row
 
     public init(_ devices: [CloudDevice], current: UUID? = nil, connected: UUID? = nil,
@@ -177,6 +256,16 @@ public struct CloudDeviceRows<Row: View>: View {
         self.groups = CloudRegistrationGroup.groups(devices, current: current, connected: connected)
         self.current = current
         self.connected = connected
+        self.route = connected == nil ? nil : .cloud
+        self.row = row
+    }
+
+    public init(_ directory: AccountDeviceDirectory, host: AccountHostPresentation? = nil,
+                @ViewBuilder row: @escaping (CloudDevice, Bool) -> Row) {
+        groups = directory.groups
+        current = directory.current
+        connected = host?.connectedID
+        route = host?.route
         self.row = row
     }
 
@@ -189,14 +278,15 @@ public struct CloudDeviceRows<Row: View>: View {
                     ForEach(group.registrations) { device in
                         VStack(alignment: .leading, spacing: 4) {
                             row(device, true)
-                            Text("最近登记 \(device.lastSeenAt.formatted(date: .abbreviated, time: .shortened))")
+                            Text("最近登记 \(device.lastSeenAt.formatted(accountDateStyle.hour().minute()))")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 } label: {
-                    ConnectedDeviceRow(group.primary.displayName, status: group.status(current: current, connected: connected),
+                    ConnectedDeviceRow(group.primary.displayName,
+                                       status: group.status(current: current, connected: connected, route: route),
                                        badge: DeviceBadge(device: group.primary, current: group.primary.id == current),
-                                       route: .cloud, hasActions: false) { EmptyView() }
+                                       hasActions: false) { EmptyView() }
                 }
             }
         }
@@ -208,16 +298,23 @@ public struct CloudDeviceRow: View {
     private let isCurrentDevice: Bool
     private let isConnected: Bool
     private let hasDuplicateName: Bool
+    private let host: AccountHostPresentation?
+    private let showDetails: (() -> Void)?
+    private let disconnect: (() -> Void)?
     private let busy: Bool
     private let connect: (() -> Void)?
     private let remove: () -> Void
 
     public init(device: CloudDevice, isCurrentDevice: Bool, isConnected: Bool = false,
                 hasDuplicateName: Bool, busy: Bool, connect: (() -> Void)? = nil,
-                remove: @escaping () -> Void) {
+                host: AccountHostPresentation? = nil, showDetails: (() -> Void)? = nil,
+                disconnect: (() -> Void)? = nil, remove: @escaping () -> Void) {
         self.device = device
         self.isCurrentDevice = isCurrentDevice
-        self.isConnected = isConnected
+        self.host = host?.registrationID == device.id ? host : nil
+        self.showDetails = showDetails
+        self.disconnect = disconnect
+        self.isConnected = isConnected || host?.connectedID == device.id
         self.hasDuplicateName = hasDuplicateName
         self.busy = busy
         self.connect = connect
@@ -226,10 +323,12 @@ public struct CloudDeviceRow: View {
 
     public var body: some View {
         let name = hasDuplicateName ? device.displayName + " · " + String(device.id.uuidString.prefix(8)) : device.displayName
-        ConnectedDeviceRow(String(name), status: isCurrentDevice ? "本机" : (isConnected ? "已连接" : "已注册"),
-                           badge: DeviceBadge(device: device, current: isCurrentDevice),
-                           route: .cloud, state: isCurrentDevice ? nil : (isConnected ? .online : .unknown), hasActions: !isCurrentDevice,
-                           connect: isCurrentDevice || isConnected ? nil : connect) {
+        let status = isCurrentDevice ? "本机" : (host?.status ?? (isConnected ? "当前连接 · Cloud" : "已登记"))
+        ConnectedDeviceRow(name, status: status, badge: DeviceBadge(device: device, current: isCurrentDevice),
+                           state: host?.state ?? (isConnected ? .online : nil),
+                           hasActions: !isCurrentDevice, connect: isCurrentDevice || isConnected ? nil : connect) {
+            if let showDetails, host != nil { Button("设备详情", action: showDetails) }
+            if let disconnect, host != nil { Button("断开连接", action: disconnect) }
             if let connect, !isConnected { Button("连接", action: connect) }
             Button("移除账号设备…", role: .destructive, action: remove)
         }.disabled(busy)

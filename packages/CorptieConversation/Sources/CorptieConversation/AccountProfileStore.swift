@@ -74,6 +74,7 @@ public final class AccountProfileStore: ObservableObject {
 
     var accountEndpoint: BackendEndpoint? { client?.accountEndpoint }
     var busy: Bool { phase == .loading || phase == .saving }
+    public var requiresProfileLogin: Bool { phase == .needsLogin }
 
     public func connect(client: CloudDeviceClient, deviceID: UUID) {
         if self.deviceID == deviceID, self.client?.sharesAuthorization(with: client) == true {

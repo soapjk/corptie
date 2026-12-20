@@ -108,10 +108,10 @@ final class PadConnection {
             sessionID: sessionID, taskID: taskID, projectID: projectID)
     }
     enum CloudAccountState: Equatable {
-        case signedOut, restoring, authenticated, temporarilyUnavailable
+        case signedOut, restoring, credentialAvailable, authenticated, temporarilyUnavailable
         case storageUnavailable, reauthenticationRequired
         var hasSavedCredential: Bool {
-            self == .restoring || self == .authenticated || self == .temporarilyUnavailable
+            self == .restoring || self == .credentialAvailable || self == .authenticated || self == .temporarilyUnavailable
         }
     }
     struct CloudAuthDependencies {
@@ -295,10 +295,72 @@ final class PadConnection {
         }
     }
     var cloudNotice = ""
-    var cloudDevices: [CloudDevice] = []
+    var cloudDevices: [CloudDevice] = [] {
+        didSet {
+            let current = cloudCurrentDeviceID
+            availableCloudMacs = cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil && $0.id != current }
+            if let failedCloudTarget {
+                self.failedCloudTarget = availableCloudMacs.first { $0.id == failedCloudTarget.id }
+            }
+            if let hostLink, !availableCloudMacs.contains(where: { $0.id == hostLink.registrationID }) {
+                self.hostLink = nil
+            }
+            prepareAccountDirectory()
+        }
+    }
     private(set) var accountDirectory: AccountDirectoryState = .pending
-    var availableCloudMacs: [CloudDevice] {
-        cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil && $0.id != cloudCurrentDeviceID }
+    private(set) var accountDeviceDirectory = AccountDeviceDirectory.empty
+    private(set) var availableCloudMacs: [CloudDevice] = []
+    private(set) var failedCloudTarget: CloudDevice?
+
+    // A display association can only come from the authenticated target and its grant.
+    // A saved address or the phone's device ID cannot identify a Mac registration.
+    struct CloudHostLink {
+        let registrationID: UUID
+        let serverID: String
+        let certificate: String
+        let generation: UUID
+
+        func matches(_ credentials: DeviceCredentials, generation: UUID) -> Bool {
+            self.generation == generation && !certificate.isEmpty && certificate == credentials.certificate
+                && PadWorkspaceDevice.key(serverID) == PadWorkspaceDevice.key(credentials.serverId)
+        }
+    }
+    @ObservationIgnored private var hostLink: CloudHostLink?
+    private var preferredRegistrationID: UUID? {
+        didSet {
+            if oldValue != preferredRegistrationID { prepareAccountDirectory() }
+        }
+    }
+
+    private func prepareAccountDirectory() {
+        accountDeviceDirectory = .prepare(cloudDevices, current: cloudCurrentDeviceID,
+                                          preferred: hostLink == nil ? nil : preferredRegistrationID)
+    }
+
+    func accountHostPresentation(realtimeConnected: Bool, hasInterrupted: Bool) -> AccountHostPresentation? {
+        guard connected else { return nil }
+        let viaCloud = cloudTargetMacID != nil
+        let route: DeviceConnectionRoute?
+        if relayHost != nil { route = .relay }
+        else if viaCloud { route = connectedThroughCloud ? .cloud : nil }
+        else if credentials?.serverId == serverID { route = .lan }
+        else { return nil }
+
+        let status = PadServerConnectionStatus.resolve(hasPairing: connected,
+            realtimeConnected: realtimeConnected && route != nil, hasInterrupted: hasInterrupted)
+        let state: DeviceConnectionState = status == .connected ? .online : (status == .connecting ? .connecting : .offline)
+        let registered = cloudSignedIn ? accountDeviceDirectory.preferred : nil
+        return AccountHostPresentation(name: relayHost?.name ?? connectedCloudMacName ?? address,
+            registrationID: registered, route: route, state: state)
+    }
+
+    var targetNotice: String? {
+        failedCloudTarget.map { "暂时无法连接「\($0.displayName)」。" }
+    }
+
+    var canSelectCloudMac: Bool {
+        cloudAccountState == .authenticated && accountDirectory == .ready && !AccountProfileStore.shared.requiresProfileLogin
     }
     private(set) var cloudAccountState: CloudAccountState = .signedOut
     var cloudSignedIn: Bool { cloudAccountState.hasSavedCredential }
@@ -317,10 +379,11 @@ final class PadConnection {
     var cloudAccountStatus: String {
         switch cloudAccountState {
         case .signedOut: return "尚未登录 Corptie Cloud"
-        case .restoring: return "账号凭据已保存，正在恢复连接…"
+        case .restoring: return "正在恢复登录…"
+        case .credentialAvailable: return "登录信息已保留"
         case .authenticated: return "已登录 Corptie Cloud"
-        case .temporarilyUnavailable: return "账号凭据已保存，Cloud 暂时无法连接"
-        case .storageUnavailable: return "暂时无法读取账号凭据，请重试"
+        case .temporarilyUnavailable: return "暂时无法验证登录状态"
+        case .storageUnavailable: return cloudCredentialNeedsSave ? "暂时无法保存登录信息" : "暂时无法读取登录信息"
         case .reauthenticationRequired: return "登录已失效，请重新登录"
         }
     }
@@ -809,34 +872,40 @@ final class PadConnection {
             cloudCredentialNeedsSave = false
             cloudAccountState = .authenticated
             if !connected { UserDefaults.standard.set("cloud", forKey: "connectionMode") }
-            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return }
-            let macs = cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
+            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return false }
             if let priorTarget {
-                guard let mac = macs.first(where: { $0.id == priorTarget }) else {
+                guard let mac = availableCloudMacs.first(where: { $0.id == priorTarget }) else {
                     retireCloudMac(priorTarget)
                     cloudNotice = "当前账号无法访问原主机，请重新选择设备。"
-                    return
+                    return false
                 }
-                try await connectCloudImpl(to: mac)
-                cloudNotice = ""
-            } else if connected {
-                cloudNotice = "已登录 Corptie Cloud。"
-            } else if macs.count == 1 {
-                try await connectCloudImpl(to: macs[0])
-                cloudNotice = "已自动连接 \(macs[0].displayName)。"
-            } else {
-                cloudNotice = macs.isEmpty
-                    ? "已登录 Corptie Cloud；请先在 Mac 上登录并开启远程连接。"
-                    : "已登录 Corptie Cloud。请选择要连接的 Mac。"
+                return await connectTarget(to: mac)
             }
+            if !connected, availableCloudMacs.count == 1 {
+                return await connectTarget(to: availableCloudMacs[0])
+            }
+            return true
         }
     }
 
     @discardableResult
     func connectCloud(to mac: CloudDevice) async -> Bool {
-        await performCloud {
+        guard canSelectCloudMac, availableCloudMacs.contains(where: { $0.id == mac.id }) else { return false }
+        return await performCloud { await connectTarget(to: mac) }
+    }
+
+    private func connectTarget(to mac: CloudDevice) async -> Bool {
+        let auth = cloudAuthGeneration
+        let transport = connectionGeneration
+        do {
             try await connectCloudImpl(to: mac)
-            cloudNotice = "已连接 \(mac.displayName)。"
+            guard auth == cloudAuthGeneration, connectedThroughCloud, connectedCloudMacID == mac.id else { return false }
+            failedCloudTarget = nil
+            return true
+        } catch {
+            guard transport == connectionGeneration, cloudAccountState == .authenticated else { return false }
+            handleCloudFailure(error, stage: .target(mac), generation: auth)
+            return false
         }
     }
 
@@ -845,43 +914,34 @@ final class PadConnection {
               let mac = cloudDevices.first(where: { $0.id == macID && $0.revokedAt == nil }) else { return }
         busy = true
         defer { busy = false }
+        // Realtime recovery owns transient interruption feedback in the Work column.
         do {
             try await connectCloudImpl(to: mac)
-            cloudNotice = ""
-        } catch is CancellationError {
-        } catch {
-            cloudNotice = "账号仍已登录，但与 Mac 的实时连接中断，正在重试。"
-        }
+            failedCloudTarget = nil
+        } catch { return }
     }
 
     func refreshCloudDevices() async {
         await performCloud {
             let configuration = try Self.cloudConfiguration()
             let credential = try await validCloudCredential(configuration)
-            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return }
-            cloudAccountState = .authenticated
-            cloudNotice = cloudDevices.contains { $0.kind == .mac && $0.revokedAt == nil }
-                ? "设备列表已更新，请选择要连接的 Mac。"
-                : "已登录 Corptie Cloud；还没有可连接的 Mac。"
+            return try await registerCloudDeviceAndRefresh(credential, configuration: configuration)
         }
     }
 
     @discardableResult
-    private func performCloud(_ operation: () async throws -> Void) async -> Bool {
+    private func performCloud(_ operation: () async throws -> Bool) async -> Bool {
         guard !busy else { return false }
         busy = true
         cloudNotice = ""
         defer { busy = false }
         do {
-            try await operation()
-            return true
+            return try await operation()
         } catch is CancellationError {
             return false
         } catch {
-            recordCloudAuthFailure(error)
-            cloudNotice = cloudSignedIn
-                ? "账号已登录，但连接 Mac 或同步设备失败：\(Self.explainCloudSignIn(error))"
-                : Self.explainCloudSignIn(error)
+            // Directory and transport failures have already been handled at their source.
+            if !cloudAccountNeedsRecovery && !cloudNeedsLogin { cloudNotice = Self.explainCloudSignIn(error) }
             return false
         }
     }
@@ -891,7 +951,8 @@ final class PadConnection {
     func revokeCloudDevice(_ device: CloudDevice,
         verifyAccount: (@MainActor (CloudOAuthConfiguration) async throws -> CloudDeviceClient)? = nil) async {
         guard !busy else { cloudNotice = "连接操作正在进行，请稍后再次移除设备。"; return }
-        guard device.revokedAt == nil,
+        guard !AccountProfileStore.shared.requiresProfileLogin, device.revokedAt == nil,
+              cloudDevices.contains(where: { $0.id == device.id && $0.revokedAt == nil }),
               device.id != cloudCurrentDeviceID else { return }
         let generation = cloudAuthGeneration
         busy = true
@@ -901,7 +962,7 @@ final class PadConnection {
             let configuration = try Self.cloudConfiguration()
             let credential = try await validCloudCredential(configuration)
             guard generation == cloudAuthGeneration else { return }
-            let client = try CloudDeviceClient(
+            let client = try cloudAuthDependencies?.deviceClient ?? CloudDeviceClient(
                 endpoint: configuration.endpoint,
                 accessToken: credential.tokens.accessToken
             )
@@ -954,6 +1015,9 @@ final class PadConnection {
     }
 
     private func retireCloudMac(_ macID: UUID) {
+        if hostLink?.registrationID == macID { hostLink = nil }
+        if preferredRegistrationID == macID { preferredRegistrationID = nil }
+        if failedCloudTarget?.id == macID { failedCloudTarget = nil }
         if UserDefaults.standard.string(forKey: "cloudMacID").flatMap(UUID.init(uuidString:)) == macID {
             UserDefaults.standard.removeObject(forKey: "cloudMacID")
         }
@@ -992,17 +1056,17 @@ final class PadConnection {
         guard authGeneration == cloudAuthGeneration, expectedConnectionGeneration == connectionGeneration else {
             throw CancellationError()
         }
-        let key = try CloudRelayDeviceKey(rawRepresentation: credential.identity.privateKey)
-        let channel = try await CloudRelayMobileChannel.connect(
-            cloudEndpoint: configuration.endpoint,
-            accessToken: credential.tokens.accessToken,
-            deviceID: credential.identity.id,
-            targetMacID: mac.id,
-            deviceKey: key
-        )
-        let relay = CloudRelayHTTPClient(
-            endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), channel: channel
-        )
+        let relay: CloudRelayHTTPClient
+        if let relayFactory {
+            relay = try await relayFactory(mac.id)
+        } else {
+            let key = try CloudRelayDeviceKey(rawRepresentation: credential.identity.privateKey)
+            let channel = try await CloudRelayMobileChannel.connect(
+                cloudEndpoint: configuration.endpoint, accessToken: credential.tokens.accessToken,
+                deviceID: credential.identity.id, targetMacID: mac.id, deviceKey: key
+            )
+            relay = CloudRelayHTTPClient(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!), channel: channel)
+        }
         do {
             let transport = relay.transport()
             let api = ClientDeviceConnectionAPI(transport: transport)
@@ -1035,6 +1099,10 @@ final class PadConnection {
             connectedCloudMacID = mac.id
             connectedCloudMacName = mac.displayName
             PadPairedHosts.shared.updateIcon(mac.deviceIcon, for: grant.serverId)
+            hostLink = CloudHostLink(registrationID: mac.id, serverID: grant.serverId,
+                                     certificate: grant.certificate, generation: authGeneration)
+            preferredRegistrationID = mac.id
+            failedCloudTarget = nil
             notice = ""
             recoveryBlockedMessage = nil
             recoveryRevision += 1
@@ -1100,6 +1168,12 @@ final class PadConnection {
 
     func restoreCloudConnection() async {
         let generation = cloudAuthGeneration
+        let previous = cloudAccountState
+        defer {
+            if generation == cloudAuthGeneration, cloudAccountState == .restoring {
+                cloudAccountState = previous
+            }
+        }
         do {
             let configuration = try Self.cloudConfiguration()
             let loaded = cloudCredential == nil ? try await loadCloudCredential(configuration) : cloudCredential
@@ -1117,25 +1191,23 @@ final class PadConnection {
             let credential = try await validCloudCredential(configuration)
             try Task.checkCancellation()
             guard generation == cloudAuthGeneration else { return }
-            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else { return }
+            guard try await registerCloudDeviceAndRefresh(credential, configuration: configuration) else {
+                if previous == .authenticated, cloudAccountState == .credentialAvailable {
+                    cloudAccountState = .authenticated
+                }
+                return
+            }
+            cloudNotice = ""
             if !connected, UserDefaults.standard.string(forKey: "connectionMode") == "cloud" {
-                let macs = cloudDevices.filter { $0.kind == .mac && $0.revokedAt == nil }
                 let remembered = UserDefaults.standard.string(forKey: "cloudMacID").flatMap(UUID.init(uuidString:))
-                if let mac = macs.first(where: { $0.id == remembered }) ?? (macs.count == 1 ? macs[0] : nil) {
-                    try await connectCloudImpl(to: mac)
+                if let mac = availableCloudMacs.first(where: { $0.id == remembered })
+                    ?? (availableCloudMacs.count == 1 ? availableCloudMacs[0] : nil) {
+                    _ = await connectTarget(to: mac)
                 }
             }
-            try Task.checkCancellation()
-            guard generation == cloudAuthGeneration else { return }
-            cloudAccountState = .authenticated
-            cloudNotice = ""
-        } catch is CancellationError { }
-        catch {
-            guard generation == cloudAuthGeneration else { return }
-            recordCloudAuthFailure(error)
-            cloudNotice = cloudSignedIn
-                ? "账号已登录，但同步设备失败：\(Self.explainCloudSignIn(error))"
-                : Self.explainCloudSignIn(error)
+        } catch {
+            guard !cloudNeedsLogin, ![.temporarilyUnavailable, .storageUnavailable].contains(cloudAccountState) else { return }
+            handleCloudFailure(error, stage: cloudCredential == nil ? .credentialStorage : .authentication, generation: generation)
         }
     }
 
@@ -1146,10 +1218,42 @@ final class PadConnection {
 
     private func resetCloudAuthGeneration() {
         cloudAuthGeneration = UUID()
+        hostLink = nil
+        preferredRegistrationID = nil
+        failedCloudTarget = nil
         verifiedRemoval = nil
         removedCloudDeviceIDs.removeAll()
         cloudTokenRefreshTask?.task.cancel()
         cloudTokenRefreshTask = nil
+    }
+
+    private enum CloudFailureStage {
+        case credentialStorage, authentication, directory, target(CloudDevice)
+    }
+
+    private func handleCloudFailure(_ error: Error, stage: CloudFailureStage, generation: UUID) {
+        guard generation == cloudAuthGeneration, !Task.isCancelled, !(error is CancellationError),
+              (error as? URLError)?.code != .cancelled else { return }
+        switch stage {
+        case .credentialStorage:
+            cloudAccountState = .storageUnavailable
+            Self.recoveryLog.error("Cloud credential storage: \(ConnectionDiagnostic.failure(error), privacy: .public)")
+        case .authentication:
+            recordCloudAuthFailure(error)
+        case .directory:
+            if !additionalHost, (error as? ClientServiceFailure)?.statusCode == 401
+                || error as? ClientConnectionError == .httpStatus(401) {
+                recordCloudAuthFailure(ClientConnectionError.invalidCredential)
+                return
+            }
+            accountDirectory = .unavailable
+            if cloudAccountState == .restoring { cloudAccountState = .credentialAvailable }
+            Self.recoveryLog.error("Cloud directory: \(ConnectionDiagnostic.failure(error), privacy: .public)")
+        case .target(let mac):
+            guard !removedCloudDeviceIDs.contains(mac.id) else { return }
+            failedCloudTarget = mac
+            Self.recoveryLog.error("Cloud target: \(ConnectionDiagnostic.failure(error), privacy: .public)")
+        }
     }
 
     private func recordCloudAuthFailure(_ error: Error) {
@@ -1239,7 +1343,8 @@ final class PadConnection {
         defer { if cloudTokenRefreshTask?.id == id { cloudTokenRefreshTask = nil } }
         do { return try await task.value }
         catch {
-            if generation == cloudAuthGeneration && !(error is CancellationError) { recordCloudAuthFailure(error) }
+            handleCloudFailure(error, stage: cloudCredentialNeedsSave ? .credentialStorage : .authentication,
+                               generation: generation)
             throw error
         }
     }
@@ -1248,7 +1353,10 @@ final class PadConnection {
         guard !additionalHost else { return }
         accountDirectory = .pending
         profileDeviceID = nil
+        hostLink = nil
+        failedCloudTarget = nil
         cloudDevices = []
+        preferredRegistrationID = nil
         AccountProfileStore.shared.disconnect()
     }
 
@@ -1273,7 +1381,9 @@ final class PadConnection {
                 AccountProfileStore.shared.refresh()
             }
         } catch {
-            if generation == cloudAuthGeneration { recordCloudAuthFailure(error) }
+            if !cloudAccountNeedsRecovery && !cloudNeedsLogin {
+                handleCloudFailure(error, stage: .authentication, generation: generation)
+            }
         }
     }
 
@@ -1314,12 +1424,8 @@ final class PadConnection {
             throw CancellationError()
         } catch {
             guard generation == cloudAuthGeneration else { throw CancellationError() }
-            accountDirectory = .unavailable
-            if !additionalHost, (error as? ClientServiceFailure)?.statusCode == 401
-                || error as? ClientConnectionError == .httpStatus(401) {
-                throw ClientConnectionError.invalidCredential
-            }
-            throw error
+            handleCloudFailure(error, stage: .directory, generation: generation)
+            return false
         }
         try Task.checkCancellation()
         guard generation == cloudAuthGeneration, cloudCredential?.identity.id == credential.identity.id else {
@@ -1330,9 +1436,10 @@ final class PadConnection {
             if let list { cloudDevices = list.filter { !removedCloudDeviceIDs.contains($0.id) } }
             accountDirectory = .registrationRequiresLogin
             cloudAccountState = .authenticated
-            cloudNotice = "请在“我的账号”中重新登录以登记本机。"
+            cloudNotice = ""
             return false
         case .registered(let list):
+            cloudAccountState = .authenticated
             accountDirectory = .ready
             cloudDevices = list.filter { !removedCloudDeviceIDs.contains($0.id) }
             return true
@@ -1432,6 +1539,13 @@ final class PadConnection {
             cloudClient = nil; cloudTargetMacID = nil
             connectedCloudMacID = nil; connectedCloudMacName = nil
             endpoint = candidateEndpoint; credentials = saved
+            if let hostLink, hostLink.matches(saved, generation: cloudAuthGeneration) {
+                preferredRegistrationID = hostLink.registrationID
+            } else {
+                hostLink = nil
+                preferredRegistrationID = nil
+            }
+            failedCloudTarget = nil
             cachedTransport = candidate; cachedToken = saved.accessToken
             recoveryBlockedMessage = nil
             remember(candidateEndpoint)
@@ -1648,6 +1762,8 @@ final class PadConnection {
         cloudClient = nil
         connectedCloudMacID = nil
         connectedCloudMacName = nil
+        preferredRegistrationID = nil
+        failedCloudTarget = nil
         endpoint = nil
         claim = nil
         notice = "现在已经断开连接。配对凭据保留在钥匙串中，可点击连接重新连接 Mac。"

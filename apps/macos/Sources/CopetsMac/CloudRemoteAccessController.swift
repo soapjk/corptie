@@ -83,9 +83,19 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
     @Published private(set) var connected = false
     @Published private(set) var busy = false
     @Published private(set) var restoring = false
-    @Published private(set) var devices: [CloudDevice] = []
+    @Published private(set) var devices: [CloudDevice] = [] {
+        didSet { prepareAccountDirectory() }
+    }
+    private(set) var accountDeviceDirectory = AccountDeviceDirectory.empty
+    private func prepareAccountDirectory() {
+        accountDeviceDirectory = .prepare(devices, current: currentDeviceID, preferred: nil)
+    }
     @Published private(set) var accountDirectory: AccountDirectoryState = .pending
-    @Published private(set) var currentDeviceID: UUID?
+    @Published private(set) var currentDeviceID: UUID? {
+        didSet {
+            if oldValue != currentDeviceID { prepareAccountDirectory() }
+        }
+    }
     @Published private(set) var status = "尚未登录 Corptie Cloud"
 
     private let vault = MacCredentialServices.store

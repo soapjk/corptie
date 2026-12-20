@@ -110,18 +110,19 @@ struct GlobalDeviceSelectorTests {
     @Test func accountOverviewPrioritizesTheCurrentAndConnectedDevicesOnlyOnce() throws {
         let devices = try (1...5).map { index in
             let json = """
-            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","displayName":"Mac","deviceIcon":"mac-mini",
+            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","deviceIcon":"mac-mini","displayName":"Mac \(index)",
              "publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,
              "createdAt":0,"updatedAt":0,"lastSeenAt":0}
             """
             return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
         }
-        let preview = CorptieAccountView.preview(devices, current: devices[4].id, connected: devices[3].id)
-        #expect(preview.first?.deviceIcon == .macMini)
-        #expect(preview == [devices[4], devices[3], devices[0]])
-        let same = CorptieAccountView.preview(devices, current: devices[1].id, connected: devices[1].id)
-        #expect(same == [devices[1], devices[0], devices[2]])
-        #expect(CorptieAccountView.preview([], current: nil, connected: nil).isEmpty)
+        let directory = AccountDeviceDirectory.prepare(devices, current: devices[4].id, preferred: devices[3].id)
+        #expect(directory.preview.first?.primary.deviceIcon == .macMini)
+        #expect(directory.preview.map(\.primary) == [devices[4], devices[3], devices[0]])
+        #expect(directory.groups.prefix(3).map(\.id) == directory.preview.map(\.id))
+        let same = AccountDeviceDirectory.prepare(devices, current: devices[1].id, preferred: devices[1].id)
+        #expect(same.preview.map(\.primary) == [devices[1], devices[0], devices[2]])
+        #expect(AccountDeviceDirectory.empty.preview.isEmpty)
     }
 
     @Test func sameNameIsOneDisplayGroupButEachLiveAuthorizationStaysAddressable() throws {
@@ -141,6 +142,11 @@ struct GlobalDeviceSelectorTests {
         #expect(groups[0].registrations == [current, older])
         #expect(groups[0].status(current: current.id, connected: nil) == "本机 · 2 条同名登记")
         #expect(groups[1].registrations == [phone])
+        let directory = AccountDeviceDirectory.prepare(devices, current: phone.id, preferred: current.id)
+        #expect(directory.registrationCount == 4)
+        #expect(directory.groups.count == 3)
+        #expect(directory.preview.map(\.id) == [phone.id, current.id, studio.id])
+        #expect(directory.groups[1].registrations == [current, older])
         let remote = CloudRegistrationGroup.groups(devices, current: phone.id, connected: current.id)
         #expect(remote[0].registrations == [current, older])
         #expect(remote[0].status(current: phone.id, connected: current.id) == "当前连接 · 2 条同名登记")
@@ -149,14 +155,35 @@ struct GlobalDeviceSelectorTests {
         #expect(retained.first?.registrations == [current])
     }
 
+    @Test func activeRouteMatchesOnlyTheVerifiedRegistration() throws {
+        let id = UUID()
+        let json = """
+        {"id":"\(id)","kind":"mac","displayName":"Mac","publicKeyAlgorithm":"X25519",
+         "publicKey":"key","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0}
+        """
+        let mac = try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
+        let directory = AccountDeviceDirectory.prepare([mac], current: nil, preferred: id)
+        let lan = AccountHostPresentation(name: "Mac", registrationID: id, route: .lan, state: .online)
+        let other = AccountHostPresentation(name: "Mac", registrationID: UUID(), route: .cloud, state: .online)
+        let paused = AccountHostPresentation(name: "Mac", registrationID: id, route: nil, state: .offline)
+        #expect(directory.includes(lan) && !directory.includes(other))
+        #expect(!AccountDeviceDirectory.empty.includes(lan))
+        #expect(directory.groups[0].status(current: nil, connected: lan.connectedID, route: lan.route) == "当前连接 · 局域网")
+        #expect(paused.connectedID == nil)
+        #expect(AccountDirectoryState.unavailable.message(hasRecords: true)?.contains("上次") == true)
+        #expect(AccountDirectoryState.ready.message(hasRecords: false) != nil)
+        #expect(AccountDirectoryState.ready.message(hasRecords: true) == nil)
+    }
+
     @Test func hostSignaturesSupportGuestRecoveryAndAuthorizedViews() {
         _ = AccountIdentityLabel(signedIn: false, style: .phoneWorkbench)
         _ = AccountIdentityLabel(signedIn: true, style: .desktopWorkbench, needsLogin: true)
         _ = AccountIdentityLabel(signedIn: false, style: .settings)
         _ = GlobalDeviceSelector(devices: devices, selection: .constant(["local"]), diameter: 46, refresh: {})
-        _ = CorptieAccountView(signedIn: true, busy: false, devices: [], currentDeviceID: UUID(),
-            connectedDeviceID: nil, signIn: {}, signOut: {}, manageDevices: {})
-        _ = CorptieAccountView(signedIn: false, busy: true, devices: [], currentDeviceID: nil,
-            connectedDeviceID: UUID(), signIn: {}, signOut: {}, manageDevices: {}, notice: "重试", retry: {})
+        _ = CorptieAccountView(signedIn: true, busy: false, directory: .empty,
+            signIn: {}, signOut: {}, manageDevices: {})
+        _ = CorptieAccountView(signedIn: false, busy: true, directory: .empty,
+            host: .init(name: "Office", registrationID: nil, route: .lan, state: .online),
+            signIn: {}, signOut: {}, manageDevices: {}, notice: "重试", retry: {})
     }
 }

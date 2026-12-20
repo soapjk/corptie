@@ -50,6 +50,130 @@ struct PadCloudAccountRecoveryTests {
         }
     }
 
+    private func directoryConnection() throws -> PadConnection {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AccountDirectoryProtocol.self]
+        let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "fixture", configuration: configuration)
+        let credential = try CloudCredential(tokens: JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
+            #"{"accessToken":"fixture","refreshToken":"test","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
+            identity: saved().identity)
+        let local = DeviceCredentials(certificate: "A", serverId: "work", deviceId: "phone",
+            accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
+        let transport = BackendTransport(endpoint: endpoint, data: { _ in throw CancellationError() },
+                                         bytes: { _ in throw CancellationError() })
+        let connection = PadConnection(transportOverride: transport, relayFactory: { _ in
+            throw URLError(.cannotConnectToHost)
+        }, credentials: local, cloudAuthDependencies: .init(load: { _ in credential },
+            save: { _, _ in Issue.record("Unexpected save") }, refresh: { _, _ in throw CancellationError() },
+            deviceClient: client))
+        connection.serverID = "work"
+        connection.address = "192.0.2.1"
+        connection.connected = true
+        AccountDirectoryProtocol.listStatus = 200
+        return connection
+    }
+
+    @Test func targetFailurePreservesAuthenticatedAccountAndDirectory() async throws {
+        let connection = try directoryConnection()
+        defer { AccountProfileStore.shared.disconnect() }
+        await connection.restoreCloudConnection()
+        let target = try #require(connection.availableCloudMacs.last)
+        let success = await connection.connectCloud(to: target)
+        #expect(!success)
+        #expect(connection.cloudAccountState == .authenticated)
+        #expect(connection.accountDirectory == .ready)
+        #expect(connection.accountNotice == nil)
+        #expect(connection.failedCloudTarget?.id == target.id)
+        #expect(connection.accountDeviceDirectory.registrationCount == 2)
+        #expect(connection.hasIndependentLANPairing)
+        let host = connection.accountHostPresentation(realtimeConnected: true, hasInterrupted: false)
+        #expect(host?.route == .lan && host?.registrationID == nil)
+        #expect(host?.status == "当前连接 · 局域网")
+    }
+
+    @Test func directoryFailureDoesNotReachTargetOrEraseCurrentList() async throws {
+        let connection = try directoryConnection()
+        defer { AccountProfileStore.shared.disconnect() }
+        await connection.restoreCloudConnection()
+        let before = connection.cloudDevices
+        #expect(before.count == 2)
+        AccountDirectoryProtocol.listStatus = 503
+        await connection.refreshCloudDevices()
+        #expect(connection.accountDirectory == .unavailable)
+        #expect(connection.cloudAccountState == .authenticated && !connection.cloudAccountNeedsRecovery)
+        #expect(connection.cloudDevices == before)
+        #expect(connection.accountDeviceDirectory.registrationCount == 2)
+        #expect(connection.failedCloudTarget == nil && !connection.canSelectCloudMac)
+        AccountDirectoryProtocol.listStatus = 200
+        await connection.refreshCloudDevices()
+        #expect(connection.accountDirectory == .ready && connection.hasIndependentLANPairing)
+    }
+
+    @Test func coldDirectoryFailureEndsRestoringWithSavedCredential() async throws {
+        let connection = try directoryConnection()
+        defer { AccountProfileStore.shared.disconnect() }
+        AccountDirectoryProtocol.listStatus = 503
+        await connection.restoreCloudConnection()
+        #expect(connection.cloudAccountState == .credentialAvailable && connection.cloudSignedIn)
+        #expect(connection.accountDirectory == .unavailable && connection.accountNotice == nil)
+        #expect(!connection.canSelectCloudMac)
+        AccountDirectoryProtocol.listStatus = 200
+        await connection.refreshCloudDevices()
+        #expect(connection.cloudAccountState == .authenticated)
+        AccountDirectoryProtocol.listStatus = 401
+        await connection.refreshCloudDevices()
+        #expect(connection.cloudNeedsLogin && connection.accountDeviceDirectory.registrationCount == 0)
+        #expect(connection.hasIndependentLANPairing)
+    }
+
+    @Test func revokedRegistrationCannotReturnAfterLateRefresh() async throws {
+        let connection = try directoryConnection()
+        defer { AccountProfileStore.shared.disconnect() }
+        await connection.restoreCloudConnection()
+        let first = try #require(connection.cloudDevices.first)
+        let second = try #require(connection.cloudDevices.last)
+        #expect(first.displayName == second.displayName && first.id != second.id)
+        AccountDirectoryProtocol.listStatus = 503
+        await connection.revokeCloudDevice(second)
+        #expect(connection.accountDirectory == .unavailable)
+        #expect(connection.cloudDevices == [first] && connection.hasIndependentLANPairing)
+        AccountDirectoryProtocol.listStatus = 200
+        await connection.refreshCloudDevices()
+        #expect(connection.cloudDevices == [first] && connection.accountDeviceDirectory.registrationCount == 1)
+        let reconnected = await connection.connectCloud(to: second)
+        #expect(!reconnected && connection.failedCloudTarget == nil)
+    }
+
+    @Test func lanDisplayRequiresVerifiedHostBinding() {
+        let generation = UUID()
+        let link = PadConnection.CloudHostLink(registrationID: UUID(), serverID: "work",
+                                               certificate: "A", generation: generation)
+        func saved(_ server: String, _ certificate: String?) -> DeviceCredentials {
+            DeviceCredentials(certificate: certificate, serverId: server, deviceId: "phone",
+                              accessToken: "", refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
+        }
+        #expect(link.matches(saved("work", "A"), generation: generation))
+        #expect(!link.matches(saved("other", "A"), generation: generation))
+        #expect(!link.matches(saved("work", "B"), generation: generation))
+        #expect(!link.matches(saved("work", nil), generation: generation))
+        #expect(!link.matches(saved("work", "A"), generation: UUID()))
+    }
+
+    @Test func interruptedCloudDoesNotBecomeLAN() throws {
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw CancellationError() }, bytes: { _ in throw CancellationError() })
+        let grant = DeviceCredentials(serverId: "work", deviceId: "phone", accessToken: "",
+                                      refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
+        let connection = PadConnection(transportOverride: transport, cloudTargetMacID: UUID(), credentials: grant)
+        connection.serverID = "work"
+        connection.connected = true
+        let host = try #require(connection.accountHostPresentation(realtimeConnected: true, hasInterrupted: true))
+        #expect(host.route == nil && host.connectedID == nil && host.state == .offline)
+        connection.disconnect()
+        #expect(connection.accountHostPresentation(realtimeConnected: true, hasInterrupted: false) == nil)
+    }
+
     private func saved() throws -> CloudCredential {
         CloudCredential(tokens: try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
             #"{"accessToken":"test-access","refreshToken":"test-refresh","tokenType":"Bearer","expiresAt":-10000000000,"scope":"openid"}"#.utf8)),
@@ -223,6 +347,45 @@ struct PadCloudAccountRecoveryTests {
         #expect(refreshes == 1)
         #expect(saves == 2)
     }
+}
+
+private final class AccountDirectoryProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var listStatus = 200
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let date = "2026-10-03T00:00:00Z"
+        func device(_ index: Int, revoked: Bool = false) -> String {
+            """
+            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","displayName":"Studio",
+             "publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,"createdAt":"\(date)",
+             "updatedAt":"\(date)","lastSeenAt":"\(date)","revokedAt":\(revoked ? "\"\(date)\"" : "null")}
+            """
+        }
+        var status = 200
+        let body: String
+        switch request.httpMethod {
+        case "POST": body = "{\"device\":\(device(1))}"
+        case "DELETE":
+            guard request.url?.lastPathComponent == "00000000-0000-0000-0000-000000000002" else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            body = "{\"device\":\(device(2, revoked: true))}"
+        default:
+            if request.url?.path == "/v1/account" {
+                body = #"{"sub":"account","name":"Test"}"#
+            } else {
+                status = Self.listStatus
+                body = status == 200 ? "{\"devices\":[\(device(1)),\(device(2))]}" : #"{"code":"LIST_FAILED"}"#
+            }
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
+            httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
 
 private final class BoundDeviceProtocol: URLProtocol, @unchecked Sendable {
