@@ -66,6 +66,31 @@ struct GlobalDeviceSelectorTests {
         #expect(CorptieAccountView.preview([], current: nil, connected: nil).isEmpty)
     }
 
+    @Test func sameNameIsOneDisplayGroupButEachLiveAuthorizationStaysAddressable() throws {
+        func make(_ kind: String = "mac", name: String = "Mac mini", revoked: Bool = false) throws -> CloudDevice {
+            let json = """
+            {"id":"\(UUID())","kind":"\(kind)","displayName":"\(name)","publicKeyAlgorithm":"X25519",
+             "publicKey":"\(UUID())","authEpoch":1,"createdAt":0,"updatedAt":0,"lastSeenAt":0,
+             "revokedAt":\(revoked ? "1" : "null")}
+            """
+            return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
+        }
+        let older = try make(), current = try make(), revoked = try make(revoked: true)
+        let phone = try make("mobile"), studio = try make(name: "Studio")
+        let devices = [revoked, older, phone, current, older, studio]
+        let groups = CloudRegistrationGroup.groups(devices, current: current.id, connected: nil)
+        #expect(groups.map(\.primary) == [current, phone, studio])
+        #expect(groups[0].registrations == [current, older])
+        #expect(groups[0].status(current: current.id, connected: nil) == "本机 · 2 条同名登记")
+        #expect(groups[1].registrations == [phone])
+        let remote = CloudRegistrationGroup.groups(devices, current: phone.id, connected: current.id)
+        #expect(remote[0].registrations == [current, older])
+        #expect(remote[0].status(current: phone.id, connected: current.id) == "当前连接 · 2 条同名登记")
+        #expect(CloudRegistrationGroup.groups([revoked], current: nil, connected: nil).isEmpty)
+        let retained = CloudRegistrationGroup.groups([revoked, current], current: nil, connected: nil)
+        #expect(retained.first?.registrations == [current])
+    }
+
     @Test func hostSignaturesSupportGuestRecoveryAndAuthorizedViews() {
         _ = AccountIdentityLabel(signedIn: false, style: .phoneWorkbench)
         _ = AccountIdentityLabel(signedIn: true, style: .desktopWorkbench, needsLogin: true)

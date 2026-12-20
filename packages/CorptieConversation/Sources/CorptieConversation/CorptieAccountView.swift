@@ -317,8 +317,9 @@ public struct CorptieAccountView: View {
     }
 
     private var deviceOverview: some View {
-        let active = requiresLogin ? [] : devices.filter { $0.revokedAt == nil }
-        let preview = Self.preview(active, current: currentDeviceID, connected: connectedDeviceID)
+        let groups = CloudRegistrationGroup.groups(requiresLogin ? [] : devices, current: currentDeviceID, connected: connectedDeviceID)
+        let registrationCount = groups.reduce(0) { $0 + $1.registrations.count }
+        let preview = Self.preview(groups.map(\.primary), current: currentDeviceID, connected: connectedDeviceID)
         let registrationBlocked = directoryState == .registrationRequiresLogin
         return Section {
             if !requiresLogin && registrationBlocked {
@@ -330,7 +331,7 @@ public struct CorptieAccountView: View {
                 }
             }
             if requiresLogin {
-                Text("无需登录也可管理局域网配对。").foregroundStyle(.secondary)
+                Text(connectedDeviceID == nil ? "无需登录也可管理局域网配对。" : "正在使用独立的设备连接，登录后可查看 Cloud 设备。").foregroundStyle(.secondary)
             } else if directoryState == .unavailable {
                 HStack {
                     Text("暂时无法加载设备。").foregroundStyle(.secondary)
@@ -339,22 +340,24 @@ public struct CorptieAccountView: View {
                         Button("重试", action: refreshDevices).buttonStyle(.corptieAction).disabled(busy)
                     }
                 }
-            } else if directoryState == .pending && active.isEmpty && retry == nil {
+            } else if directoryState == .pending && groups.isEmpty && retry == nil {
                 ProgressView("正在加载设备…")
-            } else if directoryState == .pending && active.isEmpty {
+            } else if directoryState == .pending && groups.isEmpty {
                 Text("恢复登录后可查看设备。").foregroundStyle(.secondary)
-            } else if active.isEmpty && !registrationBlocked {
+            } else if groups.isEmpty && !registrationBlocked {
                 Text("还没有登记设备。").foregroundStyle(.secondary)
             } else {
                 ForEach(preview) { device in
-                    let duplicate = active.contains { $0.id != device.id && $0.displayName == device.displayName }
+                    let count = groups.first { $0.id == device.id }?.registrations.count ?? 1
+                    let duplicate = groups.contains { $0.id != device.id && $0.primary.displayName == device.displayName }
                     let name = device.displayName + (duplicate ? " · " + String(device.id.uuidString.prefix(8)) : "")
                     let badge = device.id == currentDeviceID ? "本机" : (device.id == connectedDeviceID ? "当前连接" : nil)
                     let icon = device.kind == .mac ? "laptopcomputer" :
                         (device.formFactor == "tablet" ? "ipad" : (device.formFactor == "phone" ? "iphone" : "ipad.and.iphone"))
                     HStack(spacing: 12) {
                         Image(systemName: icon).font(.title2).frame(width: 32).accessibilityHidden(true)
-                        ConnectedDeviceRow(name, status: device.createdAt.formatted(date: .abbreviated, time: .omitted) + " 登记",
+                        ConnectedDeviceRow(name, status: count > 1 ? "\(count) 条同名登记" :
+                            device.createdAt.formatted(date: .abbreviated, time: .omitted) + " 登记",
                                            hasActions: false, badge: badge) { EmptyView() }
                     }.padding(.vertical, 4)
                 }
@@ -362,15 +365,15 @@ public struct CorptieAccountView: View {
         } header: {
             HStack {
                 Text(requiresLogin ? "设备接入" : "账号设备").font(.headline)
-                if !requiresLogin && (directoryState == .ready || (registrationBlocked && !active.isEmpty)) {
-                    Text("\(active.count)").foregroundStyle(.secondary)
+                if !requiresLogin && (directoryState == .ready || (registrationBlocked && !groups.isEmpty)) {
+                    Text("\(registrationCount) 条登记").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("管理设备", action: manageDevices).buttonStyle(.corptieLink)
             }
         } footer: {
-            if !active.isEmpty && (directoryState == .ready || registrationBlocked) {
-                Text(active.count > preview.count ? "仅显示前 3 台。可在“管理设备”中查看全部设备或撤销授权。" : "如果设备丢失，可在“管理设备”中撤销授权。")
+            if !groups.isEmpty && (directoryState == .ready || registrationBlocked) {
+                Text(groups.count > preview.count ? "仅显示前 3 组。可在“管理设备”中查看全部设备或撤销授权。" : "如果设备丢失，可在“管理设备”中撤销授权。")
             }
         }
     }

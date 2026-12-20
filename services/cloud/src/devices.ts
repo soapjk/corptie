@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomUUID, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
@@ -30,6 +30,23 @@ export interface CloudDevice {
 }
 
 export type RegisterDeviceInput = z.infer<typeof registerDeviceInputSchema>;
+
+export const deviceRequestSchema = registerDeviceInputSchema.extend({
+  renewal: z.discriminatedUnion("step", [
+    z.object({ step: z.literal("begin") }),
+    z.object({ step: z.literal("finish"), challengeId: z.uuid(), proof: z.string().length(44) })
+  ]).optional()
+});
+
+interface PendingRenewal {
+  accountId: string;
+  deviceId: string;
+  publicKey: string;
+  previousSession: string | null;
+  nextSession: string;
+  expiresAt: number;
+  expected: Buffer;
+}
 
 interface DeviceRow {
   id: string;
@@ -77,6 +94,8 @@ export class DeviceNotFoundError extends Error {
 }
 
 export class CloudDeviceService {
+  private readonly renewals = new Map<string, PendingRenewal>();
+
   constructor(
     private readonly database: DatabaseSync,
     private readonly now: () => Date = () => new Date()
@@ -89,15 +108,18 @@ export class CloudDeviceService {
     }
     const timestamp = this.now().toISOString();
     const existing = this.database.prepare(`
-      SELECT id, account_id, authorization_session_id FROM cloud_devices WHERE id = ? COLLATE NOCASE
+      SELECT id, account_id, authorization_session_id, kind, public_key FROM cloud_devices WHERE id = ? COLLATE NOCASE
     `).get(input.id) as
-      | { id: string; account_id: string; authorization_session_id: string | null }
+      | Pick<DeviceRow, "id" | "account_id" | "authorization_session_id" | "kind" | "public_key">
       | undefined;
     if (existing && existing.account_id !== accountId) {
       throw new DeviceConflictError("Device identifier is already registered to another account");
     }
     if (existing?.authorization_session_id && existing.authorization_session_id !== authorizationSessionId) {
       throw new DeviceConflictError("Device is bound to another authorization session");
+    }
+    if (existing && (existing.kind !== input.kind || existing.public_key !== input.publicKey)) {
+      throw new DeviceConflictError("Device registration does not match its original identity");
     }
     const storedId = existing?.id ?? input.id.toLowerCase();
     if (this.hasActiveDeviceForSession(authorizationSessionId, storedId)) {
@@ -112,11 +134,8 @@ export class CloudDeviceService {
         authorization_session_id, form_factor
       ) VALUES (?, ?, ?, ?, ?, ?, 'cloud_account', 1, ?, ?, ?, NULL, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        kind = excluded.kind,
         form_factor = excluded.form_factor,
         display_name = excluded.display_name,
-        public_key_algorithm = excluded.public_key_algorithm,
-        public_key = excluded.public_key,
         authorization_session_id = excluded.authorization_session_id,
         updated_at = excluded.updated_at,
         last_seen_at = excluded.last_seen_at
@@ -148,6 +167,78 @@ export class CloudDeviceService {
       SELECT 1 FROM cloud_devices
       WHERE authorization_session_id = ? AND revoked_at IS NULL AND id <> ? COLLATE NOCASE
     `).get(authorizationSessionId, excludingId));
+  }
+
+  // Only an interactive login may request a change of session. A normal
+  // registration (including background retries) never transfers a binding.
+  renew(accountId: string, sessionId: string, request: z.infer<typeof deviceRequestSchema>) {
+    const input = deviceRequestSchema.parse(request);
+    const step = input.renewal;
+    const row = this.database.prepare(`
+      SELECT * FROM cloud_devices WHERE account_id = ? AND id = ? COLLATE NOCASE AND revoked_at IS NULL
+    `).get(accountId, input.id) as DeviceRow | undefined;
+    if (!step || !sessionId || sessionId.length > 255 || !row
+        || row.kind !== input.kind || row.public_key !== input.publicKey || row.auth_source !== "cloud_account") {
+      throw new DeviceConflictError("Device cannot be renewed");
+    }
+    if (step.step === "begin" && row.authorization_session_id === sessionId) {
+      return { device: mapDevice(row), transferred: false };
+    }
+    const now = this.now();
+    if (step.step === "begin") {
+      const challengeId = randomUUID();
+      const ephemeral = generateKeyPairSync("x25519");
+      const key = Buffer.from(row.public_key, "base64");
+      if (key.length !== 32) throw new DeviceConflictError("Invalid device public key");
+      let shared: Buffer;
+      try {
+        const peer = createPublicKey({
+          format: "jwk", key: { kty: "OKP", crv: "X25519", x: key.toString("base64url") }
+        });
+        shared = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: peer });
+      } catch {
+        throw new DeviceConflictError("Invalid device public key");
+      }
+      const info = "corptie-cloud-renewal-v1\n" + row.id.toLowerCase();
+      const expected = Buffer.from(hkdfSync("sha256", shared, challengeId, info, 32));
+      for (const [id, item] of this.renewals) {
+        if (item.expiresAt <= now.getTime() || this.renewals.size >= 256) this.renewals.delete(id);
+      }
+      this.renewals.set(challengeId, {
+        accountId, deviceId: row.id, publicKey: row.public_key, previousSession: row.authorization_session_id,
+        nextSession: sessionId, expiresAt: now.getTime() + 60_000, expected
+      });
+      const publicKey = Buffer.from(ephemeral.publicKey.export({ format: "jwk" }).x!, "base64url").toString("base64");
+      return { challenge: { challengeId, publicKey } };
+    }
+
+    const pending = this.renewals.get(step.challengeId);
+    this.renewals.delete(step.challengeId);
+    const proof = Buffer.from(step.proof, "base64");
+    if (!pending || pending.expiresAt <= now.getTime() || pending.accountId !== accountId
+        || pending.deviceId !== row.id || pending.publicKey !== row.public_key
+        || pending.previousSession !== row.authorization_session_id || pending.nextSession !== sessionId
+        || proof.length !== pending.expected.length || !timingSafeEqual(proof, pending.expected)) {
+      throw new DeviceConflictError("Device renewal proof is invalid or expired");
+    }
+
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const changed = this.database.prepare(`
+        UPDATE cloud_devices SET authorization_session_id = ?, updated_at = ?, last_seen_at = ?
+        WHERE id = ? AND account_id = ? AND authorization_session_id IS ? AND revoked_at IS NULL
+          AND public_key = ? AND kind = ?
+          AND NOT EXISTS (SELECT 1 FROM cloud_devices WHERE authorization_session_id = ? AND revoked_at IS NULL)
+      `).run(sessionId, now.toISOString(), now.toISOString(), row.id, accountId,
+        pending.previousSession, pending.publicKey, row.kind, sessionId);
+      if (changed.changes !== 1) throw new DeviceConflictError("Device authorization changed");
+      if (pending.previousSession) this.revokeAuthorizationSession(accountId, pending.previousSession, now.toISOString());
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+    return { device: this.getForAccount(accountId, row.id)!, transferred: true };
   }
 
   listForAccount(accountId: string): CloudDevice[] {

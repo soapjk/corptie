@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync } from "node:crypto";
 import test from "node:test";
 import { openCloudDatabase } from "../src/database.js";
 import {
@@ -6,6 +7,71 @@ import {
   DeviceConflictError,
   createTestDeviceInput
 } from "../src/devices.js";
+
+test("a new session can only renew its own active registration with a fresh device proof", () => {
+  const database = openCloudDatabase(":memory:");
+  try {
+    let now = new Date("2026-12-20T00:00:00.000Z");
+    const service = new CloudDeviceService(database, () => now);
+    const keys = generateKeyPairSync("x25519");
+    const input = createTestDeviceInput({
+      kind: "mac", displayName: "Mac mini",
+      publicKey: Buffer.from(keys.publicKey.export({ format: "jwk" }).x!, "base64url").toString("base64")
+    });
+    const original = service.register("a", "old", input);
+    const other = service.register("a", "other", createTestDeviceInput({ kind: "mac", displayName: "Mac mini" }));
+    const begin = { ...input, renewal: { step: "begin" as const } };
+    const prove = (session: string) => {
+      const { challenge } = service.renew("a", session, begin);
+      assert.ok(challenge);
+      const key = createPublicKey({ format: "jwk", key: {
+        kty: "OKP", crv: "X25519", x: Buffer.from(challenge.publicKey, "base64").toString("base64url")
+      } });
+      const shared = diffieHellman({ privateKey: keys.privateKey, publicKey: key });
+      const proof = Buffer.from(hkdfSync("sha256", shared, challenge.challengeId,
+        "corptie-cloud-renewal-v1\n" + original.id, 32)).toString("base64");
+      return { ...input, renewal: { step: "finish" as const, challengeId: challenge.challengeId, proof } };
+    };
+    assert.equal(service.renew("a", "old", begin).transferred, false);
+    assert.throws(() => service.register("a", "new", input), DeviceConflictError);
+    assert.throws(() => service.register("a", "old", { ...input, publicKey: other.publicKey }), DeviceConflictError);
+    assert.throws(() => service.renew("b", "new", begin), DeviceConflictError);
+    assert.throws(() => service.renew("a", "new", { ...begin, kind: "mobile" }), DeviceConflictError);
+    assert.throws(() => service.renew("a", "new", { ...begin, publicKey: other.publicKey }), DeviceConflictError);
+    const invalid = prove("new");
+    invalid.renewal.proof = Buffer.alloc(32).toString("base64");
+    assert.throws(() => service.renew("a", "new", invalid), DeviceConflictError);
+    assert.throws(() => service.renew("a", "different", prove("new")), DeviceConflictError);
+    assert.throws(() => service.renew("a", "other", prove("other")), DeviceConflictError);
+    const expired = prove("new");
+    now = new Date(now.getTime() + 60_000);
+    assert.throws(() => service.renew("a", "new", expired), DeviceConflictError);
+    assert.equal(service.getAuthorizedForAccount("a", input.id, "old")?.id, original.id);
+
+    const race = prove("concurrent");
+    const valid = prove("new");
+    const renewed = service.renew("a", "new", valid);
+    assert.equal(renewed.transferred, true);
+    assert.equal(renewed.device?.id, original.id);
+    assert.equal(renewed.device?.createdAt, original.createdAt);
+    assert.equal(renewed.device?.publicKey, original.publicKey);
+    assert.equal(service.getAuthorizedForAccount("a", input.id, "old"), null);
+    assert.equal(service.getAuthorizedForAccount("a", input.id, "new")?.id, original.id);
+    assert.equal(service.getAuthorizedForAccount("a", other.id, "other")?.id, other.id);
+    assert.throws(() => service.renew("a", "new", valid), DeviceConflictError);
+    assert.throws(() => service.renew("a", "concurrent", race), DeviceConflictError);
+    assert.throws(() => service.register("a", "old", input), DeviceConflictError);
+    service.register("a", "new", { ...input, displayName: "Renamed" });
+    assert.equal(service.listForAccount("a").length, 2);
+    const late = prove("later");
+    service.revokeDevice("a", input.id);
+    assert.throws(() => service.renew("a", "later", late), DeviceConflictError);
+    assert.throws(() => service.renew("a", "later", begin), DeviceConflictError);
+    assert.equal(service.listForAccount("a").filter(d => !d.revokedAt).length, 1);
+  } finally {
+    database.close();
+  }
+});
 
 test("devices are account-isolated and cannot be claimed by another account", () => {
   const database = openCloudDatabase(":memory:");

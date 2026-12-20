@@ -1347,11 +1347,10 @@ private struct PadDeviceSettingsView: View {
         let candidates = connection.cloudDevices.filter {
             $0.revokedAt == nil && $0.id != connection.cloudCurrentDeviceID
         }
-        let counts = Dictionary(grouping: candidates, by: \.displayName)
-        ForEach(candidates) { device in
+        let connectedID = connection.connectedThroughCloud && workspace.realtimeConnected ? connection.connectedCloudMacID : nil
+        CloudDeviceRows(candidates, connected: connectedID) { device, duplicate in
             CloudDeviceRow(device: device, isCurrentDevice: false,
-                isConnected: connection.connectedThroughCloud && connection.connectedCloudMacID == device.id && workspace.realtimeConnected,
-                hasDuplicateName: (counts[device.displayName]?.count ?? 0) > 1,
+                isConnected: connectedID == device.id, hasDuplicateName: duplicate,
                 busy: connection.busy,
                 connect: device.kind == .mac ? { Task { await connection.connectCloud(to: device) } } : nil,
                 remove: { cloudRevocation = device })
@@ -1391,7 +1390,7 @@ private struct PadCloudConnectionSheet: View {
 
     private var macPicker: some View {
         let macs = connection.availableCloudMacs
-        let counts = Dictionary(grouping: macs, by: \.displayName)
+        let connectedID = connection.connectedThroughCloud && workspace.realtimeConnected ? connection.connectedCloudMacID : nil
         return Form {
             Section {
                 if connection.cloudAccountNeedsRecovery {
@@ -1400,10 +1399,9 @@ private struct PadCloudConnectionSheet: View {
                     ContentUnavailableView("没有可连接的 Mac", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
                                            description: Text("请在 Mac 上登录同一账号并开启远程连接。"))
                 }
-                ForEach(macs) { mac in
-                    let connected = connection.connectedThroughCloud && connection.connectedCloudMacID == mac.id
-                        && workspace.realtimeConnected
-                    let name = (counts[mac.displayName]?.count ?? 0) > 1
+                CloudDeviceRows(macs, connected: connectedID) { mac, duplicate in
+                    let connected = connectedID == mac.id
+                    let name = duplicate
                         ? mac.displayName + " · " + String(mac.id.uuidString.prefix(8)) : mac.displayName
                     Button { selectedMac = mac } label: {
                         ConnectedDeviceRow(name, status: connected ? "已连接" : "连接", route: .cloud,

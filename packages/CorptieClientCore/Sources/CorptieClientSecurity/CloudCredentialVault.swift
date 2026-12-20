@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 import CorptieClientCore
 
 public struct CloudDeviceIdentity: Codable, Equatable, Sendable {
@@ -15,6 +16,34 @@ public struct CloudDeviceIdentity: Codable, Equatable, Sendable {
         self.kind = kind
         self.displayName = displayName
         self.privateKey = privateKey
+    }
+
+    /// Match only against the newly authenticated account. A failed directory
+    /// read or renewal must never turn into a second registration.
+    public static func forSignIn(kind: CloudDevice.Kind, displayName: String,
+                                 previous: Self?, client: CloudDeviceClient) async throws -> Self {
+        guard let previous, previous.kind == kind,
+              let device = try await client.list().first(where: { $0.id == previous.id }),
+              device.revokedAt == nil else {
+            return try Self(kind: kind, displayName: displayName, privateKey: CloudRelayDeviceKey().privateKeyData)
+        }
+        let key = try CloudRelayDeviceKey(rawRepresentation: previous.privateKey)
+        guard device.kind == kind, device.publicKeyAlgorithm == "X25519",
+              device.publicKey == key.publicKeyBase64 else { throw CredentialVaultError.invalidIdentity }
+        let identity = try Self(id: previous.id, kind: kind, displayName: displayName, privateKey: previous.privateKey)
+        try Task.checkCancellation()
+        try await client.renew(.init(id: identity.id, kind: kind, displayName: displayName,
+                                     publicKey: key.publicKeyBase64)) { challengeID, publicKey in
+            let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)
+            let shared = try key.privateKey.sharedSecretFromKeyAgreement(with: peer)
+            let proof = shared.hkdfDerivedSymmetricKey(
+                using: SHA256.self, salt: Data(challengeID.uuidString.lowercased().utf8),
+                sharedInfo: Data("corptie-cloud-renewal-v1\n\(identity.id.uuidString.lowercased())".utf8),
+                outputByteCount: 32
+            )
+            return proof.withUnsafeBytes { Data($0) }
+        }
+        return identity
     }
 }
 
