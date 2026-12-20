@@ -455,17 +455,14 @@ struct SessionMessageComposerSurface: View {
 
     private var moreMenu: some View {
         Menu {
-            Button {
+            ComposerAttachmentMenuItems(choosePhotos: {
                 guard allowsActions else { return }
                 isShowingPhotoPicker = true
-            } label: {
-                Label(isImportingImages ? L10n("正在导入图片…") : L10n("从照片选择"),
-                      systemImage: "photo.on.rectangle")
-            }
-            .disabled(!canAttachImages || !canAddAttachment)
-            ComposerAttachmentMenuItems(chooseFiles: chooseAttachmentFiles, filesEnabled: canAttachImages || canSend,
+            }, photosEnabled: canAttachImages,
+                chooseFiles: chooseAttachmentFiles, filesEnabled: canAttachImages || canSend,
                 takeScreenshot: takeScreenshot,
-                screenshotDisabledReason: canAttachImages ? nil : ComposerImagePasteboard.PasteError.unsupported.message)
+                screenshotDisabledReason: canAttachImages ? nil : ComposerImagePasteboard.PasteError.unsupported.message,
+                importing: isImportingImages)
                 .disabled(!canAddAttachment || !allowsActions)
             Button {
                 guard allowsActions else { return }

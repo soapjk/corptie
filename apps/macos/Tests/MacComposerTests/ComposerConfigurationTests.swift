@@ -21,7 +21,7 @@ final class ComposerConfigurationTests: XCTestCase {
             return ConversationCreationComposer(destinationID: 0, locked: locked, providers: [provider],
                 selection: draft, catalog: catalog, permission: nil, selectPermission: { _ in },
                 load: { _, _ in XCTFail("Unexpected catalog request"); throw CancellationError() },
-                select: { choice, _ in draft = choice; writes += 1 }, addImages: {}, importing: false,
+                select: { choice, _ in draft = choice; writes += 1 }, attachments: .init(chooseFiles: {}),
                 canSend: true, busy: busy, submit: {}) { EmptyView() } usage: { EmptyView() }
         }
         XCTAssertEqual(control().reasoningControl.level, "medium")

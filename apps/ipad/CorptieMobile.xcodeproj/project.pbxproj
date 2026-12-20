@@ -14,6 +14,8 @@
 		0A8B53732564361DE8A962A1 /* PadInspectorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78421E23A339C48A496AB52C /* PadInspectorStore.swift */; };
 		1EBB72F8E52A87B43E6E8DBA /* PadStandardTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C062FC034BEA6052B09D09B /* PadStandardTimeline.swift */; };
 		1FA71C8AF1C024C052BBD737 /* PadComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31A26A434B5210116AAC3252 /* PadComposer.swift */; };
+		20B68EB4BD6E7C6F15EE101A /* PadComposerAttachmentImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 332CF251A065450EBE269987 /* PadComposerAttachmentImporter.swift */; };
+		218A123CF7DFE285C6812FB4 /* PadComposerAttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DAE3CD9E233FA606EE9F24 /* PadComposerAttachmentPicker.swift */; };
 		208420A07DCE6B28368F3FE3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2D9B809D725F65D6640C0388 /* Assets.xcassets */; };
 		DA76C0FF08BE4C05886A3BB1 /* BuiltinRoleAvatars in Resources */ = {isa = PBXBuildFile; fileRef = D421662B504412D58CA8C131 /* BuiltinRoleAvatars */; };
 		24D9855E3C5BC2CDF2F027DC /* PadKeyboardDismissal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7253672D0D9624B647B6853E /* PadKeyboardDismissal.swift */; };
@@ -96,6 +98,8 @@
 		D421662B504412D58CA8C131 /* BuiltinRoleAvatars */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BuiltinRoleAvatars; path = "../macos/Sources/CopetsMac/Resources/BuiltinRoleAvatars"; sourceTree = SOURCE_ROOT; };
 		305A103EFAEEC2C0543EC95A /* PadConversationInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadConversationInspector.swift; sourceTree = "<group>"; };
 		31A26A434B5210116AAC3252 /* PadComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadComposer.swift; sourceTree = "<group>"; };
+		332CF251A065450EBE269987 /* PadComposerAttachmentImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadComposerAttachmentImporter.swift; sourceTree = "<group>"; };
+		33DAE3CD9E233FA606EE9F24 /* PadComposerAttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadComposerAttachmentPicker.swift; sourceTree = "<group>"; };
 		38408CD8C890AC1E8B1F471A /* PadRealtime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadRealtime.swift; sourceTree = "<group>"; };
 		3C062FC034BEA6052B09D09B /* PadStandardTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadStandardTimeline.swift; sourceTree = "<group>"; };
 		3CEDA1E4E6BD9CCE07DCC3E4 /* PadEntityCommandState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEntityCommandState.swift; sourceTree = "<group>"; };
@@ -205,6 +209,8 @@
 				0146C8406CC84803BF91ADAF /* CorptieMobileApp.swift */,
 				3D62B49ED9E16E6F8382410B /* PadAppShell.swift */,
 				31A26A434B5210116AAC3252 /* PadComposer.swift */,
+				332CF251A065450EBE269987 /* PadComposerAttachmentImporter.swift */,
+				33DAE3CD9E233FA606EE9F24 /* PadComposerAttachmentPicker.swift */,
 				F4726B953FA884F26404ED3A /* PadComposerExtras.swift */,
 				CAE86BB4BC9C71005BA975D4 /* PadComposerTextView.swift */,
 				62B66A0F91332595B942C17D /* PadConnection.swift */,
@@ -413,6 +419,8 @@
 				BDDCF61CFDF90AE3DD652697 /* CorptieMobileApp.swift in Sources */,
 				975B53902DC662C45D54A2A9 /* PadAppShell.swift in Sources */,
 				1FA71C8AF1C024C052BBD737 /* PadComposer.swift in Sources */,
+				20B68EB4BD6E7C6F15EE101A /* PadComposerAttachmentImporter.swift in Sources */,
+				218A123CF7DFE285C6812FB4 /* PadComposerAttachmentPicker.swift in Sources */,
 				FB2D8649A65AABEFACCF439A /* PadComposerExtras.swift in Sources */,
 				E6B125B375DA8FF2DDB40E41 /* PadComposerTextView.swift in Sources */,
 				573078EEBC4E2F4021F7CFF1 /* PadConnection.swift in Sources */,

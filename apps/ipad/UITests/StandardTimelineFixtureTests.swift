@@ -258,6 +258,40 @@ final class StandardTimelineFixtureTests: XCTestCase {
 }
 
 extension StandardTimelineFixtureTests {
+    @MainActor func testBothAttachmentSourcesOpenTheirSystemPickerAndCancel() {
+        continueAfterFailure = false
+        for scene in ["chat", "task", "session"] {
+            let app = XCUIApplication()
+            app.launchEnvironment["CORPTIE_STANDARD_TIMELINE_FIXTURE"] = "1"
+            if scene == "session" {
+                app.launchEnvironment["CORPTIE_REASONING_FIXTURE"] = "1"
+            } else {
+                app.launchEnvironment["CORPTIE_CREATION_FIXTURE"] = scene
+            }
+            app.launch()
+            let all = app.descendants(matching: .any)
+            let plus = all[scene == "session" ? "composer.more-actions" : "creation-composer.more-actions"].firstMatch
+            for photos in [true, false] {
+                XCTAssertTrue(plus.waitForExistence(timeout: 10))
+                plus.tap()
+                let action = all[photos ? "composer.choose-photos" : "composer.choose-files"].firstMatch
+                XCTAssertTrue(action.waitForExistence(timeout: 3))
+                action.tap()
+                let labels = photos
+                    ? ["Photos", "Albums", "Collections", "Library", "照片", "相簿", "精选集", "图库"]
+                    : ["Browse", "Recents", "On My iPhone", "On My iPad", "浏览", "最近项目", "我的iPhone", "我的iPad"]
+                let picker = all.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+                XCTAssertTrue(picker.waitForExistence(timeout: 8), "Wrong system picker in \(scene)")
+                let cancel = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消", "Close", "关闭"])).firstMatch
+                XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+                cancel.tap()
+                XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(plus.isEnabled)
+            }
+            app.terminate()
+        }
+    }
+
     @MainActor private func launchComposerFixture() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

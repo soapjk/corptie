@@ -2771,6 +2771,17 @@ final class PadWorkspace {
         let voice = suggestedReply == nil ? voiceDraft(connection, sessionID: id) : nil
         let hasVoice = voice?.isEmpty == false
         if voice?.busy == true { return }
+        if !images.isEmpty || hasVoice {
+            let policy = PadAttachmentPolicy(session: capabilities)
+            guard images.isEmpty || policy.images else {
+                conversationNotice = "当前会话不支持发送图片，附件仍保留在草稿中。"
+                return
+            }
+            guard policy.accepts(images, voices: voice?.entries.count ?? 0, voiceBytes: voice?.byteCount ?? 0) else {
+                conversationNotice = policy.limitMessage
+                return
+            }
+        }
         if hasVoice {
             guard schedule == nil, capabilities?.sendAudio == true else {
                 conversationNotice = "当前操作不支持语音，附件仍保留在草稿中。"

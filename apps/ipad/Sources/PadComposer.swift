@@ -1,7 +1,4 @@
 import SwiftUI
-import PhotosUI
-import UniformTypeIdentifiers
-import ImageIO
 import UIKit
 import CorptieClientCore
 import CorptieConversation
@@ -202,10 +199,7 @@ struct PadComposer: View {
     @State private var mentionQuery: ComposerMentionQuery?
     @State private var mentionSelectionIndex = 0
     @State private var mentionAbilities: [ComposerMentionCatalog.Ability] = []
-    @State private var photos: [PhotosPickerItem] = []
-    @State private var showPhotos = false
-    @State private var showFiles = false
-    @State private var importing = false
+    @State private var importer = PadComposerAttachmentImporter()
     @Environment(\.padKeyboardViewport) private var keyboardViewport
     @Environment(\.scenePhase) private var scenePhase
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
@@ -215,20 +209,29 @@ struct PadComposer: View {
     private var attachedImages: [ClientDraftImage] { workspace.draftImages[sessionID] ?? [] }
     private var voiceDraft: ComposerVoiceDraft { workspace.voiceDraft(connection, sessionID: sessionID) }
     private var attachmentCount: Int { attachedImages.count + voiceDraft.entries.count }
-    private var canAddAttachment: Bool {
-        !importing && !voiceDraft.busy && attachmentCount < ComposerShellMetrics.maximumAttachments
+    private var attachmentPicker: PadComposerAttachmentPicker {
+        PadComposerAttachmentPicker(importer: importer, images: Binding(
+            get: { attachedImages },
+            set: { workspace.draftImages[sessionID] = $0 }
+        ), target: {
+            guard workspace.selection == sessionID, workspace.pending == nil else { return nil }
+            let session = workspace.detailSession(sessionID)
+            return .session(scope: connection.automationNotificationScope, id: sessionID,
+                            logicalID: session?.logicalSessionId, binding: session?.bindingId)
+        }, policy: { PadAttachmentPolicy(session: workspace.capabilities) },
+           voice: voiceDraft, voiceModel: voiceModel, busy: { active in
+            if active { workspace.importingImagesForSession = sessionID }
+            else if workspace.importingImagesForSession == sessionID { workspace.importingImagesForSession = nil }
+        }, report: workspace.reportNoticeError)
     }
     private var isSubmitting: Bool {
         workspace.pending.map { $0.draftSessionID == sessionID && $0.kind != "stop" } ?? false
-    }
-    private var canAttachImages: Bool {
-        workspace.capabilities?.sendImages == true && canAddAttachment
     }
     private var draftIsEmpty: Bool {
         attachmentCount == 0 && !voiceDraft.busy && draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var isSendDisabled: Bool {
-        !workspace.sendControlEnabled(connection, sessionID: sessionID) || isSubmitting || voiceDraft.busy || importing
+        !workspace.sendControlEnabled(connection, sessionID: sessionID) || isSubmitting || voiceDraft.busy || importer.importing
             || draft.wrappedValue.utf16.count > 16000
     }
     private var canScheduleMessage: Bool {
@@ -309,7 +312,7 @@ struct PadComposer: View {
     @ViewBuilder private var voiceButton: some View {
         if let session = workspace.detailSession(sessionID), let owner = session.logicalSessionId {
             ComposerVoiceControl(draft: voiceDraft, available: workspace.sendControlEnabled(connection, sessionID: sessionID)
-                && attachmentCount < ComposerShellMetrics.maximumAttachments, model: voiceModel)
+                && attachmentCount < PadAttachmentPolicy(session: workspace.capabilities).countLimit, model: voiceModel)
                 .id([connection.automationNotificationScope, owner, session.bindingId, workspace.capabilities?.currentModel])
         }
     }
@@ -343,7 +346,7 @@ struct PadComposer: View {
                     onKey: handleKey,
                     onSubmit: submit,
                     allowsEmptyTextSubmission: isPhone && attachmentCount > 0,
-                    onPasteImages: pasteImages
+                    onPasteImages: attachmentPicker.paste
                 )
                 .frame(height: PadComposerHeightPolicy.height(
                     text: draft.wrappedValue, measured: inputHeight, isPhone: isPhone))
@@ -351,10 +354,8 @@ struct PadComposer: View {
             }
             .padding(.horizontal, 10)
         }
-        .dropDestination(for: Data.self) { items, _ in
-            guard canAttachImages else { return false }
-            for item in items { addImage(item, name: "拖入的图片") }
-            return true
+        .dropDestination(for: Data.self, isEnabled: attachmentPicker.canAddImages) { items, _ in
+            attachmentPicker.drop(items)
         }
         .background {
             GeometryReader { proxy in
@@ -368,17 +369,10 @@ struct PadComposer: View {
             let rounded = width.rounded(.down)
             if rounded != composerWidth { composerWidth = rounded }
         }
-        .photosPicker(isPresented: $showPhotos, selection: $photos,
-                      maxSelectionCount: max(1, ComposerShellMetrics.maximumAttachments - attachmentCount),
-                      matching: .images)
+        .modifier(attachmentPicker)
         .onChange(of: draft.wrappedValue) { _, text in
             if text.isEmpty { inputHeight = ComposerShellMetrics.minimumInputHeight }
         }
-        .task(id: photos) { await importPhotos() }
-        .fileImporter(isPresented: $showFiles,
-                      allowedContentTypes: workspace.capabilities?.sendImages == true ? [.image, .audio] : [.audio],
-                      allowsMultipleSelection: true, onCompletion: importFiles)
-
     }
 
     private var stopButton: some View {
@@ -404,18 +398,7 @@ struct PadComposer: View {
 
     private var moreMenu: some View {
         Menu {
-            Button {
-                showPhotos = true
-            } label: {
-                Label(importing ? "正在导入图片…" : "从照片选择", systemImage: "photo.on.rectangle")
-            }
-            .disabled(!canAttachImages)
-            Button {
-                showFiles = true
-            } label: {
-                Label("从文件选择", systemImage: "folder")
-            }
-            .disabled(!canAddAttachment)
+            attachmentPicker.menu
             Button {
                 scheduleMessage()
             } label: {
@@ -514,98 +497,6 @@ struct PadComposer: View {
         self.mentionQuery = nil
         mentionSelectionIndex = 0
         editor.focus()
-    }
-
-    // MARK: Images
-
-    private func pasteImages() -> Bool {
-        guard canAttachImages, let image = PadComposerEditor.pastedImage() else { return false }
-        Task { await addPreparedImage(image.data, name: image.name) }
-        return true
-    }
-
-    private func importPhotos() async {
-        guard !photos.isEmpty else { return }
-        importing = true
-        workspace.importingImagesForSession = sessionID
-        defer {
-            importing = false
-            photos = []
-            if workspace.importingImagesForSession == sessionID { workspace.importingImagesForSession = nil }
-        }
-        for photo in photos {
-            do {
-                if let data = try await photo.loadTransferable(type: Data.self) {
-                    guard !Task.isCancelled else { return }
-                    await addPreparedImage(data, name: "照片.\(photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")")
-                }
-            } catch {
-                workspace.reportNoticeError("照片导入失败，请重试。")
-            }
-        }
-    }
-
-    private func importFiles(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result else { return }
-        guard canAddAttachment, urls.count + attachmentCount <= ComposerShellMetrics.maximumAttachments else {
-            workspace.conversationNotice = "最多添加 8 个附件。"
-            return
-        }
-        let images = urls.filter { !ComposerVoiceDraft.isAudio($0) }
-        voiceDraft.importFiles(urls.filter(ComposerVoiceDraft.isAudio), imageCount: attachedImages.count + images.count,
-                               model: voiceModel)
-        guard !images.isEmpty else { return }
-        importing = true
-        Task { await importImageFiles(images) }
-    }
-
-    private func importImageFiles(_ urls: [URL]) async {
-        workspace.importingImagesForSession = sessionID
-        defer {
-            importing = false
-            if workspace.importingImagesForSession == sessionID { workspace.importingImagesForSession = nil }
-        }
-        do {
-            for url in urls {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                let data = try await Task.detached(priority: .userInitiated) {
-                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                    guard size > 0, size <= 20 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-                    return try Data(contentsOf: url, options: .mappedIfSafe)
-                }.value
-                await addPreparedImage(data, name: url.lastPathComponent)
-            }
-        } catch {
-            workspace.reportNoticeError("图片文件读取失败。")
-        }
-    }
-
-    private func addImage(_ data: Data, name: String) {
-        guard workspace.pending == nil else { return }
-        let images = attachedImages
-        guard attachmentCount < ComposerShellMetrics.maximumAttachments, !data.isEmpty,
-              images.reduce(data.count + voiceDraft.byteCount, { $0 + $1.data.count }) <= 20 * 1024 * 1024 else {
-            workspace.conversationNotice = "最多添加 8 个附件，总大小不能超过 20 MB。"
-            return
-        }
-        guard CGImageSourceCreateWithData(data as CFData, nil) != nil else {
-            workspace.reportNoticeError("无法识别这个图片文件。")
-            return
-        }
-        workspace.draftImages[sessionID, default: []].append(ClientDraftImage(fileName: name, data: data))
-    }
-
-    private func addPreparedImage(_ data: Data, name: String) async {
-        do {
-            let image = try await Task.detached(priority: .userInitiated) {
-                try PadImagePreparation.prepare(data, fileName: name)
-            }.value
-            guard !Task.isCancelled else { return }
-            addImage(image.data, name: image.fileName)
-        } catch {
-            workspace.reportNoticeError("图片无法处理或尺寸过大，请选择其他图片。")
-        }
     }
 }
 
