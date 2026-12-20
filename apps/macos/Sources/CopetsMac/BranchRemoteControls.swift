@@ -25,17 +25,31 @@ struct BranchRemoteControls: View {
     @State private var failed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(branch.upstreamSummary).textSelection(.enabled)
+        WorktreeOverviewGroup(title: L10n("Remote tracking")) {
             Text(lastFetchAt.map { L10nFormat("Repository last fetched: %@", Self.displayDate($0)) }
                  ?? L10n("Repository fetch time unavailable"))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary)
+                .lineLimit(2).multilineTextAlignment(.trailing)
+        } content: {
             ViewThatFits(in: .horizontal) {
-                HStack { remoteActions }
-                VStack(alignment: .leading) { remoteActions }
+                HStack(spacing: 12) {
+                    tracking.fixedSize()
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) { remoteActions }.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    tracking
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { remoteActions }.fixedSize()
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), alignment: .leading)]) {
+                            remoteActions
+                        }
+                    }
+                }
             }
             .controlSize(.small)
             .disabled(busy || client.isMutating)
+            .padding(.vertical, 5)
             if busy { ProgressView().controlSize(.small) }
             if let feedback {
                 Text(feedback).font(.caption)
@@ -43,6 +57,14 @@ struct BranchRemoteControls: View {
             }
         }
         .accessibilityIdentifier("worktree.branch.remote-controls")
+    }
+
+    private var tracking: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "cloud").foregroundStyle(.secondary).frame(width: 24)
+            Text(branch.upstreamSummary).textSelection(.enabled)
+                .lineLimit(2).truncationMode(.middle).help(branch.upstreamSummary)
+        }
     }
 
     @ViewBuilder private var remoteActions: some View {

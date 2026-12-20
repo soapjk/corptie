@@ -166,8 +166,8 @@ final class WorktreePresentationTests: XCTestCase {
     }
 
     func testFilteringChildRetainsAncestorsWithoutSelectingContextRows() throws {
-        let parent = try tree("parent")
-        var child = try tree("needle")
+        let parent = try tree("parent", merged: true)
+        var child = try tree("needle", dirty: true, merged: true)
         let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
         let hierarchy: [String: Any] = [
             "version": 1, "role": "child", "taskId": "task:child", "rootTaskId": "task:parent",
@@ -176,11 +176,75 @@ final class WorktreePresentationTests: XCTestCase {
             "childCount": 0, "actions": Dictionary(uniqueKeysWithValues: actions.map { ($0, ["available": false]) })
         ]
         child.hierarchy = try JSONDecoder().decode(WorktreeHierarchy.self, from: JSONSerialization.data(withJSONObject: hierarchy))
+        let collapsed = WorktreeListProjection(trees: [parent, child])
+        XCTAssertNil(collapsed.firstMergedID)
+        XCTAssertEqual(collapsed.visible(expanded: [], repositoryID: "r").map(\.id), ["parent"])
+        XCTAssertEqual(collapsed.visible(expanded: ["parent"], repositoryID: "r").map(\.id), ["parent", "needle"])
+        XCTAssertNil(WorktreeListProjection(trees: [parent, child], query: "parent").firstMergedID)
         let projection = WorktreeListProjection(trees: [parent, child], query: "needle")
         XCTAssertEqual(projection.visible(expanded: [], repositoryID: "r").map(\.worktreeId), ["parent", "needle"])
         XCTAssertEqual(projection.matches, ["needle"])
         XCTAssertFalse(projection.eligibleMatches.contains("parent"))
         XCTAssertTrue(projection.eligibleMatches.isEmpty) // hierarchy uses its dedicated actions
+    }
+
+    func testMergedGroupRequiresKnownCleanStateAndLeavesMaintenanceFirst() throws {
+        let merged = try tree("already-merged", merged: true)
+        let dirty = try tree("changed", dirty: true, merged: true, files: ["A.swift"])
+        let unknown = try tree("unknown", dirty: nil, merged: true)
+        let conflict = try tree("conflict", conflicts: ["B.swift"], merged: true)
+        let busy = try tree("busy", operation: "merge", merged: true)
+        let pending = try tree("pending", merged: true, pending: true)
+        var main = try tree("maintenance", merged: true)
+        main.isProjectMaintenance = true
+        let trees = [merged, dirty, unknown, main, conflict, busy, pending]
+        let projection = WorktreeListProjection(trees: trees)
+        XCTAssertEqual(projection.visible(expanded: [], repositoryID: "r").map(\.id),
+                       ["maintenance", "changed", "unknown", "conflict", "busy", "pending", "already-merged"])
+        XCTAssertEqual(projection.firstMergedID, merged.id)
+        XCTAssertNil(WorktreeListProjection(trees: trees, filter: .changed).firstMergedID)
+        XCTAssertEqual(WorktreePresentationPolicy.changeSummary(dirty), L10nFormat("%d uncommitted files", 1))
+        XCTAssertNotEqual(WorktreePresentationPolicy.changeSummary(try tree("no-files", dirty: true)),
+                          L10nFormat("%d uncommitted files", 0))
+    }
+
+    func testSessionTitleFallbackAndSessionSearch() throws {
+        let name = "双端工作台与账号界面改版"
+        let treeWithSession = try tree("task/c3c2", titles: ["  \(name) "])
+        XCTAssertEqual(WorktreePresentationPolicy.sessionTitle(treeWithSession), name)
+        XCTAssertNil(WorktreePresentationPolicy.sessionTitle(try tree("none")))
+        XCTAssertNil(WorktreePresentationPolicy.sessionTitle(try tree("blank", titles: [" \n"])))
+        let multiple = try tree("many", titles: [name, "Second session"])
+        XCTAssertNil(WorktreePresentationPolicy.sessionTitle(multiple))
+        let inventory = [treeWithSession, multiple]
+        XCTAssertEqual(WorktreeListProjection(trees: inventory, query: "c3C2 账号").matches, ["task/c3c2"])
+        XCTAssertEqual(WorktreeListProjection(trees: inventory, query: "second").matches, ["many"])
+    }
+
+    func testSummaryAndRepositoryRowRemainCompactAndWrapActionsWhenNarrow() throws {
+        let repo = ManagedRepository(id: "r", path: "/repo", name: String(repeating: "long-name", count: 16),
+                                     discoveredAt: "", lastValidatedAt: "", mainPath: nil,
+                                     availability: "available", worktreeCount: 200)
+        let dirty = try tree("task/c3c2", dirty: true, merged: true,
+                             files: (0..<12).map { "file-\($0).swift" }, titles: ["测试会话"])
+        for scheme in [ColorScheme.light, .dark] {
+            let row = WorktreeRepositoryRow(repository: repo, selected: true)
+                .frame(width: 288).environment(\.colorScheme, scheme)
+            let rowSize = NSHostingView(rootView: row).fittingSize
+            XCTAssertEqual(rowSize.width, 288, accuracy: 1)
+            XCTAssertEqual(rowSize.height, 35, accuracy: 1)
+            let summary = WorktreeChangeSummary(tree: dirty, mainBranch: "main") {
+                HStack {
+                    Button("View changes") { XCTFail("Unexpected review") }
+                    Button("Commit changes") { XCTFail("Unexpected commit") }
+                }.frame(width: 220)
+            }.environment(\.colorScheme, scheme)
+            let wide = NSHostingView(rootView: summary.frame(width: 712)).fittingSize
+            let narrow = NSHostingView(rootView: summary.frame(width: 304)).fittingSize
+            XCTAssertEqual(wide.height, 72, accuracy: 1)
+            XCTAssertGreaterThan(narrow.height, wide.height)
+            XCTAssertEqual(narrow.width, 304, accuracy: 1)
+        }
     }
 
     func testProjectionPerformanceForTwoHundredTrees() throws {
@@ -218,14 +282,19 @@ final class WorktreePresentationTests: XCTestCase {
         XCTAssertEqual(executed, 0)
     }
 
-    private func tree(_ id: String, dirty: Bool? = false, availability: String = "available", operation: String? = nil, conflicts: [String] = []) throws -> ManagedWorktree {
+    private func tree(_ id: String, dirty: Bool? = false, availability: String = "available",
+                      operation: String? = nil, conflicts: [String] = [], merged: Bool = false,
+                      pending: Bool = false, files: [String] = [], titles: [String] = []) throws -> ManagedWorktree {
+        let associations: [[String: Any]] = titles.enumerated().map { index, title in
+            ["logicalSessionId": "logical:\(index)", "sessionId": "s:\(index)", "title": title, "active": true]
+        }
         let object: [String: Any] = [
             "worktreeId": id, "path": "/synthetic/\(id)", "isMain": false,
             "availability": availability, "headOid": "synthetic-head", "branchName": id,
             "isDetached": false, "isLocked": false, "state": "ready",
-            "dirty": dirty.map { $0 as Any } ?? NSNull(), "changedFiles": [],
+            "dirty": dirty.map { $0 as Any } ?? NSNull(), "changedFiles": files, "mergedIntoMain": merged,
             "operationState": operation.map { $0 as Any } ?? NSNull(), "conflictFiles": conflicts,
-            "pendingIntegration": false, "associations": []
+            "pendingIntegration": pending, "associations": associations
         ]
         return try JSONDecoder().decode(ManagedWorktree.self, from: JSONSerialization.data(withJSONObject: object))
     }
