@@ -80,9 +80,16 @@ extension UnifiedConsoleView {
         .equatable()
         .task(id: sidebarRequest) {
             let request = sidebarRequest
-            await outlineProjectionStore.prepareSidebar(request, index: visibleSessionIndexStore, tasks: entityClient.tasks,
-                repositories: entityClient.repositories, workspaces: entityClient.workspaces,
-                isCurrent: { sidebarRequest == request })
+            // Sleep until the first visible task ages out. A new request cancels this wait.
+            while !Task.isCancelled {
+                await outlineProjectionStore.prepareSidebar(request, index: visibleSessionIndexStore, tasks: entityClient.tasks,
+                    repositories: entityClient.repositories, workspaces: entityClient.workspaces,
+                    isCurrent: { sidebarRequest == request })
+                guard let snapshot = outlineProjectionStore.sidebar, snapshot.request == request,
+                      let expiry = snapshot.nextExpiry else { return }
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                catch { return }
+            }
         }
     }
 
@@ -224,12 +231,8 @@ extension UnifiedConsoleView {
                 guard !queryIsActive, !isShowingWorkerArchive, let id = row.session.taskId else { return false }
                 return (entityClient.task(id)?.hierarchy?.childCount ?? 0) > 0 || !extraRows(row).isEmpty
             }
-            let limit = ProjectOutlineTaskDisclosurePolicy.visibleCount(totalCount: group.roots.count,
-                showsAll: navigationMode == .sessionList, isSearching: queryIsActive,
-                isShowingArchive: isShowingWorkerArchive)
-            var rows = group.roots.prefix(limit).compactMap(worker)
-            if limit < group.roots.count {
-                rows += group.priorityRoots.compactMap(worker)
+            var rows = (group.earlier.isEmpty ? group.roots : group.visibleRoots).compactMap(worker)
+            if !group.earlier.isEmpty {
                 let expanded = outlineFullyExpandedProjectIDs.contains(project.id)
                 var count = group.earlier.count
                 if !expanded, let selected = selectionController.presentationSessionID,
@@ -240,7 +243,7 @@ extension UnifiedConsoleView {
                 if count > 0 {
                     rows.append(.more(project.id, count))
                     if expanded {
-                        rows += group.roots.dropFirst(limit).filter { group.earlier.contains($0) }.compactMap(worker)
+                        rows += group.roots.lazy.filter { group.earlier.contains($0) }.compactMap(worker)
                     }
                 }
             }

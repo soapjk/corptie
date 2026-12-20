@@ -215,7 +215,7 @@ extension TaskSession {
 struct ConsoleSidebarSnapshot: Sendable {
     struct Group: Sendable {
         var roots: [String] = []
-        var priorityRoots: [String] = []
+        var visibleRoots: [String] = []
         var earlier: Set<String> = []
         var hasRunningSession = false
         var children: [String: [String]] = [:]
@@ -227,13 +227,17 @@ struct ConsoleSidebarSnapshot: Sendable {
     let projects: [String: Group]
     let workspaceRoots: [String: String]
     let flatIDs: [String]
+    let nextExpiry: Date?
     let usedMainThread: Bool
 }
 
 /// One serial planner per console. SwiftUI cancels the old request on a key change.
 actor ConsoleSidebarPlanner {
+    private static let recentInterval: TimeInterval = 72 * 60 * 60
+
     func prepare(_ request: ConsoleSidebarRequest, orderedIDs: [String], lookup: TaskSessionLookup,
-                 tasks: [CorptieTask], repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [])
+                 tasks: [CorptieTask], repositories: [GitRepository] = [], workspaces: [WorkspaceResource] = [],
+                 now: Date = .now)
         -> ConsoleSidebarSnapshot? {
         guard !Task.isCancelled else { return nil }
         var roots: [String: String] = [:]
@@ -278,6 +282,10 @@ actor ConsoleSidebarPlanner {
         }
         func owner(_ row: TaskSession) -> String { row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id }
         var groups: [String: ConsoleSidebarSnapshot.Group] = [:]
+        let groupByAge = !request.archive && !request.flat && request.search.isEmpty
+        var nextExpiry: Date?
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        let standard = Date.ISO8601FormatStyle()
         for (project, rows) in workers {
             guard !Task.isCancelled else { return nil }
             let sorted = ordered(rows, request.sort)
@@ -288,12 +296,17 @@ actor ConsoleSidebarPlanner {
                 if !request.archive, let parent = row.parentLogicalSessionId.flatMap({ byOwner[$0] }), parent != row.id {
                     group.children[parent, default: []].append(row.id)
                 } else {
-                    if group.roots.count >= ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount,
-                       !request.archive, !request.flat, request.search.isEmpty {
-                        if row.needsSidebarAttention { group.priorityRoots.append(row.id) }
-                        else { group.earlier.insert(row.id) }
-                    }
                     group.roots.append(row.id)
+                    if groupByAge, !row.needsSidebarAttention,
+                       let updated = (try? fractional.parse(row.updatedAt)) ?? (try? standard.parse(row.updatedAt)) {
+                        let expiry = updated.addingTimeInterval(Self.recentInterval)
+                        if expiry <= now {
+                            group.earlier.insert(row.id)
+                            continue
+                        }
+                        nextExpiry = min(nextExpiry ?? expiry, expiry)
+                    }
+                    if groupByAge { group.visibleRoots.append(row.id) }
                     if sortsFlat {
                         let title = request.sort == .name ? SessionRowModel.makeListTitle(for: row) : ""
                         flat.append(("session:" + row.id, title, row.lastMessageAt, row.updatedAt))
@@ -312,7 +325,8 @@ actor ConsoleSidebarPlanner {
         let flatIDs = request.sort.ordered(flat, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updated },
             activityAt: { $0.activity.flatMap { $0.isEmpty ? nil : $0 } }, prioritizesActivity: true).map(\.id)
         return ConsoleSidebarSnapshot(request: request, assistantIDs: ordered(chats, .updated).map(\.id),
-            projects: groups, workspaceRoots: roots, flatIDs: flatIDs, usedMainThread: Thread.isMainThread)
+            projects: groups, workspaceRoots: roots, flatIDs: flatIDs, nextExpiry: nextExpiry,
+            usedMainThread: Thread.isMainThread)
     }
 }
 
@@ -330,7 +344,8 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
                         isCurrent: () -> Bool = { true }) async {
         sidebarRequestID &+= 1
         let id = sidebarRequestID
-        guard sidebar?.request != request, !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return }
+        if let sidebar, sidebar.request == request, (sidebar.nextExpiry ?? .distantFuture) > .now { return }
         let next = await sidebarPlanner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
                                                  tasks: tasks, repositories: repositories, workspaces: workspaces)
         guard let next, id == sidebarRequestID, !Task.isCancelled, isCurrent() else { return }

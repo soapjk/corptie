@@ -506,48 +506,6 @@ struct MainWindowSidebarToggleButton: NSViewRepresentable {
 }
 
 @MainActor
-enum MainWindowSidebarButtonAppearance {
-    private static let symbolConfiguration = NSImage.SymbolConfiguration(
-        pointSize: 12,
-        weight: .light
-    )
-
-    static func image(isVisible: Bool) -> NSImage? {
-        if isVisible {
-            return NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: nil)?
-                .withSymbolConfiguration(symbolConfiguration)
-        }
-        return collapsedImage
-    }
-
-    /// SF Symbols does not provide a `sidebar.left.slash` variant. Compose it
-    /// once so the closed state retains the familiar sidebar silhouette while
-    /// remaining a cheap image swap during tab changes and repeated toggles.
-    private static let collapsedImage: NSImage? = {
-        guard let sidebar = NSImage(
-            systemSymbolName: "sidebar.left",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(symbolConfiguration),
-        let slash = NSImage(
-            systemSymbolName: "line.diagonal",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 10, weight: .light)
-        ) else {
-            return nil
-        }
-
-        let image = NSImage(size: sidebar.size, flipped: false) { bounds in
-            sidebar.draw(in: bounds)
-            slash.draw(in: bounds.insetBy(dx: 1, dy: 0))
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
-}
-
-@MainActor
 final class MainWindowSidebarNSButton: NSButton {
     private var visible: () -> Bool
     private var toggle: () -> Void
@@ -569,6 +527,9 @@ final class MainWindowSidebarNSButton: NSButton {
         target = self
         action = #selector(toggleSidebar)
         isBordered = false
+        wantsLayer = true
+        image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .light))
         imagePosition = .imageOnly
         focusRingType = .none
         setAccessibilityIdentifier("main-window.sidebar")
@@ -609,6 +570,14 @@ final class MainWindowSidebarNSButton: NSButton {
     }
 
     @objc private func toggleSidebar() {
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let bounce = CAKeyframeAnimation(keyPath: "transform.scale")
+            bounce.values = [1.0, 0.92, 1.06, 1.0]
+            bounce.keyTimes = [0, 0.25, 0.6, 1]
+            bounce.calculationMode = .cubic
+            bounce.duration = 0.22
+            layer?.add(bounce, forKey: "sidebarBounce")
+        }
         toggle()
         // Keep the control truthful in the same event turn. SwiftUI will also
         // call updateNSView after the observable state publication.
@@ -617,7 +586,6 @@ final class MainWindowSidebarNSButton: NSButton {
 
     func refreshAppearance() {
         let isVisible = visible()
-        image = MainWindowSidebarButtonAppearance.image(isVisible: isVisible)
         contentTintColor = WorkbenchStyle.sidebarControlTint
         toolTip = L10n(isVisible ? "Hide Sidebar" : "Show Sidebar")
         setAccessibilityValue(L10n(isVisible ? "Expanded" : "Collapsed"))

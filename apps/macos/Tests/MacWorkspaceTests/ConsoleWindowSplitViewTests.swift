@@ -282,6 +282,74 @@ struct ConsoleWindowSplitViewTests {
         window.close()
     }
     @Test
+    func collapsedProjectIndicatorsSeparateOnlyWhenBothArePresent() {
+        _ = NSApplication.shared
+        func width(_ processing: Bool, _ unread: Bool, expanded: Bool = false) -> CGFloat {
+            NSHostingView(rootView: ConsoleGroupStatusIndicators(isExpanded: expanded,
+                isProcessing: processing, hasUnread: unread).fixedSize()).fittingSize.width
+        }
+        let ring = width(true, false), dot = width(false, true)
+        #expect(ring == TaskActivityIndicator.size)
+        #expect(dot == ProjectOutlineMetrics.unreadDotDiameter)
+        #expect(width(true, true) == ring + dot + 6)
+        #expect(width(false, false) == 0)
+        #expect(width(true, true, expanded: true) == 0)
+    }
+
+    @Test
+    func sharedDividerStopsAtMinimumAndCannotReopenSidebar() throws {
+        _ = NSApplication.shared
+        let suite = "ConsoleWindowSplitViewTests.divider.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = ConsoleSplitController(mode: .sessionList, sidebar: Text("Work"),
+            detail: Text("Messages"), defaults: defaults)
+        let state = MainSidebar(defaults: defaults)
+        controller.sharedSidebar = state
+        state.controller = controller
+        controller.reduceMotionOverride = true
+        let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 1200, height: 760),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        window.orderBack(nil)
+        defer { window.contentViewController = nil; window.close() }
+        window.setContentSize(.init(width: 1200, height: 760))
+        let split = controller.splitView
+        split.layoutSubtreeIfNeeded()
+        let item = controller.splitViewItems[0]
+        let minimum = MainWindowMinimumSizePolicy.projectColumnMinimumWidth
+        #expect(!item.canCollapse)
+        #expect(!item.canCollapseFromWindowResize)
+        #expect(item.minimumThickness == minimum)
+        let pane = item.viewController.view
+        #expect(pane.frame.width > minimum)
+        #expect(!controller.splitView(split, canCollapseSubview: pane))
+        NotificationCenter.default.post(name: ConsoleNativeSplitView.willBeginDividerTracking, object: split)
+        split.setPosition(1, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        NotificationCenter.default.post(name: ConsoleNativeSplitView.didEndDividerTracking, object: window)
+        #expect(abs(pane.frame.width - minimum) < 1)
+        #expect(!item.isCollapsed)
+        let toggle = MainWindowSidebarNSButton(shared: state)
+        toggle.performClick(nil)
+        #expect(item.isCollapsed)
+        #expect(controller.splitView(split, shouldHideDividerAt: 0))
+        #expect(controller.splitView(split, additionalEffectiveRectOfDividerAt: 0).isEmpty)
+        // In the collapsed layout the edge belongs to the detail view.
+        let detail = controller.splitViewItems[1].viewController.view
+        for x in 0..<6 {
+            let point = split.convert(NSPoint(x: x, y: 300), to: split.superview)
+            let hit = try #require(split.hitTest(point))
+            #expect(hit === detail || hit.isDescendant(of: detail))
+        }
+        #expect(item.isCollapsed)
+        toggle.performClick(nil)
+        #expect(!item.isCollapsed)
+        #expect(abs(pane.frame.width - minimum) < 1)
+    }
+
+    @Test
     func sidebarOccupiesFullWindowAndCollapsedDividerRemainsReachable() throws {
         _ = NSApplication.shared
         let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Messages"))
@@ -433,7 +501,7 @@ struct ConsoleWindowSplitViewTests {
         let commits = controller.detailRootCommitCount
         let updates = controller.contentUpdateCount
         let expandedX = detailRegion.frame.minX
-        let collapsedX = controller.splitView.dividerThickness
+        let collapsedX: CGFloat = shared ? 0 : controller.splitView.dividerThickness
         let screen = window.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let activeDisplay = CGDisplayIsActive(screen?.uint32Value ?? CGMainDisplayID()) != 0
         print("WORK_COLUMN_DISPLAY active=\(activeDisplay)")

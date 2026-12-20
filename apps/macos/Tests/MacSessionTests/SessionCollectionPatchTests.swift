@@ -27,6 +27,8 @@ struct SessionCollectionPatchTests {
         let snapshot = try #require(store.sidebar)
         #expect(!snapshot.usedMainThread)
         #expect(snapshot.projects[task.projectId]?.roots == ["second", "root"])
+        #expect(snapshot.projects[task.projectId]?.earlier.isEmpty == true)
+        #expect(snapshot.nextExpiry == nil)
         #expect(snapshot.projects[task.projectId]?.children[parent.id] == ["child", "shadow"])
         #expect(snapshot.assistantIDs == ["newer", "chat"])
         #expect(snapshot.flatIDs == ["session:second", "project-chat:project:1", "session:root"])
@@ -39,11 +41,13 @@ struct SessionCollectionPatchTests {
         #expect(store.sidebarVersion == version)
         await store.prepareSidebar(search, index: index, tasks: [task])
         #expect(store.sidebar?.projects[task.projectId]?.roots == ["child"])
+        #expect(store.sidebar?.projects[task.projectId]?.earlier.isEmpty == true)
         #expect(store.sidebar?.assistantIDs.isEmpty == true)
         let archive = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
             deviceRevision: 0, sort: .updated, archive: true, flat: false, discussionTitle: "")
         await store.prepareSidebar(archive, index: index, tasks: [task])
         #expect(store.sidebar?.projects[task.projectId]?.roots == ["second", "child", "root"])
+        #expect(store.sidebar?.projects[task.projectId]?.earlier.isEmpty == true)
         #expect(store.sidebar?.projects[task.projectId]?.children.isEmpty == true)
     }
 
@@ -64,12 +68,42 @@ struct SessionCollectionPatchTests {
             deviceRevision: 0, sort: .name, archive: false, flat: false, discussionTitle: "")
         await store.prepareSidebar(request, index: index, tasks: [])
         let group = try #require(store.sidebar?.projects["p"])
-        #expect(group.priorityRoots == ["s5", "s6", "s7", "s8"])
-        #expect(group.earlier == ["s9"])
+        #expect(group.visibleRoots == ["s5", "s6", "s7", "s8"])
+        #expect(group.earlier == ["s0", "s1", "s2", "s3", "s4", "s9"])
         #expect(group.hasRunningSession)
         sessions[8].lastReadMessageSequence = 4
         index.replaceAll(with: sessions)
         #expect(index.sidebarRevision > request.sessionRevision)
+    }
+
+    @Test func recentProjectSessionsUseRollingTimeRegardlessOfSortOrCount() async throws {
+        let now = try Date.ISO8601FormatStyle().parse("2026-12-19T12:00:00Z")
+        let index = SessionIndexStore()
+        let planner = ConsoleSidebarPlanner()
+        var sessions = (0..<8).map { number in
+            makeSession(id: "s\(number)", title: "Task \(number)", sessionKind: .worker,
+                        taskId: "t\(number)", projectId: "p", updatedAt: "2026-12-19T10:00:00.123Z")
+        }
+        sessions[0] = makeSession(id: "s0", title: "Task 0", sessionKind: .worker, taskId: "t0",
+                                  projectId: "p", updatedAt: "2026-12-16T20:00:00+08:00")
+        sessions[3] = makeSession(id: "s3", title: "Task 3", sessionKind: .worker, taskId: "t3",
+                                  projectId: "p", updatedAt: "2026-12-16T12:00:01Z")
+        sessions.append(makeSession(id: "old", sessionKind: .worker, taskId: "only",
+                                    projectId: "small", updatedAt: "2026-12-15T12:00:00Z"))
+        index.replaceAll(with: sessions)
+        let request = ConsoleSidebarRequest(sessionRevision: index.sidebarRevision, entityRevision: 1,
+            deviceRevision: 0, sort: .name, archive: false, flat: false, discussionTitle: "")
+        func plan(_ date: Date) async -> ConsoleSidebarSnapshot? {
+            await planner.prepare(request, orderedIDs: index.orderedIDs, lookup: index.taskSessionLookup,
+                                  tasks: [], now: date)
+        }
+        let first = await plan(now)
+        #expect(first?.projects["p"]?.visibleRoots == ["s1", "s2", "s3", "s4", "s5", "s6", "s7"])
+        #expect(first?.projects["p"]?.earlier == ["s0"])
+        #expect(first?.projects["small"]?.earlier == ["old"])
+        #expect(first?.nextExpiry == now.addingTimeInterval(1))
+        let later = await plan(now.addingTimeInterval(1))
+        #expect(later?.projects["p"]?.earlier == ["s0", "s3"])
     }
 
     @Test func sidebarRefreshesOnRenameAndReparentButSkipsStreamingText() async {

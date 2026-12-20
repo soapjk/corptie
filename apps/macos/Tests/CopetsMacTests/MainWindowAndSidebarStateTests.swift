@@ -99,17 +99,25 @@ struct MainWindowAndSidebarStateTests {
     }
 
     @Test
-    func sidebarButtonUsesQuietStateSpecificSymbols() throws {
-        let expanded = try #require(
-            MainWindowSidebarButtonAppearance.image(isVisible: true)
-        )
-        let collapsed = try #require(
-            MainWindowSidebarButtonAppearance.image(isVisible: false)
-        )
+    func sidebarButtonKeepsItsSymbolAndBouncesOnlyOnActivation() throws {
+        _ = NSApplication.shared
+        let state = TabSidebarState(tab: .console)
+        state.visibility = .all
+        let button = MainWindowSidebarNSButton(sidebarState: state)
+        let icon = try #require(button.image)
+        let layer = try #require(button.layer)
+        #expect(icon.isTemplate)
+        #expect(layer.animation(forKey: "sidebarBounce") == nil)
 
-        #expect(expanded.isTemplate)
-        #expect(collapsed.isTemplate)
-        #expect(expanded.tiffRepresentation != collapsed.tiffRepresentation)
+        for _ in 0..<2 {
+            button.performClick(nil)
+            #expect(button.image === icon)
+            let bounce = layer.animation(forKey: "sidebarBounce") as? CAKeyframeAnimation
+            #expect((bounce != nil) == !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            layer.removeAnimation(forKey: "sidebarBounce")
+            button.refreshAppearance()
+            #expect(layer.animation(forKey: "sidebarBounce") == nil)
+        }
     }
 
     @Test
