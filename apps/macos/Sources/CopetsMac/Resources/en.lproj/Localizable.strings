@@ -885,7 +885,7 @@
 "Impact: only the listed task Worktrees require manual repair, but no plan step can start until their Git conflicts are resolved." = "Impact: only the listed task Worktrees require manual repair, but no plan step can start until their Git conflicts are resolved.";
 "Show in Finder" = "Show in Finder";
 "Next: finish or abort the existing Git operation in each task Worktree, resolve all conflict files, then re-run preflight." = "Next: finish or abort the existing Git operation in each task Worktree, resolve all conflict files, then re-run preflight.";
-"The conflict Session stopped before completing. Corptie did not promote anything to main; open its Session to inspect or resume it." = "The conflict Session stopped before completing. Corptie did not promote anything to main; open its Session to inspect or resume it.";
+"The Session stopped before the merge was confirmed. Open the Session to review its progress or resume." = "The Session stopped before the merge was confirmed. Open the Session to review its progress or resume.";
 "Resolve Conflicts in Session" = "Resolve Conflicts in Session";
 "View Resolution Session" = "View Resolution Session";
 "Revalidate and Continue" = "Revalidate and Continue";
@@ -902,9 +902,9 @@
 "Role is resolving conflicts" = "Role is resolving conflicts";
 "Conflict resolved; continuing automatically" = "Conflict resolved; continuing automatically";
 "Validating the Session result" = "Validating the Session result";
-"The conflict Session finished in its dedicated Integration Worktree. Corptie is validating the committed result and will continue automatically; main remains untouched until validation passes." = "The conflict Session finished in its dedicated Integration Worktree. Corptie is validating the committed result and will continue automatically; main remains untouched until validation passes.";
-"Session %@ is resolving conflicts only in %@. main remains unchanged; Corptie will validate the result and continue automatically when it finishes." = "Session %@ is resolving conflicts only in %@. main remains unchanged; Corptie will validate the result and continue automatically when it finishes.";
-"The Session result was not promoted: %@ Nothing changed in main. Fix the dedicated Integration Worktree, then revalidate and continue, or stop and re-preflight." = "The Session result was not promoted: %@ Nothing changed in main. Fix the dedicated Integration Worktree, then revalidate and continue, or stop and re-preflight.";
+"Corptie is checking the target branch and will continue the merge automatically." = "Corptie is checking the target branch and will continue the merge automatically.";
+"Session %@ is resolving conflicts in %@. Corptie will check the merged commits and continue automatically." = "Session %@ is resolving conflicts in %@. Corptie will check the merged commits and continue automatically.";
+"Corptie could not confirm the merge. %@ Review the target branch and resolution, then revalidate and continue." = "Corptie could not confirm the merge. %@ Review the target branch and resolution, then revalidate and continue.";
 "Pushed to GitHub" = "Pushed to GitHub";
 "GitHub did not confirm that the branch was pushed." = "GitHub did not confirm that the branch was pushed.";
 "Pushed %@ to %@ and configured its upstream branch." = "Pushed %@ to %@ and configured its upstream branch.";

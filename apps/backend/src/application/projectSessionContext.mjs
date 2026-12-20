@@ -56,7 +56,9 @@ export function buildProjectSessionContext({
     "A child delivers into its parent Worktree through host Git integration. The summary shadow calls corptie_session_capture_integration before verification and reports that exact integrationSnapshotId. Reverify after changes. A merge or snapshot alone proves no tests.",
     coordinationPrompt,
     !requestShadow && (coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length)
-      ? "Project in this Session's bound worktree and the related worktrees explicitly identified here. Resolve an assigned conflict directly in its target worktree."
+      ? coordination.assignedConflicts?.[0]?.fastForwardOnly
+        ? "Resolve the assigned batch in the bound Worktree. Only the listed local target may also be updated, by fast-forward after verification. Preserve local edits. Never push."
+        : "Project in this Session's bound worktree and the related worktrees explicitly identified here. Resolve an assigned conflict directly in its target worktree."
       : TASK_WORKSPACE_INSTRUCTIONS,
     ...(coordination?.assignedConflicts?.length ? [`Assigned merge jobs and target paths: ${JSON.stringify(coordination.assignedConflicts)}`] : []),
     ARTIFACT_DOCUMENT_LOCATION_INSTRUCTIONS,

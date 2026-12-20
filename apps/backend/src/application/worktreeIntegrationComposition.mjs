@@ -241,7 +241,8 @@ export function createWorktreeIntegrationServices({
       return true;
     },
     inspectMainIntegrationCompletion: (input) => gitWorkspaces.inspectMainIntegrationCompletion(input),
-    launchConflictResolution: async ({ job, item, workspace, sourceHead, expectedMainHead, createOnly = false }) => {
+    launchConflictResolution: async ({ job, item, workspace, sourceHead, expectedMainHead,
+      remainingSources, continuation = false, createOnly = false }) => {
       const planIdentity = job.id.replace(/^worktree_integration:/, "");
       const planLabel = planIdentity.slice(0, 8);
       const basePlanTaskId = `task:integration_conflicts:${planIdentity}`;
@@ -253,7 +254,6 @@ export function createWorktreeIntegrationServices({
         const generation = Number(suffix);
         return /^[1-9]\d*$/.test(suffix) && Number.isSafeInteger(generation) ? generation : null;
       };
-      const planTasks = (await store.listTasks()).filter(candidate => candidate.processing_job_id === job.id && planGeneration(candidate) !== null);
       const existingAutomation = job.conflictAutomation ?? null;
       const recordedTask = existingAutomation?.taskId
         ? (await store.getTask(existingAutomation.taskId))
@@ -262,6 +262,8 @@ export function createWorktreeIntegrationServices({
         ? (await store.getSession(existingAutomation.sessionId))
         : null;
       const recordedPlanWasDeleted = isDeletedTask(recordedTask) || isDeletedSession(recordedSession);
+      const planTasks = recordedTask && !recordedPlanWasDeleted ? [recordedTask]
+        : (await store.listTasks()).filter(candidate => candidate.processing_job_id === job.id && planGeneration(candidate) !== null);
       const legacyPlanTask = existingAutomation?.taskId ? null : planTasks
         .filter((candidate) => !isDeletedTask(candidate))
         .sort((left, right) => String(left.created_at ?? "").localeCompare(String(right.created_at ?? "")))[0] ?? null;
@@ -269,7 +271,8 @@ export function createWorktreeIntegrationServices({
         ? recordedTask
         : legacyPlanTask;
       const existingSessionId = existingAutomation?.sessionId ?? existingTask?.current_session_id ?? null;
-      const existingSessionCandidate = existingSessionId ? (await store.getSession(existingSessionId)) : null;
+      const existingSessionCandidate = existingSessionId === existingAutomation?.sessionId
+        ? recordedSession : existingSessionId ? (await store.getSession(existingSessionId)) : null;
       const existingSession = isDeletedSession(existingSessionCandidate) ? null : existingSessionCandidate;
       const existingAgent = existingAutomation?.agentId
         ? (await store.getAgent(existingAutomation.agentId))
@@ -286,7 +289,7 @@ export function createWorktreeIntegrationServices({
         : null;
       const resumeUnstarted = existingTask && existingAgent && !existingSessionId && !recoverableStartup
         && planGeneration(existingTask) !== null && await store.canResumeUnstartedIntegrationTask(existingTask.id);
-      if (hasRecordedPlanSession && !hasExistingPlanSession && !recoverableStartup && !resumeUnstarted) {
+      if (!hasExistingPlanSession && (continuation || (hasRecordedPlanSession && !recoverableStartup && !resumeUnstarted))) {
         const error = new Error(
           "The integration plan's conflict Task or Session is no longer available. Restore that plan Session or generate a fresh plan; Corptie will not create a duplicate Task."
         );
@@ -322,42 +325,39 @@ export function createWorktreeIntegrationServices({
       const branchLabel = item.branchName ?? item.worktreeId;
       const title = generatedEntityTitle(`合并冲突处理-${planLabel}`);
       const conflictFiles = item.conflictFiles.length > 0 ? item.conflictFiles.join(", ") : "请通过 Git 状态确认";
-      const description = [
-        `持续处理 Worktree Integration Job ${job.id} 计划内的全部合并冲突。`,
-        sourceTask ? `Agent 上下文来源 Task：${sourceTask.title}` : `使用目标项目「${project.name}」的主 Agent。`,
-        `计划级专用 Integration Worktree：${workspace.path}`
-      ].join("\n");
-      const acceptanceCriteria = [
-        "- 本轮结果包含当前目标基线与当前来源提交；交由原集成任务验证并合入本轮目标分支",
-        "- 计划内所有冲突均按双方语义逐个解决，且不存在未合并文件或冲突标记",
-        "- 按当前仓库的项目约定完成与冲突改动相关的构建和测试",
-        "- 每轮解决结果均已提交，计划级 Integration Worktree 保持干净",
-        "- 未直接修改 main，未推送远端，未删除任何来源分支或 Worktree"
-      ].join("\n");
+      const target = job.plan.targetBranchName ?? job.plan.items.find(entry => entry.isMain)?.branchName ?? "集成目标";
+      // Git already checked the conflicting source. Check any subsequent
+      // sources before granting the same local update to the Session.
+      if (remainingSources && !continuation) {
+        for (const source of remainingSources) {
+          if (source.worktreeId === item.worktreeId) continue;
+          const head = source.commitHead ?? source.sourceHeadBefore;
+          await gitWorkspaces.assertCommitHasNoMainLinkedAgentConfiguration(source.path, job.plan.mainPath, head);
+          try {
+            await gitWorkspaces.assertIntegrationTreePolicy(job.plan.mainPath, head, expectedMainHead);
+          } catch (error) {
+            if (error.code === "GIT_ARTIFACT_POLICY_REJECTED") error.policySourceId = source.worktreeId;
+            throw error;
+          }
+        }
+      }
       const prompt = [
-        `继续处理合并计划 ${job.id} 的下一个冲突。`,
-        `当前来源 Worktree：${branchLabel}`,
-        `当前来源提交：${sourceHead}`,
-        `本轮目标分支：${job.plan.targetBranchName ?? job.plan.items.find(entry => entry.isMain)?.branchName ?? "集成目标"}`,
-        `本轮目标 Worktree：${job.plan.executionPath ?? job.plan.mainPath}`,
-        `当前目标基线：${expectedMainHead}`,
-        `冲突文件：${conflictFiles}`,
-        `计划级专用 Integration Worktree：${workspace.path}`,
-        "",
-        description,
-        acceptanceCriteria,
-        "固定执行流程：",
-          `1. 确认仍在本计划的专用 Integration Worktree，基线 HEAD 应为 ${expectedMainHead}。`,
-        `2. 在当前 Integration 分支合并来源提交 ${sourceHead}，逐文件分析并解决冲突；不得简单全选 ours 或 theirs。`,
-        "若双方修改代表互斥的产品行为，且原任务要求无法决定取舍，使用结构化用户提问，给出可选行为和影响。若当前工具不支持提问，将清单步骤标为 blocked，reason 以“需要用户决定：”开头。收到回答后先将同一步骤改为 inProgress，再继续合并。",
-        "3. 确认没有冲突标记或未合并文件后创建清晰的本地提交。",
-        "4. 遵守仓库约定和验证预算，按本轮合并的实际影响执行必要的构建和针对性测试，保留相关性能验证。优先增量构建。若本批测试已覆盖相同目标和配置的构建，避免单独重复构建。仅在相关代码、依赖和环境未变时沿用已通过的检查。",
-        "失败时查看原始诊断，不能仅凭文件未改动判定为历史问题。归因不明时保持步骤进行中，针对失败项排查。修复并提交本轮引入的问题，只重跑失败或受影响的检查。",
-        "对已确认与本轮无关的历史问题，报告依据，不擅自修复。若该问题阻断必要验证，将相应步骤标为 blocked。必要验证未通过时不得完成本轮。",
-        "遇到超出授权范围的修复、确需用户取舍或外部依赖无法恢复时，说明具体阻塞、已尝试的处理和解除条件。验证通过后完成本轮清单并结束当前执行，让原集成任务接手；报告解决提交与验证结果，区分本轮交付和整轮合并完成。",
-        `5. 验证来源提交 ${sourceHead} 已成为当前 Integration HEAD 的祖先，并确认 Integration Worktree 干净。`,
-        "6. 只在专用 Integration Worktree 内操作，不得直接修改本轮目标分支或 main；不得推送远端，不得删除来源分支或 Worktree。",
-        "7. 完成本轮后正常结束当前执行，报告本轮解决提交。由原集成任务验证提交、更新本轮目标分支并推进后续步骤。"
+        `合并作业 ${job.id}。目标项目「${project.name ?? project.id}」，目标分支 ${target}，基线 ${expectedMainHead}。`,
+        `目标工作树：${job.plan.executionPath ?? job.plan.mainPath}`,
+        `专用 Integration Worktree：${workspace.path}`,
+        ...(remainingSources ? [
+          continuation ? "上次交付仍有遗漏。保留已完成的合并，若有本批未完成的 Git 合并，先接着解决当前冲突，再完成所有剩余来源。" : "一次处理以下全部剩余来源，直到合入本地目标分支。已合入的来源无需处理。",
+          ...remainingSources.map(source => `- ${source.branchName ?? source.worktreeId} @ ${source.commitHead ?? source.sourceHeadBefore}`),
+          "仅合并上述固定提交，不使用分支后续新增的改动。在专用工作树中完成合并，自行解决所有冲突。",
+          `本作业已授权你更新本地 ${target}。验证通过后确认目标路径、分支和基线仍匹配且工作树干净，用 git -C <目标工作树> merge --no-autostash --ff-only <解决提交> 一次合入。已包含该提交则无需重复。`,
+          "若目标有本地修改或当前工具不能写入目标，保留干净的解决提交交由原作业合入。目标身份或基线不符时不要强行更新。"
+        ] : [
+          `仅在专用工作树中将 ${branchLabel} 的提交 ${sourceHead} 合入基线，提交解决结果。由原作业更新本步目标，勿改其他工作树。`
+        ]),
+        `首次冲突文件：${conflictFiles}。保留双方语义，不得直接全选 ours 或 theirs。仅当产品行为确实互斥且无法判断时结构化提问，或将清单步骤标为 blocked，原因以“需要用户决定：”开头。收到回答后继续原步骤。`,
+        "所有冲突处理完后，按仓库约定和验证预算集中验证一次。仅验证解决冲突改动的逻辑及直接影响，优先增量、针对性测试。沿用未受影响的自测，不逐分支重测，不默认全量构建、跑全套测试或打包。",
+        "查看原始诊断，修复本次引入的问题，只重跑失败或受影响的检查。历史问题须给出依据。阻断必要验证时将清单步骤标为 blocked 并说明原因，不能宣告完成。",
+        "提交前遵守文档授权和配置保护规则。交付前核对所有指定提交均已包含、无未合并文件或遗留冲突标记、专用工作树干净。报告解决提交、目标状态和验证结果。保护已有修改，禁止强制覆盖、推送远端或删除来源分支及工作树。"
       ].join("\n");
       if (recoverableStartup) {
         const recoveredSession = await startPreparedProjectSession({
@@ -400,13 +400,14 @@ export function createWorktreeIntegrationServices({
         }
         if (createOnly) return { taskId: existingTask.id, sessionId: existingSession.id,
           sessionName: existingSession.title, agentId: agent.agentId, agentName: agent.name, reused: true };
-        await projectService.updateTask(existingTask.id, {
+        if (!continuation) await projectService.updateTask(existingTask.id, {
           title,
           lifecycleState: "in_progress",
           mainAgentId: agent.agentId
         });
         const continuationIdentity = createHash("sha256").update([
           job.id, item.worktreeId, sourceHead, expectedMainHead,
+          ...(continuation ? ["remaining", ...remainingSources.map(source => source.worktreeId)] : []),
           String((job.audit ?? []).filter(entry => entry.event === "failed_conflict_resolution_cleared").length)
         ].join("\0")).digest("hex").slice(0, 32);
         await admitReliableSessionMessage(

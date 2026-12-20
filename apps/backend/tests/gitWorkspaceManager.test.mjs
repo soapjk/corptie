@@ -1054,6 +1054,11 @@ test("verified Agent resolution stays isolated until the backend promotes its In
     });
 
     await assert.rejects(async () => (await git(["merge", "--no-ff", "--no-edit", sourceHead], workspace.path)));
+    const targetBranchName = (await gitOutput(["branch", "--show-current"], fixture.repository)).trim();
+    await assert.rejects(manager.inspectIntegrationConflictResolutionForRepository({
+      repositoryId: fixture.repositoryId, mainPath: fixture.repository, workspace,
+      sourceHead, expectedMainHead, targetBranchName, remainingHeads: [expectedMainHead]
+    }), { code: "UNRELATED_MERGE_IN_PROGRESS" });
     await writeFile(join(workspace.path, "shared.txt"), "main and feature\n");
     await git(["add", "shared.txt"], workspace.path);
     await git(["commit", "--no-edit"], workspace.path);
@@ -1078,6 +1083,16 @@ test("verified Agent resolution stays isolated until the backend promotes its In
     assert.equal(promoted.merged, true);
     assert.equal(await readFile(join(fixture.repository, "shared.txt"), "utf8"), "main and feature\n");
     await git(["merge-base", "--is-ancestor", sourceHead, "HEAD"], fixture.repository);
+    const delegated = { repositoryId: fixture.repositoryId, mainPath: fixture.repository, workspace,
+      sourceHead, expectedMainHead, remainingHeads: [sourceHead],
+      targetBranchName };
+    await assert.rejects(manager.inspectIntegrationConflictResolutionForRepository({
+      ...delegated, targetBranchName: "other"
+    }), { code: "INTEGRATION_TARGET_CHANGED" });
+    // A different unpublished tip cannot be acknowledged just because main
+    // contains the original source commit.
+    await git(["commit", "--allow-empty", "-m", "Undelivered change"], workspace.path);
+    await assert.rejects(manager.inspectIntegrationConflictResolutionForRepository(delegated), { code: "MAIN_HEAD_CHANGED" });
   } finally {
     await fixture.close();
   }

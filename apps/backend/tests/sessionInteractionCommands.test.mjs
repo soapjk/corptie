@@ -188,8 +188,11 @@ test("invalid-answer failures restore pending status and release the dispatch gu
 
 test("async answer stops the active branch before sending instead of waiting behind it", async () => {
   const order = [];
-  const f = fixture({ sendUnifiedSessionMessage: async () => { order.push("send"); } });
-  f.setItem({ ...f.getItem(), userInput: { schemaVersion: 1, responseMode: "message", canCancel: true, questions: [{ id: "q", question: "Choose", options: null }] } });
+  const f = fixture({ sendUnifiedSessionMessage: async (_, text, source) => {
+    assert.deepEqual(source, { type: "desktop", userInputItemId: "question", userInputTurnId: "turn" });
+    order.push("send");
+  } });
+  f.setItem({ ...f.getItem(), turnId: "turn", userInput: { schemaVersion: 1, responseMode: "message", canCancel: true, questions: [{ id: "q", question: "Choose", options: null }] } });
   let stopped;
   f.service.interrupt = () => new Promise(resolve => { stopped = () => { order.push("stop"); resolve(f.session); }; });
   const answer = f.commands.respondUnifiedSessionUserInput("public", { itemId: "question", answers: { q: ["B"] } });

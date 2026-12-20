@@ -35,12 +35,13 @@ export function readConflictDecisionWait(store, taskId, sessionId, instructionId
   const completed = plan?.lifecycle === "completed" ? plan : null;
   // An asynchronous question can remain pending when the user replies in chat.
   // Only supersede questions within the completed instruction and binding.
-  const request = store.selectOne(`SELECT id,raw_metadata_json FROM session_items WHERE session_id=?
-    AND type='userInput' AND status='pending' AND json_extract(raw_metadata_json,'$.conflictStepId') IS NULL AND NOT (
+  const request = store.selectOne(`SELECT id,status,raw_metadata_json FROM session_items WHERE session_id=?
+    AND type='userInput' AND status IN ('pending','dispatching') AND json_extract(raw_metadata_json,'$.conflictStepId') IS NULL AND NOT (
       binding_id IS ? AND created_at BETWEEN COALESCE(?,'') AND COALESCE(?,'')
       AND COALESCE(json_extract(raw_metadata_json,'$.userInput.responseMode'),'')='message')
     ORDER BY created_at DESC LIMIT 1`,[sessionId,completed?.anchorBindingId ?? null,
       completed?.createdAt ?? null,completed?.updatedAt ?? null]);
+  if (request?.status === "dispatching") return {inProgress:true, answering:true};
   if (request) {
     const questions = JSON.parse(request.raw_metadata_json ?? "{}").userInput?.questions ?? [];
     const body = questions.map(q => q.isSecret ? "请打开冲突会话回答私密问题。" :
