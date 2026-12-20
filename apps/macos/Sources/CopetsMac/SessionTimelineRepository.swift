@@ -49,12 +49,16 @@ final class SessionTimelineState: ObservableObject {
     }
 
     func applyTextChange(index: Int, message: ClientMessage, revision: String) -> Bool {
+        // Sync indexes its full page. The resident suffix and the transcript
+        // can begin at different offsets in that page.
+        let residentIndex = index - max(0, syncedItemIDs.count - (detail?.items.count ?? 0))
+        let presentedIndex = retainedTurnContext.count + residentIndex
         guard var resident = detail, var presented = presentationDetail,
-              resident.items.indices.contains(index), presented.items.indices.contains(index),
-              resident.items[index].id == message.id, presented.items[index].id == message.id,
-              resident.items[index].type == "agentMessage" else { return false }
-        resident.items[index].text = message.text
-        presented.items[index].text = message.text
+              resident.items.indices.contains(residentIndex), presented.items.indices.contains(presentedIndex),
+              resident.items[residentIndex].id == message.id, presented.items[presentedIndex].id == message.id,
+              resident.items[residentIndex].type == "agentMessage" else { return false }
+        resident.items[residentIndex].text = message.text
+        presented.items[presentedIndex].text = message.text
         syncRevision = revision
         presentationRevision &+= 1
         tailContentRevision = timelineTailContentRevision(for: resident.items)
@@ -117,6 +121,41 @@ final class SessionTimelineState: ObservableObject {
         if !protects, let detail { apply(detail) }
     }
 
+    // A long tool run can consume the entire contiguous page. Keep just one
+    // screen of messages outside it, never using this prefix as a paging cursor.
+    private func displayPrefix(_ items: [CodexThreadItem], clipped: Int,
+                               bindingChanged: Bool) -> [CodexThreadItem] {
+        guard !items.isEmpty else { return [] }
+        let limit = ChatTimelineFeatureFlags.current.initialDisplayWeight
+        func isContext(_ item: CodexThreadItem) -> Bool {
+            switch item.type {
+            case "userMessage", "executionPlan", "executionChecklist", "plan": return true
+            case "agentMessage":
+                return !ConversationPresentationKind.isCommentary(type: item.type, presentationRole: item.presentationRole)
+            default: return false
+            }
+        }
+        var preceding: [CodexThreadItem] = []
+        for item in items.prefix(clipped).reversed() where isContext(item) {
+            preceding.append(item)
+            if preceding.count == limit { return Array(preceding.reversed()) }
+        }
+        var prefix = bindingChanged ? [] : retainedTurnContext
+        // The normal append starts at the resident cursor. A prepend or
+        // full snapshot can supply previously retained messages again.
+        if let last = prefix.last, items.first?.id != detail?.items.first?.id {
+            let first = preceding.last ?? items.dropFirst(clipped).first { isContext($0) }
+            if let overlap = prefix.firstIndex(where: { $0.id == first?.id }) {
+                prefix.removeSubrange(overlap...)
+            } else if preceding.contains(where: { $0.id == last.id })
+                        || items.dropFirst(clipped).contains(where: { $0.id == last.id }) {
+                prefix.removeAll()
+            }
+        }
+        guard !preceding.isEmpty else { return prefix }
+        return Array((prefix + preceding.reversed()).suffix(limit))
+    }
+
     func apply(_ detail: SessionTimelineSnapshot, timelineRevision: Int? = nil) {
         // Responses can complete out of order when a stored snapshot races an
         // incremental page. An explicitly older authority must never replace
@@ -128,20 +167,7 @@ final class SessionTimelineState: ObservableObject {
             // delivery state even when no newer item revision is required.
         }
         let previousContext = retainedTurnContext
-        // Auxiliary events can arrive after the active turn. They must not
-        // evict the retained prompt before a newer user input replaces it.
         let items = detail.items
-        let prompt = items.indices.last { items[$0].type == "userMessage" }.map { items[$0] }
-        let contextTurn = prompt?.turnId
-            ?? retainedTurnContext.first { $0.type == "userMessage" }?.turnId
-            ?? items.last?.turnId
-        if !items.isEmpty, let contextTurn {
-            let plan = items.indices.last { items[$0].type == "executionPlan" && items[$0].turnId == contextTurn }
-            let context = [prompt, plan.map { items[$0] }].compactMap { $0 }
-            retainedTurnContext = (context + retainedTurnContext.filter { old in
-                old.turnId == contextTurn && !context.contains { $0.type == old.type }
-            }).sorted { $0.type == "userMessage" && $1.type != "userMessage" }
-        } else { retainedTurnContext = [] }
         let detail = ResidentTimelineWindow.compact(detail, protectingHistory: protectsHistoryWindow)
         let nextRevision = max(self.timelineRevision, timelineRevision ?? self.timelineRevision)
         // Only the ordered item list and the retained turn context feed the
@@ -154,19 +180,15 @@ final class SessionTimelineState: ObservableObject {
         // provider identity), even when it retains exactly the same messages.
         let bindingChanged = self.detail?.id != detail.id || self.detail?.cwd != detail.cwd
             || self.detail?.source != detail.source
+        retainedTurnContext = displayPrefix(items, clipped: items.count - detail.items.count, bindingChanged: bindingChanged)
         let contentChanged = bindingChanged || !Self.sameItems(self.detail?.items ?? [], detail.items)
             || retainedTurnContext != previousContext
+            || presentationDetail?.items.count != detail.items.count + retainedTurnContext.count
         let messageCursorChanged = self.detail?.lastAgentMessageSequence != detail.lastAgentMessageSequence
         guard contentChanged || messageCursorChanged || self.timelineRevision != nextRevision else { return }
         self.timelineRevision = nextRevision
-        // Only a prompt and a plan can outlive the resident window. Both
-        // normally appear near its tail. Avoid indexing every event per publish.
-        let residentItems = detail.items
-        let context = retainedTurnContext.filter { retained in
-            !residentItems.indices.reversed().contains { residentItems[$0].id == retained.id }
-        }
-        presentationDetail = context.isEmpty ? detail
-            : ResidentTimelineWindow.replacingItems(in: detail, with: context + detail.items)
+        presentationDetail = retainedTurnContext.isEmpty ? detail
+            : ResidentTimelineWindow.replacingItems(in: detail, with: retainedTurnContext + detail.items)
         // Publish only after every scalar used to invalidate the display cache
         // describes this snapshot. Synchronous subscribers must never see new
         // items paired with the previous presentation version.

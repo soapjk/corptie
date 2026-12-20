@@ -113,7 +113,10 @@ struct TelegramTimeline: NSViewRepresentable {
                 } while remainingPrefix > 0 && CACurrentMediaTime() < deadline
                 table.merge(with: TableUpdateTransition(deleted: [], inserted: additions, updated: [],
                     state: .saveVisible(.upper, false)))
-                if remainingPrefix == 0 { stopHistoryPreparation() }
+                if remainingPrefix == 0 {
+                    stopHistoryPreparation()
+                    if nearTop != nil { scheduleLatestReport(in: table, checkUnderfill: true) }
+                }
             }
             let link = table.displayLink(target: self, selector: #selector(prepareHistoryFrame))
             historyFrame = link
@@ -123,6 +126,9 @@ struct TelegramTimeline: NSViewRepresentable {
         var nearTop: ((TableView) -> Void)?
         var reportLatest: ((Bool) -> Void)?
         private var latestReportScheduled = false
+        private var checkUnderfillPending = false
+        var requestedUnderfillAt: String?
+        var historyRequestEpoch = 0
         fileprivate var deferredTail: (item: TelegramTimelineItem, distance: CGFloat)?
 
         // Coordinate zero is the latest edge. The composer obscures the bottom
@@ -173,15 +179,32 @@ struct TelegramTimeline: NSViewRepresentable {
             readingSpace?.replaceStreamingItem(item, at: 1)
         }
 
-        func scheduleLatestReport(in table: TableView) {
+        func scheduleLatestReport(in table: TableView, checkUnderfill: Bool = false) {
+            if checkUnderfill { checkUnderfillPending = true }
             guard !latestReportScheduled else { return }
             latestReportScheduled = true
             DispatchQueue.main.async { [weak self, weak table] in
                 guard let self else { return }
                 latestReportScheduled = false
+                let shouldCheck = checkUnderfillPending
+                checkUnderfillPending = false
                 if let table {
                     revealTailIfNeeded(in: table)
-                    reportLatest?(table.isAtBottom)
+                    let latest = table.isAtBottom
+                    reportLatest?(latest)
+                    // The document rect can be stretched to the whole viewport.
+                    // The oldest row includes the composer spacer below it.
+                    if shouldCheck, latest, let nearTop, remainingPrefix == 0,
+                       let oldest = models.first?.id, requestedUnderfillAt != oldest,
+                       !initialRestorePending, bottom.readingHeight <= 0.5, table.count > 1,
+                       table.window != nil, !table.isHiddenOrHasHiddenAncestor, !table.inLiveResize,
+                       table.rectOf(index: table.count - 1).maxY + table.contentInsets.top
+                           < table.clipView.bounds.height - 0.5 {
+                        // A merge and the scroll it causes can settle on
+                        // different run-loop turns for the same leading row.
+                        requestedUnderfillAt = oldest
+                        nearTop(table)
+                    }
                 }
             }
         }
@@ -282,7 +305,8 @@ struct TelegramTimeline: NSViewRepresentable {
                 // A viewport resize only changes reserved space. Going through
                 // a content transition here would animate stationary messages.
                 state?.readingSpace?.viewportDidResize()
-                if state?.deferredTail != nil { state?.scheduleLatestReport(in: table) }
+                let check = state?.nearTop != nil && !table.inLiveResize
+                if check || state?.deferredTail != nil { state?.scheduleLatestReport(in: table, checkUnderfill: check) }
             }
             state?.scheduleRestore(in: table)
         }
@@ -327,7 +351,9 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         table.setScrollHandler { [weak table, weak state] position in
             guard let table, table.window != nil, NSMaxRange(position.visibleRows) >= table.count else { return }
-            if state?.remainingPrefix == 0 { state?.nearTop?(table) }
+            guard let state, state.remainingPrefix == 0, state.nearTop != nil else { return }
+            if table.isAtBottom { state.scheduleLatestReport(in: table, checkUnderfill: true) }
+            else { state.nearTop?(table) }
         }
         table.scrollDidUpdate = { [weak table, weak state] _ in
             guard let table else { return }
@@ -434,7 +460,7 @@ struct TelegramTimeline: NSViewRepresentable {
         state.nearTop = input.hasMoreHistory ? { table in
             if !table.isAtBottom {
                 input.onNearTop()
-            } else if table.documentSize.height <= table.clipView.bounds.height {
+            } else {
                 input.onUnderfilledHistory()
             }
         } : nil
@@ -470,6 +496,8 @@ struct TelegramTimeline: NSViewRepresentable {
         }
         var submissionAnchor: String?
         let jump = state.bottomCommand != input.scrollToBottomRevision
+        var checkUnderfill = jump || newSession || input.historyRequestEpoch != state.historyRequestEpoch
+        if checkUnderfill || !input.hasMoreHistory { state.requestedUnderfillAt = nil }
         let atBottom = table.isAtBottom
         let presentationChanged = state.skin != skin || state.baseDirectory != input.baseDirectory
         let navigating = (
@@ -579,15 +607,17 @@ struct TelegramTimeline: NSViewRepresentable {
             let removals = deleted.reversed().map { old.count - $0 }
             let additions = inserted.reversed().map { (next.count - $0.0, $0.1) }
             let replacements = updated.reversed().map { (next.count - $0.0, $0.1) }
+            checkUnderfill = checkUnderfill || !removals.isEmpty || !additions.isEmpty
             if !removals.isEmpty || !additions.isEmpty || !replacements.isEmpty {
-                let streamingOnly = !newSession && !presentationChanged && disclosureRevision == state.disclosureRevision
+                let contentOnly = !newSession && !presentationChanged && disclosureRevision == state.disclosureRevision
                     && removals.isEmpty && additions.isEmpty && updated.allSatisfy { index, _ in
                         next[index].isStreamingReply || old[index].isStreamingReply
+                            || (next[index].executionPlan != nil && old[index].executionPlan != nil)
                     }
-                if streamingOnly, replacements.count == 1, let (index, item) = replacements.first,
+                if contentOnly, replacements.count == 1, let (index, item) = replacements.first,
                    state.readingSpace != nil {
                     state.readingSpace?.replaceStreamingItem(item, at: index)
-                } else if streamingOnly || preservingHistory, let reading = state.readingSpace {
+                } else if contentOnly || preservingHistory, let reading = state.readingSpace {
                     reading.performStreamingUpdate {
                         table.merge(with: TableUpdateTransition(deleted: removals, inserted: additions, updated: replacements, state: .none(nil)))
                     }
@@ -664,6 +694,10 @@ struct TelegramTimeline: NSViewRepresentable {
             navigate(input.rows[index].id, revision: input.scrollToTurnRevision, previous: &state.turnRevision)
         }
         state.bottomCommand = input.scrollToBottomRevision
+        state.historyRequestEpoch = input.historyRequestEpoch
+        if checkUnderfill, input.hasMoreHistory, !navigating, state.remainingPrefix == 0 {
+            state.scheduleLatestReport(in: table, checkUnderfill: true)
+        }
     }
 }
 

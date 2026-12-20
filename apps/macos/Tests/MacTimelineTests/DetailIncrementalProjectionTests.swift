@@ -1,3 +1,4 @@
+import CorptieClientCore
 import XCTest
 import SwiftUI
 @testable import CorptieMac
@@ -33,6 +34,57 @@ final class DetailIncrementalProjectionTests: XCTestCase {
         XCTAssertEqual(committed.totalDisplayEntryCount, prepared.totalDisplayEntryCount)
         XCTAssertEqual(committed.sourceSignature, prepared.sourceSignature)
     }
+    func testLongStreamingTurnFoldsBeforeTrimmingAndRestoresArchivedCommentary() throws {
+        var prompt = item("live", "current", "userMessage")
+        prompt.userMessageStatus = "processing"
+        let earlier = CodexThreadItem(id: "earlier", turnId: "old", turnStatus: "completed", type: "userMessage",
+            title: "User", text: "Previous", options: nil, status: nil, createdAt: nil)
+        var source = [earlier, item("answer", "old", "agentMessage"), prompt, item("plan", "current", "executionPlan")]
+        func appendSegment(_ i: Int) {
+            source.append(item("step-\(i)", "current", "commandExecution"))
+            var progress = item("comment-\(i)", "current", "agentMessage")
+            progress.presentationRole = "commentary"
+            source.append(progress)
+        }
+        for index in 0..<40 { appendSegment(index) }
+        let prefix = ["message:earlier", "message:answer", "message:live", "process:input:live", "message:plan"]
+        let cache = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 5)
+        XCTAssertEqual(cache.totalDisplayEntryCount, 5)
+        XCTAssertEqual(cache.displayEntries.map(\.id), prefix + ["message:comment-39"])
+        source[3].text = "Updated plan"
+        appendSegment(40)
+        let next = try XCTUnwrap(DetailIncrementalProjection(cache: cache).project(
+            for: detail(source), sessionId: "session", visibleMessageLimit: 5))
+        let complete = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 5)
+        XCTAssertEqual(next.visibleEntries.map(\.id), prefix + ["message:comment-40"])
+        XCTAssertEqual(next.visibleEntries.map(\.id), complete.displayEntries.map(\.id))
+        XCTAssertEqual(next.totalCount, complete.totalDisplayEntryCount)
+        XCTAssertEqual(next.visibleEntries.first(where: { $0.id == "message:plan" })?.messageItems.first?.text,
+                       "Updated plan")
+        let restored = makeDetailDisplayCache(for: detail(source), sessionId: "session", visibleMessageLimit: 3,
+            restorationAnchorRowID: "message:comment-0")
+        XCTAssertEqual(restored.restorationAnchorRowID, "process:input:live")
+        XCTAssertTrue(restored.displayEntries.contains { $0.id == restored.restorationAnchorRowID })
+    }
+
+    func testCompletedReplyRefillsAClippedWindowWhenCommentaryFoldsAway() {
+        var note = item("note", "active", "agentMessage")
+        note.presentationRole = "commentary"
+        let previous = [item("earlier", "past", "userMessage"), item("answer", "past", "agentMessage"),
+                        item("live", "active", "userMessage"), item("step", "active", "commandExecution"), note]
+        let cache = makeDetailDisplayCache(for: detail(previous), sessionId: "session", visibleMessageLimit: 3)
+        var finished = CodexThreadItem(id: "note", turnId: "active", turnStatus: "completed", type: "agentMessage",
+                                      title: "Note", text: "Done", options: nil, status: "completed", createdAt: nil)
+        finished.presentationRole = "commentary"
+        let source = detail(Array(previous.dropLast()) + [finished])
+        let incremental = DetailIncrementalProjection(cache: cache).project(
+            for: source, sessionId: "session", visibleMessageLimit: 3)
+        XCTAssertNil(incremental)
+        let complete = makeDetailDisplayCache(for: source, sessionId: "session", visibleMessageLimit: 3)
+        XCTAssertEqual(complete.totalDisplayEntryCount, 3)
+        XCTAssertEqual(complete.displayEntries.first?.id, "message:earlier")
+    }
+
     func testHistoricalConfirmationChangesWithoutRebuildingProviderTail() throws {
         var confirmation = item("confirmation", "product", "collaborationConfirmation")
         confirmation.collaborationConfirmationStatus = "pending"
@@ -90,7 +142,23 @@ final class DetailIncrementalProjectionTests: XCTestCase {
         let cache = makeDetailDisplayCache(for: detail([notice, marker]), sessionId: "session", visibleMessageLimit: 5)
         XCTAssertTrue(cache.displayEntries.isEmpty)
         XCTAssertEqual(cache.errors.records.map(\.id), ["notice"])
-        XCTAssertEqual(cache.errors.records.first?.text, "")
+        // An empty diagnostic stays out of the transcript. Its error record
+        // still needs the shared localized reason and original identifiers.
+        XCTAssertEqual(cache.errors.records.first?.text, ConversationErrorRecord.missingReason(
+            id: "notice", turnID: "old", event: notice.coordinationEvent))
+    }
+
+    func testSuppressedMarkersDoNotShiftIncrementalSourceIndices() throws {
+        let prompt = item("prompt", "turn", "userMessage")
+        let empty = item("blank", "turn", "agentMessage", text: "  \n")
+        let step = item("step", "turn", "reasoning")
+        let previous = [prompt, step]
+        let next = [prompt, empty, step, item("note", "turn", "agentMessage")]
+        try assertEquivalent(previous: previous, next: next, incremental: true)
+        let cache = makeDetailDisplayCache(for: detail(previous), sessionId: "session", visibleMessageLimit: 100)
+        let appended = try XCTUnwrap(DetailIncrementalProjection(cache: cache).project(
+            for: detail(next), sessionId: "session", visibleMessageLimit: 100))
+        XCTAssertEqual(appended.displayItems.map(\.id), ["prompt", "step", "note"])
     }
 
     func testContinuousStreamAndIndependentNewTurnRetainFastPath() throws {

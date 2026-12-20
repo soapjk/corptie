@@ -1095,6 +1095,59 @@ final class ConversationResizeBenchmarkTests: XCTestCase {
         XCTAssertTrue(observed(), file: file, line: line)
     }
 
+    func testPlanRevisionPreservesReaderAndJumpChecksSettledTranscriptHeight() throws {
+        _ = NSApplication.shared
+        var rows = Array(messages(.shortCards).prefix(36))
+        var requests = 0
+        let position = AppKitChatTimelinePosition(rowID: rows[15].id, offset: 0, absoluteScrollY: 0, followsLatest: false)
+        func view(_ revision: UInt64, jump: Int) -> some View {
+            let page = AppKitChatTimelineView(sessionID: "long-turn", rows: rows,
+                scrollToBottomRevision: jump, contentRevision: revision, followsLatest: .constant(jump > 0),
+                onToggleExpansion: { _ in }, hasMoreHistory: true, onUnderfilledHistory: { requests += 1 },
+                initialPosition: position, topClearance: 48, bottomClearance: 96, centersReadingLane: true)
+            return TelegramTimeline(input: page, resizeMode: .geometry).environment(\.conversationSkin, .codexFlat)
+        }
+        func plan(_ revision: Int) throws -> ConversationExecutionPlan {
+            let data = Data(#"{"schemaVersion":1,"planId":"plan","revision":\#(revision),"lifecycle":"active","updatedAt":"now","steps":[{"stepId":"one","ordinal":0,"text":"Step","status":"pending"}]}"#.utf8)
+            return try JSONDecoder().decode(ConversationExecutionPlan.self, from: data)
+        }
+        rows[32].executionPlan = try plan(1)
+        let host = NSHostingView(rootView: view(1, jump: 0))
+        host.sizingOptions = []
+        let window = makeWindow(host: host, width: 740)
+        defer { window.orderOut(nil); window.contentView = nil; window.close() }
+        let timeline = try XCTUnwrap(descendants(host).compactMap { $0 as? TelegramTimelineTableView }.first)
+        let table = try XCTUnwrap(timeline.documentView as? NSTableView)
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        guard table.numberOfRows == rows.count + 1 else { return }
+        XCTAssertFalse(timeline.isAtBottom)
+        let anchor = rows.count - 15
+        let offset = table.rect(ofRow: anchor).maxY - timeline.clipView.bounds.maxY
+        let index = rows.count - 32
+        let previous = timeline.item(at: index)
+        rows[32].executionPlan = try plan(2)
+        rows[32].contentRevision += 1
+        host.rootView = view(2, jump: 0)
+        waitForResizeEvent { timeline.item(at: index) !== previous }
+        XCTAssertEqual(timeline.item(at: index).stableId, previous.stableId)
+        XCTAssertEqual(table.rect(ofRow: anchor).maxY - timeline.clipView.bounds.maxY, offset, accuracy: 1)
+        XCTAssertEqual(requests, 0)
+
+        rows = messages(.shortReply)
+        host.rootView = view(3, jump: 1)
+        waitForResizeEvent { requests > 0 }
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertTrue(timeline.isAtBottom)
+        XCTAssertEqual(requests, 1)
+        rows = Array(messages(.shortCards).prefix(36))
+        host.rootView = view(4, jump: 1)
+        waitForResizeEvent { table.numberOfRows == 37 }
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        XCTAssertTrue(timeline.isAtBottom)
+        XCTAssertEqual(requests, 1, "A filled viewport must stop requesting history")
+    }
+
     func testViewportOnlyResizeDefersScrollPublicationButKeepsRealScrolling() throws {
         let (window, _, timeline) = try mountReply()
         defer { window.orderOut(nil); window.contentView = nil; window.close() }

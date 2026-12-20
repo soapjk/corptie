@@ -86,7 +86,18 @@ public enum ConversationReplyProgressProjection {
                 index += 1
             }
             let segment = start..<index
-            let intermediate = segment.filter(isIntermediate)
+            func isPlan(_ index: Int) -> Bool {
+                guard case .message(let item) = entries[index].kind,
+                      item.type == "executionPlan" || item.type == "executionChecklist" || item.type == "plan"
+                else { return false }
+                return item.timelineTurnID == turnID
+            }
+            var intermediate: [Int] = []
+            var plans: [Int] = []
+            for index in segment {
+                if isIntermediate(index) { intermediate.append(index) }
+                else if isPlan(index) { plans.append(index) }
+            }
             guard let first = intermediate.first else { for entry in entries[segment] { append(entry) }; continue }
             let completed = ["complete", "completed"].contains(lastStatus ?? "")
                 || intermediate.contains { entries[$0].processReplyCompleted }
@@ -109,7 +120,9 @@ public enum ConversationReplyProgressProjection {
                 }
                 return false
             }
-            for preceding in start..<first where !isQuestion(preceding) { append(entries[preceding]) }
+            // Keep standalone plans beside the aggregate, before the live text.
+            // Later tool segments and commentary must not move a plan across the reply.
+            for preceding in start..<first where !isQuestion(preceding) && !isPlan(preceding) { append(entries[preceding]) }
             if (!completed || !archived.isEmpty), let archiveID = processID ?? archived.first.map({ "commentary:" + $0.id }) {
                 result.append(.init(kind: .process(turnId: archiveID, items: archived),
                     processReplyCompleted: completed, processReplyState: {
@@ -130,8 +143,9 @@ public enum ConversationReplyProgressProjection {
                         ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first,
                     executionTurn: input?.executionTurn.flatMap { $0.turnId == turnID ? $0 : nil }))
             }
+            for plan in plans { append(entries[plan]) }
             if let latest { result.append(entries[latest]) }
-            for remaining in segment where !isIntermediate(remaining) && (remaining >= first || isQuestion(remaining)) {
+            for remaining in segment where !isIntermediate(remaining) && !isPlan(remaining) && (remaining >= first || isQuestion(remaining)) {
                 append(entries[remaining])
             }
         }
