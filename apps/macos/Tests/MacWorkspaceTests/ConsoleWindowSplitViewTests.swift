@@ -192,8 +192,12 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
-    func embeddedConsoleLeavesNativeWindowButtonsReachableDuringCollapse() throws {
+    func embeddedConsoleLeavesNativeWindowButtonsReachableDuringCollapse() async throws {
         _ = NSApplication.shared
+        // Both hosted panes must be visible for the initial full-height assertions.
+        let savedCollapse = MainSidebar.shared.collapsed
+        MainSidebar.shared.synchronize(false)
+        defer { MainSidebar.shared.synchronize(savedCollapse) }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -203,13 +207,29 @@ struct ConsoleWindowSplitViewTests {
         let surface = MainWindowSurfaceContainer(rootView: MainWindowContentView().environmentObject(state), resizeState: state)
         surface.frame = try #require(window.contentView).bounds
         window.contentView = surface
+        defer { window.close() }
         window.orderBack(nil)
         window.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        // Yield to AppKit and SwiftUI between frames, including the first hosted layout.
+        func waitForLayout(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !ready(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        let contentIDs = ["console.sidebar.content", "console.detail.content"]
+        try await waitForLayout {
+            guard let split = descendants(surface).compactMap({ $0 as? ConsoleNativeSplitView }).first else { return false }
+            let views = descendants(split)
+            return contentIDs.allSatisfy { id in
+                guard let content = views.first(where: { $0.identifier?.rawValue == id }) else { return false }
+                return content.bounds.height >= window.contentLayoutRect.height - 1
+            }
+        }
         let split = try #require(descendants(surface).compactMap { $0 as? ConsoleNativeSplitView }.first)
         let rect = split.convert(split.bounds, to: surface)
-        for identifier in ["console.sidebar.content", "console.detail.content"] {
+        for identifier in contentIDs {
             let content = try #require(descendants(split).first { $0.identifier?.rawValue == identifier })
             let contentFrame = content.convert(content.bounds, to: surface)
             #expect(contentFrame.height >= window.contentLayoutRect.height - 1)
@@ -243,7 +263,7 @@ struct ConsoleWindowSplitViewTests {
             }
         }
         checkColumns()
-        let original = MainSidebar.shared.collapsed
+        #expect(!MainSidebar.shared.collapsed)
         let initial = lights.map { $0.convert($0.bounds, to: surface) }
         func capture(_ state: String) {
             guard ProcessInfo.processInfo.environment["CORPTIE_HEADER_PREVIEW"] == "1",
@@ -263,21 +283,26 @@ struct ConsoleWindowSplitViewTests {
                 print("WINDOW_PREVIEW_tabs=" + bytes.base64EncodedString())
             }
         }
-        capture(original ? "closed" : "open")
-        MainSidebar.shared.controller?.setProjectColumnCollapsed(!original)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        capture("open")
+        func setCollapsed(_ collapsed: Bool) async throws {
+            MainSidebar.shared.controller?.setProjectColumnCollapsed(collapsed)
+            try await waitForLayout {
+                MainSidebar.shared.collapsed == collapsed && MainSidebar.shared.animationTarget == nil &&
+                    (collapsed ? detail.frame.width >= split.bounds.width - split.dividerThickness - 1
+                               : sidebar.frame.width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth)
+            }
+        }
+        try await setCollapsed(true)
         checkColumns()
-        #expect(MainSidebar.shared.collapsed != original)
+        #expect(MainSidebar.shared.collapsed)
         #expect(lights.map { $0.convert($0.bounds, to: surface) } == initial)
-        capture(original ? "open" : "closed")
-        MainSidebar.shared.controller?.setProjectColumnCollapsed(original)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        capture("closed")
+        try await setCollapsed(false)
         checkColumns()
-        #expect(MainSidebar.shared.collapsed == original)
+        #expect(!MainSidebar.shared.collapsed)
         #expect(window.titlebarAppearsTransparent)
         #expect(window.toolbar == nil)
         #expect(window.titlebarAccessoryViewControllers.isEmpty)
-        window.close()
     }
     @Test
     func collapsedProjectIndicatorsSeparateOnlyWhenBothArePresent() {
