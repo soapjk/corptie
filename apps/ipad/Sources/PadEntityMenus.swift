@@ -195,7 +195,11 @@ struct PadCreateProjectSheet: View {
                                 Button(item.name) { switchHost(item.resolve()) }
                             }
                         }
-                    } label: { Label(hostName, systemImage: "desktopcomputer").lineLimit(1) }
+                    } label: {
+                        Label { Text(hostName) } icon: {
+                            DeviceBadge(id: PadWorkspaceDevice.key(host.serverID), icon: host.currentHostIcon, side: 20)
+                        }.lineLimit(1)
+                    }
                     .corptieIconMenuStyle()
                     .disabled(onCreated == nil || connection.additionalHost)
                     if loading { ProgressView("正在加载创建选项…") }

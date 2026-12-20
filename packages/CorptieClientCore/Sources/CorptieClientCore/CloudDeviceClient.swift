@@ -47,6 +47,7 @@ public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
 
     public let id: UUID
     public let kind: Kind
+    public private(set) var deviceIcon: DeviceIcon? = nil
     public let displayName: String
     public let publicKeyAlgorithm: String
     public let publicKey: String
@@ -58,6 +59,7 @@ public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct CloudDeviceRegistration: Encodable, Equatable, Sendable {
+    public let deviceIcon = DeviceIcon.local
     public let id: UUID
     public let kind: CloudDevice.Kind
     public let displayName: String

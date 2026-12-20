@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+  <linearGradient id="glass" x1="0%" y1="0%" x2="100%" y2="100%">
+  <stop stop-color="#7388a4"/>
+  <stop offset="1" stop-color="#303b4a"/>
+  </linearGradient>
+  </defs>
+  <path fill="#9ba6b5" d="M13 22H19L20 27H24V29H8V27H12Z"/>
+  <rect x="0" y="3" width="32" height="21.5" rx="2.8" fill="#222732"/>
+  <rect x="1.4" y="4.4" width="29.2" height="17" rx="1.5" fill="url(#glass)"/>
+</svg>

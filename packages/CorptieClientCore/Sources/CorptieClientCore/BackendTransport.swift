@@ -471,13 +471,20 @@ public struct ClientWorkspaceScope: Hashable, Sendable {
 }
 
 public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
+    public let deviceIcon: DeviceIcon?
     public let hostId: UUID
     public let name: String
     public let scope: String?
     public let principalId: UUID?
     public let connectionId: String?
     public var canOperate: Bool { scope == "workspace" && principalId != nil }
-    public init(hostId: UUID, name: String, scope: String? = nil, principalId: UUID? = nil) {
+    // A first successful proxied request can supply the icon after the grant was read.
+    public func sameRoute(as other: Self) -> Bool {
+        hostId == other.hostId && name == other.name && scope == other.scope &&
+            principalId == other.principalId && connectionId == other.connectionId
+    }
+    public init(hostId: UUID, name: String, scope: String? = nil, principalId: UUID? = nil, deviceIcon: DeviceIcon? = nil) {
+        self.deviceIcon = deviceIcon
         self.hostId = hostId
         self.name = name
         self.scope = scope
@@ -489,15 +496,20 @@ public struct ClientSharedHost: Decodable, Identifiable, Equatable, Sendable {
 
 extension BackendTransport {
     public func sharedHosts() async throws -> [ClientSharedHost] {
+        try await hostDirectory().hosts
+    }
+
+    public func hostDirectory() async throws -> (deviceIcon: DeviceIcon?, hosts: [ClientSharedHost]) {
         struct Directory: Decodable {
             let schemaVersion: Int
+            let deviceIcon: DeviceIcon?
             let hosts: [ClientSharedHost]
         }
         let request = try endpoint.request(path: ["client", "v1", "hosts"])
         let (data, _) = try await data(for: request)
         let directory = try JSONDecoder().decode(Directory.self, from: data)
         guard directory.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
-        return directory.hosts
+        return (directory.deviceIcon, directory.hosts)
     }
 
     public func removeSharedHost(_ host: ClientSharedHost) async throws {

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CircleUserRound, Laptop, RefreshCw, Smartphone } from 'lucide-react'
+import { CircleUserRound, RefreshCw } from 'lucide-react'
+import { DeviceBadge } from '../../ui/DeviceBadge'
 import type { Account, AccountAction, AccountDevice, ProfileEdit } from '../../../bridge/account'
 import { Avatar, explain, IconButton, Modal } from '../../ui/common'
 import { Confirm, date } from '../management/Panel'
@@ -118,8 +119,8 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
     <h3 className="subheading">账号设备{available && ' · ' + devices.length}</h3>
     <div className="group">
       {available && (preview ? devices.slice(0,3) : devices).map(item => {
-        const Icon = item.kind === 'mac' ? Laptop : Smartphone
-        return <section key={item.id}><Icon size={19}/><div><strong>{label(item)}</strong>
+        const icon = item.deviceIcon ?? (item.kind === 'mac' ? 'mac' : 'mobile')
+        return <section key={item.id}><DeviceBadge id={item.id} icon={icon}/><div><strong>{label(item)}</strong>
           <span>已登记 · 最近在线 {date(item.lastSeenAt)}</span></div>
           {!preview && <button disabled={busy} onClick={() => confirm({ revision, item })}>撤销设备</button>}</section>
       })}

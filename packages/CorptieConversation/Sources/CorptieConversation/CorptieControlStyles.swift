@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Keep pointer state on the individual control. List rows use their existing
 /// selection and hover owners instead of installing an observer per row.
-private struct ControlHover<Content: View>: View {
+struct ControlHover<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     let content: (Bool) -> Content

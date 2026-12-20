@@ -1463,7 +1463,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(ProjectOutlineMetrics.unreadDotDiameter == 8)
         #expect(!row.contains("SessionBranchLabel(path:"))
         #expect(row.contains("case .idle: L10n(\"已完成\")"))
-        #expect(ConsoleSessionItemLayout.chat.height == 48)
+        #expect(ConsoleSessionItemLayout.chat.height == 44)
         #expect(ConsoleSessionItemLayout.listedTask.height == ConsoleSessionItemLayout.chat.height)
         #expect(!row.contains("CompactSessionRow("))
     }

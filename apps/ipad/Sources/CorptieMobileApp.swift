@@ -233,7 +233,9 @@ struct PairingView: View {
                                         Task { await connection.reconnect() }
                                     }
                                     let offline = connection.serverID == id && connection.lanRouteUnreachable
-                                    ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对", route: .lan,
+                                    ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对",
+                                                       badge: DeviceBadge(id: PadWorkspaceDevice.key(id), icon: PadPairedHosts.shared.icon(for: id) ?? .computer),
+                                                       route: .lan,
                                                        state: offline ? .offline : .unknown, connect: connect) {
                                         Button("连接", action: connect)
                                     }

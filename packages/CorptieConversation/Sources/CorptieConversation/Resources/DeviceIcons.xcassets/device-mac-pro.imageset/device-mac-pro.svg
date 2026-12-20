@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <rect x="7" y="0" width="3" height="32" rx="1.4" fill="#748194"/>
+  <rect x="22" y="0" width="3" height="32" rx="1.4" fill="#748194"/>
+  <rect x="5" y="3" width="22" height="26" rx="2" fill="#d6dfe9"/>
+  <rect x="20" y="3" width="7" height="26" rx="1" fill="#9ba6b5"/>
+  <circle cx="8" cy="7" r="1.4" fill="#576271"/>
+  <circle cx="12" cy="7" r="1.4" fill="#576271"/>
+  <circle cx="16" cy="7" r="1.4" fill="#576271"/>
+  <circle cx="9.5" cy="11.5" r="1.4" fill="#576271"/>
+  <circle cx="13.5" cy="11.5" r="1.4" fill="#576271"/>
+  <circle cx="17.5" cy="11.5" r="1.4" fill="#576271"/>
+  <circle cx="8" cy="16" r="1.4" fill="#576271"/>
+  <circle cx="12" cy="16" r="1.4" fill="#576271"/>
+  <circle cx="16" cy="16" r="1.4" fill="#576271"/>
+  <circle cx="9.5" cy="20.5" r="1.4" fill="#576271"/>
+  <circle cx="13.5" cy="20.5" r="1.4" fill="#576271"/>
+  <circle cx="17.5" cy="20.5" r="1.4" fill="#576271"/>
+  <circle cx="8" cy="25" r="1.4" fill="#576271"/>
+  <circle cx="12" cy="25" r="1.4" fill="#576271"/>
+  <circle cx="16" cy="25" r="1.4" fill="#576271"/>
+  <circle cx="23.5" cy="7" r="1" fill="#fff"/>
+</svg>

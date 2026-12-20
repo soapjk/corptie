@@ -57,6 +57,21 @@ struct ProjectAccessNotice: View {
     }
 }
 
+/// A saved SSH connection and its authorized workspace use different identifiers.
+/// Keep the reported family on the saved connection when it wins deduplication.
+@Observable @MainActor
+final class SSHDeviceIcons {
+    static let shared = SSHDeviceIcons()
+    private var icons: [String: DeviceIcon] = [:]
+
+    func update(_ icon: DeviceIcon?, connectionID: String?) {
+        guard let icon, let connectionID, icons[connectionID] != icon else { return }
+        icons[connectionID] = icon
+    }
+
+    func icon(for id: String) -> DeviceIcon { icons[id] ?? .computer }
+}
+
 enum ProjectDevice: Identifiable, Equatable {
     case shared(ClientSharedHost)
     case configured(SSHConnectionResource)
@@ -64,6 +79,13 @@ enum ProjectDevice: Identifiable, Equatable {
     var requiresExplicitConnection: Bool {
         if case .configured = self { return true }
         return false
+    }
+
+    @MainActor var deviceIcon: DeviceIcon {
+        switch self {
+        case .shared(let host): host.deviceIcon ?? .computer
+        case .configured(let host): SSHDeviceIcons.shared.icon(for: host.id)
+        }
     }
 
     /// A rename keeps the saved selection and connection. Re-enrolment can
@@ -96,6 +118,9 @@ enum ProjectDevice: Identifiable, Equatable {
         if BackendClient.shared.settings == nil { await BackendClient.shared.loadSettings() }
         let base = try await DesktopSessionSync.authenticatedTransport()
         let shared = try await base.sharedHosts().filter(\.canOperate)
+        for host in shared {
+            SSHDeviceIcons.shared.update(host.deviceIcon, connectionID: host.connectionId)
+        }
         if enrolledOnly {
             return shared.map(Self.shared).sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
         }
@@ -119,6 +144,7 @@ enum ProjectDevice: Identifiable, Equatable {
             guard let target = try await base.sharedHosts().first(where: { $0.id == grant.hostId && $0.canOperate }) else {
                 throw ClientConnectionError.invalidCredential
             }
+            SSHDeviceIcons.shared.update(target.deviceIcon, connectionID: host.id)
             return try base.workspaceTransport(to: target)
         }
     }
@@ -168,9 +194,15 @@ struct ProjectDeviceMenu: View {
                     Divider()
                     Button(L10n("刷新")) { Task { await directory.discover(loadProjects: false) } }
                 } label: {
-                    Label(selection?.label ?? L10n(directory.includesLocal ? "本机" : "选择远端设备"),
-                          systemImage: selection == nil ? "desktopcomputer" : "network")
-                        .lineLimit(1).frame(height: 25)
+                    Label {
+                        Text(selection?.label ?? L10n(directory.includesLocal ? "本机" : "选择远端设备"))
+                    } icon: {
+                        if let selection {
+                            DeviceBadge(id: selection.id, icon: selection.deviceIcon, side: 20)
+                        } else if directory.includesLocal {
+                            DeviceBadge(id: DesktopProjectDirectory.localID, icon: .local, side: 20)
+                        } else { Image(systemName: "desktopcomputer") }
+                    }.lineLimit(1).frame(height: 25)
                 }
                 .corptieMenuStyle()
                 .help(L10n("所在设备"))

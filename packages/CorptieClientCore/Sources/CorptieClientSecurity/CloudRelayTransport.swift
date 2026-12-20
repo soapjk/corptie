@@ -641,7 +641,14 @@ public actor CloudRelayMacAgent {
         struct Peer: Decodable {
             let id: UUID
             let displayName: String
+            let deviceIcon: DeviceIcon?
             let publicKey: String
+
+            var registration: [String: String] {
+                var fields = ["cloudDeviceId": id.uuidString.lowercased(), "name": displayName]
+                fields["deviceIcon"] = deviceIcon?.rawValue
+                return fields
+            }
         }
         let type: String
         let connectionId: UUID?
@@ -991,9 +998,7 @@ public actor CloudRelayMacAgent {
         var request = try localTransport.endpoint.request(path: ["internal", "client-devices", "cloud-grant"])
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode([
-            "cloudDeviceId": peer.id.uuidString.lowercased(), "name": peer.displayName
-        ])
+        request.httpBody = try JSONEncoder().encode(peer.registration)
         return request
     }
 
@@ -1021,9 +1026,7 @@ public actor CloudRelayMacAgent {
             var request = try transport.endpoint.request(path: ["internal", "client-devices", "cloud-register"])
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode([
-                "cloudDeviceId": peer.id.uuidString.lowercased(), "name": peer.displayName
-            ])
+            request.httpBody = try JSONEncoder().encode(peer.registration)
             _ = try await transport.data(for: request)
         }
         connection.registration = registration; connections[connectionID] = connection

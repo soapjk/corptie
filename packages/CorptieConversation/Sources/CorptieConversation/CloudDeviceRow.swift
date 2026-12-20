@@ -65,6 +65,7 @@ public enum DeviceConnectionState {
 
 /// Route icons describe known paths. The status separately describes connectivity.
 public struct ConnectedDeviceRow<Actions: View>: View {
+    private let badge: DeviceBadge?
     private let name: String
     private let status: String
     private let state: DeviceConnectionState?
@@ -73,13 +74,14 @@ public struct ConnectedDeviceRow<Actions: View>: View {
     private let connect: (() -> Void)?
     private let hasActions: Bool
 
-    public init(_ name: String, status: String, route: DeviceConnectionRoute? = nil,
+    public init(_ name: String, status: String, badge: DeviceBadge? = nil, route: DeviceConnectionRoute? = nil,
                 state: DeviceConnectionState? = nil, hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
-        self.init(name, status: status, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, connect: connect, actions: actions)
+        self.init(name, status: status, badge: badge, routes: route.map { [$0] } ?? [], state: state, hasActions: hasActions, connect: connect, actions: actions)
     }
 
-    public init(_ name: String, status: String, routes: [DeviceConnectionRoute],
+    public init(_ name: String, status: String, badge: DeviceBadge? = nil, routes: [DeviceConnectionRoute],
                 state: DeviceConnectionState? = nil, hasActions: Bool = true, connect: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.badge = badge
         self.name = name
         self.status = status
         self.state = state
@@ -91,6 +93,7 @@ public struct ConnectedDeviceRow<Actions: View>: View {
 
     public var body: some View {
         HStack {
+            badge
             if let connect {
                 Button(action: connect) { Text(name).lineLimit(1) }
                     .buttonStyle(.corptieInline)
@@ -147,6 +150,7 @@ public struct CloudDeviceRow: View {
     public var body: some View {
         let name = hasDuplicateName ? device.displayName + " · " + String(device.id.uuidString.prefix(8)) : device.displayName
         ConnectedDeviceRow(String(name), status: isCurrentDevice ? "本机" : (isConnected ? "已连接" : "已注册"),
+                           badge: DeviceBadge(device: device, current: isCurrentDevice),
                            route: .cloud, state: isCurrentDevice ? nil : (isConnected ? .online : .unknown), hasActions: !isCurrentDevice,
                            connect: isCurrentDevice || isConnected ? nil : connect) {
             if let connect, !isConnected { Button("连接", action: connect) }

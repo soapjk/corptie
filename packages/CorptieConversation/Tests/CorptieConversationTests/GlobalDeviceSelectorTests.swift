@@ -7,10 +7,10 @@ import Testing
 @MainActor
 struct GlobalDeviceSelectorTests {
     private let devices = [
-        GlobalDeviceOption(id: "local", name: "Mac"),
-        GlobalDeviceOption(id: "a", name: "Build", symbol: "server.rack", detail: "SSH"),
-        GlobalDeviceOption(id: "b", name: "Build", symbol: "network", detail: "需手动连接"),
-        GlobalDeviceOption(id: "c", name: String(repeating: "Remote", count: 40))
+        GlobalDeviceOption(id: "local", name: "Mac", icon: .macMini),
+        GlobalDeviceOption(id: "a", name: "Build", icon: .windows, detail: "SSH"),
+        GlobalDeviceOption(id: "b", name: "Build", icon: .windows, detail: "需手动连接"),
+        GlobalDeviceOption(id: "c", name: String(repeating: "Remote", count: 40), icon: .ubuntu)
     ]
 
     @Test func searchOnlyFiltersDisplayedRowsAndNamesNeedNotBeUnique() {
@@ -20,19 +20,76 @@ struct GlobalDeviceSelectorTests {
         #expect(GlobalDeviceOption.matching("missing", in: devices).isEmpty)
         let selected = GlobalDeviceSelector.toggling("b", in: nil, devices: devices)
         #expect(selected == ["local", "a", "c"])
-        #expect(GlobalDeviceSelector.toggling("b", in: selected, devices: devices) == nil)
+        let restored = GlobalDeviceSelector.toggling("b", in: selected, devices: devices)
+        #expect(restored == nil)
+        #expect(GlobalDeviceSelector.preview(devices, selection: restored).shown == devices)
         #expect(GlobalDeviceSelector.toggling("c", in: ["c"], devices: devices) == nil)
         #expect(GlobalDeviceSelector.toggling("a", in: ["b", "offline"], devices: devices) == ["a", "b", "offline"])
-        #expect(GlobalDeviceSelector.preview(devices, selection: nil).isEmpty)
-        #expect(GlobalDeviceSelector.preview(devices, selection: ["b", "c"]).map(\.id) == ["b", "c"])
-        #expect(GlobalDeviceSelector.preview([], selection: ["offline"]).isEmpty)
+        let subset = GlobalDeviceSelector.preview(devices, selection: ["b", "c"])
+        #expect(subset.shown.map(\.id) == ["b", "c"])
+        let colors = devices.map { DeviceBadgeColors.color(for: $0.id, icon: $0.icon) }
+        #expect(colors[1] != colors[2])
+        #expect(subset.shown.map { DeviceBadgeColors.color(for: $0.id, icon: $0.icon) } == [colors[2], colors[3]])
+        let reversed = GlobalDeviceOption.matching("Build", in: Array(devices.reversed()))
+        #expect(reversed.map { DeviceBadgeColors.color(for: $0.id, icon: $0.icon) } == [colors[2], colors[1]])
+    }
+
+    @Test func deviceFamiliesAndDisplayMetadataAreIndependentOfGrants() throws {
+        #expect(DeviceIcon.appleModel("Mac16,10") == .macMini)
+        #expect(DeviceIcon.appleModel("Macmini9,1") == .macMini)
+        #expect(DeviceIcon.appleModel("Mac16,9") == .macStudio)
+        #expect(DeviceIcon.appleModel("Mac17,4") == .macBookAir)
+        #expect(DeviceIcon.appleModel("Mac17,5") == .macBookNeo)
+        #expect(DeviceIcon.appleModel("iPhone16,1") == .iphone)
+        #expect(DeviceIcon.appleModel("iPad14,1") == .ipad)
+        #expect(DeviceIcon.appleModel("Mac99,1") == .mac)
+        let hostID = UUID()
+        let principal = UUID()
+        let initial = ClientSharedHost(hostId: hostID, name: "Host", scope: "workspace", principalId: principal)
+        let reported = ClientSharedHost(hostId: hostID, name: "Host", scope: "workspace", principalId: principal, deviceIcon: .centos)
+        #expect(initial.sameRoute(as: reported))
+        #expect(!initial.sameRoute(as: ClientSharedHost(hostId: hostID, name: "Host", scope: "workspace", principalId: UUID())))
+        let invalid = try JSONDecoder().decode(DeviceIcon.self, from: Data(#""../bad.svg""#.utf8))
+        #expect(invalid == .computer)
+    }
+
+    #if os(macOS)
+    @Test func sharedCatalogHasEveryDeviceFamily() throws {
+        for icon in DeviceIcon.allCases {
+            let name = "device-" + icon.rawValue
+            if let url = Bundle.module.url(forResource: name, withExtension: "svg",
+                                           subdirectory: "DeviceIcons.xcassets/\(name).imageset") {
+                #expect(NSImage(contentsOf: url) != nil, "Unreadable SVG for \(name)")
+            } else {
+                #expect(Bundle.module.image(forResource: name) != nil, "Missing asset for \(name)")
+            }
+        }
+    }
+    #endif
+
+    @Test func previewCountsOverflowAndSelectionsAwaitingDiscovery() {
+        let directory = devices + (4..<10).map { GlobalDeviceOption(id: "\($0)", name: "Mac", icon: .mac) }
+        for (count, visible) in [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 3), (10, 3)] {
+            let preview = GlobalDeviceSelector.preview(Array(directory.prefix(count)), selection: nil)
+            #expect(preview.shown == Array(directory.prefix(visible)))
+            #expect(preview.remaining == count - visible)
+        }
+        let five = GlobalDeviceSelector.preview(directory, selection: ["a", "b", "c", "4", "5"])
+        #expect(five.shown.map(\.id) == ["a", "b", "c"])
+        #expect(five.remaining == 2)
+        let partial = GlobalDeviceSelector.preview(devices, selection: ["b", "offline"])
+        #expect(partial.shown == [devices[2]])
+        #expect(partial.remaining == 1)
+        let missing = GlobalDeviceSelector.preview(devices, selection: ["offline"])
+        #expect(missing.shown.isEmpty)
+        #expect(missing.remaining == 1)
     }
 
     @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
         for options in [[], Array(devices.prefix(1)), devices] {
             for scheme in [ColorScheme.light, .dark] {
                 for diameter: CGFloat in [46, 60] {
-                    let ids = options.isEmpty ? nil : Set(options.map(\.id))
+                    let ids: Set<String>? = options.count == 1 ? ["local"] : nil
                     let button = GlobalDeviceSelector(devices: options, selection: .constant(ids), diameter: diameter)
                         .environment(\.colorScheme, scheme)
                     let renderer = ImageRenderer(content: button)
@@ -44,22 +101,23 @@ struct GlobalDeviceSelectorTests {
         }
         #expect(AccountIdentityLabel.Style.phoneWorkbench.avatarSize == 44)
         #expect(AccountIdentityLabel.Style.desktopWorkbench.avatarSize == 32)
-        #expect(AccountIdentityLabel.maskedEmail(" linmu@example.com ") == "lin•••@example.com")
-        #expect(AccountIdentityLabel.maskedEmail("a@example.com") == "•••@example.com")
-        #expect(AccountIdentityLabel.maskedEmail("a@@example.com") == nil)
-        #expect(AccountIdentityLabel.maskedEmail(nil) == nil)
+        #expect(AccountIdentityLabel.displayEmail(" linmu@example.com ") == "linmu@example.com")
+        #expect(AccountIdentityLabel.displayEmail("a@example.com") == "a@example.com")
+        #expect(AccountIdentityLabel.displayEmail("a@@example.com") == nil)
+        #expect(AccountIdentityLabel.displayEmail(nil) == nil)
     }
 
     @Test func accountOverviewPrioritizesTheCurrentAndConnectedDevicesOnlyOnce() throws {
         let devices = try (1...5).map { index in
             let json = """
-            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","displayName":"Mac",
+            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","displayName":"Mac","deviceIcon":"mac-mini",
              "publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,
              "createdAt":0,"updatedAt":0,"lastSeenAt":0}
             """
             return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
         }
         let preview = CorptieAccountView.preview(devices, current: devices[4].id, connected: devices[3].id)
+        #expect(preview.first?.deviceIcon == .macMini)
         #expect(preview == [devices[4], devices[3], devices[0]])
         let same = CorptieAccountView.preview(devices, current: devices[1].id, connected: devices[1].id)
         #expect(same == [devices[1], devices[0], devices[2]])

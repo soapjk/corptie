@@ -90,7 +90,9 @@ struct PadControlView: View {
                     limits(scope)
                     ForEach(scope.sources) { source in
                         if scope.sources.count > 1 || source.hostID != nil {
-                            Label(source.device.name, systemImage: "desktopcomputer").font(.headline)
+                            Label { Text(source.device.name) } icon: {
+                                DeviceBadge(id: source.device.id, icon: connection.icon(for: source.device), side: 20)
+                            }.font(.headline)
                         }
                         phoneAgenda(source)
                     }

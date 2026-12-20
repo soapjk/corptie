@@ -26,7 +26,6 @@
 .device-trigger {height:28px;flex-shrink:0;gap:4px;padding-inline:6px;border:1px solid var(--line);
   background:var(--hover);border-radius:6px;font-size:11px;font-weight:500}
 .device-stack {display:flex;align-items:center}
-.device-stack>span {display:grid;place-items:center;border-radius:50%;width:18px;height:18px;background:var(--canvas)}
 .device-stack>span+span {margin-left:-5px}
 .device-picker {display:flex;flex-direction:column;gap:8px;padding:12px;width:320px;max-width:90vw}
 .picker-title,.device-choice {display:flex;gap:6px;align-items:center}

@@ -2,7 +2,7 @@ import type { Account, AccountAction } from './account'
 import type { Directory, Selection as DeviceSelection } from './devices'
 import type { Management } from './management'
 export type Theme = 'system' | 'light' | 'dark'
-export type Host = { demo: boolean; name: string; scope: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
+export type Host = { demo: boolean; name: string; scope: string; deviceIcon?: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
 export type Boot = { host: Host; floating: string | null; platform: string; label?: { title: string; project: Project } }
 export type Project = { id: string; name: string; deviceName?: string; canCreate?: boolean; maintenanceBranch?: string; icon?: string; updatedAt?: string }
 export type Session = {

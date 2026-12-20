@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
+import { deviceIcon, localDeviceIcon, linuxIcon, macIcon } from "../src/application/deviceIcon.mjs";
 import { SshWorkspaceTransport } from "../src/runtime/sshWorkspaceTransport.mjs";
 import { proxyWorkspace, workspacePath } from "../src/application/hostWorkspaceRelay.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
@@ -32,6 +33,20 @@ function workspaceFixture(childScript) {
     open: r => transport.openBackendChannel(r), authorize, track() {} });
   return { relay, exits };
 }
+
+test("device families use local hardware or distribution ID, never display names or ID_LIKE", () => {
+  for (const [model, family] of [["Macmini9,1", "mac-mini"], ["Mac16,10", "mac-mini"], ["Mac16,9", "mac-studio"],
+    ["Mac14,8", "mac-pro"], ["Mac16,2", "imac"], ["Mac17,4", "macbook-air"], ["MacBookPro18,1", "macbook-pro"],
+    ["Mac17,5", "macbook-neo"], ["Mac99,1", "mac"]]) assert.equal(macIcon(model), family);
+  for (const id of ["ubuntu", "centos", "debian", "fedora", "arch", "rocky", "rhel", "almalinux", "linuxmint"]) {
+    assert.equal(linuxIcon('ID_LIKE=debian\nID="' + id + '"\n'), id);
+    assert.equal(deviceIcon(id), id);
+  }
+  assert.equal(linuxIcon("ID=opensuse-tumbleweed"), "opensuse");
+  assert.equal(linuxIcon("ID_LIKE=ubuntu\nID=custom"), "linux");
+  assert.equal(linuxIcon(""), "linux");
+  assert.equal(deviceIcon("../../windows"), undefined);
+});
 
 test("SSH EOF before HTTP or WebSocket headers fails only that workspace request", { timeout: 10000 }, async t => {
   const errors = t.mock.method(console, "error", () => {});
@@ -161,7 +176,8 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   } };
   const mac = await host({ getSshWorkspaceServices: () => ssh });
   const phone = randomUUID(), other = randomUUID();
-  const { deviceId } = await mac.authority.registerCloudRelayPeer({ cloudDeviceId: phone, name: "Phone" });
+  const { deviceId } = await mac.authority.registerCloudRelayPeer({ cloudDeviceId: phone, name: "Phone", deviceIcon: "iphone" });
+  assert.equal(mac.authority.list().devices.find(d => d.id === deviceId).deviceIcon, "iphone");
   await mac.authority.registerCloudRelayPeer({ cloudDeviceId: other, name: "Other" });
   const { code } = (await a.call("/internal/client-devices/host-read-invite", {})).body;
   const share = { connectionId: "saved", deviceId, code };
@@ -171,7 +187,9 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal(shared.body.hostId, hostId);
   assert.equal((await mac.call("/internal/client-devices/share-host", share)).status, 200);
   const directory = (await mac.call("/client/v1/hosts", undefined, phone)).body;
-  assert.deepEqual(directory.hosts, [{ hostId, name: "A" }]);
+  assert.equal(directory.deviceIcon, await localDeviceIcon);
+  assert.deepEqual(directory.hosts, [{ hostId, name: "A", deviceIcon: await localDeviceIcon }]);
+  assert.equal(mac.authority.state.hostShares[0].deviceIcon, undefined);
   assert.deepEqual((await mac.call("/client/v1/hosts", undefined, other)).body.hosts, []);
   const path = "/client/v1/hosts/" + hostId + "/api/client/v1/projects";
   assert.deepEqual((await mac.call(path + "?cursor=next", undefined, phone)).body, { items: ["A"], cursor: "next" });
@@ -201,6 +219,7 @@ test("Cloud peer uses read and workspace grants through SSH, with target-side re
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   const [workspace] = (await mac.call("/client/v1/hosts", undefined, phone)).body.hosts;
   assert.equal(workspace.scope, "workspace");
+  assert.equal(workspace.deviceIcon, await localDeviceIcon);
   assert.ok(workspace.principalId);
   const created = await mac.call(path + "/create", { name: "on A" }, phone);
   assert.deepEqual(created, { status: 202, body: { project: "on A", principal: workspace.principalId } });

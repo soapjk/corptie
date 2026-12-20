@@ -70,6 +70,7 @@ export class Remote implements Source {
   discover() { return this.connection.discover() }
   shared(grant: Grant) {
     return new Remote(this.connection.workspace(grant), { scope: randomUUID(), name: grant.name, demo: false,
+      deviceIcon: grant.deviceIcon,
       online: !grant.principalId, chat: false, tasks: false, search: false, readOnly: true, messages: false }, grant)
   }
   async refreshHealth() {

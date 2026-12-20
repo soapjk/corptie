@@ -535,14 +535,12 @@ struct PadPhoneDeviceButton: View {
     var body: some View {
         if let scope = connection.phoneScope {
             let options = connection.workspaceDevices.map { device in
-                let detail: String
-                switch device.route {
-                case .current: detail = "当前主机"
-                case .paired(_, let fallback): detail = fallback == nil ? "已配对" : "已配对 · 可转接"
-                case .relay(let host): detail = host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"
+                let detail = switch device.route {
+                case .current: "当前主机"
+                case .paired(_, let fallback): fallback == nil ? "已配对" : "已配对 · 可转接"
+                case .relay(let host): host.canOperate ? "转接 · 工作区" : "转接 · 仅项目目录"
                 }
-                return GlobalDeviceOption(id: device.id, name: device.name,
-                    symbol: device.supportsManagement ? "desktopcomputer" : "network", detail: detail)
+                return GlobalDeviceOption(id: device.id, name: device.name, icon: connection.icon(for: device), detail: detail)
             }
             GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
@@ -1208,6 +1206,7 @@ private struct PadDeviceSettingsView: View {
                     let name = connection.connectedCloudMacName ?? connection.address
                     let state: DeviceConnectionState = status == .connected ? .online : (status == .connecting ? .connecting : .offline)
                     ConnectedDeviceRow(name, status: state == .offline ? "已离线 · 正在重连" : (status == .connected ? "已连接" : status.title),
+                                       badge: DeviceBadge(id: PadWorkspaceDevice.key(connection.serverID), icon: connection.currentHostIcon),
                                        routes: connection.connectedCloudMacID != nil ? (PadPairedHosts.shared.addresses[connection.serverID] == nil ? [.cloud] : [.cloud, .lan]) : [.lan], state: state) {
                         Button("设备详情") { showDetails = true }
                         Button("断开连接") {
@@ -1221,7 +1220,9 @@ private struct PadDeviceSettingsView: View {
                         let address = device.name
                         let direct = PadPairedHosts.shared.session(id: id, address: address)
                         let offline = direct.lanRouteUnreachable && shared == nil
-                        ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对", routes: shared == nil ? [.lan] : [.lan, .relay],
+                        ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对",
+                                           badge: DeviceBadge(id: device.id, icon: connection.icon(for: device)),
+                                           routes: shared == nil ? [.lan] : [.lan, .relay],
                                            state: offline ? .offline : (phone ? nil : .unknown)) {
                             Button("设备详情") { inspectedHost = Host(id: id, address: address) }
                             if let shared {
@@ -1234,6 +1235,7 @@ private struct PadDeviceSettingsView: View {
                 ForEach(devices) { device in
                     if case .relay(let shared) = device.route {
                         ConnectedDeviceRow(shared.name, status: "经由 " + (connection.connectedCloudMacName ?? connection.address),
+                                           badge: DeviceBadge(id: device.id, icon: connection.icon(for: device)),
                                            route: .relay, state: phone ? nil : .unknown) {
                             Button("浏览项目目录") { sharedDirectory = shared }
                             Button("移除转接路径…", role: .destructive) { removingShare = shared }
