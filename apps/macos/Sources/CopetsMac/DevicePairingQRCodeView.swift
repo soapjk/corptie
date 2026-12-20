@@ -32,8 +32,8 @@ struct DevicePairingQRCodeView: View {
                 Image(decorative: image, scale: 1)
                     .interpolation(.none).resizable().scaledToFit()
                     .frame(width: 280, height: 280).padding(20).background(.white)
-                    .accessibilityLabel("一次性配对二维码，请使用 Corptie iPad 客户端扫描")
-                Text("在手机或 iPad 点击「扫码配对 Mac」，然后在此页批准设备。两台设备需要处于同一局域网。")
+                    .accessibilityLabel("一次性配对二维码，请使用手机或 iPad 上的 Corptie 扫描")
+                Text("在同一局域网内，用手机或 iPad 打开「设备接入」，点击「扫码配对」。请在这台 Mac 上核对并批准申请。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(notice).font(.caption).foregroundStyle(.secondary)

@@ -1,3 +1,19 @@
+"添加设备" = "Add a device";
+"添加 SSH 主机" = "Add SSH host";
+"输入命令或选择 Host" = "Enter a command or select a host";
+"局域网配对" = "Pair over LAN";
+"开启接入并显示二维码" = "Enable access and show QR code";
+"显示二维码供移动端扫描" = "Show QR code for mobile devices";
+"查看接入问题" = "Review connection issues";
+"只读预览，无法接入" = "Unavailable in read-only preview";
+"正在准备设备接入…" = "Preparing device access…";
+"设备接入暂不可用" = "Device access unavailable";
+"Cloud 共享" = "Cloud sharing";
+"正在恢复账号…" = "Restoring account…";
+"管理这台 Mac 的共享" = "Manage sharing for this Mac";
+"让同账号设备访问本机" = "Share this Mac with your devices";
+"先登录 Corptie Cloud" = "Sign in to Corptie Cloud first";
+
 "该普通文件夹已属于项目“%@”，请选择其他文件夹。" = "This folder already belongs to project “%@”. Choose a different folder.";
 "维护分支" = "Maintenance branch";
 "合并到" = "Merge into";

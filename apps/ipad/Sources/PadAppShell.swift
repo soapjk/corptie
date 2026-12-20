@@ -1186,10 +1186,13 @@ private struct PadDeviceSettingsView: View {
     @State private var shareError: String?
     @State private var showDetails = false
     @State private var showAccount = false
-    @State private var showLogin = false
+    @State private var showCloudConnection = false
 
     var body: some View {
         Form {
+            Section("添加设备") {
+                additionButtons
+            }
             Section(phone ? "当前主机与已配对设备" : "设备") {
                 // Management always uses the full authorized directory.
                 let devices = connection.workspaceDevices
@@ -1235,17 +1238,6 @@ private struct PadDeviceSettingsView: View {
                     }
                 }
                 if let shareError { Text(shareError).foregroundStyle(.secondary) }
-                Menu("连接新设备") {
-                    Button("局域网配对…") { pairing = PadConnection(additionalHost: true) }
-                    if phone && !connection.cloudSignedIn {
-                        Button("前往我的账号登录") {
-                            if fromAccount { dismiss() } else { showLogin = true }
-                        }
-                    } else {
-                        Button("通过 Cloud 账号连接…") { showAccount = true }
-                    }
-                }
-                .corptieMenuStyle()
             }
             if connection.connected {
                 DisclosureGroup("当前主机详情", isExpanded: $showDetails) {
@@ -1273,13 +1265,13 @@ private struct PadDeviceSettingsView: View {
                             }
                         }.buttonStyle(.corptieRow).disabled(connection.busy)
                     } else {
-                        NavigationLink("登录 Corptie Cloud") { PairingView(connection: connection, cloudOnly: true) }
+                        Button("登录 Corptie Cloud") { showCloudConnection = true }.buttonStyle(.corptieRow)
                     }
                 }
             }
         }
-        .navigationDestination(isPresented: $showLogin) {
-            PadPhoneAccountPage(connection: connection, workspace: workspace, fromDevices: true)
+        .sheet(isPresented: $showCloudConnection) {
+            PadCloudConnectionSheet(connection: connection, workspace: workspace)
         }
         .sheet(isPresented: Binding(get: { pairing != nil }, set: { if !$0 { pairing = nil } })) {
             if let pairing { PairingView(connection: pairing, addingLANHost: true) }
@@ -1319,6 +1311,30 @@ private struct PadDeviceSettingsView: View {
         }
     }
 
+    private var additionButtons: some View {
+        let cloudBusy = connection.busy || connection.cloudSignInPreparing || connection.cloudAccountState == .restoring
+        return DeviceAdditionButtons([
+            .init(.lan, title: "扫码配对", detail: phone ? "同一局域网" : "扫描局域网内主机的二维码") {
+                pairing = PadConnection(additionalHost: true)
+            },
+            .init(.cloud, title: "Cloud 连接", detail: cloudDetail, enabled: !cloudBusy) {
+                if fromAccount && !connection.cloudSignedIn { dismiss() }
+                else { showCloudConnection = true }
+            }
+        ])
+    }
+
+    private var cloudDetail: String {
+        switch connection.cloudAccountState {
+        case .signedOut: "登录后选择 Mac"
+        case .reauthenticationRequired: "重新登录后选择 Mac"
+        case .restoring: "正在恢复账号…"
+        case .storageUnavailable: "重试读取账号凭据"
+        case .temporarilyUnavailable: "Cloud 暂时无法连接"
+        case .authenticated: phone ? "同一账号下的 Mac" : "选择同一账号下的 Mac"
+        }
+    }
+
     @ViewBuilder private var cloudDeviceRows: some View {
         let candidates = connection.cloudDevices.filter {
             $0.revokedAt == nil && $0.id != connection.cloudCurrentDeviceID
@@ -1335,6 +1351,78 @@ private struct PadDeviceSettingsView: View {
         if !connection.cloudNotice.isEmpty { Text(connection.cloudNotice).foregroundStyle(.secondary) }
         Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
             .buttonStyle(.corptieRow)
+    }
+}
+
+private struct PadCloudConnectionSheet: View {
+    let connection: PadConnection
+    let workspace: PadWorkspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedMac: CloudDevice?
+
+    var body: some View {
+        if !connection.cloudSignedIn && connection.phoneScope == nil {
+            PairingView(connection: connection, cloudOnly: true)
+        } else {
+            NavigationStack {
+                Group {
+                    if connection.cloudSignedIn {
+                        macPicker
+                    } else {
+                        PadPhoneAccountPage(connection: connection, workspace: workspace, fromDevices: true)
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
+                    }
+                }
+            }
+        }
+    }
+
+    private var macPicker: some View {
+        let macs = connection.availableCloudMacs
+        let counts = Dictionary(grouping: macs, by: \.displayName)
+        return Form {
+            Section {
+                if connection.cloudAccountNeedsRecovery {
+                    Text(connection.cloudAccountStatus).foregroundStyle(.secondary)
+                } else if macs.isEmpty && !connection.busy {
+                    ContentUnavailableView("没有可连接的 Mac", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                                           description: Text("请在 Mac 上登录同一账号并开启远程连接。"))
+                }
+                ForEach(macs) { mac in
+                    let connected = connection.connectedThroughCloud && connection.connectedCloudMacID == mac.id
+                        && workspace.realtimeConnected
+                    let name = (counts[mac.displayName]?.count ?? 0) > 1
+                        ? mac.displayName + " · " + String(mac.id.uuidString.prefix(8)) : mac.displayName
+                    Button { selectedMac = mac } label: {
+                        ConnectedDeviceRow(name, status: connected ? "已连接" : "连接", route: .cloud,
+                                           state: connected ? .online : nil, hasActions: false) { EmptyView() }
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.corptieRow)
+                    .disabled(connected)
+                    .accessibilityIdentifier("devices.cloud.connect.\(mac.id.uuidString)")
+                }
+                if connection.busy { ProgressView("正在处理 Cloud 连接…") }
+                if !connection.cloudNotice.isEmpty {
+                    Text(connection.cloudNotice).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("刷新设备列表", systemImage: "arrow.clockwise") {
+                    Task { await connection.refreshCloudDevices() }
+                }.buttonStyle(.corptieRow)
+            }.disabled(connection.busy || selectedMac != nil)
+        }
+        .navigationTitle("选择 Mac")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: selectedMac?.id) {
+            guard let mac = selectedMac, !Task.isCancelled else { return }
+            let connected = await connection.connectCloud(to: mac)
+            selectedMac = nil
+            if connected && !Task.isCancelled { dismiss() }
+        }
     }
 }
 

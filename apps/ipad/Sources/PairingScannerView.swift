@@ -7,6 +7,7 @@ struct PairingScannerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let onScan: (String) -> Void
+    let onManual: () -> Void
     @State private var ready = false
     @State private var error = ""
 
@@ -14,7 +15,7 @@ struct PairingScannerView: View {
         NavigationStack {
             Group {
                 if ready, scenePhase == .active, error.isEmpty {
-                    NativePairingScanner(onScan: { payload in onScan(payload); dismiss() }, onError: { error = $0 })
+                    NativePairingScanner(onScan: onScan, onError: { error = $0 })
                         .overlay(alignment: .bottom) {
                             Text("扫描 Mac「设备接入」中的配对二维码")
                                 .font(.callout).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding()
@@ -24,15 +25,24 @@ struct PairingScannerView: View {
                 } else { ProgressView("正在准备相机") }
             }
             .navigationTitle("扫码配对").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.buttonStyle(.corptieInline) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }.buttonStyle(.corptieInline)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("手动连接", action: onManual)
+                        .buttonStyle(.corptieInline)
+                        .accessibilityIdentifier("pairing.manual")
+                }
+            }
             .task {
                 guard DataScannerViewController.isSupported else {
-                    error = "此设备不支持系统扫码，请返回手动填写配对信息。"; return
+                    error = "此设备不支持系统扫码，请点击「手动连接」填写配对信息。"; return
                 }
                 let granted = await AVCaptureDevice.requestAccess(for: .video)
                 guard !Task.isCancelled else { return }
                 guard granted, DataScannerViewController.isAvailable else {
-                    error = "请在系统设置中允许 Corptie 使用相机；也可返回手动配对。"; return
+                    error = "请在系统设置中允许 Corptie 使用相机，也可点击「手动连接」。"; return
                 }
                 ready = true
             }
