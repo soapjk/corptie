@@ -327,8 +327,8 @@ struct ConsoleProjectOutlineHeader: View {
                 HStack(spacing: 7) {
                     ConsoleProjectIcon(source: .init(avatar: project.avatarPath, root: workspaceRoot),
                         isExpanded: isExpanded)
-                    ConsoleProjectTitle(title: project.displayName, isWorking: isWorking && isExpanded, isActive: isActive, fontSize: 14, weight: .medium)
-                        .font(.system(size: 14, weight: .medium))
+                    ConsoleProjectTitle(title: project.displayName, isWorking: isWorking && isExpanded, isActive: isActive, fontSize: 14, weight: .semibold)
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1).truncationMode(.middle)
                     if let deviceName { ProjectDeviceBadge(name: deviceName) }

@@ -19,7 +19,7 @@ final class SessionListRowStyleTests: XCTestCase {
             let row = ConsoleSessionListItem(showsHoverFeedback: false, title: session.title,
                 session: session, isUnread: unread, isActive: false, onOpen: {})
             let size = NSHostingView(rootView: row.fixedSize()).fittingSize
-            XCTAssertEqual(size.height, 48, accuracy: 0.5)
+            XCTAssertEqual(size.height, 44, accuracy: 0.5)
             return size.width
         }
         let idleWidth = rowWidth(.complete, unread: false)
@@ -90,7 +90,8 @@ final class SessionListRowStyleTests: XCTestCase {
         var count = 0
         let host = NSHostingView(rootView: ConsoleSessionListItem(inProjectOutline: true, title: "项目讨论",
             isUnread: false, isActive: true, onOpen: { count += 1 }))
-        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 240, height: 48),
+        let height = ConsoleSessionItemLayout.projectDiscussion.height
+        let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 240, height: height),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -98,7 +99,7 @@ final class SessionListRowStyleTests: XCTestCase {
         defer { window.orderOut(nil); window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         for (index, point) in [NSPoint(x: 80, y: 3), NSPoint(x: 12, y: 14),
-                               NSPoint(x: 236, y: 34), NSPoint(x: 80, y: 45)].enumerated() {
+                               NSPoint(x: 236, y: height - 14), NSPoint(x: 80, y: height - 3)].enumerated() {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

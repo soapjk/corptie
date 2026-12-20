@@ -11,7 +11,7 @@ struct ConsoleDeviceFilter: View {
     @State private var online = BackendClient.shared.isOnline
 
     private var options: [GlobalDeviceOption] {
-        var options = [GlobalDeviceOption(id: DesktopProjectDirectory.localID, name: L10n("本机"),
+        var options = [GlobalDeviceOption(id: DesktopProjectDirectory.localID, name: L10n("本机"), icon: .local,
             detail: directory.discoveryError ?? (directory.discovering ? L10n("正在加载设备…") : nil))]
         for host in directory.hosts {
             let page = directory.pages[host.id]
@@ -22,7 +22,7 @@ struct ConsoleDeviceFilter: View {
             } else if host.requiresExplicitConnection && directory.connection(to: host) == nil {
                 detail = L10n("需手动连接")
             } else { detail = nil }
-            options.append(.init(id: host.id, name: host.label, symbol: "network", detail: detail))
+            options.append(.init(id: host.id, name: host.label, icon: host.deviceIcon, detail: detail))
         }
         return options
     }

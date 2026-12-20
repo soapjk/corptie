@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, chmod, lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { deviceIcon } from "./deviceIcon.mjs";
 
 const token = () => randomBytes(32).toString("base64url");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
@@ -32,6 +33,7 @@ export class ClientDeviceAuthority {
     this.now = now;
     this.rotationGraceMs = rotationGraceMs;
     this.pending = new Map();
+    this.deviceIcons = new Map();
     this.tail = Promise.resolve();
     this.listeners = new Set();
   }
@@ -113,7 +115,7 @@ export class ClientDeviceAuthority {
     return { pairingId: id, pairingSecret: secret, expiresAt, serverId: this.state.serverId };
   }
 
-  claim({ pairingId, pairingSecret, name, deviceProof }) {
+  claim({ pairingId, pairingSecret, name, deviceProof, deviceIcon: icon }) {
     const item = this.pairing(pairingId);
     if (!validToken(pairingSecret) || item.inviteHash !== hash(pairingSecret) || item.status !== "invited") {
       throw deviceError("PAIRING_INVALID");
@@ -125,6 +127,7 @@ export class ClientDeviceAuthority {
     if (deviceProof !== undefined) item.deviceKey = verifyDeviceKey(deviceProof, "pair", this.state.serverId, pairingId);
     item.pollHash = hash(secret);
     item.name = name.trim();
+    item.deviceIcon = deviceIcon(icon);
     item.status = "pending";
     delete item.inviteHash;
     return { pairingId, exchangeSecret: secret, status: "pending", expiresAt: item.expiresAt };
@@ -161,6 +164,7 @@ export class ClientDeviceAuthority {
         device.refreshExpiresAt = this.now() + 30 * 86400_000;
         return this.issue(device, state.serverId);
       });
+      if (item.deviceIcon) this.deviceIcons.set(result.deviceId, item.deviceIcon);
       this.pending.delete(pairingId);
       return result;
     } catch (error) { item.status = "approved"; throw error; }
@@ -177,7 +181,12 @@ export class ClientDeviceAuthority {
     });
   }
 
-  issueCloudGrant({ cloudDeviceId, name }) {
+  rememberDeviceIcon(deviceId, value) {
+    const icon = deviceIcon(value);
+    if (icon) this.deviceIcons.set(deviceId, icon);
+  }
+
+  issueCloudGrant({ cloudDeviceId, name, deviceIcon: icon }) {
     if (typeof cloudDeviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cloudDeviceId)) {
       throw deviceError("INVALID_CLOUD_DEVICE", 400);
     }
@@ -202,12 +211,15 @@ export class ClientDeviceAuthority {
       delete device.previousRefreshHash;
       delete device.previousRefreshExpiresAt;
       return { ...this.issue(device, state.serverId), cloudValidatedAt: now };
+    }).then(result => {
+      this.rememberDeviceIcon(result.deviceId, icon);
+      return result;
     });
   }
 
   // Only the local authenticated Mac relay may register an E2E-verified peer.
   // Keep its identity shared with LAN grants without rotating their credentials.
-  registerCloudRelayPeer({ cloudDeviceId, name }) {
+  registerCloudRelayPeer({ cloudDeviceId, name, deviceIcon: icon }) {
     if (typeof cloudDeviceId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cloudDeviceId)
         || typeof name !== "string" || !name.trim() || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) {
       throw deviceError("INVALID_CLOUD_DEVICE", 400);
@@ -223,6 +235,9 @@ export class ClientDeviceAuthority {
       device.name = name.trim(); device.revoked = false;
       device.lastOnlineValidatedAt = this.now();
       return { deviceId: device.id };
+    }).then(result => {
+      this.rememberDeviceIcon(result.deviceId, icon);
+      return result;
     });
   }
 
@@ -358,11 +373,13 @@ export class ClientDeviceAuthority {
       // Keep conversation history and message deduplication records untouched.
       state.devices.splice(index, 1);
     });
+    this.deviceIcons.delete(id);
   }
 
   list() {
     return { devices: this.state.devices.map(({ id, name, createdAt, revoked, deviceKey, authSource = "local_pairing" }) =>
-      ({ id, name, createdAt, revoked, authSource, ...(deviceKey && { deviceKey }) })),
+      ({ id, name, createdAt, revoked, authSource, ...(deviceKey && { deviceKey }),
+        ...(this.deviceIcons.has(id) && { deviceIcon: this.deviceIcons.get(id) }) })),
       pending: [...this.pending].filter(([, p]) => p.expiresAt > this.now() && p.status === "pending")
         .map(([pairingId, p]) => ({ pairingId, name: p.name, expiresAt: p.expiresAt })) };
   }

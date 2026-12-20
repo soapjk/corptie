@@ -29,6 +29,7 @@ const user = z.object({ id: z.string().trim().min(1), name: z.string().nullish()
   emailVerified: z.boolean().optional(), createdAt: z.string().optional(), image: z.string().nullish() })
 const session = z.object({ user }).nullable()
 const device = z.object({ id: z.uuid(), kind: z.enum(['mac','mobile']), displayName: z.string(),
+  deviceIcon: z.string().max(24).optional().catch(undefined),
   formFactor: z.string().optional(), createdAt: z.string().optional(), lastSeenAt: z.string(), revokedAt: z.string().nullable() })
 const directory = z.object({ devices: z.array(device) })
 type User = z.infer<typeof user>

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { Check, ChevronDown, Layers, Monitor, Network, RefreshCw, Square, SquareCheck } from 'lucide-react'
+import { Check, ChevronDown, Layers, Monitor, RefreshCw, Square, SquareCheck } from 'lucide-react'
+import { DeviceBadge } from '../../ui/DeviceBadge'
 import { includes, toggleDevice, type Device, type Directory, type Selection } from '../../../bridge/devices'
 import { cn, Field, IconButton } from '../../ui/common'
 
@@ -63,10 +64,6 @@ export function deviceDetail(d: Device) {
   if (d.readOnly) return '只读 · 仅提供列表'
   return d.kind === 'direct' ? '局域网直连' : '共享工作区'
 }
-function Symbol({ device }: { device: Device }) {
-  const Icon = device.kind === 'direct' || device.kind === 'demo' ? Monitor : Network
-  return <Icon size={13} aria-hidden="true"/>
-}
 
 function usePickerState() {
   const [query, search] = useState('')
@@ -93,7 +90,7 @@ export function DeviceSelector() {
   return <Popover.Root open={open} onOpenChange={on => { show(on); if (!on) search('') }}>
     <Popover.Trigger className="device-trigger" aria-label="筛选设备" aria-description={value} title={value}>
       <span className="device-stack">{selected.slice(0,3).map(device =>
-        <span key={device.id}><Symbol device={device}/></span>)}{!selected.length && <Monitor size={13}/>}</span>
+        <DeviceBadge key={device.id} id={device.id} icon={device.deviceIcon} side={18}/>)}{!selected.length && <Monitor size={13}/>}</span>
       {count || (busy ? '…' : 0)}<ChevronDown size={11}/>
     </Popover.Trigger>
     <Popover.Portal><Popover.Positioner className="toolbar-layer" sideOffset={6} align="start">
@@ -115,7 +112,7 @@ export function DeviceSelector() {
             return <div className="device-choice" key={d.id}>
               <button aria-pressed={on} disabled={busy} title={d.name + ' · ' + deviceDetail(d)}
                 onClick={() => void load(toggleDevice(selection, d.id, all, !directory?.error))}>
-                <Mark size={15}/><Symbol device={d}/><span className="clip">{d.name}<small>{deviceDetail(d)}</small></span>
+                <Mark size={15}/><DeviceBadge id={d.id} icon={d.deviceIcon}/><span className="clip">{d.name}<small>{deviceDetail(d)}</small></span>
               </button>
               <button disabled={busy} aria-label={'仅选择' + d.name} onClick={() => void load([d.id])}>仅此</button>
             </div>

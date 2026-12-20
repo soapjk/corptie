@@ -213,7 +213,7 @@ enum ConsoleSessionItemLayout {
         }
     }
 
-    var height: CGFloat { 48 }
+    var height: CGFloat { 44 }
 }
 
 /// Subscribe only to the matching terminal and to role/catalog changes.
@@ -396,16 +396,16 @@ struct ConsoleSessionListItem: View {
     var body: some View {
         let activity = sessionActivity
         let status = statusText(activity)
-        VStack(spacing: 2) {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(title)
-                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityHidden(true)
                 if let timestamp = session?.lastMessageAt {
                     ConsoleSessionTime(timestamp: timestamp)
-                        .font(.system(size: 11.5).monospacedDigit())
+                        .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .fixedSize()
                 }
@@ -429,8 +429,8 @@ struct ConsoleSessionListItem: View {
                 rowActions
                 if let roleAvatar { roleAvatar.allowsHitTesting(false) }
             }
-            .font(.system(size: 11.5))
-            .frame(height: 18)
+            .font(.system(size: 12))
+            .frame(height: 16)
         }
         .lineLimit(1)
         .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
@@ -503,7 +503,7 @@ struct ConsoleChildProgress: View {
         if runningCount > 0 {
             TaskActivityIndicator(activity: .processing, label: L10n("执行中"), isActive: isActive, runningColor: .green)
         }
-        Text(description).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
+        Text(description).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
     }
 }
 

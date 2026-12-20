@@ -207,10 +207,9 @@ private struct DesktopAccountButton: View {
     var body: some View {
         Button { AppTabRouter.shared.openAccount() } label: {
             AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin)
-                .lineLimit(1).truncationMode(.tail)
                 .frame(minHeight: 32).contentShape(Rectangle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieContainer)
         .accessibilityIdentifier("project-outline-account")
         .accessibilityHint(L10n("打开我的账号"))
         .help(L10n("我的账号"))

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile, unlink, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { deviceError } from "./clientDeviceAuthority.mjs";
+import { deviceIcon, localDeviceIcon } from "./deviceIcon.mjs";
 import { ownerEndpoint, enrollmentProgram, proxyWorkspace } from "./hostWorkspaceRelay.mjs";
 import { hostname } from "node:os";
 import { browseProjectDirectory } from "./clientProjectDirectories.mjs";
@@ -50,7 +51,11 @@ export class HostReadRelay {
     this.opening = 0;
     this.releaseTimer = null;
     this.closed = false;
-    this.authority.onHostShareRemoved = share => this.drop(share.hostId, share.deviceId);
+    this.hostIcons = new Map();
+    this.authority.onHostShareRemoved = share => {
+      this.drop(share.hostId, share.deviceId);
+      if (!this.authority.state.hostShares?.some(s => s.hostId === share.hostId)) this.hostIcons.delete(share.hostId);
+    };
     this.authority.onHostReleasePending = () => this.scheduleRelease();
     this.scheduleRelease();
   }
@@ -126,7 +131,7 @@ export class HostReadRelay {
       return grant.principalId;
     });
     this.drop(gatewayId, deviceId);
-    return { hostId, expires, principalId, scope };
+    return { hostId, expires, principalId, scope, deviceIcon: await localDeviceIcon };
   }
 
   delegatedGrant(headers) {
@@ -181,15 +186,21 @@ export class HostReadRelay {
     this.opening++;
     try {
       await proxyWorkspace({ req, res, path, route, head, authorize,
+        onDeviceIcon: icon => this.rememberIcon(hostId, icon),
         track: (close, emitter) => this.track(hostId, deviceId, route.expires, close, emitter),
         open: r => this.ssh().transport.openBackendChannel(r) });
     } finally { this.opening--; }
   }
 
+  rememberIcon(hostId, value) {
+    if (value && this.hostIcons.get(hostId) !== value && deviceIcon(value)) this.hostIcons.set(hostId, value);
+  }
+
   list(deviceId) {
     const state = this.authority.state;
     return (state.hostShares ?? []).filter(s => (!deviceId || s.deviceId === deviceId) && live(state, s.deviceId) && s.expires > Date.now())
-      .map(({ hostId, name, deviceId, scope, principalId, connectionId }) => ({ hostId, name, deviceId, scope, principalId, connectionId }));
+      .map(({ hostId, name, deviceId, scope, principalId, connectionId }) =>
+        ({ hostId, name, deviceId, scope, principalId, connectionId, deviceIcon: this.hostIcons.get(hostId) }));
   }
 
   incoming() {
@@ -256,6 +267,7 @@ export class HostReadRelay {
       if (existing) Object.assign(existing, route);
       else entries.push(route);
     });
+    this.rememberIcon(hostId, grant.deviceIcon);
     this.drop(hostId, deviceId);
     return { hostId };
   }
@@ -283,7 +295,7 @@ export class HostReadRelay {
     const keyHash = digest(key);
     const matches = g => g.inviteHash === inviteHash && g.gatewayId === gatewayId && g.deviceId === deviceId && g.keyHash === keyHash;
     const prior = this.authority.state.hostReadGrants?.find(matches);
-    if (prior) return { hostId, expires: prior.expires };
+    if (prior) return { hostId, expires: prior.expires, deviceIcon: await localDeviceIcon };
     try { await readFile(path); } catch { throw deviceError("HOST_INVITE_INVALID", 403); }
     const expires = await this.authority.change(state => {
       const grants = state.hostReadGrants ??= [];
@@ -302,7 +314,7 @@ export class HostReadRelay {
     });
     this.drop(gatewayId, deviceId);
     await unlink(path).catch(error => { if (error.code !== "ENOENT") throw error; });
-    return { hostId, expires };
+    return { hostId, expires, deviceIcon: await localDeviceIcon };
   }
 
   credentials({ hostId, gatewayId, deviceId, key }) { return { hostId, gatewayId, deviceId, key }; }
@@ -313,6 +325,8 @@ export class HostReadRelay {
     if (!route || !this.ssh || !live(this.authority.state, identity.deviceId)) throw deviceError("HOST_ACCESS_DENIED", 403);
     const result = await this.contact(route, "read", { ...this.credentials(route), operation, value });
     if (authenticate().deviceId !== identity.deviceId || find()?.key !== route.key) throw deviceError("HOST_ACCESS_DENIED", 403);
+    this.rememberIcon(hostId, result.deviceIcon);
+    delete result.deviceIcon;
     return result;
   }
 
@@ -337,6 +351,6 @@ export class HostReadRelay {
       result = await browseProjectDirectory(request.value, this.store);
     } else throw deviceError("HOST_OPERATION_UNAVAILABLE", 403);
     find(this.authority.state);
-    return result;
+    return { ...result, deviceIcon: await localDeviceIcon };
   }
 }

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CalendarDays, CircleUserRound, Cloud, Laptop, MonitorSmartphone, Lock, RefreshCw, Smartphone, Tablet } from 'lucide-react'
+import { CalendarDays, CircleUserRound, Cloud, Lock, RefreshCw } from 'lucide-react'
+import { DeviceBadge } from '../../ui/DeviceBadge'
 import type { Account, AccountAction, AccountDevice, ProfileEdit } from '../../../bridge/account'
 import { Avatar, explain, IconButton, Modal } from '../../ui/common'
 import { Confirm } from '../management/Panel'
@@ -142,8 +143,8 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
       {manage && <button type="button" onClick={manage}>管理设备<span aria-hidden="true"> ›</span></button>}</h3>
     <div className="group">
       {available && (preview ? devices.slice(0,3) : devices).map(item => {
-        const Icon = item.kind === 'mac' ? Laptop : item.formFactor === 'tablet' ? Tablet : item.formFactor === 'phone' ? Smartphone : MonitorSmartphone
-        return <section key={item.id}><Icon size={19}/><div><strong>{label(item)}</strong>
+        const icon = item.deviceIcon ?? (item.kind === 'mac' ? 'mac' : item.formFactor === 'tablet' ? 'ipad' : item.formFactor === 'phone' ? 'iphone' : 'mobile')
+        return <section key={item.id}><DeviceBadge id={item.id} icon={icon}/><div><strong>{label(item)}</strong>
           </div><span>{item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN') + ' 登记' : '已登记'}</span>
           {!preview && <button disabled={busy || !!state.issue} onClick={() => confirm({ revision, item })}>撤销设备</button>}</section>
       })}

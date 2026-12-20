@@ -60,41 +60,63 @@ public struct AccountIdentityLabel: View {
         return "我的账号"
     }
 
-    static func maskedEmail(_ value: String?) -> String? {
+    static func displayEmail(_ value: String?) -> String? {
         guard let email = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               let at = email.firstIndex(of: "@"), at != email.startIndex,
               email.index(after: at) != email.endIndex, at == email.lastIndex(of: "@"),
               !email.contains(where: \.isWhitespace) else { return nil }
-        // Always conceal at least one character, even for short addresses.
-        return "\(email[..<at].dropLast().prefix(3))•••\(email[at...])"
+        return email
     }
 
     public var body: some View {
-        HStack(spacing: 10) {
-            AccountAvatar(profile: profile, image: store.avatar, size: style.avatarSize)
-                .fixedSize().layoutPriority(1)
-            switch style {
-            case .phoneWorkbench:
-                Text(name)
-            case .desktopWorkbench:
-                let email = store.phase == .needsLogin ? nil : Self.maskedEmail(profile?.email)
-                let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(displayName.isEmpty || Self.maskedEmail(displayName) != nil ? "我的账号" : displayName)
-                        .font(.system(size: email == nil ? 16 : 14.5, weight: .semibold))
-                    if let email {
-                        Text(verbatim: email)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .truncationMode(.middle)
+        label
+            .lineLimit(1).truncationMode(.tail)
+            .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var label: some View {
+        let avatar = AccountAvatar(profile: profile, image: store.avatar, size: style.avatarSize)
+            .fixedSize().layoutPriority(1)
+        switch style {
+        case .phoneWorkbench, .settings:
+            HStack(spacing: 10) {
+                avatar
+                if style == .phoneWorkbench {
+                    Text(name)
+                } else {
+                    Text(name).font(.body.weight(.medium))
+                }
+            }
+        case .desktopWorkbench:
+            let email = store.phase == .needsLogin ? nil : Self.displayEmail(profile?.email)
+            let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = displayName.isEmpty || Self.displayEmail(displayName) != nil ? "我的账号" : displayName
+            ControlHover { hovered in
+                HStack(spacing: 10) {
+                    avatar.overlay {
+                        Circle().fill(.black.opacity(hovered ? 0.12 : 0)).allowsHitTesting(false)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(title)
+                                .font(.system(size: email == nil ? 16 : 14.5, weight: .semibold))
+                            Image(systemName: "chevron.forward")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .opacity(hovered ? 1 : 0)
+                                .accessibilityHidden(true)
+                        }
+                        if let email {
+                            Text(verbatim: email)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
-            case .settings:
-                Text(name).font(.body.weight(.medium))
+                .contentShape(Rectangle())
             }
         }
-        .lineLimit(1).truncationMode(.tail)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -352,14 +374,11 @@ public struct CorptieAccountView: View {
                     let duplicate = groups.contains { $0.id != device.id && $0.primary.displayName == device.displayName }
                     let name = device.displayName + (duplicate ? " · " + String(device.id.uuidString.prefix(8)) : "")
                     let badge = device.id == currentDeviceID ? "本机" : (device.id == connectedDeviceID ? "当前连接" : nil)
-                    let icon = device.kind == .mac ? "laptopcomputer" :
-                        (device.formFactor == "tablet" ? "ipad" : (device.formFactor == "phone" ? "iphone" : "ipad.and.iphone"))
-                    HStack(spacing: 12) {
-                        Image(systemName: icon).font(.title2).frame(width: 32).accessibilityHidden(true)
-                        ConnectedDeviceRow(name, status: count > 1 ? "\(count) 条同名登记" :
-                            device.createdAt.formatted(date: .abbreviated, time: .omitted) + " 登记",
-                                           hasActions: false, badge: badge) { EmptyView() }
-                    }.padding(.vertical, 4)
+                    ConnectedDeviceRow(name, status: count > 1 ? "\(count) 条同名登记" :
+                        device.createdAt.formatted(date: .abbreviated, time: .omitted) + " 登记",
+                        badge: DeviceBadge(device: device, current: device.id == currentDeviceID),
+                        hasActions: false, statusBadge: badge) { EmptyView() }
+                        .padding(.vertical, 4)
                 }
             }
         } header: {

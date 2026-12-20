@@ -44,6 +44,7 @@ public struct DevicePairingClient: Sendable {
 
     public func claim(pairingId: String, pairingSecret: String, name: String, deviceProof: [String: String]? = nil) async throws -> DevicePairingClaim {
         struct Claim: Encodable {
+            let deviceIcon = DeviceIcon.local
             let pairingId: String
             let pairingSecret: String
             let name: String

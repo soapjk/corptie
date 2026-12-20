@@ -12,6 +12,14 @@ import { readHealth } from '../src/main/management'
 import { Remote } from '../src/main/remote'
 import { projectRow, searchRow, sessionRow, combine } from '../src/renderer/features/console/inventory'
 import { outline } from '../src/renderer/features/console/outline'
+import { deviceColor } from '../src/renderer/ui/deviceColors'
+
+test('two Windows devices retain distinct colors when filtering and reordering', () => {
+  const a = deviceColor('one', 'windows'), b = deviceColor('two', 'windows')
+  assert.notEqual(a, b)
+  deviceColor('other', 'ubuntu')
+  assert.deepEqual(['two', 'one'].map(id => deviceColor(id, 'windows')), [b, a])
+})
 
 test('all, multiple selection, partial discovery and restored IDs follow DeviceScopeSelection', () => {
   const ids = ['direct','a','b']
@@ -31,6 +39,8 @@ test('only a matching gateway and explicit workspace principal can produce a wri
   const gatewayId = randomUUID(), hostId = randomUUID(), principalId = randomUUID()
   const data = { schemaVersion: 1, gatewayId, hosts: [{ hostId, scope: 'workspace', name: 'A', principalId, key: 'private' }] }
   assert.deepEqual(grants(data, gatewayId), [{ hostId, principalId, name: 'A' }])
+  const illustrated = grants({ ...data, hosts: [{ ...data.hosts[0], deviceIcon: 'centos' }] }, gatewayId)
+  assert.deepEqual(illustrated, [{ hostId, principalId, name: 'A', deviceIcon: 'centos' }])
   assert.throws(() => grants(data, randomUUID()), /IDENTITY_MISMATCH/)
   assert.throws(() => grants({ ...data, hosts: [...data.hosts, ...data.hosts] }, gatewayId))
   assert.deepEqual(grants({ ...data, hosts: [{ hostId, name: 'A', scope: 'workspace' }] }, gatewayId), [])
@@ -39,10 +49,11 @@ test('only a matching gateway and explicit workspace principal can produce a wri
 
 test('read-only and missing capabilities never enable unsupported writes or message streams', async () => {
   const flags = await readHealth({ async call() {
-    return { service: 'corptie', inventoryLists: true, readOnly: true, messages: true,
+    return { service: 'corptie', inventoryLists: true, readOnly: true, messages: true, deviceIcon: 'ubuntu',
       taskManagement: true, chatCreation: true, automationCreation: true, worktreeSync: true, controlWrite: true }
   } })
   assert.equal(flags.chat || flags.tasks || flags.messages || flags.worktrees || flags.automationCreation, false)
+  assert.equal(flags.deviceIcon, 'ubuntu')
   const device: Device = { ...flags, id: 'direct', name: 'Reader', kind: 'direct', scope: randomUUID(), demo: false, online: true }
   assert.equal(projectRow(device, { id: 'w', name: 'Read' }).canCreate, false)
   assert.equal(sessionRow(device, { id: 's', title: 'Read' }).summaryOnly, true)

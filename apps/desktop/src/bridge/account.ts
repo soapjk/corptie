@@ -1,5 +1,6 @@
 export type AccountDevice = {
   id: string
+  deviceIcon?: string
   displayName: string
   kind: 'mac' | 'mobile'
   formFactor?: string

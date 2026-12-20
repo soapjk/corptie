@@ -85,6 +85,7 @@ export class DeviceDirectory {
           this.drop(scope)
         } else {
           source.host.name = next.name
+          if (next.deviceIcon) source.host.deviceIcon = next.deviceIcon
           if (!next.principalId) source.host.online = true
           grants.delete(route.id)
         }

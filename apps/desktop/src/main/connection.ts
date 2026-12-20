@@ -3,6 +3,7 @@ import { request, type RequestOptions } from 'node:https'
 import { isIP } from 'node:net'
 import { z } from 'zod'
 import WebSocket from 'ws'
+import { localDeviceIcon } from '../../../backend/src/application/deviceIcon.mjs'
 
 const token = z.string().regex(/^[\w-]{43}$/)
 const identifier = z.string().min(1).max(256).regex(/^[^\x00-\x1f]+$/)
@@ -36,10 +37,10 @@ export function decodeInvite(code: string, now = Date.now()) {
   return { invite, origin: url.origin, tls }
 }
 
-export type Grant = { hostId: string; principalId?: string; name: string }
+export type Grant = { hostId: string; principalId?: string; name: string; deviceIcon?: string }
 const directory = z.object({ schemaVersion: z.literal(1), gatewayId: identifier,
   hosts: z.array(z.object({ hostId: z.uuid(), name: z.string().max(512), scope: z.string().nullish(),
-    principalId: z.uuid().nullish() })) })
+    deviceIcon: z.string().max(24).optional().catch(undefined), principalId: z.uuid().nullish() })) })
 
 export function grants(input: unknown, gatewayId: string): Grant[] {
   const data = directory.parse(input)
@@ -49,7 +50,8 @@ export function grants(input: unknown, gatewayId: string): Grant[] {
     const hostId = row.hostId.toLowerCase()
     if (hostId === gatewayId || hosts.has(hostId)) throw new Error('IDENTITY_MISMATCH')
     if (row.scope === 'workspace' ? !row.principalId : row.scope != null || row.principalId != null) continue
-    hosts.set(hostId, { hostId, name: row.name.trim() || '共享设备', principalId: row.principalId?.toLowerCase() })
+    hosts.set(hostId, { hostId, name: row.name.trim() || '共享设备', principalId: row.principalId?.toLowerCase(),
+      ...(row.deviceIcon && { deviceIcon: row.deviceIcon }) })
   }
   return [...hosts.values()].sort((a,b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
 }
@@ -138,7 +140,8 @@ export class Connection {
   }
   async claim(code: ReturnType<typeof decodeInvite>['invite']) {
     const result = z.object({ exchangeSecret: token }).parse(await this.json('pairing/claim', {
-      pairingId: code.pairingId, pairingSecret: code.pairingSecret, name: 'Corptie Desktop'
+      pairingId: code.pairingId, pairingSecret: code.pairingSecret, name: 'Corptie Desktop',
+      deviceIcon: await localDeviceIcon
     }))
     const { pairingId, serverId, expiresAt } = code
     return async () => {

@@ -1,4 +1,5 @@
 import { workspacePath } from "./hostWorkspaceRelay.mjs";
+import { localDeviceIcon } from "./deviceIcon.mjs";
 import { currentBuild } from "./backendBuildInfo.mjs";
 import { handleBackendUpgrade } from "./backendUpgradeService.mjs";
 import { HostReadRelay, issueHostReadInvite } from "./hostReadRelay.mjs";
@@ -229,7 +230,10 @@ export class ClientDeviceGateway {
         url.pathname = `/client/v1/tasks/${encodeURIComponent(routeOwner.taskId)}/${ownerResourceRoute[2]}`;
       }
       const path = url.pathname;
-      if (request.headers["x-corptie-host-key"] !== undefined) this.trackDelegated(request, response);
+      if (request.headers["x-corptie-host-key"] !== undefined) {
+        this.trackDelegated(request, response);
+        response.setHeader("X-Corptie-Device-Icon", await localDeviceIcon);
+      }
       if (path === "/client/v1/host-grants/owner-endpoint" && request.method === "GET" && this.localGrantChannel(request)) {
         return reply(response, 200, await this.hostRelay.ownerInfo());
       }
@@ -321,13 +325,16 @@ export class ClientDeviceGateway {
       const identity = this.authenticateRequest(request);
       if (path === "/client/v1/device-identity" && request.method === "POST") {
         const proof = await body(request);
-        return reply(response, 200, await this.authority.bindDeviceKey(this.authenticateRequest(request).deviceId, proof));
+        const deviceId = this.authenticateRequest(request).deviceId;
+        const result = await this.authority.bindDeviceKey(deviceId, proof);
+        this.authority.rememberDeviceIcon(deviceId, request.headers["x-corptie-device-icon"]);
+        return reply(response, 200, { ...result, deviceIcon: await localDeviceIcon });
       }
       if (path === "/client/v1/hosts" && request.method === "GET") {
-        const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId, connectionId }) => ({
-          hostId, name, scope, principalId, ...(identity.deviceId === identity.serverId ? { connectionId } : {})
+        const hosts = this.hostRelay.list(identity.deviceId).map(({ hostId, name, scope, principalId, connectionId, deviceIcon }) => ({
+          hostId, name, scope, principalId, deviceIcon, ...(identity.deviceId === identity.serverId ? { connectionId } : {})
         }));
-        return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, hosts });
+        return reply(response, 200, { schemaVersion: 1, gatewayId: identity.serverId, deviceIcon: await localDeviceIcon, hosts });
       }
       if (hostRead) {
         const directory = Boolean(hostRead[2]);
@@ -1067,6 +1074,7 @@ export class ClientDeviceGateway {
       // Pairing readiness is deliberately distinct from business API readiness.
       if (request.method === "GET" && path === "/client/v1/capabilities") {
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,
+          deviceIcon: await localDeviceIcon,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
           projectDiscussion: Boolean(this.sessionAPI?.projectDiscussion),
           taskManagement: Boolean(this.sessionAPI?.entityCommands),

@@ -167,9 +167,12 @@ test("denied and expired invitations and expired access tokens fail closed", asy
     f.advance(300_001);
     assert.throws(() => f.authority.pairing(invite.pairingId), { code: "PAIRING_EXPIRED" });
     const second = f.authority.invite();
-    const request = f.authority.claim({ ...second, name: "iPad" });
+    const request = f.authority.claim({ ...second, name: "iPad", deviceIcon: "ipad" });
     f.authority.approve(second.pairingId, true);
     const creds = await f.authority.exchange(request);
+    assert.equal(f.authority.list().devices.find(d => d.id === creds.deviceId).deviceIcon, "ipad");
+    assert.equal(f.authority.state.devices.find(d => d.id === creds.deviceId).deviceIcon, undefined);
+    assert.equal(creds.deviceIcon, undefined);
     f.advance(900_001);
     assert.equal(f.authority.canDeliverScheduledMessage(creds.deviceId), true);
     assert.throws(() => f.authority.authenticate(creds.accessToken), { code: "INVALID_CREDENTIAL" });
@@ -183,7 +186,8 @@ test("Cloud account LAN grants use a fixed 24-hour window and sync revocations",
   const f = await fixture();
   try {
     const cloudDeviceId = "11111111-1111-4111-8111-111111111111";
-    const first = await f.authority.issueCloudGrant({ cloudDeviceId, name: "Account iPad" });
+    const first = await f.authority.issueCloudGrant({ cloudDeviceId, name: "Account iPad", deviceIcon: "ipad" });
+    assert.equal(f.authority.list().devices[0].deviceIcon, "ipad");
     assert.equal(first.refreshExpiresAt - first.cloudValidatedAt, 24 * 60 * 60_000);
     assert.equal(f.authority.list().devices[0].authSource, "cloud_account");
     f.advance(60 * 60_000);

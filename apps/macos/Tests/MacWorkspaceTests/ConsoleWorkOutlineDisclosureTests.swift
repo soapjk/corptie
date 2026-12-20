@@ -92,14 +92,15 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                 .environment(\.consoleTrailingDisclosure, expandedControl ? AnyView(
                     ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }) : nil)
                 .environment(\.layoutDirection, .leftToRight))
-                let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 300, height: 48),
+                let height = ConsoleSessionItemLayout.resolve(kind: kind, showsProject: false).height
+                let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 300, height: height),
                     styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.contentView = host
                 window.orderBack(nil)
                 defer { window.orderOut(nil); window.contentView = nil }
                 for width: CGFloat in [200, 460] {
-                    window.setContentSize(.init(width: width, height: 48))
+                    window.setContentSize(.init(width: width, height: height))
                     host.layoutSubtreeIfNeeded()
                     let image = try XCTUnwrap(avatar(in: host))
                     let bounds = image.convert(image.bounds, to: host)
@@ -140,7 +141,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
                     ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }))
                 .environment(\.colorScheme, .light)
                 .environment(\.layoutDirection, .leftToRight))
-        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: 48),
+        let window = NSWindow(contentRect: .init(x: -10_000, y: 0, width: 300, height: ConsoleSessionItemLayout.groupedTask.height),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host

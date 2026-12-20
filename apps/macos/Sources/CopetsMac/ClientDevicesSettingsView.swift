@@ -16,6 +16,7 @@ struct ClientDeviceInventory: Decodable {
         }
     }
     struct Device: Decodable, Identifiable {
+        var deviceIcon: DeviceIcon? = nil
         let id: String
         let name: String
         let revoked: Bool
@@ -52,6 +53,8 @@ struct ClientDeviceInventory: Decodable {
     }
     let devices: [Device]
     struct HostShare: Decodable {
+        var connectionId: String? = nil
+        var deviceIcon: DeviceIcon? = nil
         let hostId: String
         let deviceId: String
         let name: String
@@ -133,7 +136,13 @@ struct ClientDevicesSettingsView: View {
     @State private var showHostSetup = false
     @State private var selectedSSHConnection: String?
     @State private var confirmReset = false
-    @State private var inventory: ClientDeviceInventory?
+    @State private var inventory: ClientDeviceInventory? {
+        didSet {
+            for host in inventory?.hostShares ?? [] {
+                SSHDeviceIcons.shared.update(host.deviceIcon, connectionID: host.connectionId)
+            }
+        }
+    }
     @State private var invite: ClientDeviceInvite?
     @State private var busy = false
     @State private var message: String?
@@ -215,7 +224,9 @@ struct ClientDevicesSettingsView: View {
                     let status = route == nil ? "已离线" : "已连接"
                     let sameName = inventory?.pairedDevices.contains { $0.id != group.id && $0.name == group.name } == true
                     let detail = sameName ? status + " · " + String(group.id.prefix(8)) : status
-                    ConnectedDeviceRow(group.name, status: detail, routes: group.routes.flatMap(\.connectionRoutes), state: route == nil ? .offline : .online) {
+                    ConnectedDeviceRow(group.name, status: detail,
+                                       badge: DeviceBadge(id: group.id, icon: group.routes.lazy.compactMap(\.deviceIcon).first ?? .computer),
+                                       routes: group.routes.flatMap(\.connectionRoutes), state: route == nil ? .offline : .online) {
                         if group.routes.count == 1 {
                             deviceActions(group.routes[0])
                         } else {
@@ -544,7 +555,9 @@ struct ClientDevicesSettingsView: View {
             if !revoked.isEmpty {
                 DisclosureGroup("已撤销的设备") {
                     ForEach(revoked) { item in
-                        ConnectedDeviceRow(item.name, status: "已撤销", routes: item.connectionRoutes) {
+                    ConnectedDeviceRow(item.name, status: "已撤销",
+                                       badge: DeviceBadge(id: item.deviceKey ?? item.id, icon: item.deviceIcon ?? .computer),
+                                       routes: item.connectionRoutes) {
                             Button("删除记录…", role: .destructive) { deletion = item }
                         }
                     }
@@ -670,7 +683,9 @@ private struct SavedSSHDeviceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                ConnectedDeviceRow(host.label, status: status, route: .ssh, state: state) {
+                ConnectedDeviceRow(host.label, status: status,
+                                   badge: DeviceBadge(id: host.id, icon: SSHDeviceIcons.shared.icon(for: host.id)),
+                                   route: .ssh, state: state) {
                     Button("管理 SSH 连接…", action: manage)
                 }
                 Button("测试连接") {

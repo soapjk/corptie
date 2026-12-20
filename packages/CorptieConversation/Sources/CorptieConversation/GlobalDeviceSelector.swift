@@ -1,15 +1,16 @@
 import SwiftUI
+import CorptieClientCore
 
 public struct GlobalDeviceOption: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
-    public let symbol: String
+    public let icon: DeviceIcon
     public let detail: String?
 
-    public init(id: String, name: String, symbol: String = "desktopcomputer", detail: String? = nil) {
+    public init(id: String, name: String, icon: DeviceIcon = .computer, detail: String? = nil) {
         self.id = id
         self.name = name
-        self.symbol = symbol
+        self.icon = icon
         self.detail = detail
     }
 
@@ -40,64 +41,59 @@ public struct GlobalDeviceSelector: View {
         self.refresh = refresh
     }
 
-    private var count: Int { selection?.count ?? devices.count }
-
     public var body: some View {
-        trigger
-            .accessibilityLabel("筛选设备")
-            .accessibilityValue(Text(selection == nil ? "全部设备，共 \(count) 台" : "已选择 \(count) 台设备"))
-            .conversationCard(isPresented: $presented, above: true) {
-                DeviceMenu(devices: devices, selection: $selection, refresh: refresh) { presented = false }
-            }
-    }
-
-    private var trigger: some View {
+        let (shown, remaining) = Self.preview(devices, selection: selection)
+        let summary = selectionSummary(total: shown.count + remaining, hasDevices: !shown.isEmpty)
         Button { presented.toggle() } label: {
-            symbols
+            symbols(shown, remaining: remaining)
                 .frame(width: diameter, height: diameter)
                 .contentShape(Circle())
         }
         .buttonStyle(.corptieCircle)
-        .help(selection == nil ? "全部设备" : "筛选设备")
+        .help(summary)
+        .accessibilityLabel("筛选设备")
+        .accessibilityValue(summary)
+        .conversationCard(isPresented: $presented, above: true) {
+            DeviceMenu(devices: devices, selection: $selection, refresh: refresh) { presented = false }
+        }
     }
 
-    @ViewBuilder private var symbols: some View {
-        if let selection, !selection.isEmpty {
-            let shown = Self.preview(devices, selection: selection)
-            let remaining = selection.count - shown.count
+    private func selectionSummary(total: Int, hasDevices: Bool) -> Text {
+        if total == 0 { return Text("暂未发现设备") }
+        if !hasDevices { return Text("已选择 \(total) 台设备，暂未列出") }
+        return selection == nil ? Text("全部设备，共 \(total) 台") : Text("已选择 \(total) 台设备")
+    }
+
+    @ViewBuilder private func symbols(_ shown: [GlobalDeviceOption], remaining: Int) -> some View {
+        if shown.isEmpty {
+            Image(systemName: remaining == 0 ? "desktopcomputer" : "exclamationmark.circle")
+                .font(.system(size: diameter * 0.41, weight: .medium))
+                .foregroundStyle(.secondary)
+        } else {
             let count = shown.count + (remaining > 0 ? 1 : 0)
             let side = diameter * (count == 1 ? 0.68 : count == 2 ? 0.50 : 0.39)
             let step = diameter * 0.165
             ZStack {
                 ForEach(0..<count, id: \.self) { index in
-                    let more = index == shown.count
                     Group {
-                        if more {
+                        if index == shown.count {
                             Text("+\(remaining)")
                                 .font(.system(size: side * 0.42, weight: .bold))
                                 .lineLimit(1).minimumScaleFactor(0.55)
                                 .padding(.horizontal, 2)
+                                .frame(width: side, height: side)
+                                .foregroundStyle(WorkbenchCanvasSurface.defaultColor)
+                                .background(Color.primary, in: Circle())
                         } else {
-                            Image(systemName: shown[index].symbol)
-                                .font(.system(size: side * 0.45, weight: .semibold))
+                            DeviceBadge(id: shown[index].id, icon: shown[index].icon, side: side)
                         }
                     }
-                    .frame(width: side, height: side)
-                    .foregroundStyle(more ? WorkbenchCanvasSurface.defaultColor : Color.white)
-                    .background(more ? Color.primary : Self.colors[index], in: Circle())
                     .overlay { Circle().strokeBorder(WorkbenchCanvasSurface.defaultColor, lineWidth: 1) }
                     .offset(Self.position(index, count: count, step: step))
                 }
             }
-        } else {
-            Image(systemName: "square.stack.3d.up")
-                .font(.system(size: diameter * 0.41, weight: .medium))
-                .foregroundStyle(.primary)
         }
     }
-
-    private static let colors: [Color] = [.indigo, Color(red: 0, green: 0.52, blue: 0.50),
-                                           Color(red: 0.87, green: 0.39, blue: 0.10), .purple]
 
     // The group stays centred in the same circle for one, two, three or more devices.
     private static func position(_ index: Int, count: Int, step: CGFloat) -> CGSize {
@@ -113,9 +109,17 @@ public struct GlobalDeviceSelector: View {
         }
     }
 
-    static func preview(_ devices: [GlobalDeviceOption], selection: Set<String>?) -> [GlobalDeviceOption] {
-        guard let selection else { return [] }
-        return Array(devices.lazy.filter { selection.contains($0.id) }.prefix(selection.count == 4 ? 4 : 3))
+    static func preview(_ devices: [GlobalDeviceOption], selection: Set<String>?) -> (shown: [GlobalDeviceOption], remaining: Int) {
+        let total = selection?.count ?? devices.count
+        let limit = total > 4 ? 3 : total
+        let shown: [GlobalDeviceOption]
+        if let selection {
+            shown = Array(devices.lazy.filter { selection.contains($0.id) }.prefix(limit))
+        } else {
+            shown = Array(devices.prefix(limit))
+        }
+        // Restored IDs can precede the directory entries that describe them.
+        return (shown, total - shown.count)
     }
 
     static func toggling(_ id: String, in selection: Set<String>?, devices: [GlobalDeviceOption]) -> Set<String>? {
@@ -193,7 +197,7 @@ private struct DeviceMenu: View {
                 HStack(spacing: 8) {
                     Image(systemName: selected ? "checkmark.square.fill" : "square")
                         .accessibilityHidden(true)
-                    Image(systemName: device.symbol).frame(width: 18).accessibilityHidden(true)
+                    DeviceBadge(id: device.id, icon: device.icon, side: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(device.name).lineLimit(1).truncationMode(.middle)
                         if let detail = device.detail, !detail.isEmpty {

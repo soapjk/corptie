@@ -3,11 +3,15 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 const publicKey = z.string().min(40).max(256).regex(/^[A-Za-z0-9+/]+={0,2}$/);
+const macIcons = ["mac", "mac-mini", "mac-studio", "mac-pro", "imac", "macbook", "macbook-air", "macbook-pro", "macbook-neo"] as const;
+const mobileIcons = ["iphone", "ipad"] as const;
+const deviceIcon = z.enum([...macIcons, ...mobileIcons]);
 
 export const registerDeviceInputSchema = z.object({
   id: z.uuid(),
   kind: z.enum(["mac", "mobile"]),
   formFactor: z.enum(["phone", "tablet"]).optional(),
+  deviceIcon: deviceIcon.optional().catch(undefined),
   displayName: z.string().trim().min(1).max(80),
   publicKeyAlgorithm: z.literal("X25519"),
   publicKey: publicKey
@@ -18,6 +22,7 @@ export interface CloudDevice {
   accountId: string;
   kind: "mac" | "mobile";
   formFactor?: "phone" | "tablet";
+  deviceIcon?: z.infer<typeof deviceIcon>;
   displayName: string;
   publicKeyAlgorithm: "X25519";
   publicKey: string;
@@ -65,12 +70,13 @@ interface DeviceRow {
   authorization_session_id: string | null;
 }
 
-function mapDevice(row: DeviceRow): CloudDevice {
+function mapDevice(row: DeviceRow, icon?: CloudDevice["deviceIcon"]): CloudDevice {
   return {
     id: row.id,
     accountId: row.account_id,
     kind: row.kind,
     ...(row.kind === "mobile" && row.form_factor ? { formFactor: row.form_factor } : {}),
+    ...(icon && { deviceIcon: icon }),
     displayName: row.display_name,
     publicKeyAlgorithm: row.public_key_algorithm,
     publicKey: row.public_key,
@@ -95,6 +101,8 @@ export class DeviceNotFoundError extends Error {
 
 export class CloudDeviceService {
   private readonly renewals = new Map<string, PendingRenewal>();
+  // Only active, successfully registered IDs. No change to the authorization records.
+  private readonly icons = new Map<string, NonNullable<CloudDevice["deviceIcon"]>>();
 
   constructor(
     private readonly database: DatabaseSync,
@@ -158,6 +166,15 @@ export class CloudDeviceService {
     const device = this.getForAccount(accountId, storedId);
     if (!device || device.revokedAt) {
       throw new DeviceConflictError("A revoked device identifier cannot be registered again");
+    }
+    const allowed: readonly string[] = input.kind === "mac" ? macIcons : mobileIcons;
+    if (input.deviceIcon && allowed.includes(input.deviceIcon)) {
+      this.icons.set(storedId, input.deviceIcon);
+      if (this.icons.size > 4096) this.icons.delete(this.icons.keys().next().value!);
+      device.deviceIcon = input.deviceIcon;
+    } else {
+      this.icons.delete(storedId);
+      delete device.deviceIcon;
     }
     return device;
   }
@@ -246,14 +263,14 @@ export class CloudDeviceService {
       SELECT * FROM cloud_devices
       WHERE account_id = ?
       ORDER BY revoked_at IS NOT NULL, kind, updated_at DESC, id
-    `).all(accountId) as unknown as DeviceRow[]).map(mapDevice);
+    `).all(accountId) as unknown as DeviceRow[]).map(row => mapDevice(row, this.icons.get(row.id)));
   }
 
   getForAccount(accountId: string, deviceId: string): CloudDevice | null {
     const row = this.database.prepare(
       "SELECT * FROM cloud_devices WHERE account_id = ? AND id = ? COLLATE NOCASE"
     ).get(accountId, deviceId) as DeviceRow | undefined;
-    return row ? mapDevice(row) : null;
+    return row ? mapDevice(row, this.icons.get(row.id)) : null;
   }
 
   getAuthorizedForAccount(accountId: string, deviceId: string, authorizationSessionId: string): CloudDevice | null {
@@ -261,7 +278,7 @@ export class CloudDeviceService {
       SELECT * FROM cloud_devices
       WHERE account_id = ? AND id = ? COLLATE NOCASE AND authorization_session_id = ?
     `).get(accountId, deviceId, authorizationSessionId) as DeviceRow | undefined;
-    return row ? mapDevice(row) : null;
+    return row ? mapDevice(row, this.icons.get(row.id)) : null;
   }
 
   revokeAuthorizationDevice(accountId: string, authorizationSessionId: string): CloudDevice {
@@ -305,6 +322,7 @@ export class CloudDeviceService {
     }
     const revoked = this.getForAccount(accountId, deviceId);
     if (!revoked) throw new DeviceNotFoundError("Device does not exist for this account");
+    this.icons.delete(revoked.id);
     return revoked;
   }
 

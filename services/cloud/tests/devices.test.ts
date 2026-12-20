@@ -88,6 +88,27 @@ test("devices are account-isolated and cannot be claimed by another account", ()
   }
 });
 
+test("registered device icons are scoped to the authenticated device and transient", () => {
+  const database = openCloudDatabase(":memory:");
+  try {
+    const service = new CloudDeviceService(database);
+    const input = createTestDeviceInput({ kind: "mac" });
+    const mac = service.register("account:a", "session:a", { ...input, deviceIcon: "mac-mini" });
+    assert.equal(mac.deviceIcon, "mac-mini");
+    assert.equal(service.getAuthorizedForAccount("account:a", mac.id, "session:a")?.deviceIcon, "mac-mini");
+    assert.throws(() => service.register("account:b", "session:b", { ...input, deviceIcon: "imac" }), DeviceConflictError);
+    assert.equal(service.listForAccount("account:a")[0]?.deviceIcon, "mac-mini");
+    assert.equal(new CloudDeviceService(database).getForAccount("account:a", mac.id)?.deviceIcon, undefined);
+    assert.equal(service.register("account:a", "session:a", { ...input, deviceIcon: "iphone" }).deviceIcon, undefined);
+    const tablet = service.register("account:a", "session:c", createTestDeviceInput({
+      kind: "mobile", deviceIcon: "ipad", publicKey: Buffer.alloc(32, 8).toString("base64")
+    }));
+    assert.equal(tablet.deviceIcon, "ipad");
+  } finally {
+    database.close();
+  }
+});
+
 test("Swift uppercase UUIDs match lowercase relay and revocation requests", () => {
   const database = openCloudDatabase(":memory:");
   try {

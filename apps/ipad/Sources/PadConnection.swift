@@ -46,6 +46,15 @@ final class PadPairedHosts {
     private let key = "corptie.mobile.pairedLANHosts"
     private(set) var addresses: [String: String]
     private(set) var projectRevisions: [String: Int] = [:]
+    private var deviceIcons: [String: DeviceIcon] = [:]
+
+    func icon(for id: String) -> DeviceIcon? { deviceIcons[PadWorkspaceDevice.key(id)] }
+
+    func updateIcon(_ icon: DeviceIcon?, for id: String) {
+        guard let icon, !id.isEmpty else { return }
+        let key = PadWorkspaceDevice.key(id)
+        if deviceIcons[key] != icon { deviceIcons[key] = icon }
+    }
 
     func refreshProjects(on hostID: String) { projectRevisions[hostID, default: 0] += 1 }
 
@@ -148,6 +157,18 @@ final class PadConnection {
             shared: additionalHost ? [] : sharedHosts)
     }
 
+    var currentHostIcon: DeviceIcon {
+        relayHost?.deviceIcon ?? PadPairedHosts.shared.icon(for: serverID) ?? (connectedCloudMacID == nil ? .computer : .mac)
+    }
+
+    func icon(for device: PadWorkspaceDevice) -> DeviceIcon {
+        switch device.route {
+        case .current: currentHostIcon
+        case .paired(_, let fallback): PadPairedHosts.shared.icon(for: device.id) ?? fallback?.deviceIcon ?? .computer
+        case .relay(let host): host.deviceIcon ?? .computer
+        }
+    }
+
     var visibleWorkspaceDevices: [PadWorkspaceDevice] {
         let devices = workspaceDevices
         guard let selection = phoneScope?.selection, selection.ids != nil else { return devices }
@@ -200,12 +221,12 @@ final class PadConnection {
                 throw ClientConnectionError.invalidCredential
             }
             try Task.checkCancellation()
-            guard let fallback, fallback.canOperate, sharedHosts.contains(fallback) else {
+            guard let fallback, fallback.canOperate, sharedHosts.contains(where: fallback.sameRoute) else {
                 throw ClientConnectionError.invalidCredential
             }
             return try await read(PadConnection(gateway: self, host: fallback))
         case .relay(let host):
-            guard host.canOperate, sharedHosts.contains(host) else { throw ClientConnectionError.invalidCredential }
+            guard host.canOperate, sharedHosts.contains(where: host.sameRoute) else { throw ClientConnectionError.invalidCredential }
             return try await read(PadConnection(gateway: self, host: host))
         }
     }
@@ -227,9 +248,11 @@ final class PadConnection {
         var receivedDirectory = false
         while !Task.isCancelled {
             do {
-                let hosts = try await transport().sharedHosts()
+                let directory = try await transport().hostDirectory()
+                let hosts = directory.hosts
                 try Task.checkCancellation()
                 guard connected, automationNotificationScope == scope else { return }
+                PadPairedHosts.shared.updateIcon(directory.deviceIcon, for: serverID)
                 if discoveringSharedHosts { discoveringSharedHosts = false }
                 if !receivedDirectory || hosts != sharedHosts {
                     receivedDirectory = true
@@ -343,7 +366,7 @@ final class PadConnection {
         guard connected else { throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED") }
         if let host = relayHost {
             guard let gateway = relayGateway, gateway.automationNotificationScope == relayScope,
-                  gateway.sharedHosts.contains(host), let deviceID else {
+                  gateway.sharedHosts.contains(where: host.sameRoute), let deviceID else {
                 throw ClientServiceFailure(statusCode: 401, code: "DETAIL_SCOPE_REVOKED")
             }
             let parent = try gateway.detailActionScope(sessionID: sessionID, negotiation: negotiation)
@@ -635,9 +658,13 @@ final class PadConnection {
             var request = try transport.endpoint.request(path: ["client", "v1", "device-identity"])
             request.httpMethod = "POST"
             request.timeoutInterval = 5
+            request.setValue(DeviceIcon.local.rawValue, forHTTPHeaderField: "X-Corptie-Device-Icon")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONEncoder().encode(proof)
-            _ = try await transport.data(for: request)
+            let (data, _) = try await transport.data(for: request)
+            struct Binding: Decodable { let deviceIcon: DeviceIcon? }
+            let response = try JSONDecoder().decode(Binding.self, from: data)
+            PadPairedHosts.shared.updateIcon(response.deviceIcon, for: server)
         } catch { Self.recoveryLog.debug("Device identity registration deferred") }
     }
 
@@ -1007,6 +1034,7 @@ final class PadConnection {
             connected = true
             connectedCloudMacID = mac.id
             connectedCloudMacName = mac.displayName
+            PadPairedHosts.shared.updateIcon(mac.deviceIcon, for: grant.serverId)
             notice = ""
             recoveryBlockedMessage = nil
             recoveryRevision += 1
@@ -1509,9 +1537,9 @@ final class PadConnection {
     func transport() async throws -> BackendTransport {
         if let host = relayHost {
             guard let gateway = relayGateway, gateway.connected, gateway.automationNotificationScope == relayScope,
-                  gateway.sharedHosts.contains(host) else { throw ClientConnectionError.invalidCredential }
+                  gateway.sharedHosts.contains(where: host.sameRoute) else { throw ClientConnectionError.invalidCredential }
             let base = try await gateway.transport()
-            guard gateway.automationNotificationScope == relayScope, gateway.sharedHosts.contains(host) else { throw ClientConnectionError.invalidCredential }
+            guard gateway.automationNotificationScope == relayScope, gateway.sharedHosts.contains(where: host.sameRoute) else { throw ClientConnectionError.invalidCredential }
             if relayParentTransport === base, let cachedTransport { return cachedTransport }
             let routed = try base.workspaceTransport(to: host)
             cachedTransport = routed

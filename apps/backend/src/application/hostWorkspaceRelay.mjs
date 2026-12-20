@@ -92,7 +92,7 @@ export function workspacePath(method, raw) {
 
 const pick = (headers, names) => Object.fromEntries(names.filter(n => headers[n] !== undefined).map(n => [n, headers[n]]));
 
-export async function proxyWorkspace({ req, res, route, path, open, authorize, head, track }) {
+export async function proxyWorkspace({ req, res, route, path, open, authorize, head, track, onDeviceIcon }) {
   const upgrade = head !== undefined;
   const headers = pick(req.headers, ["accept","content-type","range","if-range","if-none-match","last-event-id","x-corptie-request-id"]);
   if (upgrade) {
@@ -133,6 +133,7 @@ export async function proxyWorkspace({ req, res, route, path, open, authorize, h
     clearTimeout(deadline);
     if (upgrade) { response.destroy(); return revoke(); }
     try { authorize(); } catch { response.destroy(); return revoke(); }
+    onDeviceIcon?.(response.headers["x-corptie-device-icon"]);
     res.writeHead(response.statusCode, pick(response.headers, ["content-type","content-length","etag","content-range","accept-ranges","cache-control","x-corptie-image-variant","x-corptie-revision"]));
     res.flushHeaders(); response.on("error", revoke); response.pipe(res);
   });

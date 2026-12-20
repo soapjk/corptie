@@ -321,7 +321,7 @@ struct PadProjectOutline: View {
             }
         } else {
             if groupByHost, !otherDevices.isEmpty {
-                PadProjectHostHeader(name: hostName) { onEntityRoute(.createProject) }
+                PadProjectHostHeader(name: hostName, id: connection.serverID, icon: connection.currentHostIcon) { onEntityRoute(.createProject) }
                     .disabled(isPhone && !canCreateHere)
             }
             LazyVStack(alignment: .leading, spacing: isPhone ? PadOutlineMetrics.groupSpacing : 0) {
@@ -1466,8 +1466,9 @@ struct PadPhoneHostSessions: View {
                               archived: archived, cursor: cursor, revision: revision)
         LazyVStack(alignment: .leading, spacing: 6) {
             if showHostName {
-                Label(device.name, systemImage: "desktopcomputer").font(.subheadline)
-                    .foregroundStyle(.secondary).lineLimit(1)
+                Label { Text(device.name) } icon: {
+                    DeviceBadge(id: device.id, icon: gateway.icon(for: device), side: 20)
+                }.font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             if !device.canOpenSessions {
                 Text("此设备仅共享项目目录，无法读取会话。").font(.footnote).foregroundStyle(.secondary)
@@ -1569,11 +1570,15 @@ struct PadPhoneHostSessions: View {
 
 private struct PadProjectHostHeader: View {
     let name: String
+    let id: String
+    let icon: DeviceIcon
     let create: () -> Void
 
     var body: some View {
         HStack {
-            Label(name, systemImage: "desktopcomputer").lineLimit(1)
+            Label { Text(name) } icon: {
+                DeviceBadge(id: PadWorkspaceDevice.key(id), icon: icon, side: 20)
+            }.lineLimit(1)
             Spacer()
             Button(action: create) {
                 Image(systemName: "folder.badge.plus").frame(minWidth: 44, minHeight: 44)
@@ -1639,7 +1644,8 @@ struct PadPairedHostProjects: View {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         VStack(alignment: .leading, spacing: tablet ? 0 : 4) {
             if grouped {
-                PadProjectHostHeader(name: address) { route = .createProject }
+                PadProjectHostHeader(name: address, id: hostID,
+                                     icon: PadPairedHosts.shared.icon(for: hostID) ?? relayHost?.deviceIcon ?? .computer) { route = .createProject }
                     .disabled(commands == nil || failure != nil)
             }
             if let failure {
@@ -1890,7 +1896,11 @@ private struct PadSharedHostProjects: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UIDevice.current.userInterfaceIdiom == .pad ? 0 : nil) {
             HStack {
-                if grouped { Label(host.name, systemImage: "desktopcomputer").lineLimit(1) }
+                if grouped {
+                    Label { Text(host.name) } icon: {
+                        DeviceBadge(id: host.id.uuidString.lowercased(), icon: host.deviceIcon ?? .computer, side: 20)
+                    }.lineLimit(1)
+                }
                 Spacer()
                 Menu {
                     if host.canOperate {

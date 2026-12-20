@@ -259,6 +259,7 @@ function publicPeer(device: CloudDevice) {
   return {
     id: device.id,
     kind: device.kind,
+    ...(device.deviceIcon && { deviceIcon: device.deviceIcon }),
     displayName: device.displayName,
     publicKeyAlgorithm: device.publicKeyAlgorithm,
     publicKey: device.publicKey,
