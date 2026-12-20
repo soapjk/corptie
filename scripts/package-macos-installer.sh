@@ -406,7 +406,22 @@ fi
 # outer bundle is sealed.
 for framework in "${APP_DIR}/Contents/MacOS"/*.framework; do
   [[ -d "${framework}" ]] || continue
-  codesign "${SIGN_FLAGS[@]}" --deep "${framework}"
+  if ! sign_output="$(codesign "${SIGN_FLAGS[@]}" --deep "${framework}" 2>&1)"; then
+    printf '%s\n' "${sign_output}" >&2
+    # A partial versioned bundle cannot be repaired by merging another copy
+    # into it. Retry only a format failure, from the linked build product.
+    [[ "${sign_output}" == *"bundle format unrecognized, invalid, or unsuitable"* ]] || exit 1
+    original="${BUILD_BIN_DIR}/${framework##*/}"
+    [[ -d "${original}" && ! -L "${framework}" ]] || exit 1
+    echo "Restaging ${framework##*/} with symlinks intact and retrying signing once." >&2
+    mv "${framework}" "${Dmg_STAGING}/${framework##*/}.failed"
+    /bin/cp -RX "${original}" "${framework}"
+    codesign "${SIGN_FLAGS[@]}" --deep "${framework}"
+    rm -rf "${Dmg_STAGING}/${framework##*/}.failed"
+  elif [[ -n "${sign_output}" ]]; then
+    printf '%s\n' "${sign_output}" >&2
+  fi
+  codesign --verify --deep --strict "${framework}"
 done
 # Sign nested Mach-O code explicitly, before sealing the outer bundle. Native
 # addons share the app's identity, so Node does not need disabled library validation.

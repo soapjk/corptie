@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -64,6 +64,47 @@ test("embedded frameworks are re-signed with the app identity before sealing", (
   assert.ok(signBlock, "packaging must iterate over embedded frameworks for signing");
   assert.match(signBlock[0], /codesign "\$\{SIGN_FLAGS\[@\]\}" --deep "\$\{framework\}"/,
     "upstream vendor signatures have a different Team ID and are rejected under the hardened runtime");
+});
+
+test("signing replaces a malformed staged framework and rejects a malformed original", {
+  skip: process.platform !== "darwin"
+}, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "corptie-framework-"));
+  try {
+    const app = path.join(dir, "Corptie.app");
+    const original = path.join(dir, "Sample.framework");
+    const version = path.join(original, "Versions/A");
+    const staged = path.join(app, "Contents/MacOS/Sample.framework");
+    const dmg = path.join(dir, "dmg");
+    mkdirSync(dmg);
+    mkdirSync(staged, { recursive: true });
+    mkdirSync(path.join(version, "Resources"), { recursive: true });
+    symlinkSync("A", path.join(original, "Versions/Current"));
+    for (const name of ["Sample", "Resources"]) {
+      symlinkSync("Versions/Current/" + name, path.join(original, name));
+    }
+    writeFileSync(path.join(version, "Resources/Info.plist"), `<plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>com.corptie.Sample</string>
+      <key>CFBundlePackageType</key><string>FMWK</string>
+      <key>CFBundleExecutable</key><string>Sample</string>
+    </dict></plist>`);
+    const build = spawnSync("xcrun", ["clang", "-dynamiclib", "-x", "c", "-", "-o", path.join(version, "Sample")],
+      { input: "int sample(void) { return 1; }", encoding: "utf8" });
+    assert.equal(build.status, 0, build.stderr);
+    const block = source.match(/for framework in .*?; do[\s\S]*?\ndone/)[0];
+    const sign = () => spawnSync("bash", ["-euc", 'SIGN_FLAGS=(--force --sign -)\n' + block], {
+      encoding: "utf8", env: { ...process.env, APP_DIR: app, BUILD_BIN_DIR: dir, Dmg_STAGING: dmg }
+    });
+    const recovered = sign();
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.match(recovered.stderr, /Restaging Sample.framework/);
+    assert.equal(readFileSync(path.join(staged, "Resources/Info.plist"), "utf8"),
+      readFileSync(path.join(version, "Resources/Info.plist"), "utf8"));
+    for (const folder of [original, staged]) rmSync(path.join(folder, "Versions"), { recursive: true });
+    assert.notEqual(sign().status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the build fails when a linked @rpath dependency is absent from the package", () => {
