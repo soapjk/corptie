@@ -36,11 +36,45 @@ export function decodeInvite(code: string, now = Date.now()) {
   return { invite, origin: url.origin, tls }
 }
 
+export type Grant = { hostId: string; principalId?: string; name: string }
+const directory = z.object({ schemaVersion: z.literal(1), gatewayId: identifier,
+  hosts: z.array(z.object({ hostId: z.uuid(), name: z.string().max(512), scope: z.string().nullish(),
+    principalId: z.uuid().nullish() })) })
+
+export function grants(input: unknown, gatewayId: string): Grant[] {
+  const data = directory.parse(input)
+  if (data.gatewayId !== gatewayId) throw new Error('IDENTITY_MISMATCH')
+  const hosts = new Map<string, Grant>()
+  for (const row of data.hosts) {
+    const hostId = row.hostId.toLowerCase()
+    if (hostId === gatewayId || hosts.has(hostId)) throw new Error('IDENTITY_MISMATCH')
+    if (row.scope === 'workspace' ? !row.principalId : row.scope != null || row.principalId != null) continue
+    hosts.set(hostId, { hostId, name: row.name.trim() || '共享设备', principalId: row.principalId?.toLowerCase() })
+  }
+  return [...hosts.values()].sort((a,b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+}
+
 export class Connection {
   private auth?: Credential
   private refreshing?: Promise<void>
   private readonly controller = new AbortController()
-  constructor(readonly origin: string, private readonly tls: ReturnType<typeof decodeInvite>['tls']) {}
+  constructor(readonly origin: string, private readonly tls: ReturnType<typeof decodeInvite>['tls'],
+    private readonly relay?: { gateway: Connection; grant: Grant }) {}
+  get serverID() { return this.auth?.serverId }
+  async discover() {
+    const id = this.serverID
+    if (!id || this.relay) throw new Error('AUTH_REQUIRED')
+    return grants(await this.call('hosts'), id)
+  }
+  workspace(grant: Grant) {
+    if (this.relay || !this.auth) throw new Error('DENIED')
+    return new Connection(this.origin, this.tls, { gateway: this, grant })
+  }
+  private get prefix() { return this.relay ? '/client/v1/hosts/' + this.relay.grant.hostId + '/api' : '' }
+  private get principalHeader(): Record<string, string> {
+    const principal = this.relay?.grant.principalId
+    return principal ? { 'X-Corptie-Host-Principal': principal } : {}
+  }
   close() { this.controller.abort(); this.auth = undefined }
   private json(path: string, body?: unknown, access?: string) {
     return this.read(path, body, access, bytes => JSON.parse(bytes.toString('utf8')) as unknown)
@@ -66,13 +100,15 @@ export class Connection {
   }
   private read<T>(path: string, body: unknown, access: string | undefined,
     decode: (bytes: Buffer, type: string) => T, format: boolean | 'image' | 'audio' = false, method?: 'PUT'): Promise<T> {
+    if (this.relay && !this.relay.grant.principalId && (body !== undefined || !path.startsWith('projects?')))
+      throw new Error('CAPABILITY_UNSUPPORTED')
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     return new Promise((resolve, reject) => {
-      const req = request(this.origin + '/client/v1/' + path, {
+      const req = request(this.origin + this.prefix + '/client/v1/' + path, {
         ...this.tls, agent: false,
         signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(20000)]),
         method: method ?? (payload ? 'POST' : 'GET'),
-        headers: { Accept: format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
+        headers: { ...this.principalHeader, Accept: format === 'audio' ? 'audio/wav' : format ? 'image/png,image/jpeg,image/webp,image/gif' : 'application/json',
           ...(payload && { 'Content-Type': 'application/json', 'Content-Length': payload.length }),
           ...(access && { Authorization: 'Bearer ' + access }) }
       }, res => {
@@ -112,7 +148,9 @@ export class Connection {
       this.auth = grant
     }
   }
-  private async access() {
+  private async access(): Promise<string> {
+    if (this.controller.signal.aborted) throw new Error('TARGET_CHANGED')
+    if (this.relay) return this.relay.gateway.access()
     const old = this.auth
     if (!old || this.controller.signal.aborted) throw new Error('AUTH_REQUIRED')
     if (old.accessExpiresAt <= Date.now() + 45000) {
@@ -131,9 +169,11 @@ export class Connection {
     return this.json(path, body, await this.access())
   }
   async socket() {
+    if (this.relay && !this.relay.grant.principalId) throw new Error('CAPABILITY_UNSUPPORTED')
     const authorization = 'Bearer ' + await this.access()
-    return new WebSocket(this.origin.replace('https:', 'wss:') + '/api/session-sync', 'corptie.session.v1', {
-      ...this.tls, headers: { authorization }, handshakeTimeout: 10000, maxPayload: 10 * 1024 * 1024,
+    if (this.controller.signal.aborted) throw new Error('TARGET_CHANGED')
+    return new WebSocket(this.origin.replace('https:', 'wss:') + (this.relay ? this.prefix + '/session-sync' : '/api/session-sync'), 'corptie.session.v1', {
+      ...this.tls, headers: { authorization, ...this.principalHeader }, handshakeTimeout: 10000, maxPayload: 10 * 1024 * 1024,
       perMessageDeflate: false, followRedirects: false
     })
   }

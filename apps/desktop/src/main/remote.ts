@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { id, page } from '../client/session'
 import type { Category, Draft, Host, Update, Sandbox, Usage, Session, SessionChange, Details, Files } from '../bridge/api'
-import { Connection } from './connection'
+import { Connection, type Grant } from './connection'
 import { sessionPath, type Source } from './host'
 import { Stream } from './stream'
 
@@ -11,9 +11,11 @@ const field = z.string().nullish().transform(s => s ?? undefined)
 const name = z.string().nullish().transform(s => s || '未命名')
 const project = z.object({ id, name, maintenanceBranch: field, hasAvatar: z.boolean().optional(), updatedAt: field })
 const session = z.object({ id, title: name, projectId: field, taskId: field, sessionKind: field, logicalSessionId: field, parentLogicalSessionId: field,
-  executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field })
+  lastAgentMessageSequence: z.int().nullish(), lastReadMessageSequence: z.int().nullish(),
+  activeScheduledTaskCount: z.int().nullish(), verificationPause: z.object({}).nullish(),
+  executionStatus: field, updatedAt: field, lastMessageAt: field, sessionPurpose: field, summary: field, branch: field })
 const hit = z.object({ id: z.string(), title: name, resourceId: id, kind: z.string(), snippet: field,
-  sessionId: field, projectId: field }).transform(row => ({ ...row, snippet: row.snippet ?? '' }))
+  sessionId: id.nullish(), projectId: id.nullish(), archived: z.boolean().optional() }).transform(row => ({ ...row, snippet: row.snippet ?? '' }))
 const control = z.object({ id, name, description: field, status: field, sessionId: field, nextRunAt: field,
   availability: field, logicalSessionId: field, scheduleType: field, expiresAt: field, lastRunStatus: field,
   updatedAt: field, sourceType: field, installationMode: field, worktreeCount: z.number().nullish().transform(n => n ?? undefined) })
@@ -53,7 +55,7 @@ const taskURL = (projectId: string) => 'projects/' + encodeURIComponent(projectI
 
 export class Remote implements Source {
   readonly management: RemoteManagement
-  private constructor(private connection: Connection, readonly host: Host) {
+  private constructor(private connection: Connection, readonly host: Host, readonly grant?: Grant) {
     this.management = new RemoteManagement(connection, host, key => {
       const row = this.advertised.get(key)
       return row && !row.archived ? row.logicalSessionId || row.id : undefined
@@ -63,6 +65,21 @@ export class Remote implements Source {
     const caps = await readHealth(connection)
     return new Remote(connection, { scope: randomUUID(), name: new URL(connection.origin).host, demo: false,
       online: true, ...caps })
+  }
+  get serverID() { return this.connection.serverID }
+  discover() { return this.connection.discover() }
+  shared(grant: Grant) {
+    return new Remote(this.connection.workspace(grant), { scope: randomUUID(), name: grant.name, demo: false,
+      online: !grant.principalId, chat: false, tasks: false, search: false, readOnly: true, messages: false }, grant)
+  }
+  async refreshHealth() {
+    if (this.grant && !this.grant.principalId) return
+    const health = await readHealth(this.connection)
+    // The workspace relay exposes the remote host's capabilities endpoint
+    // but does not forward its management routes.
+    if (this.grant) Object.assign(health, { controls: false, automationDetails: false,
+      automationCreation: false, worktrees: false, resources: false })
+    Object.assign(this.host, health, { online: true })
   }
   private async list<T>(schema: z.ZodType<T>, path: string, cursor: string | null, q?: string, archived = false) {
     const params = new URLSearchParams(q ? { q, limit: '30', archived: 'exclude' } : { limit: '50' })
@@ -86,7 +103,7 @@ export class Remote implements Source {
   async projects(cursor: string | null) {
     const page = await this.list(project, 'projects', cursor)
     const items = page.items.map(({ hasAvatar, ...p }) => {
-      if (hasAvatar) this.icons.add(p.id)
+      if (hasAvatar && (!this.grant || this.grant.principalId)) this.icons.add(p.id)
       else this.icons.delete(p.id)
       return { ...p, icon: this.icon(p.id) }
     })
@@ -95,18 +112,47 @@ export class Remote implements Source {
   async sessions(cursor: string | null, archived = false) {
     const data = await this.list(session, 'sessions', cursor, undefined, archived)
     const items = data.items.filter(s => s.sessionPurpose !== 'coordinationShadow')
-      .map(s => ({ ...s, updatedAt: s.lastMessageAt ?? s.updatedAt }))
+      .map(({ lastAgentMessageSequence, lastReadMessageSequence, activeScheduledTaskCount, verificationPause, ...s }) => ({
+        ...s, updatedAt: s.lastMessageAt ?? s.updatedAt, scheduled: activeScheduledTaskCount ?? 0,
+        paused: !!verificationPause,
+        unreadThrough: !archived && lastAgentMessageSequence && lastAgentMessageSequence > (lastReadMessageSequence ?? 0)
+          ? lastAgentMessageSequence : undefined,
+        unread: !archived && ['complete','completed','idle'].includes(s.executionStatus ?? '') &&
+          (lastAgentMessageSequence ?? 0) > (lastReadMessageSequence ?? 0)
+      }))
     for (const row of items) this.advertised.set(row.id, { ...row, archived })
     return { ...data, items }
   }
-  search(q: string, cursor: string | null) { return this.list(hit, 'search', cursor, q) }
+  async acknowledge(key: string, through: number) {
+    const row = this.advertised.get(key)
+    if (!row || row.archived || row.unreadThrough !== through || this.host.readOnly) throw new Error('TARGET_CHANGED')
+    const result = await this.connection.call(sessionPath(key) + 'read-receipt', { throughSequence: through })
+    const ack = z.object({ schemaVersion: z.literal(1), sessionId: id, lastReadMessageSequence: z.int() }).parse(result)
+    if (ack.sessionId !== key || ack.lastReadMessageSequence < through) throw new Error('INVALID_RESPONSE')
+    row.unreadThrough = undefined
+    row.unread = false
+  }
+  async search(q: string, cursor: string | null) {
+    if (!this.host.search) throw new Error('CAPABILITY_UNSUPPORTED')
+    const result = await this.list(hit, 'search', cursor, q)
+    const items = result.items.filter(item => !item.archived)
+    // Active search hits are another authorized source of session IDs.
+    // Keep no snippets, and never overwrite archive or management metadata.
+    if (this.grant) for (const row of items) {
+      if (!row.sessionId || this.advertised.has(row.sessionId)) continue
+      this.advertised.set(row.sessionId, { id: row.sessionId, title: row.title, projectId: row.projectId, archived: false })
+    }
+    return { ...result, items }
+  }
   control(category: Category, cursor: string | null) { return this.list(control, 'control/' + category, cursor) }
   async catalog(projectId: string | null, provider?: string) {
+    if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
     const url = projectId ? taskURL(projectId) + (provider ? '?providerId=' + encodeURIComponent(provider) : '') : 'chats/create'
     return catalog.parse(await this.connection.call(url))
   }
   async create(draft: Draft) {
     const { projectId, agentId, title, providerId, model, requestId, priority } = draft
+    if (!(projectId ? this.host.tasks : this.host.chat)) throw new Error('CAPABILITY_UNSUPPORTED')
     const input = { title, providerId, model, requestId }
     const value = projectId
       ? await this.connection.call(taskURL(projectId), { ...input, projectId, mainAgentId: agentId, priority })
@@ -122,6 +168,7 @@ export class Remote implements Source {
     return key
   }
   async changeSession(key: string, change: SessionChange) {
+    if (this.grant || this.host.readOnly) throw new Error('CAPABILITY_UNSUPPORTED')
     const row = this.advertised.get(key)
     if (!row || this.changes.has(key)) throw new Error('TARGET_CHANGED')
     this.changes.add(key)
@@ -154,6 +201,11 @@ export class Remote implements Source {
   }
   async inspect(key: string): Promise<Details> {
     const path = sessionPath(key) + 'inspector'
+    if (this.grant) {
+      const result = await this.connection.call(path + '/read', { resource: 'header', parameters: {} })
+      const header = z.object({ branchName: field, cwd: field }).parse(result)
+      return { branch: header.branchName, directory: header.cwd, missing: ['远端设备仅提供部分详情'] }
+    }
     const [data, header] = await Promise.all([
       this.connection.call(path).then(raw => overview.parse(raw)),
       this.connection.call(path + '/read', { resource: 'header', parameters: {} }).then(raw =>
@@ -218,6 +270,10 @@ export class Remote implements Source {
     return page(await this.connection.call(sessionPath(key) + 'messages?' +
       new URLSearchParams(around ? { around: anchor } : { limit: '40', before: anchor })))
   }
-  open(key: string, emit: (value: Update) => void) { return new Stream(this.connection, key, emit) }
+  open(key: string, emit: (value: Update) => void) {
+    if (this.host.messages === false || this.host.readOnly || (this.grant && this.advertised.get(key)?.archived !== false))
+      throw new Error('CAPABILITY_UNSUPPORTED')
+    return new Stream(this.connection, key, emit)
+  }
   close() { this.connection.close() }
 }

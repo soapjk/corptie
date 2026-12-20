@@ -18,12 +18,3 @@ export function RailIcon({ tab }: { tab: keyof typeof rail }) {
   return <svg data-icon={tab} aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none"
     stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">{rail[tab]}</svg>
 }
-
-// Same two paths and opening endpoints as ProjectOutlineFolderIcon.
-export function ProjectFolder({ open }: { open: boolean }) {
-  return <svg aria-hidden="true" className="project-folder" viewBox="0 0 18 14" width="18" height="14"
-    stroke="currentColor" strokeLinejoin="round" strokeLinecap="round" fill="none">
-    <path d="M1 12.5V2.5Q1 1.5 2 1.5H6L8 3.5H15Q16 3.5 16 4.5V11.5Q16 12.5 15 12.5H1"/>
-    <path className="flap" d={open ? 'M1 12.5L4 6.5L17 6.5L14 12.5Z' : 'M1 12.5L1 4.5L16 4.5L15 12.5Z'}/>
-  </svg>
-}

@@ -5,13 +5,30 @@ import type { Schedule } from '../../../bridge/management'
 import { cn, Field, IconButton } from '../../ui/common'
 import { Automation, CreateAutomation, filters, matches } from './Automation'
 import { Worktrees } from './Worktrees'
-import { Header, Panel, date, label, useOperation, usePages } from './Panel'
+import { Panel, date, label, useOperation, usePages } from './Panel'
+import { DeviceNotice, DevicePickerScope, useDevices } from '../console/Devices'
 import { Library } from './Library'
 
 type Props = { type: 'automations' | 'resources' | 'worktrees'; host: Host; open: (id: string) => void }
 const groups = { library: '交付物', agents: '角色', skills: '技能' } as const
 type Group = keyof typeof groups
-export function Manage({ type, host, open }: Props) {
+export function Manage(props: Props) {
+  return <DevicePickerScope><Inventory {...props}/></DevicePickerScope>
+}
+function Inventory(props: Props) {
+  const { direct, directory, busy } = useDevices()
+  const title = { automations: '自动化', worktrees: 'Worktree', resources: '资源管理' }[props.type]
+  if (!direct?.online || (direct.controls === false && !(props.type === 'resources' && direct.resources))) {
+    return <Panel name={title} navigation={<DeviceNotice/>}>
+      <div className="empty" role="status">{!directory && busy ? '正在加载设备…' : <>
+        <h2>{direct && !direct.online ? '直连主机已断开' : '所选设备不支持' + title}</h2>
+        <p>{direct ? '请检查主机连接与授权。' : '请在标题栏的设备筛选中选择直连主机。'}</p>
+      </>}</div>
+    </Panel>
+  }
+  return <LocalManage {...props} host={direct}/>
+}
+function LocalManage({ type, host, open }: Props) {
   const [group, tab] = useState<Group>(host.resources ? 'library' : 'agents')
   const operation = useOperation()
   const resources = type === 'resources'
@@ -52,13 +69,12 @@ function Controls({ category, title, host, open, tabs, operation }: Omit<Props, 
     (category !== 'automations' || matches(i, filter)))
   const item = items.find(i => i.id === selected) ?? items[0]
   const Icon = { automations: Bolt, agents: Users, skills: Wrench, repositories: GitBranch }[category]
-  return <Panel name={title} navigation={<>
-    <Header title={title} refresh={refresh}>
-      {category === 'automations' && host.automationCreation && <IconButton label="创建自动化" disabled={operation.busy} onClick={() => create(true)}><Plus size={16}/></IconButton>}
-    </Header>
+  const createButton = category === 'automations' && host.automationCreation &&
+    <IconButton label="创建自动化" disabled={operation.busy} onClick={() => create(true)}><Plus size={16}/></IconButton>
+  return <Panel name={title} refresh={refresh} tools={createButton} navigation={<>
     {draft && <button disabled={operation.busy} onClick={() => create(true)}>继续编辑未提交的自动化</button>}
     {tabs}
-    <Field value={q} onChange={search}/>
+    <Field value={q} onChange={search} label={{ automations:'搜索自动化', repositories:'搜索仓库', agents:'搜索角色', skills:'搜索技能' }[category]}/>
     {category === 'automations' && <div className="segmented narrow">{filters.map(f =>
       <button key={f} aria-pressed={f === filter} onClick={() => setFilter(f)}>{f}</button>)}</div>}
     <div className="scroller">
@@ -67,6 +83,7 @@ function Controls({ category, title, host, open, tabs, operation }: Omit<Props, 
         {category === 'automations' && <small>{label(i.status)}</small>}
         {category === 'repositories' && i.worktreeCount != null && <small>{i.worktreeCount}</small>}
       </button>)}
+      {page.value && !items.length && <p className="no-rows">{q.trim() ? '没有匹配的结果' : '暂无条目'}</p>}
       {page.footer}
     </div>
   </>}>

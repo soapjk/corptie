@@ -17,12 +17,14 @@ const automationPath = (key: string) => 'control/automations/' + segment(key)
 const repositoryPath = (key: string) => 'worktrees/repositories/' + segment(key)
 
 export async function readHealth(connection: Transport) {
-  const caps = z.object({ service: z.literal('corptie'), inventoryLists: z.literal(true), readOnly: flag,
-    taskManagement: flag, chatCreation: flag, automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
+  const caps = z.object({ service: z.literal('corptie'), inventoryLists: z.literal(true), messages: flag, readOnly: flag,
+    search: z.object({ schemaVersion: z.literal(1) }).nullish().catch(null), taskManagement: flag, chatCreation: flag,
+    automationDetails: flag, controlRead: flag, automationCreation: flag, controlWrite: flag,
     worktreeSync: flag, resourceLibrary: flag }).parse(await connection.call('capabilities'))
-  return { automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,
+  return { readOnly: !!caps.readOnly, search: !!caps.search, messages: !!caps.messages && !caps.readOnly,
+    automationCreation: !!caps.automationCreation && !caps.readOnly, controls: !!caps.controlRead, automationDetails: !!caps.automationDetails,
     worktrees: !!caps.controlWrite && !!caps.worktreeSync && !caps.readOnly, resources: !!caps.resourceLibrary,
-    chat: !!caps.chatCreation, tasks: !!caps.taskManagement }
+    chat: !!caps.chatCreation && !caps.readOnly, tasks: !!caps.taskManagement && !caps.readOnly }
 }
 const run = z.object({ runId: id, status: z.string(), triggerKind: field, scheduledFor: field, startedAt: field, completedAt: field })
 const schedule = z.object({ id, name, logicalSessionId: id, resourceVersion: z.int().nonnegative(), sessionId: field,

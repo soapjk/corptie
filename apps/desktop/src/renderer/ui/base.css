@@ -16,7 +16,9 @@
   --warn: light-dark(#a75310,#f7ba76);
   --green: light-dark(#28805b,#72d9ae);
   --safe: max(14px,env(safe-area-inset-bottom));
-  --title: 60px;
+  --title: 52px;
+  --clearance: 64px;
+  --controls: 76px;
   font: 13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -59,15 +61,43 @@ header h2 {padding-left:6px}
 .warning {color:var(--warn);overflow-wrap:anywhere}
 .muted,.caption {color:var(--soft);font-size:12px}
 button.more {display:flex;margin:6px auto;color:var(--soft);font-size:12px}
-.shell {display:flex}
+:root[data-platform=win32] {--controls:10px}
+.shell {position:relative;display:flex}
+.shell>.lights {position:absolute;left:10px;top:0;z-index:5;height:36px}
+.shell.collapsed .thread-top {padding-left:calc(var(--controls) + 280px)}
+.shell.collapsed .manage main {margin-top:38px}
+.tab-trigger {position:absolute;z-index:5;left:var(--controls);top:4px}
+.tab-trigger,.category-trigger {height:28px;border-radius:7px;
+  background:var(--hover);border:1px solid var(--line);font-weight:500;gap:5px;padding:0 7px}
+.tab-trigger svg:first-child {width:15px}
+.compact-tools {position:absolute;z-index:5;top:4px;left:calc(var(--controls) + 118px);height:28px;display:flex;align-items:center;gap:4px;-webkit-app-region:no-drag}
+.compact-tools .create-session {background:var(--selection)}
+:root[data-platform=win32] .thread:not(.docked) .thread-top {padding-right:max(150px,calc(100vw - env(titlebar-area-width,100vw) + 8px))}
+:root[data-platform=win32] .floating .thread-top {display:flex;justify-content:space-between;gap:8px;padding-left:10px}
+:root[data-platform=win32] .floating .title-block {padding:4px 8px}
+:root[data-platform=win32] .details {padding-top:42px}
+:root[data-platform=win32] :is(.manage-notices,.notification) {top:38px}
+:root[data-platform=win32] .shell:not(.collapsed) .settings-body h1 {
+  position:sticky;top:0;z-index:1;background:var(--canvas);padding-right:max(142px,100vw - env(titlebar-area-width,100vw))}
+:root[data-platform=win32] .manage::before,:root[data-platform=win32] .thread-area>.empty::before {
+  content:"";position:absolute;z-index:2;inset:0 146px auto calc(var(--sidebar) + 8px);height:32px;-webkit-app-region:drag}
+:root[data-platform=win32] .collapsed .manage::before {left:220px}
+:root[data-platform=win32] .detail-edge {top:32px}
 .pages {flex:1;min-width:0}
 .page:not([hidden]) {animation:appear 120ms ease-out}
 @keyframes appear {from {opacity:0} to {opacity:1}}
-.rail {background:var(--rail);width:64px;flex-shrink:0;display:flex;align-items:center;flex-direction:column;padding:0 5px 12px;gap:8px;-webkit-app-region:drag}
-.rail .lights {height:32px;margin-bottom:4px}
-.nav-button {width:100%;height:32px;border-radius:7px}
-.nav-button svg {stroke-width:1.65}
-.nav-button[aria-current=page] {background:light-dark(#00000012,#ffffff12);color:var(--ink)}
+.rail {position:absolute;z-index:4;left:calc(var(--sidebar) / 2);transform:translateX(-50%);bottom:12px;height:46px;
+  width:min(320px, var(--sidebar) - 28px);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;
+  gap:3px;padding:0 6px;background:var(--column);border:1px solid var(--line);border-radius:24px;box-shadow:0 3px 10px #0002}
+.rail::before {content:"";position:absolute;left:6px;width:calc((100% - 24px) / 5);height:32px;z-index:-1;
+  border-radius:20px;background:var(--selection);transform:translateX(calc(var(--active) * (100% + 3px)));
+  transition:transform .22s cubic-bezier(.25,.08,.22,1)}
+.rail .nav-button {width:100%;height:32px;border-radius:18px;padding:0}
+.rail .nav-button svg {width:17px;height:17px;stroke-width:1.55}
+.rail .nav-button[aria-current=page] {color:var(--ink)}
+.rail.labeled .nav-button {flex-direction:column;font-size:10px;white-space:nowrap;gap:0;height:36px}
+.rail.labeled .nav-button svg {height:15px;width:15px}
+.rail.labeled::before {height:38px}
 .lights {height:40px;display:flex;align-items:center;gap:7px;flex-shrink:0;-webkit-app-region:no-drag}
 .lights .icon {width:12px;height:12px;border-radius:50%;color:#0009;box-shadow:inset 0 0 0 .5px #0002}
 .lights .icon svg {width:9px!important;height:9px!important;stroke-width:3;opacity:0}
@@ -75,11 +105,23 @@ button.more {display:flex;margin:6px auto;color:var(--soft);font-size:12px}
 .lights .close,.lights .close:hover:not(:disabled) {background:#ff6059}
 .lights .minimize,.lights .minimize:hover:not(:disabled) {background:#ffbd44}
 .lights .maximize,.lights .maximize:hover:not(:disabled) {background:#28ca42}
-.badge {display:inline-grid;place-items:center;flex-shrink:0;width:18px;height:18px;color:var(--soft)}
-.badge.small {width:15px;height:15px}
-.badge img {width:100%;height:100%;object-fit:contain}
-.badge .project-folder {width:100%;height:auto;stroke-width:1.2}
-.project-folder .flap {transition:d .18s ease-in-out}
+.badge {display:inline-grid;place-items:center;flex-shrink:0;width:21px;height:21px;color:var(--soft);font-size:9px}
+.badge.small {width:16px;height:16px;font-size:8px}
+.badge img {width:100%;height:100%;object-fit:contain;border-radius:22.37%}
+.initials,.group span.initials {display:grid;place-items:center;width:100%;height:100%;font-size:inherit;
+  border-radius:50%;color:white;font-weight:650;letter-spacing:-.02em;line-height:1}
+.account-avatar,.group .account-avatar {display:inline-grid;place-items:center;width:22px;height:22px;
+  color:var(--soft);font-size:9px;flex:none;overflow:hidden;border-radius:50%}
+.account-avatar :is(svg,img) {width:100%;height:100%;object-fit:cover}
+.account-name,.group .account-name {display:block;min-width:0;color:var(--ink);font-size:13px;font-weight:500;text-align:left}
+.account-name small {display:block;font-size:11px;color:var(--soft);font-weight:400}
+.toolbar-layer {z-index:15;outline:none;-webkit-app-region:no-drag}
+.toolbar-popup {display:grid;gap:6px;min-width:175px;max-height:min(82vh,var(--available-height));overflow:auto;
+  padding:8px;background:var(--card);border:1px solid var(--line);box-shadow:var(--raised);border-radius:13px;
+  outline:none;animation:appear .12s ease-out}
+.toolbar-popup>button {justify-content:flex-start}
+.toolbar-popup button:focus-visible:not(:disabled),button[aria-pressed]:focus-visible:not(:disabled) {background:var(--focus)}
+.toolbar-popup .segmented button {padding-inline:8px}
 .filter {display:flex;align-items:center;gap:6px;height:30px;padding:0 9px;border-radius:8px;flex-shrink:0;background:var(--hover);color:var(--soft);-webkit-app-region:no-drag}
 .filter:focus-within {background:var(--selection)}
 .filter input {flex:1;padding:0;font-size:12px;color:var(--ink)}

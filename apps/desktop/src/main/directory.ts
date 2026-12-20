@@ -1,0 +1,188 @@
+import { createHash } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { z } from 'zod'
+import { includes, normalize, type Device, type Directory, type Selection } from '../bridge/devices'
+import type { Source } from './host'
+import type { Hub } from './hub'
+import { Remote } from './remote'
+
+type Route = { id: string; hub: Hub; kind: Device['kind']; deferred?: boolean }
+
+export class DeviceDirectory {
+  readonly primary: Hub
+  private routes = new Map<string, Route>()
+  private selection: Selection = null
+  private complete = false
+  private closed = false
+  private pending?: Promise<void>
+  private error?: Directory['error']
+  private file?: string
+
+  constructor(source: Source, folder: string, private make: (source: Source) => Hub,
+    private removed: (scope: string) => void) {
+    this.primary = make(source)
+    this.routes.set(source.host.scope, { id: 'direct', hub: this.primary, kind: source.host.demo ? 'demo' : 'direct' })
+    if (source instanceof Remote && source.serverID) {
+      const key = createHash('sha256').update(source.serverID).digest('hex')
+      this.file = join(folder, 'devices-' + key + '.json')
+      try {
+        const saved = z.array(z.string().max(128)).nullable().parse(JSON.parse(readFileSync(this.file, 'utf8')))
+        this.selection = normalize(saved, [], false)
+      } catch { /* no saved filter */ }
+    }
+  }
+
+  private save(value: Selection) {
+    if (JSON.stringify(this.selection) === JSON.stringify(value)) return
+    this.selection = value
+    if (!this.file) return
+    try {
+      const temp = this.file + '.' + process.pid
+      writeFileSync(temp, JSON.stringify(value), { mode: 0o600 })
+      renameSync(temp, this.file)
+      if (this.error === 'preference') this.error = undefined
+    } catch { this.error = 'preference' }
+  }
+
+  private offline(route: Route, revoked = false) {
+    const host = route.hub.source.host
+    host.online = false
+    route.deferred = false
+    route.hub.releaseAll()
+    if (revoked) this.removed(host.scope)
+  }
+  unavailable(scope: string, cause: 'authorization' | 'discovery') {
+    const route = this.routes.get(scope)
+    if (!route) return
+    if (route.hub === this.primary) {
+      this.complete = false
+      this.error = cause
+      for (const row of this.routes.values()) this.offline(row, cause === 'authorization')
+    } else this.offline(route, cause === 'authorization')
+  }
+
+  private drop(scope: string) {
+    const route = this.routes.get(scope)
+    if (!route) return
+    this.routes.delete(scope)
+    this.removed(scope)
+    route.hub.close()
+  }
+
+  private async discover() {
+    const direct = this.primary.source
+    if (!(direct instanceof Remote)) { this.complete = true; return }
+    try {
+      const found = await direct.discover()
+      if (this.closed) return
+      const grants = new Map(found.map(row => [row.hostId, row]))
+      for (const [scope, route] of this.routes) {
+        if (route.hub === this.primary) continue
+        const next = grants.get(route.id)
+        const source = route.hub.source
+        if (!next || !(source instanceof Remote) || source.grant?.principalId !== next.principalId) {
+          this.drop(scope)
+        } else {
+          source.host.name = next.name
+          if (!next.principalId) source.host.online = true
+          grants.delete(route.id)
+        }
+      }
+      for (const grant of grants.values()) {
+        const source = direct.shared(grant)
+        this.routes.set(source.host.scope, { hub: this.make(source), id: grant.hostId,
+          kind: grant.principalId ? 'workspace' : 'projects', deferred: !!grant.principalId })
+      }
+      this.complete = true
+      this.error = undefined
+      this.save(normalize(this.selection, this.ids()))
+    } catch (error) {
+      if (this.closed) return
+      this.complete = false
+      this.error = error instanceof Error && ['AUTH_REQUIRED','DEVICE_REVOKED'].includes(error.message) ? 'authorization' : 'discovery'
+      // A failed directory read cannot turn an expired share into a live route,
+      // or silently select the gateway in place of an explicit remote filter.
+      for (const route of this.routes.values()) {
+        if (route.hub !== this.primary || this.error === 'authorization') this.offline(route, this.error === 'authorization')
+      }
+    }
+  }
+
+  private ids() { return [...this.routes.values()].map(row => row.id) }
+  private async probe(refresh: boolean) {
+    const routes = [...this.routes.values()].filter(({ id, hub, kind }) =>
+      kind !== 'projects' && kind !== 'demo' && (this.complete || hub === this.primary) &&
+      includes(this.selection, id) && (refresh || !hub.source.host.online))
+    const worker = async () => {
+      while (!this.closed && routes.length) {
+        const route = routes.shift()!
+        const { hub } = route
+        if (!(hub.source instanceof Remote)) continue
+        try {
+          await hub.source.refreshHealth()
+          route.deferred = false
+          if (hub.source.host.readOnly || !hub.source.host.messages) {
+            hub.releaseAll()
+            this.removed(hub.source.host.scope)
+          }
+        } catch (e) {
+          const denied = e instanceof Error && ['AUTH_REQUIRED','DEVICE_REVOKED','HOST_ACCESS_DENIED'].includes(e.message)
+          this.offline(route, denied)
+          if (hub === this.primary && denied) this.error = 'authorization'
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, routes.length) }, worker))
+    if (this.error === 'authorization') this.unavailable(this.primary.source.host.scope, 'authorization')
+  }
+
+  async list(refresh: boolean) {
+    if (refresh && !this.pending) {
+      this.pending = this.discover().then(() => this.probe(true)).finally(() => { this.pending = undefined })
+    }
+    await this.pending
+    return this.snapshot()
+  }
+  async select(request: Selection) {
+    if (this.closed || this.pending) throw new Error('TARGET_CHANGED')
+    const ids = this.ids()
+    const valid = new Set([...ids, ...(this.selection ?? [])])
+    if (request?.some(id => !valid.has(id))) throw new Error('TARGET_CHANGED')
+    this.save(normalize(request, ids, this.complete))
+    this.pending = this.probe(false).finally(() => { this.pending = undefined })
+    await this.pending
+    return this.snapshot()
+  }
+  snapshot(): Directory {
+    const names = new Set<string>()
+    const duplicates = new Set<string>()
+    for (const { hub } of this.routes.values()) {
+      const { name } = hub.source.host
+      if (names.has(name)) duplicates.add(name)
+      names.add(name)
+    }
+    const devices = [...this.routes.values()].map(({ id, hub, kind, deferred }) => {
+      const host = hub.source.host
+      const name = duplicates.has(host.name) ? host.name + ' · ' + (kind === 'direct' ? '直连' : id.slice(0,8)) : host.name
+      return { ...host, id, name, kind, deferred }
+    })
+    return { devices, selection: this.selection, error: this.error }
+  }
+  resolve(scope: string, floating = false) {
+    const route = this.routes.get(scope)
+    if (!route || (!floating && !includes(this.selection, route.id))) throw new Error('TARGET_CHANGED')
+    if (!route.hub.source.host.online) throw new Error('OFFLINE')
+    return route.hub
+  }
+  releaseHidden(reader: number) {
+    for (const route of this.routes.values()) if (!route.hub.source.host.online || !includes(this.selection, route.id)) route.hub.release(reader)
+  }
+  release(reader: number, except?: Hub) {
+    for (const { hub } of this.routes.values()) if (hub !== except) hub.release(reader)
+  }
+  close() {
+    this.closed = true
+    for (const scope of this.routes.keys()) this.drop(scope)
+  }
+}

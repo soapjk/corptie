@@ -174,7 +174,7 @@ test('session changes verify advertised ownership and receipt, inspector and quo
   const connection = {
     origin: 'https://192.168.0.1',
     async call(path: string, body?: Record<string,unknown>) {
-      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, taskManagement: true }
+      if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, taskManagement: true, chatCreation: true }
       if (path === 'chats/create') return { status: 'completed', entityResult: { sessionId:'new' } }
       if (path === 'sessions/new/composer') {
         assert.deepEqual(body?.initialPermissions, { requestId:'new-chat', providerId:'p', sandbox:'read-only', approvalPolicy:'on-request' })
