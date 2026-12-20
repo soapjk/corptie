@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import CorptieConversation
+import CorptieClientCore
 import SwiftUI
 import XCTest
 @testable import CorptieMac
@@ -61,6 +62,66 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         let queued = try XCTUnwrap(NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true))
         XCTAssertEqual(queued.type, type)
         NSApp.sendEvent(queued)
+    }
+
+    func testAvatarStaysAtRowEdgeAcrossSessionTypesAndDisclosure() throws {
+        _ = NSApplication.shared
+        func avatar(in view: NSView) -> NSView? {
+            if view is AnimatedAvatarImage.AspectFillAnimatedImageView { return view }
+            for child in view.subviews {
+                if let found = avatar(in: child) { return found }
+            }
+            return nil
+        }
+        for kind in [SessionKind.projectChat, .worker] {
+            for expandedControl in [false, true] where kind == .worker || !expandedControl {
+                var opens = 0
+                var disclosures = 0
+                let session = TaskSession(id: "session:avatar", title: String(repeating: "长标题", count: 30),
+                    agent: "Fixture", roleId: "role:avatar", sessionKind: kind, status: .complete,
+                    progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+                    activityStatus: nil, updatedAt: "", accent: .cyan, archived: false, pinned: false,
+                    sortOrder: 0, capabilities: nil, external: nil)
+                let row = ConsoleSessionListItem(showsHoverFeedback: false, inProjectOutline: kind == .projectChat,
+                    title: session.title, session: session, isSelected: expandedControl, isUnread: kind == .worker,
+                    isActive: false, onOpen: { opens += 1 })
+                let host = NSHostingView(rootView: Group {
+                    if kind == .projectChat { row } else { row.consoleOutlineRowSurface(isSelected: expandedControl) }
+                }
+                .modifier(ConsoleSessionCardSurface(isSelected: expandedControl))
+                .environment(\.consoleTrailingDisclosure, expandedControl ? AnyView(
+                    ConsoleRowDisclosureButton(isExpanded: false) { disclosures += 1 }) : nil)
+                .environment(\.layoutDirection, .leftToRight))
+                let window = NSWindow(contentRect: .init(x: -10000, y: 0, width: 300, height: 32),
+                    styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                window.orderBack(nil)
+                defer { window.orderOut(nil); window.contentView = nil }
+                for width: CGFloat in [200, 460] {
+                    window.setContentSize(.init(width: width, height: 32))
+                    host.layoutSubtreeIfNeeded()
+                    let image = try XCTUnwrap(avatar(in: host))
+                    let bounds = image.convert(image.bounds, to: host)
+                    XCTAssertEqual(bounds.width, 17, accuracy: 0.5)
+                    XCTAssertEqual(width - bounds.maxX, 9, accuracy: 0.5)
+                }
+                if expandedControl {
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        try sendMouse(type, in: window, at: .init(x: 417, y: 16))
+                        settle(0.03)
+                    }
+                    XCTAssertEqual(disclosures, 1)
+                    XCTAssertEqual(opens, 0)
+                    try sendMouse(.leftMouseDown, in: window, at: .init(x: 442, y: 16))
+                    settle(0.03)
+                    XCTAssertEqual(opens, 1)
+                    try sendMouse(.leftMouseUp, in: window, at: .init(x: 442, y: 16))
+                    settle(0.03)
+                    XCTAssertEqual(opens, 1)
+                }
+            }
+        }
     }
 
     func testNestedSessionPressSpansTheCardAndLeavesDisclosureIndependent() throws {

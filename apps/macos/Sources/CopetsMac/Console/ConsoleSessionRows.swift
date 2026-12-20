@@ -202,6 +202,7 @@ enum ConsoleSessionItemLayout {
     static let cardVerticalInset: CGFloat = 0
     static let compactLeadingInset: CGFloat = 8
     static let titleLeadingInset: CGFloat = 3
+    static let avatarTrailingInset: CGFloat = 9
 
     static func resolve(kind: SessionKind, showsProject: Bool, discussionBranch: String? = nil) -> Self {
         switch kind {
@@ -299,10 +300,10 @@ struct ConsoleSessionListItem: View {
         }
     }
 
-    @ViewBuilder private var roleAvatar: some View {
-        if let identity, let roleID = identity.roleID {
-            SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
-        }
+    private var roleAvatar: SessionRoleAvatar? {
+        guard let identity,
+              let roleID = identity.roleID ?? (layout == .chat ? session?.id : nil) else { return nil }
+        return SessionRoleAvatar(identity: identity, roleID: roleID, size: 17)
     }
 
     private var titleAccessory: AnyView? {
@@ -371,6 +372,8 @@ struct ConsoleSessionListItem: View {
 
     var body: some View {
         let activity = sessionActivity
+        let action = trailingAction
+        let hasControls = action != nil || trailingDisclosure != nil
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 ProjectOutlineSessionRow(title, activity: activity, lifecycleState: task?.lifecycleState ?? "",
@@ -383,37 +386,44 @@ struct ConsoleSessionListItem: View {
                             .font(.caption).foregroundStyle(activity == .failed ? Color.red : Color.orange)
                     }
                     if isUnread { UnreadSessionDot(label: L10n("Unread Session"), color: .blue) }
-                    if layout == .chat, let identity {
-                        SessionRoleAvatar(identity: identity, roleID: identity.roleID ?? session?.id ?? title, size: 17)
-                    } else {
-                        roleAvatar
-                    }
+                    if !hasControls { roleAvatar }
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, ConsoleSessionItemLayout.titleLeadingInset + (inCard ? position.contentInset : 0))
-                .padding(.trailing, trailingAction == nil ? (inProjectOutline ? 13 : 9) : 0)
+                .padding(.trailing, hasControls ? 0 : ConsoleSessionItemLayout.avatarTrailingInset)
                 .padding(.vertical, inProjectOutline || inCard ? 0 : (layout == .chat || layout == .listedTask ? 2 : 6))
                 .frame(height: inProjectOutline && !inCard ? layout.height : nil)
                 .frame(maxHeight: inCard ? .infinity : nil)
                 .contentShape(Rectangle())
             }
             .buttonStyle(SessionSelectionPressStyle(rowFeedback: inCard))
-            if let activity = trailingAction, let target = activity.deliveryTarget {
+            if let activity = action, let target = activity.deliveryTarget {
                 OutlineDeliveryButton(target: target, api: { try outlineDeliveryAPI() }) {
-                    OutlineActivityLabel(activity: activity).padding(.vertical, 4).padding(.trailing, 9)
+                    OutlineActivityLabel(activity: activity).padding(.vertical, 4)
                 }
                 .accessibilityIdentifier("task.deliveryStatus." + target.taskId)
-            } else if let task, let activity = trailingAction, let sessionId = activity.sessionId {
+            } else if let task, let activity = action, let sessionId = activity.sessionId {
                 Button {
                     AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
                 } label: {
-                    OutlineActivityLabel(activity: activity).padding(.vertical, 4).padding(.trailing, 9)
+                    OutlineActivityLabel(activity: activity).padding(.vertical, 4)
                 }
                 .accessibilityIdentifier("task.conflictStatus." + task.id)
             }
-            if showsHoverFeedback, let trailingDisclosure {
-                trailingDisclosure.padding(.trailing, 4)
+            if let trailingDisclosure { trailingDisclosure }
+            // Keep controls independent of the selection button, with the avatar at the same edge.
+            if hasControls, let roleAvatar {
+                Button(action: onOpen) {
+                    roleAvatar
+                        .padding(.leading, 4)
+                        .padding(.trailing, ConsoleSessionItemLayout.avatarTrailingInset)
+                        .frame(maxHeight: inCard ? .infinity : nil)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SessionSelectionPressStyle(rowFeedback: inCard))
+                .focusable(false)
+                .accessibilityLabel(roleAvatar.identity.roleHelp)
             }
         }
         .buttonStyle(.corptieInline)

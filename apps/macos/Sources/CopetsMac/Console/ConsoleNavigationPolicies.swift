@@ -74,7 +74,6 @@ extension EnvironmentValues {
 
 struct ConsoleOutlineRowSurface: ViewModifier {
     @Environment(\.consoleSessionCardHandlesFeedback) private var cardHandlesFeedback
-    @Environment(\.consoleTrailingDisclosure) private var trailingDisclosure
     let isSelected: Bool
     /// NSOutlineView provides the row height in both navigation modes.
     var fixesHeightToNativeRow = true
@@ -85,10 +84,7 @@ struct ConsoleOutlineRowSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let height: CGFloat? = fixesHeightToNativeRow ? nativeRowHeight : nil
-        return HStack(spacing: cardHandlesFeedback ? 0 : 4) {
-            content.environment(\.consoleTrailingDisclosure, nil)
-            if let trailingDisclosure { trailingDisclosure }
-        }
+        return content
             // In a card the primary button owns the insets and the full height.
             .padding(.leading, cardHandlesFeedback ? 0 : leadingInset)
             .padding(.trailing, cardHandlesFeedback ? 0 : 4)
