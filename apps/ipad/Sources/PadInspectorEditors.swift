@@ -135,14 +135,14 @@ struct PadInspectorDocumentView: View {
                                         confirmation = .init(title: "将记忆恢复到此次变更前？", action: "memory.rollback",
                                             fields: ["id": document.value["id"], "auditId": row["id"], "expectedVersion": document.value["version"],
                                                      "confirmed": .bool(true)], destructive: true)
-                                    }.buttonStyle(.corptieAction).disabled(store.busy || store.pending != nil)
+                                    }.buttonStyle(.corptieActionRow).disabled(store.busy || store.pending != nil)
                                 }
                             }
                         }
                     }
                     if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                     if loading { ProgressView() }
-                    if nextPage != .null { Button("加载更多") { Task { await load(reset: false) } }.buttonStyle(.corptieAction).disabled(loading) }
+                    if nextPage != .null { Button("加载更多") { Task { await load(reset: false) } }.buttonStyle(.corptieActionRow).disabled(loading) }
                 }.padding(20)
             }
             .navigationTitle(document.title)
@@ -269,7 +269,7 @@ struct PadInspectorDocumentView: View {
 
     private var artifactActions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button("导出到 iPad 文件") { exporting = true }.buttonStyle(.corptieAction)
+            Button("导出到 iPad 文件") { exporting = true }.buttonStyle(.corptieActionRow)
                 .disabled(!page["complete"].flag || loading)
             Button("编辑并发布新版本") {
                 var fields: [String: ClientInspectorValue] = ["id": document.value["artifactId"],
@@ -284,7 +284,7 @@ struct PadInspectorDocumentView: View {
                 }
                 editor = .init(title: "发布新版本", action: "artifact.publish", fields: fields,
                     inputs: [.init(key: "title", label: "标题"), .init(key: "summary", label: "摘要"), .init(key: "content", label: "正文", multiline: true)])
-            }.buttonStyle(.corptieAction)
+            }.buttonStyle(.corptieActionRow)
             .disabled(!page["complete"].flag || loading || page["encoding"].text == "base64" || version != document.parameters["version"]?.number)
             ForEach(currentReferences, id: \.inspectorID) { reference in
                 Text("\(reference["relation"].text ?? "引用") · v\(Int(reference["pinnedVersion"].number ?? 0))\(reference["required"].flag ? " · 必需" : "")").font(.caption)
@@ -293,24 +293,24 @@ struct PadInspectorDocumentView: View {
                         confirmation = .init(title: "确认已审查版本更新影响？", action: "artifact.acknowledge",
                             fields: ["id": reference["referenceId"], "confirmed": .bool(true)])
                     }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                 }
                 Button("移除此会话的引用", role: .destructive) {
                     confirmation = .init(title: "移除引用？", action: "artifact.unreference",
                         fields: ["id": reference["referenceId"], "confirmed": .bool(true)], destructive: true)
                 }
-                .buttonStyle(.corptieAction)
+                .buttonStyle(.corptieActionRow)
             }
             Button("标记为已取代", role: .destructive) {
                 confirmation = .init(title: "标记此 Artifact 已被取代？", action: "artifact.supersede",
                     fields: ["id": document.value["artifactId"], "confirmed": .bool(true)], destructive: true)
             }
-            .buttonStyle(.corptieAction)
+            .buttonStyle(.corptieActionRow)
             Button("撤销 Artifact", role: .destructive) {
                 confirmation = .init(title: "撤销 Artifact？", action: "artifact.revoke",
                     fields: ["id": document.value["artifactId"], "confirmed": .bool(true)], destructive: true)
             }
-            .buttonStyle(.corptieAction)
+            .buttonStyle(.corptieActionRow)
         }.disabled(store.busy || store.pending != nil)
     }
 }

@@ -42,7 +42,7 @@ public struct ProjectGitSettingsButton: View {
                         }
                     }
                 }
-                .buttonStyle(.borderless)
+                .corptieFormRow()
             }
         }
         .accessibilityLabel(Text("维护分支与跨版本交付", bundle: .module))

@@ -52,7 +52,7 @@ struct ConversationNativeArtifactReader: View {
                         if let document { ResourceDocumentView(chunk: document) }
                         if let error {
                             Text(error).font(.caption).foregroundStyle(.secondary)
-                            Button("重试读取") { self.error = nil; readAttempt += 1 }.buttonStyle(.corptieAction).disabled(loading)
+                            Button("重试读取") { self.error = nil; readAttempt += 1 }.buttonStyle(.corptieActionRow).disabled(loading)
                         } else if offset != nil && !binary {
                             if loadedPages >= 4 {
                                 Text("已达到小窗预览上限，可在资源管理中查看或导出全文").font(.caption).foregroundStyle(.secondary)

@@ -139,7 +139,7 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
   const available = !state.issue || state.issue === 'offline'
   return <>
     <h3 className="subheading account-heading">账号设备{available && ' · ' + devices.length}
-      {manage && <button onClick={manage}>管理设备<span aria-hidden="true"> ›</span></button>}</h3>
+      {manage && <button type="button" onClick={manage}>管理设备<span aria-hidden="true"> ›</span></button>}</h3>
     <div className="group">
       {available && (preview ? devices.slice(0,3) : devices).map(item => {
         const Icon = item.kind === 'mac' ? Laptop : item.formFactor === 'tablet' ? Tablet : item.formFactor === 'phone' ? Smartphone : MonitorSmartphone

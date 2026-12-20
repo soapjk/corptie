@@ -260,7 +260,7 @@ struct SSHWorkspaceSetupView: View {
                 }
                 if !selectedConnection.isEmpty {
                     Button(L10n("删除已保存的连接"), role: .destructive) { confirmingRemoval = true }
-                        .buttonStyle(.corptieAction)
+                        .corptieFormRow()
                 }
                 if !hostSetup && !selectedConnection.isEmpty {
                     TextField(L10n("远端仓库绝对根目录"), text: $rootPath, prompt: Text("/home/user/project"))

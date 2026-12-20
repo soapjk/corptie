@@ -78,7 +78,7 @@ public struct TaskCreationDefaultsSettingsView<Selector: View>: View {
                 }
                 .disabled(busy || catalog.readOnly == true)
             } else if !busy && !notice.isEmpty {
-                Button("重新加载") { Task { await refresh() } }.buttonStyle(.corptieAction)
+                Button("重新加载") { Task { await refresh() } }.buttonStyle(.corptieActionRow)
             }
             if !notice.isEmpty {
                 Text(notice).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)

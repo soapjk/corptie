@@ -47,7 +47,7 @@ private struct PadWorktreeLocalStateSheet: View {
                             }
                         }
                     }
-                    .buttonStyle(.corptieRow)
+                    .corptieFormRow()
                     .disabled(state?.isReady == true || (state == nil && error == nil))
                     .accessibilityIdentifier("worktree.local-state.repair")
                 }
@@ -430,9 +430,13 @@ struct PadWorktreeManagementView: View {
             phoneGroup("主工作树", groups.roots)
             phoneGroup("任务工作树", groups.tasks)
             phoneGroup("已合并", groups.merged)
-            if let job = manager.visibleJob { Section { jobCard(job) } }
-            Section { integrationActions(detail.inventory) }.listRowInsets(EdgeInsets())
-            if let service = manager.service { Section { serviceCard(service) } }
+            Group {
+                if let job = manager.visibleJob { Section { jobCard(job) } }
+                Section { integrationActions(detail.inventory) }
+                if let service = manager.service { Section { serviceCard(service) } }
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
         }
         .refreshable { await manager.load(repository.id, connection: connection, force: true) }
     }
@@ -617,7 +621,7 @@ struct PadWorktreeManagementView: View {
                 Label(scanningMainRepository ? "正在扫描工作树…" : "合并至目标分支", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.corptieAction)
+            .buttonStyle(.corptieActionRow)
             .disabled(scanningMainRepository || manager.planning || manager.jobBusy
                 || (manager.visibleJob.map { $0.status != "completed" } ?? false))
             .accessibilityIdentifier("worktree.integrate.preflight")
@@ -694,17 +698,17 @@ struct PadWorktreeManagementView: View {
                     localStateWorktree = PadWorktreeLocalStateTarget(repositoryID: repositoryID, worktree: worktree)
                 }
             }
-                .buttonStyle(.corptieAction)
-                .disabled(worktree.availability != "available")
-                .accessibilityIdentifier("worktree.local-state.inspect")
+            .buttonStyle(.corptieActionRow)
+            .disabled(worktree.availability != "available")
+            .accessibilityIdentifier("worktree.local-state.inspect")
             let busy = manager.busyWorktreeIDs.contains(worktree.worktreeId)
             if worktree.operationState != nil {
                 Button("继续 Git 操作", systemImage: "play.fill") {
                     pendingGitOperation = .init(worktree: worktree, action: "continue")
-                }.buttonStyle(.corptieAction).disabled(busy || !worktree.conflictFiles.isEmpty)
+                }.buttonStyle(.corptieActionRow).disabled(busy || !worktree.conflictFiles.isEmpty)
                 Button("中止 Git 操作", systemImage: "xmark.circle", role: .destructive) {
                     pendingGitOperation = .init(worktree: worktree, action: "abort")
-                }.buttonStyle(.corptieAction).disabled(busy)
+                }.buttonStyle(.corptieActionRow).disabled(busy)
             }
             if let hierarchy=worktree.hierarchy {
                 ConversationHierarchyActions(hierarchy:hierarchy,api:{
@@ -724,21 +728,21 @@ struct PadWorktreeManagementView: View {
             }
             if worktree.isMaintenanceRoot {
                 Button("提交主 Worktree 修改", systemImage: "checkmark.circle") { prepare(worktree) }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                     .disabled(busy || worktree.dirty != true)
             } else if worktree.hierarchy == nil {
-                Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.buttonStyle(.corptieAction)
+                Button("分支操作…", systemImage: "arrow.triangle.merge") { prepare(worktree) }.buttonStyle(.corptieActionRow)
                     .disabled(busy)
                 Button("从本地主分支同步", systemImage: "arrow.triangle.2.circlepath") {
                     pendingSync = worktree
-                }.buttonStyle(.corptieAction)
+                }.buttonStyle(.corptieActionRow)
                 .disabled(busy || worktree.availability != "available" || (worktree.behindMain ?? 0) == 0)
             }
             if let push = manager.pushStatuses[worktree.worktreeId] {
                 Button("推送到 GitHub", systemImage: "arrow.up.circle") {
                     Task { await manager.push(worktree, connection: connection) }
                 }
-                .buttonStyle(.corptieAction)
+                .buttonStyle(.corptieActionRow)
                 .disabled(busy || !push.available || !push.pending)
                 if let destination = push.destinationUrl { Text(destination).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 if let error = push.error { Text(error).font(.caption).foregroundStyle(.orange) }
@@ -747,7 +751,7 @@ struct PadWorktreeManagementView: View {
             Button(worktree.isStaleRegistration ? "清理失效登记" : "删除 Worktree 与本地分支", systemImage: "trash", role: .destructive) {
                 if deletionBlocker(worktree) == nil { pendingDelete = worktree }
                 else { manager.errorMessage = deletionBlocker(worktree) }
-            }.buttonStyle(.corptieAction).disabled(busy || worktree.isMaintenanceRoot)
+            }.buttonStyle(.corptieActionRow).disabled(busy || worktree.isMaintenanceRoot)
         }
     }
 
@@ -780,14 +784,14 @@ struct PadWorktreeManagementView: View {
                     Button("构建并启动", systemImage: "play.fill") {
                         Task { await manager.serviceAction("start", profileID: status.toolset.selectedProfile, connection: connection) }
                     }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                 }
             }.disabled(manager.serviceBusy || !status.toolset.configured)
             Button(status.toolset.requiresUpdate ? "更新 Corptie Scripts Toolset" : "初始化 Toolset",
                    systemImage: "shippingbox") {
                 Task { await manager.serviceAction(status.toolset.requiresUpdate ? "update" : "initialize",
                                                    profileID: status.toolset.selectedProfile, connection: connection) }
-            }.buttonStyle(.corptieAction)
+            }.buttonStyle(.corptieActionRow)
             .disabled(manager.serviceBusy || (status.toolset.installed && !status.toolset.requiresUpdate))
             if let error = status.service.configurationError { Text(error).font(.footnote).foregroundStyle(.orange) }
             if let detail = status.service.verificationDetail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
@@ -826,7 +830,7 @@ struct PadWorktreeManagementView: View {
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },openParent:openSession) { status in
                     Button("继续合并到 \(job.plan.targetBranchName ?? "—")") { Task { await manager.jobAction("retry",connection:connection) } }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                         .disabled(status?.mayPromote != true || manager.jobBusy)
                 }
             }
@@ -906,7 +910,7 @@ struct PadWorktreeManagementView: View {
                     processingTarget = .init(sessionID: session, messageID: notice?.messageId,
                                              title: "Worktree 合并处理", reason: notice?.body ?? job.error ?? job.phase, jobID: job.id)
                 }
-                .buttonStyle(.corptieAction)
+                .buttonStyle(.corptieActionRow)
             }
             if let recovery = job.recovery { Text(recovery.message).font(.footnote).textSelection(.enabled) }
         }
@@ -1075,7 +1079,7 @@ private struct PadWorktreeOperationSheet: View {
                                     if draft.commitMessage == original { draft.commitMessage = result }
                                 } catch { messageError = error.localizedDescription }
                             }
-                        }.buttonStyle(.corptieRow).disabled(generating)
+                        }.corptieFormRow().disabled(generating)
                         if let messageError { Text(messageError).font(.caption).foregroundStyle(.red) }
                         if draft.protection?.requiresDecision == true {
                             Picker("私密文件", selection: Binding(get: { draft.privateFilesDecision ?? "" },
@@ -1451,7 +1455,7 @@ private struct PadBranchIntegrationFlow: View {
                             Section("来源分支") {
                                 if comparedTarget != target {
                                     if error == nil { ProgressView() }
-                                    else { Button("重试") { retry += 1 }.buttonStyle(.corptieAction) }
+                                    else { Button("重试") { retry += 1 }.corptieFormRow() }
                                 } else if rows.isEmpty { Text("没有需要合并到此目标的分支。") }
                                 else {
                                     HStack {

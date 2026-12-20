@@ -91,7 +91,7 @@ private struct PadOfflineProjects: View {
                     if primary.restoringConnection {
                         ProgressView("正在恢复上次连接…")
                     } else {
-                        Button("连接设备") { pairing = true }.buttonStyle(.corptieAction)
+                        Button("连接设备") { pairing = true }.buttonStyle(.corptieActionRow)
                     }
                     ForEach(hostIDs.filter { primary.includesDevice($0) }, id: \.self) { id in
                         if let address = PadPairedHosts.shared.addresses[id] {
@@ -181,7 +181,7 @@ struct PairingView: View {
                             Button("刷新设备列表", systemImage: "arrow.clockwise") {
                                 Task { await connection.refreshCloudDevices() }
                             }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                             let mobileDevices = connection.cloudDevices.filter { $0.kind == .mobile && $0.revokedAt == nil }
                             if !mobileDevices.isEmpty {
                                 ForEach(mobileDevices) { device in
@@ -194,19 +194,19 @@ struct PairingView: View {
                             Button("退出 Cloud 账号", role: .destructive) {
                                 Task { await connection.signOutCloud() }
                             }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                         } else if connection.cloudAccountState == .storageUnavailable {
                             Text(connection.cloudAccountStatus)
                             Button("重试读取账号凭据", systemImage: "arrow.clockwise") {
                                 Task { await connection.retryCloudRestore() }
                             }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                         } else {
                             if connection.cloudAccountState == .reauthenticationRequired {
                                 Text(connection.cloudAccountStatus)
                             }
                             Button("登录 Corptie Cloud", systemImage: "person.crop.circle") { startCloudSignIn() }
-                                .buttonStyle(.corptiePrimary)
+                                .corptieFormRow().fontWeight(.semibold)
                                 .disabled(connection.cloudSignInPreparing)
                             Text("登录后可在外网连接同账号下的 Mac。账号凭据保存在系统钥匙串，通信内容端到端加密。")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -224,13 +224,13 @@ struct PairingView: View {
                 if !cloudOnly {
                     Section {
                         Button("扫码配对主机", systemImage: "qrcode.viewfinder") { scanner = .camera }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                             .disabled(connection.claim != nil)
                         Text("扫描目标主机提供的配对二维码，再在该主机上批准。")
                             .font(.footnote).foregroundStyle(.secondary)
                         if connection.claim == nil, !connection.pairingID.isEmpty, !connection.secret.isEmpty {
                             Button("重试申请配对") { Task { await connection.requestPairing() } }
-                                .buttonStyle(.corptieRow)
+                                .corptieFormRow()
                                 .accessibilityIdentifier("pairing-retry-request")
                         }
                         if connection.busy { ProgressView("正在连接主机…") }
@@ -281,11 +281,11 @@ struct PairingView: View {
                             .disabled(connection.claim != nil)
                         if connection.claim != nil {
                             Button("重试完成配对") { Task { await connection.finishPairing() } }
-                                .buttonStyle(.corptieRow)
-                            Button("重新填写配对信息") { connection.claim = nil }.buttonStyle(.corptieRow)
+                                .corptieFormRow()
+                            Button("重新填写配对信息") { connection.claim = nil }.corptieFormRow()
                         } else {
                             Button("请求配对") { Task { await connection.requestPairing() } }
-                                .buttonStyle(.corptieRow)
+                                .corptieFormRow()
                                 .disabled(connection.pairingID.isEmpty || connection.secret.isEmpty)
                         }
                     }
@@ -293,8 +293,8 @@ struct PairingView: View {
                         Section {
                             Text("等待主机批准，批准后将自动连接。")
                             Button("重试连接") { Task { await connection.finishPairing() } }
-                                .buttonStyle(.corptieRow)
-                            Button("取消配对") { connection.claim = nil }.buttonStyle(.corptieRow)
+                                .corptieFormRow()
+                            Button("取消配对") { connection.claim = nil }.corptieFormRow()
                         }
                     }
                     Section {
@@ -2169,7 +2169,7 @@ private struct PadApprovalCard: View {
             }
             if message.status == "pending" && !submitted, !(message.options ?? []).isEmpty {
                 ForEach(message.options ?? []) { option in
-                    Button(option.label) { Task { await respond(option) } }.buttonStyle(.corptieAction)
+                    Button(option.label) { Task { await respond(option) } }.buttonStyle(.corptieActionRow)
                         .disabled(submitting)
                         .accessibilityIdentifier("approval-option-\(option.id)")
                 }

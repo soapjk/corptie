@@ -71,7 +71,7 @@ public struct ConversationMessageQueue: View {
                                 Button { Task { await load(after: next) } } label: {
                                     if loadID != nil { ProgressView().controlSize(.small) }
                                     else { Text("加载更多", bundle: .module) }
-                                }.buttonStyle(.corptieAction)
+                                }.buttonStyle(.corptieActionRow)
                                 .disabled(!connected || loadID != nil || action != nil)
                             }
                         }

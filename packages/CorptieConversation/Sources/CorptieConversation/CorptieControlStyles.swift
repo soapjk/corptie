@@ -117,7 +117,7 @@ public extension ButtonStyle where Self == CorptieButtonStyle {
 /// Inline tools can reveal a surface. Links, self-drawn shapes and cards
 /// must never acquire a second background from their button style.
 public struct CorptieInlineButtonStyle: ButtonStyle {
-    enum Kind { case label, link, shaped, circle, row, container }
+    enum Kind { case label, link, shaped, circle, row, actionRow, formRow, container }
     private let selected: Bool
     private let kind: Kind
 
@@ -131,15 +131,30 @@ public struct CorptieInlineButtonStyle: ButtonStyle {
     }
 
     @ViewBuilder private func label(_ configuration: Configuration) -> some View {
-        if kind == .row {
+        switch kind {
+        case .row:
             configuration.label
                 .foregroundStyle(configuration.role == .destructive ? Color.red : .primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-        } else if configuration.role == .destructive {
-            configuration.label.foregroundStyle(.red)
-        } else {
+        case .actionRow, .formRow:
             configuration.label
+                .foregroundStyle(configuration.role == .destructive ? Color.red : .primary)
+                .multilineTextAlignment(.leading)
+                #if os(iOS)
+                .padding(.horizontal, kind == .formRow ? 20 : 0)
+                .padding(.vertical, kind == .formRow ? 12 : 0)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                #else
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                #endif
+                .contentShape(Rectangle())
+        default:
+            if configuration.role == .destructive {
+                configuration.label.foregroundStyle(.red)
+            } else {
+                configuration.label
+            }
         }
     }
 
@@ -202,7 +217,7 @@ struct CorptieInlineFeedback: ViewModifier {
                 .background {
                     if emphasis > 0 { Circle().fill(Color.primary.opacity(emphasis)) }
                 }
-        case .row:
+        case .row, .actionRow, .formRow:
             content.background {
                 if emphasis > 0 {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -222,6 +237,8 @@ public extension ButtonStyle where Self == CorptieInlineButtonStyle {
     static var corptieShaped: Self { Self(.shaped) }
     static var corptieCircle: Self { Self(.circle) }
     static var corptieRow: Self { Self(.row) }
+    /// Standalone actions in a card or stack. Compact selection rows keep their own height.
+    static var corptieActionRow: Self { Self(.actionRow) }
     static func corptieRow(selected: Bool) -> Self { Self(.row, selected: selected) }
     static var corptieContainer: Self { Self(.container) }
 }
@@ -259,6 +276,15 @@ public struct CorptieGroupBoxStyle: GroupBoxStyle {
 }
 
 public extension View {
+    /// A single button or menu owns the row, including the mobile form's side insets.
+    func corptieFormRow() -> some View {
+        #if os(iOS)
+        buttonStyle(CorptieInlineButtonStyle(.formRow)).listRowInsets(EdgeInsets())
+        #else
+        buttonStyle(.corptieActionRow)
+        #endif
+    }
+
     func corptieFormPanel(cornerRadius: CGFloat = 10) -> some View {
         background(FormSurface(radius: cornerRadius, isField: false))
     }

@@ -52,13 +52,14 @@ public struct ConversationInlineUserInput: View {
                     .disabled(submitting)
                 if directSelectionQuestionID == nil {
                     Button("提交答案") { Task { await submit() } }
-                        .buttonStyle(.corptiePrimary)
+                        .fontWeight(.semibold)
+                        .buttonStyle(.corptieActionRow)
                         .disabled(submitting || request.answers(selected: selected, typed: typed) == nil)
                         .accessibilityIdentifier("user-input-submit")
                 }
                 if request.canCancel == true {
                     Button("取消请求", role: .cancel) { Task { await submit(cancelling: true) } }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                         .disabled(submitting)
                 }
             } else {
@@ -191,7 +192,7 @@ public struct ConflictProcessingPanel: View {
                         Text(target.reason).textSelection(.enabled)
                         if let failure {
                             Text(failure).foregroundStyle(.secondary)
-                            Button("重新加载") { attempt += 1 }.buttonStyle(.corptieAction)
+                            Button("重新加载") { attempt += 1 }.buttonStyle(.corptieActionRow)
                         } else if target.messageID != nil && question == nil {
                             ProgressView()
                         }
@@ -206,7 +207,7 @@ public struct ConflictProcessingPanel: View {
                                     retryResult = "已请求重试，请查看子任务的最新进度。"
                                 } catch { retryResult = error.localizedDescription }
                             }
-                        }.buttonStyle(.corptieAction).disabled(retrying)
+                        }.buttonStyle(.corptieActionRow).disabled(retrying)
                     }
                     if let retryResult { Text(retryResult).font(.callout) }
                 }.frame(maxWidth: .infinity, alignment: .leading)

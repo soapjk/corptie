@@ -349,7 +349,7 @@ public struct ConversationDetailChecklist<Content: View>: View {
                         Label("执行清单", systemImage: "list.bullet.clipboard").font(.system(size: 12, weight: .semibold))
                         Text(failed ? "清单暂时无法加载" : "模型开始执行时将在这里建立清单")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        if failed, let retry { Button("重试", action: retry).buttonStyle(.corptieAction).font(.system(size: 11)) }
+                        if failed, let retry { Button("重试", action: retry).buttonStyle(.corptieActionRow).font(.system(size: 11)) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

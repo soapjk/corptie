@@ -358,7 +358,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 }.buttonStyle(.corptieContainer).disabled(focus == nil)
             }
             if allArtifacts, let offset = (nextArtifactOffset ?? section("artifacts")["nextOffset"]).number {
-                Button("加载更多 Artifact") { Task { await loadMoreArtifacts(offset) } }.buttonStyle(.corptieAction)
+                Button("加载更多 Artifact") { Task { await loadMoreArtifacts(offset) } }.buttonStyle(.corptieActionRow)
                     .disabled(loadingMore)
             }
         }
@@ -445,7 +445,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 }
             }
             if (nextMemoryCursor ?? section("memories")["nextCursor"]) != .null {
-                Button("加载更多记忆") { Task { await loadMoreMemories() } }.buttonStyle(.corptieAction).disabled(loadingMore)
+                Button("加载更多记忆") { Task { await loadMoreMemories() } }.buttonStyle(.corptieActionRow).disabled(loadingMore)
             }
         }
     }
@@ -569,7 +569,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                     Button("回收 Worktree", role: .destructive) {
                         confirmation = .init(title: "回收已合并的 Worktree 和本地分支？会话历史会保留。", action: "task.reclaimWorktree",
                             fields: ["confirmed": .bool(true)], destructive: true)
-                    }.buttonStyle(.corptieAction).disabled(locked)
+                    }.buttonStyle(.corptieActionRow).disabled(locked)
                 }
             }
         }

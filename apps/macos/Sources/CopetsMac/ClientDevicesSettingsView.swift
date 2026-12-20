@@ -275,7 +275,7 @@ struct ClientDevicesSettingsView: View {
                         }
                     }
                 }
-                .buttonStyle(.corptieAction)
+                .corptieFormRow()
                 ForEach(inventory?.incomingHostGrants ?? [], id: \.id) { grant in
                     LabeledContent("已授权的转接设备") {
                         VStack(alignment: .trailing) {
@@ -297,7 +297,7 @@ struct ClientDevicesSettingsView: View {
                 }
                 if let localReadInvite {
                     Text(localReadInvite).textSelection(.enabled)
-                    Button("隐藏授权码") { self.localReadInvite = nil }.buttonStyle(.corptieAction)
+                    Button("隐藏授权码") { self.localReadInvite = nil }.corptieFormRow()
                 }
                 Section("通过互联网访问这台 Mac") {
                     if cloud.signedIn {
@@ -308,7 +308,7 @@ struct ClientDevicesSettingsView: View {
                         Text(cloud.status).font(.caption).foregroundStyle(.secondary)
                     } else {
                         Button("前往我的账号") { AppTabRouter.shared.openAccount() }
-                            .buttonStyle(.corptieAction)
+                            .corptieFormRow()
                             .disabled(cloud.busy || cloud.restoring)
                     }
                 }
@@ -537,7 +537,7 @@ struct ClientDevicesSettingsView: View {
             }
             if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
             if inventory?.state == "error", ["NETWORK_CHANGED", "CERTIFICATE_EXPIRED"].contains(inventory?.errorCode ?? "") {
-                Button("重新配置连接…") { confirmReset = true }.buttonStyle(.corptieAction)
+                Button("重新配置连接…") { confirmReset = true }.corptieFormRow()
             }
         }
         if let inventory {

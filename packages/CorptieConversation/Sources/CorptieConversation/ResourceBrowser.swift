@@ -243,17 +243,29 @@ public struct ResourceBrowser: View {
         }
     }
 
+    @ViewBuilder private func catalogAction(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        let button = Button(title, action: action)
+        if isPhoneCatalog { button.corptieFormRow() }
+        else { button.buttonStyle(.corptieAction) }
+    }
+
     @ViewBuilder private var projectPagination: some View {
         if projectsCursor != nil {
             if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
-            else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.buttonStyle(.corptieAction).font(.caption).disabled(projectsLoading) }
+            else { catalogAction("加载更多项目") { Task { await loadProjects(more: true) } }.font(.caption).disabled(projectsLoading) }
         }
-        if let projectsError { Text(projectsError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadProjects() } }.buttonStyle(.corptieAction) }
+        if let projectsError {
+            Text(projectsError).font(.caption).foregroundStyle(.secondary)
+            catalogAction("重试项目列表") { Task { await loadProjects() } }
+        }
     }
 
     @ViewBuilder private var catalogMessages: some View {
         if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
-        if let error = store.error { Text(error).font(.caption).foregroundStyle(.red); Button("重试") { refreshID &+= 1 }.buttonStyle(.corptieAction) }
+        if let error = store.error {
+            Text(error).font(.caption).foregroundStyle(.red)
+            catalogAction("重试") { refreshID &+= 1 }
+        }
         if store.invalidItems > 0 { Text("\(store.invalidItems) 条资源数据异常，其他资源仍可查看").font(.caption).foregroundStyle(.orange) }
         if store.loading { ProgressView().controlSize(.small) }
     }
@@ -261,14 +273,16 @@ public struct ResourceBrowser: View {
     @ViewBuilder private var emptyResults: some View {
         if store.items.isEmpty && !store.loading && store.error == nil && connected {
             Text(query.isEmpty && project.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
-            if !query.isEmpty || !project.isEmpty || status != "all" { Button("清除筛选") { query = ""; project = ""; status = "all" }.buttonStyle(.corptieAction) }
+            if !query.isEmpty || !project.isEmpty || status != "all" {
+                catalogAction("清除筛选") { query = ""; project = ""; status = "all" }
+            }
         }
     }
 
     @ViewBuilder private var pagination: some View {
         if store.cursor != nil {
             if store.items.count >= 1000 { Text("已加载 1000 项，请缩小筛选范围").font(.caption) }
-            else { Button("加载更多") { Task { await load(more: true) } }.buttonStyle(.corptieAction).disabled(store.loading) }
+            else { catalogAction("加载更多") { Task { await load(more: true) } }.disabled(store.loading) }
         }
     }
 

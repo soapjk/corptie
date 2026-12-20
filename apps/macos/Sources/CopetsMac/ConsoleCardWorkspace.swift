@@ -257,7 +257,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                         browsing = nil
                         isLoading = false
                     }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                     .padding(.horizontal, 10)
             }
                     GeometryReader { viewport in
@@ -269,7 +269,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 if let loadError { Text(loadError).foregroundStyle(.red) }
                                 if hasMore || loadError != nil {
                                     Button(isLoading ? "加载中…" : "加载更多") { loadPage(browsing, reset: false) }
-                                        .buttonStyle(.corptieAction)
+                                        .buttonStyle(.corptieActionRow)
                                         .disabled(isLoading)
                                 }
                                 if isLoading { ProgressView().controlSize(.small) }

@@ -119,7 +119,7 @@ struct PadConversationShortcuts: View {
                                 let target = workspace.sessionIDByTaskID[child.id] ?? child.logicalSessionId
                                 Button(child.title) {
                                     if let target { close(); workspace.selection = target }
-                                }.buttonStyle(.corptieAction).disabled(target == nil)
+                                }.buttonStyle(.corptieActionRow).disabled(target == nil)
                             }
                             ForEach(parent.hierarchy?.pendingChildren ?? []) { child in
                                 Text(child.title + " · " + child.activity.title).foregroundStyle(.secondary)
@@ -129,10 +129,10 @@ struct PadConversationShortcuts: View {
                                 Button("重试加载子任务") {
                                     Task { await workspace.loadTaskChildren(parent, connection: connection,
                                         more: workspace.taskChildrenCursors[parent.id] != nil, force: true) }
-                                }.buttonStyle(.corptieAction)
+                                }.buttonStyle(.corptieActionRow)
                             } else if workspace.taskChildrenCursors[parent.id] != nil {
                                 Button("加载更多") { Task { await workspace.loadTaskChildren(parent, connection: connection, more: true) } }
-                                    .buttonStyle(.corptieAction)
+                                    .buttonStyle(.corptieActionRow)
                             }
                         }
                     }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)
@@ -613,7 +613,7 @@ private struct PadModelMenu: View {
                     if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
                 } else {
                     Button("使用此 Provider") { apply(provider: target, model: nil) }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                     if loadedProvider == target {
                         let matches = remoteModels.filter { matchesSearch($0.name, $0.id) }
                         ForEach(matches) { model in

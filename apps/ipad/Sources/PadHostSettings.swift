@@ -313,11 +313,11 @@ private struct PadSettingsPages<Item: Identifiable & Sendable, Row: View>: View 
             ForEach(items) { item in row(item).disabled(!connection.connected) }
             if let error {
                 Text(error).foregroundStyle(.secondary)
-                Button("重试") { Task { await fetch(next) } }.buttonStyle(.corptieRow).disabled(!connection.connected)
+                Button("重试") { Task { await fetch(next) } }.corptieFormRow().disabled(!connection.connected)
             } else if loading {
                 ProgressView().frame(maxWidth: .infinity)
             } else if next != nil {
-                Button("加载更多") { Task { await fetch(next) } }.buttonStyle(.corptieRow).disabled(!connection.connected)
+                Button("加载更多") { Task { await fetch(next) } }.corptieFormRow().disabled(!connection.connected)
             } else if items.isEmpty && connection.connected { Text(empty).foregroundStyle(.secondary) }
         }
         .refreshable { await fetch(nil) }
@@ -457,13 +457,13 @@ private struct PadMemoryEditor: View {
             }
             Section {
                 if item.reviewable {
-                    Button("确认记忆") { submit(.confirm) }.buttonStyle(.corptieRow)
+                    Button("确认记忆") { submit(.confirm) }.corptieFormRow()
                 } else {
-                    Button("保存") { submit(.edit) }.buttonStyle(.corptieRow)
+                    Button("保存") { submit(.edit) }.corptieFormRow()
                         .disabled(draft == item.content || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Button(item.reviewable ? "拒绝" : "撤销记忆", role: .destructive) { removing = true }
-                    .buttonStyle(.corptieRow)
+                    .corptieFormRow()
             }.disabled(!connection.connected)
         }
         .onAppear { draft = item.content }
@@ -523,7 +523,7 @@ struct PadArchivedSettings: View {
         return VStack(spacing: 0) {
             if commands.pending?.kind == "task_archive" {
                 Button("核对恢复结果") { Task { await commands.reconcile(connection) } }
-                    .buttonStyle(.corptieInline).disabled(commands.checking || commands.submitting)
+                    .buttonStyle(.corptieActionRow).disabled(commands.checking || commands.submitting)
             }
             if !commands.notice.isEmpty && (commands.outcome?.pending.kind == "task_archive" || commands.pending != nil) {
                 Text(commands.notice).font(.footnote).padding(.horizontal)

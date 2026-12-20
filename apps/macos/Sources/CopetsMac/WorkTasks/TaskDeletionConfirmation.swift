@@ -80,6 +80,8 @@ struct CorptieTaskDeletionConfirmationView: View {
     }
 
     var body: some View {
+        let visible = TaskDeletionOptionVisibility(blockerCodes: plan.blockers.lazy.map(\.code),
+                                                   childCount: plan.childTaskIds?.count ?? 0)
         VStack(alignment: .leading, spacing: 16) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -147,21 +149,21 @@ struct CorptieTaskDeletionConfirmationView: View {
                 riskList(title: L10n("可能丢失的内容"), risks: plan.risks, color: .orange)
             }
 
-            if plan.blockers.contains(where: { ["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) }) {
+            if visible.stopRunning {
                 Toggle(L10n("停止关联会话和后台工作后删除"), isOn: $options.stopRunning)
             }
-            if plan.blockers.contains(where: { $0.code == "START_IN_PROGRESS" }) {
+            if visible.cancelStartup {
                 Toggle(L10n("中断启动后删除"), isOn: $options.cancelStartup)
             }
-            if plan.blockers.contains(where: { $0.code == "SHARED_WITH_ACTIVE_TASK" }) {
+            if visible.deleteAssociatedTasks {
                 Toggle(L10n("一并删除共用 Worktree 的关联任务"), isOn: $options.deleteAssociatedTasks)
                 Text((plan.associatedTaskIds ?? []).joined(separator: "\n")).font(.caption).foregroundStyle(.secondary)
             }
-            if plan.blockers.contains(where: { $0.code == "ACTIVE_WORKTREE_INTEGRATION_JOB" }) {
+            if visible.cancelIntegration {
                 Toggle("取消占用的集成作业后删除", isOn: $options.cancelIntegration)
             }
-            if !(plan.childTaskIds ?? []).isEmpty {
-                Text(L10nFormat("将级联删除 %d 个子任务。", plan.childTaskIds?.count ?? 0)).font(.callout).foregroundStyle(.secondary)
+            if visible.childCount > 0 {
+                Text(L10nFormat("将级联删除 %d 个子任务。", visible.childCount)).font(.callout).foregroundStyle(.secondary)
             }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -171,7 +173,7 @@ struct CorptieTaskDeletionConfirmationView: View {
             HStack {
                 Spacer()
                 Button(L10n("取消"), role: .cancel, action: onCancel).buttonStyle(.corptieInline)
-                if plan.blockers.contains(where: { $0.code == "TASK_BACKGROUND_WORK_RUNNING" }) {
+                if visible.stopBackground {
                     Button(L10n("停止后台进程并删除"), role: .destructive) {
                         var stoppingOptions = options
                         stoppingOptions.stopRunning = true

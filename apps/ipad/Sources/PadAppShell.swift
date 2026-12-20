@@ -1098,7 +1098,7 @@ private struct PadGeneralSettingsView: View {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
                 Button("语言与系统设置") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }.buttonStyle(.corptieRow)
+                }.corptieFormRow()
                 LabeledContent("服务器", value: connection.serverID)
                 LabeledContent("实时同步", value: workspace.liveStatus)
             } header: {
@@ -1166,7 +1166,7 @@ private struct PadTabConfigurationView: View {
             }
         }
         Section {
-            Button("恢复默认") { preferences.restoreDefaults() }.buttonStyle(.corptieRow)
+            Button("恢复默认") { preferences.restoreDefaults() }.corptieFormRow()
                 .accessibilityIdentifier("settings.tabs.restore-defaults")
         } footer: {
             Text("默认显示全部五项。配置只保存在本机。")
@@ -1271,9 +1271,9 @@ private struct PadDeviceSettingsView: View {
                                 await connection.signOutCloud()
                                 disconnected()
                             }
-                        }.buttonStyle(.corptieRow).disabled(connection.busy)
+                        }.corptieFormRow().disabled(connection.busy)
                     } else {
-                        Button("登录 Corptie Cloud") { showCloudConnection = true }.buttonStyle(.corptieRow)
+                        Button("登录 Corptie Cloud") { showCloudConnection = true }.corptieFormRow()
                     }
                 }
             }
@@ -1358,7 +1358,7 @@ private struct PadDeviceSettingsView: View {
         }
         if !connection.cloudNotice.isEmpty { Text(connection.cloudNotice).foregroundStyle(.secondary) }
         Button("刷新设备列表") { Task { await connection.refreshCloudDevices() } }
-            .buttonStyle(.corptieRow)
+            .corptieFormRow()
     }
 }
 
@@ -1420,7 +1420,7 @@ private struct PadCloudConnectionSheet: View {
                 }
                 Button("刷新设备列表", systemImage: "arrow.clockwise") {
                     Task { await connection.refreshCloudDevices() }
-                }.buttonStyle(.corptieRow)
+                }.corptieFormRow()
             }.disabled(connection.busy || selectedMac != nil)
         }
         .navigationTitle("选择 Mac")
@@ -1454,7 +1454,7 @@ private struct PadPairedHostDetails: View {
                 } else if !connection.lanConnectionNotice.isEmpty {
                     Text(connection.lanConnectionNotice)
                     Button("重试") { Task { await connection.connectIfNeeded() } }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                 }
             }
             .navigationTitle("设备详情")
@@ -1538,15 +1538,21 @@ private struct PadNotificationSettingsView: View {
             }
 
             Section {
-                HStack {
-                    Label(authorizationLabel, systemImage: authorizationSymbol)
-                    Spacer()
-                    if authorizationStatus == .notDetermined {
-                        Button("允许通知") { Task { await requestAuthorization() } }
-                            .buttonStyle(.corptieAction)
-                    } else if authorizationStatus == .denied {
-                        Button("打开系统设置") { openSystemSettings() }.buttonStyle(.corptieAction)
+                if authorizationStatus == .notDetermined || authorizationStatus == .denied {
+                    Button {
+                        if authorizationStatus == .denied { openSystemSettings() }
+                        else { Task { await requestAuthorization() } }
+                    } label: {
+                        HStack {
+                            Label(authorizationLabel, systemImage: authorizationSymbol)
+                            Spacer()
+                            (authorizationStatus == .denied ? Text("打开系统设置") : Text("允许通知"))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .corptieFormRow()
+                } else {
+                    Label(authorizationLabel, systemImage: authorizationSymbol)
                 }
                 Button("发送测试通知") {
                     Task {
@@ -1554,7 +1560,7 @@ private struct PadNotificationSettingsView: View {
                         await refreshAuthorizationStatus()
                     }
                 }
-                .buttonStyle(.corptieRow)
+                .corptieFormRow()
             } footer: {
                 Text("如果最后一个会话的终态同时使全部会话停止运行，Corptie 只发送一条合并通知。当前正在查看目标会话时不会重复弹出横幅。")
             }
@@ -1627,7 +1633,7 @@ private struct PadOperationResultView: View {
                     }
                 }
                 if event.repositoryID != nil || event.sessionID != nil {
-                    Section { Button("查看详情") { dismiss() }.buttonStyle(.corptieRow) }
+                    Section { Button("查看详情") { dismiss() }.corptieFormRow() }
                 }
             }
             .navigationTitle("操作结果")

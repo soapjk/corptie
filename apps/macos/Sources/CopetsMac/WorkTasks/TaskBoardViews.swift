@@ -64,7 +64,7 @@ struct CorptieTaskBoardView: View {
                 Button(L10n("加载更多工作项")) {
                     Task { await onRequestLoadMore() }
                 }
-                .buttonStyle(.corptieAction)
+                .buttonStyle(.corptieActionRow)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }

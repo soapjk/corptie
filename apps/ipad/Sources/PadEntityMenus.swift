@@ -73,7 +73,7 @@ struct PadCreateChatSheet: View {
                 if let error {
                     Section {
                         Text(error).foregroundStyle(.red)
-                        Button("重试") { Task { await loadOptions() } }.buttonStyle(.corptieRow).disabled(loading)
+                        Button("重试") { Task { await loadOptions() } }.corptieFormRow().disabled(loading)
                     }
                 }
                 if !commands.notice.isEmpty {
@@ -81,7 +81,7 @@ struct PadCreateChatSheet: View {
                         Text(commands.notice).font(.footnote)
                         if commands.pending?.kind == "chat_create" {
                             Button("核对创建结果") { Task { await commands.reconcile(connection) } }
-                                .buttonStyle(.corptieRow)
+                                .corptieFormRow()
                                 .disabled(commands.checking || commands.submitting)
                         }
                     }
@@ -196,19 +196,19 @@ struct PadCreateProjectSheet: View {
                             }
                         }
                     } label: { Label(hostName, systemImage: "desktopcomputer").lineLimit(1) }
-                    .corptieIconMenuStyle()
+                    .menuStyle(.button).corptieFormRow()
                     .disabled(onCreated == nil || connection.additionalHost)
                     if loading { ProgressView("正在加载创建选项…") }
                     if let error {
                         Text(error).foregroundStyle(.red)
-                        Button("重试") { retry += 1 }.buttonStyle(.corptieRow)
+                        Button("重试") { retry += 1 }.corptieFormRow()
                     }
                     if options?.directoryBrowsing == true {
                         Button { browsing = true } label: {
                             if let directory { DirectoryPathLabel(directory).lineLimit(1) }
                             else { Label("选择项目目录", systemImage: "folder") }
                         }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                     }
                 }
                 .disabled(journal.isBusy || submitted)
@@ -241,7 +241,7 @@ struct PadCreateProjectSheet: View {
                 if !journal.notice.isEmpty { Text(journal.notice).font(.footnote) }
                 if journal.pending?.kind == "project_create" {
                     Button("核对创建结果") { Task { await journal.reconcile(host) } }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                         .disabled(journal.checking || journal.submitting || !host.connected)
                 }
             }
@@ -355,12 +355,12 @@ private struct PadProjectDirectoryPicker: View {
                         Menu("选择起始目录") {
                             ForEach(roots, id: \.self) { path in Button(path) { open(path) } }
                         }
-                        .corptieMenuStyle()
+                        .menuStyle(.button).corptieFormRow()
                     }
                     TextField("目标主机上的绝对路径", text: $input)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .onSubmit { open(input) }
-                    Button("打开目录") { open(input) }.buttonStyle(.corptieRow)
+                    Button("打开目录") { open(input) }.corptieFormRow()
                     if let error { Text(error).foregroundStyle(.red) }
                     if loading { ProgressView("正在读取目录…") }
                 }
@@ -369,12 +369,12 @@ private struct PadProjectDirectoryPicker: View {
                     if !loading, error == nil, input == listing.path, let restriction = listing.gitRestriction {
                         ProjectDirectoryRestrictionView(restriction, browse: open)
                     }
-                    if let parent = listing.parent { Button("上一级") { open(parent) }.buttonStyle(.corptieRow) }
+                    if let parent = listing.parent { Button("上一级") { open(parent) }.corptieFormRow() }
                     ForEach(listing.directories, id: \.self) { child in
                         Button { open((listing.path as NSString).appendingPathComponent(child)) } label: {
                             Label(child, systemImage: "folder").lineLimit(1)
                         }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                     }
                 }
             }
@@ -482,7 +482,7 @@ struct PadEditProjectSheet: View {
                                 if receipt?.status == "completed" { onFinished() }
                             }
                         }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                         .disabled(localState?.isReady == true || submitting || commands.isBusy)
                         .accessibilityIdentifier("project.local-state.repair")
                     }
@@ -774,7 +774,7 @@ struct PadDeleteTaskSheet: View {
                         Button("重试检查") {
                             Task { await loadPlan() }
                         }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                     }
                 } else if let plan {
                     deletionForm(plan)
@@ -866,22 +866,26 @@ struct PadDeleteTaskSheet: View {
             }
         }
 
-        Section("删除选项") {
-            if plan.blockers.contains(where: { ["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) }) {
-                Toggle("停止关联会话和后台工作后删除", isOn: $deletionOptions.stopRunning)
-            }
-            if plan.blockers.contains(where: { $0.code == "START_IN_PROGRESS" }) {
-                Toggle("中断启动后删除", isOn: $deletionOptions.cancelStartup)
-            }
-            if plan.blockers.contains(where: { $0.code == "SHARED_WITH_ACTIVE_TASK" }) {
-                Toggle("一并删除共用 Worktree 的关联任务", isOn: $deletionOptions.deleteAssociatedTasks)
-                ForEach(plan.associatedTaskIds ?? [], id: \.self) { Text($0).font(.caption) }
-            }
-            if plan.blockers.contains(where: { $0.code == "ACTIVE_WORKTREE_INTEGRATION_JOB" }) {
-                Toggle("取消占用的集成作业后删除", isOn: $deletionOptions.cancelIntegration)
-            }
-            if !(plan.childTaskIds ?? []).isEmpty {
-                Text("将级联删除 \(plan.childTaskIds?.count ?? 0) 个子会话。")
+        let visible = TaskDeletionOptionVisibility(blockerCodes: plan.blockers.lazy.map(\.code),
+                                                   childCount: plan.childTaskIds?.count ?? 0)
+        if visible.hasContent {
+            Section("删除选项") {
+                if visible.stopRunning {
+                    Toggle("停止关联会话和后台工作后删除", isOn: $deletionOptions.stopRunning)
+                }
+                if visible.cancelStartup {
+                    Toggle("中断启动后删除", isOn: $deletionOptions.cancelStartup)
+                }
+                if visible.deleteAssociatedTasks {
+                    Toggle("一并删除共用 Worktree 的关联任务", isOn: $deletionOptions.deleteAssociatedTasks)
+                    ForEach(plan.associatedTaskIds ?? [], id: \.self) { Text($0).font(.caption) }
+                }
+                if visible.cancelIntegration {
+                    Toggle("取消占用的集成作业后删除", isOn: $deletionOptions.cancelIntegration)
+                }
+                if visible.childCount > 0 {
+                    Text("将级联删除 \(visible.childCount) 个子会话。")
+                }
             }
         }
 
@@ -891,22 +895,29 @@ struct PadDeleteTaskSheet: View {
                 Button("重新检查删除条件") {
                     Task { await loadPlan() }
                 }
-                .buttonStyle(.corptieAction)
+                .corptieFormRow()
                 .disabled(submitting || commands.isBusy)
             }
         }
 
         Section {
-            if plan.blockers.contains(where: { $0.code == "TASK_BACKGROUND_WORK_RUNNING" }) {
-                Button("停止后台进程并删除", role: .destructive) {
+            if visible.stopBackground {
+                Button(role: .destructive) {
                     executeDeletion(plan: plan, force: true, stopBackground: true)
+                } label: {
+                    Text("停止后台进程并删除").fontWeight(.semibold).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.corptieAction)
+                .corptieFormRow()
                 .disabled(submitting || commands.isBusy || blockers.contains { !["SESSION_BUSY", "TASK_BACKGROUND_WORK_RUNNING"].contains($0.code) })
             }
-            Button(plan.recoveryAvailable == true ? "继续清理" : "删除会话", role: .destructive) { executeDeletion(plan: plan, force: true) }
-                .buttonStyle(.corptieAction)
-                .disabled(submitting || commands.isBusy || !blockers.isEmpty)
+            Button(role: .destructive) {
+                executeDeletion(plan: plan, force: true)
+            } label: {
+                (plan.recoveryAvailable == true ? Text("继续清理") : Text("删除会话"))
+                    .fontWeight(.semibold).frame(maxWidth: .infinity)
+            }
+            .corptieFormRow()
+            .disabled(submitting || commands.isBusy || !blockers.isEmpty)
         }
     }
 
@@ -1043,7 +1054,7 @@ struct PadDeleteProjectSheet: View {
                             Spacer()
                         }
                     }
-                    .buttonStyle(.corptieRow)
+                    .corptieFormRow()
                     .disabled(submitting || commands.isBusy)
                 }
             }

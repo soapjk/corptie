@@ -147,7 +147,7 @@ public struct CorptieAccountView: View {
                     Text(notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if let retry {
-                    Button("重试恢复", action: retry).buttonStyle(.corptieAction).disabled(busy)
+                    Button("重试恢复", action: retry).buttonStyle(.corptieActionRow).disabled(busy)
                 }
                 if let message = profileNotice, profile != nil {
                     Label(message, systemImage: "exclamationmark.circle").font(.callout)
@@ -159,7 +159,7 @@ public struct CorptieAccountView: View {
             if signedIn {
                 Section {
                     Button("退出账号", role: .destructive) { confirmingSignOut = true }
-                        .buttonStyle(.corptieDestructive)
+                        .buttonStyle(.corptieActionRow)
                         .disabled(busy || store.phase == .saving)
                         .confirmationDialog("退出当前 Corptie 账号？", isPresented: $confirmingSignOut,
                                             titleVisibility: .visible) {
@@ -246,7 +246,8 @@ public struct CorptieAccountView: View {
                 Text(expired ? "登录已失效" : "Corptie Cloud").font(.title3.bold())
                 if notice == nil { Text("登录后可以编辑个人资料，查看已登记的设备。").foregroundStyle(.secondary) }
                 Button(expired ? "重新登录" : "登录 Corptie Cloud", action: signIn)
-                    .buttonStyle(.corptiePrimary).disabled(busy)
+                    .fontWeight(.semibold)
+                    .buttonStyle(.corptieActionRow).disabled(busy)
             } else if store.busy || (store.phase == .signedOut && busy) {
                 ProgressView("正在加载账号资料…")
             } else {

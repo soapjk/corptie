@@ -107,7 +107,7 @@ private struct ConversationChildList: View {
                     Text(error).foregroundStyle(.secondary)
                     Button("重试加载子任务") {
                         Task { await entities.loadTaskChildren(parent, more: entities.taskChildrenCursors[parent.id] != nil, force: true); refresh() }
-                    }.buttonStyle(.corptieAction)
+                    }.buttonStyle(.corptieActionRow)
                 }
                 ForEach((entities.task(parent.id) ?? parent).hierarchy?.pendingChildren ?? []) { child in
                     Text(child.title + " · " + child.activity.title).foregroundStyle(.secondary)
@@ -130,7 +130,7 @@ private struct ConversationChildList: View {
                 }
                 if entities.childState.errors[parent.id] == nil, entities.taskChildrenCursors[parent.id] != nil {
                     Button("更多") { Task { await entities.loadTaskChildren(parent, more: true); refresh() } }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                 }
             }
         }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: true)

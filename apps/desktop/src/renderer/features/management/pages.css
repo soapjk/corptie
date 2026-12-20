@@ -8,12 +8,14 @@
 .settings-body h1 {min-height:42px;font-size:16px;padding:10px 0;margin:0 0 8px;overflow-wrap:anywhere;-webkit-app-region:drag}
 .settings-body .caption,.settings-body>.warning {margin:12px 5px}
 .group {border:1px solid var(--line);background:var(--column);border-radius:14px;overflow:hidden}
-.group section {display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:15px 18px}
-.group section+section {border-top:1px solid var(--line)}
+.group :is(section,.action-row) {display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:15px 18px}
+.group>:is(section,.action-row)+:is(section,.action-row) {border-top:1px solid var(--line)}
 .group section>div:not(.segmented) {flex:1 1 156px;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
 .group section>:last-child {margin-left:auto}
 .group span {font-size:12px;color:var(--soft);overflow-wrap:anywhere}
 .group button {background:var(--selection);flex-shrink:0}
+.group .action-row {width:100%;justify-content:flex-start;text-align:start;border-radius:0;background:transparent}
+.group .action-row>span:last-child {margin-inline-start:auto}
 .nav-row {width:100%;display:flex;gap:10px;justify-content:flex-start;height:35px;padding-inline:10px;margin-bottom:3px}
 .segmented {display:flex;gap:2px;align-items:center;padding:3px;background:var(--selection);border-radius:9px}
 .segmented button {font-size:12px;flex:1;background:none;border-radius:6px;padding:4px 12px;white-space:nowrap}
@@ -83,6 +85,6 @@
 .manage-notices .notification.error button {pointer-events:auto}
 @container (max-width:520px) {
   .settings-body {padding-inline:16px}
-  .settings-body .group section {gap:9px;padding:12px}
+  .settings-body .group :is(section,.action-row) {gap:9px;padding:12px}
   .settings-body .segmented button {padding-inline:7px}
 }

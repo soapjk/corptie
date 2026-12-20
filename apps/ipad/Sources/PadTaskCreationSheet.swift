@@ -103,27 +103,27 @@ struct PadTaskCreationSheet: View {
                             guard state.matches(connection) else { return }
                             workspace.selection = result.sessionId
                             dismiss()
-                        }.buttonStyle(.corptiePrimary).disabled(!state.matches(connection))
-                        Button("再创建一个会话") { state.startAnother() }.buttonStyle(.corptieRow)
+                        }.corptieFormRow().fontWeight(.semibold).disabled(!state.matches(connection))
+                        Button("再创建一个会话") { state.startAnother() }.corptieFormRow()
                             .disabled(!state.matches(connection))
                     } else if let taskId = state.failedTaskID {
                         Button("启动状态与恢复") { startupRecoveryTarget = .init(id: taskId) }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                             .disabled(!state.matches(connection))
                         Text("会话已保留，请在会话列表中查看，不要重复创建。")
                             .font(.caption).foregroundStyle(.secondary)
                         Text(taskId).font(.caption2.monospaced()).textSelection(.enabled)
                     } else if state.pending != nil {
                         Button("核对创建结果") { Task { await state.reconcile(connection) } }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                             .disabled(state.checking || !state.matches(connection))
                     } else {
                         Button("重新加载执行选项") { Task { await state.loadOptions(connection, refresh: true) } }
-                            .buttonStyle(.corptieRow)
+                            .corptieFormRow()
                             .disabled(state.loading || !state.matches(connection))
                         if !isPhone {
                             Button("创建 会话") { Task { await state.submit(connection) } }
-                                .buttonStyle(.corptiePrimary)
+                                .corptieFormRow().fontWeight(.semibold)
                                 .disabled(!state.canSubmit || !state.matches(connection))
                                 .accessibilityIdentifier("task-create-submit")
                         }
@@ -463,22 +463,22 @@ struct PadConversationCreationPage: View {
         let message = !issue.isEmpty ? issue : ((taskState?.notice.isEmpty == false ? taskState?.notice : nil) ?? commands.notice)
         if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary) }
         if configurationFailed {
-            Button(configuration == nil ? "重试发送" : "重试应用设置并发送") { sendFirstMessage() }.buttonStyle(.corptieAction)
+            Button(configuration == nil ? "重试发送" : "重试应用设置并发送") { sendFirstMessage() }.buttonStyle(.corptieActionRow)
                 .disabled(busy || loadedScope != scope || !connection.connected)
         } else if loading {
             ProgressView()
         } else if !submitted, let id = taskState?.result?.sessionId {
-            Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieAction)
+            Button("打开已创建的会话") { open(id) }.buttonStyle(.corptieActionRow)
         } else if let id = taskState?.failedTaskID {
-            Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieAction)
+            Button("启动状态与恢复") { recoveryTask = .init(id: id) }.buttonStyle(.corptieActionRow)
         } else if let state = taskState, state.pending != nil, state.result == nil {
-            Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieAction)
+            Button("核对创建结果") { Task { await state.reconcile(connection) } }.buttonStyle(.corptieActionRow)
                 .disabled(state.checking)
         } else if commands.pending != nil {
-            Button("核对创建结果") { Task { await commands.reconcile(connection) } }.buttonStyle(.corptieAction)
+            Button("核对创建结果") { Task { await commands.reconcile(connection) } }.buttonStyle(.corptieActionRow)
                 .disabled(commands.checking)
         } else if !submitted && !message.isEmpty {
-            Button("重新加载") { loadRevision += 1 }.buttonStyle(.corptieAction)
+            Button("重新加载") { loadRevision += 1 }.buttonStyle(.corptieActionRow)
         }
     }
 
