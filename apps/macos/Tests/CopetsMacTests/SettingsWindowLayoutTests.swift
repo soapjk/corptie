@@ -117,7 +117,7 @@ struct SettingsWindowLayoutTests {
         #expect(!devices.contains("cloud.signIn()") && !devices.contains("cloud.signOut()"))
         #expect(devices.contains("cloud.refreshDeviceDirectory()"))
         #expect(devices.contains("cloudRevocation = device"))
-        #expect(contents.contains("deviceFilter: selectedTab == .archivedSessions"))
+        #expect(contents.contains("loadsDeviceProjects: selectedTab == .archivedSessions"))
         #expect(contents.contains("AppearanceSettingsView()"))
         let appearance = try String(contentsOf: source.deletingLastPathComponent().appendingPathComponent("AppearanceSettingsView.swift"), encoding: .utf8)
         #expect(appearance.contains("LocalWallpaperSettingsView()"))

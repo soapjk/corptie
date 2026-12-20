@@ -351,7 +351,7 @@ struct WorkspaceView: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let compactOpenSessionRequest: Int
-    var phoneBar: PadPhoneBottomBar? = nil
+    var phoneBar: ((CGFloat) -> PadPhoneBottomBar)? = nil
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void
     private func onOpenAutomation(_ id: String) { openAutomation(id, nil) }
@@ -389,7 +389,7 @@ struct WorkspaceView: View {
                         openCompactSession(id)
                     })
                     .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
-                    .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(geometry.safeAreaInsets.bottom) }
             } else if connection.phoneScope == nil, PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
                 isRegularWidth: horizontalSizeClass == .regular,
                 width: geometry.size.width
@@ -415,7 +415,7 @@ struct WorkspaceView: View {
                 }
                 .background(Color(uiColor: .systemBackground))
             } else {
-                compactWorkspace(commands)
+                compactWorkspace(commands, bottomSafeArea: geometry.safeAreaInsets.bottom)
             }
         }
         .environment(commands)
@@ -496,10 +496,10 @@ struct WorkspaceView: View {
         }
     }
 
-    private func compactWorkspace(_ commands: PadEntityCommandState) -> some View {
+    private func compactWorkspace(_ commands: PadEntityCommandState, bottomSafeArea: CGFloat) -> some View {
         NavigationStack(path: $compactPath) {
             projectColumn(commands, showsPersistentSelection: false, onOpenSession: openCompactSession)
-                .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar }
+                .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar?(bottomSafeArea) }
                 .toolbar(.hidden, for: .navigationBar)
                 // The native horizontal pan cancels only its own touch sequence.
                 // Vertical scrolling and the next tap are handled by the scroll view.

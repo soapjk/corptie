@@ -75,8 +75,7 @@ enum MainWindowInitialLayout {
 /// view; on its own it lets the window shrink further and clip the transcript.
 /// Keep one derived window floor and refresh it whenever a column collapses.
 enum MainWindowMinimumSizePolicy {
-    /// Leave room for the native lights, avatar, compact selector and three
-    /// 28pt actions on one line, even after the username has collapsed.
+    /// Keep room for the titlebar controls and the five tabs beside the device button.
     static let projectColumnMinimumWidth: CGFloat = 312
     static let projectColumnDefaultWidth: CGFloat = 352
     /// Conversation transcript plus composer. The optional 324pt detail rail

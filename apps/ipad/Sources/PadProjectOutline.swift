@@ -2,6 +2,18 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+private extension View {
+    @ViewBuilder func phoneSessionCard(_ enabled: Bool, radius: CGFloat = 19) -> some View {
+        if enabled {
+            // Clip the entire group, including row feedback and swipe actions.
+            background(Color(uiColor: .secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: radius))
+        } else {
+            self
+        }
+    }
+}
+
 struct PadProjectOutline: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
@@ -304,8 +316,7 @@ struct PadProjectOutline: View {
                 ForEach(workerSessions.enumerated(), id: \.element.id) { index, session in
                     workerRow(session, grouped: false, showsSeparator: !usesCards && index + 1 < workerSessions.count)
                         .padding(.horizontal, usesCards ? 5 : 0)
-                        .background(usesCards ? Color(uiColor: .secondarySystemGroupedBackground) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 19))
+                        .phoneSessionCard(usesCards)
                 }
             }
         } else {
@@ -711,8 +722,7 @@ struct PadProjectOutline: View {
                                 .modifier(sessionSwipe(session))
                         }
                     }
-                    .background(isPhone ? Color(uiColor: .secondarySystemGroupedBackground) : .clear,
-                                in: RoundedRectangle(cornerRadius: 18))
+                    .phoneSessionCard(isPhone, radius: 18)
                 }
             }
         }
@@ -1016,8 +1026,7 @@ struct PadProjectOutline: View {
                     }
                     if rows.hiddenCount > 0 { showAllTasksButton(projectID: project.id, hiddenCount: rows.hiddenCount) }
                 }
-                .background(isPhone ? Color(uiColor: .secondarySystemGroupedBackground) : .clear,
-                            in: RoundedRectangle(cornerRadius: 19))
+                .phoneSessionCard(isPhone)
             }
         }
         .padding(.bottom, !isPhone && isExpanded && workersByProject[project.id] != nil

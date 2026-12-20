@@ -3,7 +3,7 @@ import SwiftUI
 import CorptieConversation
 import CorptieClientCore
 
-/// Only the active sidebar header owns discovery. Other pages consume the
+/// Only the persistent bottom bar owns discovery. Other pages consume the
 /// shared directory without subscribing to individual session changes.
 struct ConsoleDeviceFilter: View {
     @ObservedObject var directory: DesktopProjectDirectory
@@ -31,7 +31,7 @@ struct ConsoleDeviceFilter: View {
         GlobalDeviceSelector(devices: options, selection: Binding(
             get: { directory.selection.ids },
             set: { directory.selectDevices($0, loadProjects: loadProjects) }
-        ), compact: true, refresh: {
+        ), diameter: MainWindowNavigationRail.height, refresh: {
             Task { await directory.discover(loadProjects: loadProjects) }
         })
         .accessibilityIdentifier("project-outline-devices")
@@ -40,6 +40,11 @@ struct ConsoleDeviceFilter: View {
             guard online else { return }
             // Discovery belongs to the directory and survives a tab switch.
             Task { await directory.discover(loadProjects: loadProjects, refresh: !wasOnline) }
+        }
+        .onChange(of: loadProjects) { _, load in
+            guard load, online else { return }
+            // A selection made in Worktrees or Automations can need project data on return.
+            Task { await directory.discover(loadProjects: true, refresh: false) }
         }
     }
 }
@@ -57,7 +62,7 @@ struct DesktopLocalInventoryNotice: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             } else {
                 ContentUnavailableView(L10nFormat("所选设备不支持%@", title), systemImage: "desktopcomputer",
-                    description: Text(L10n("请在标题栏的设备筛选中选择本机。")))
+                    description: Text(L10n("请在底部设备筛选中选择本机。")))
             }
         }
     }

@@ -187,8 +187,7 @@ struct SettingsView: View {
         }
         .mainSidebar(.settings, configuration: MainSidebarConfiguration(
             placeholder: L10n("搜索设置"), identifier: "settings.search", text: $categoryQuery,
-            deviceFilter: selectedTab == .archivedSessions
-                ? AnyView(ConsoleDeviceFilter(directory: AppStateStore.shared.deviceProjects)) : nil
+            loadsDeviceProjects: selectedTab == .archivedSessions
         )) { settingsCategories }
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)

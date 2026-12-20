@@ -370,8 +370,7 @@ struct WorktreeManagementView: View {
         }
         .mainSidebar(.worktrees, configuration: MainSidebarConfiguration(
             placeholder: L10n("Search repositories"), identifier: "worktree.repository.search",
-            text: $repositoryQuery, tools: AnyView(refreshRepositoriesButton),
-            deviceFilter: AnyView(ConsoleDeviceFilter(directory: directory, loadProjects: false))
+            text: $repositoryQuery, tools: AnyView(refreshRepositoriesButton)
         )) { repositoryColumn }
         .onReceive(directory.coverageUpdates) { next in
             if next != coverage { coverage = next }

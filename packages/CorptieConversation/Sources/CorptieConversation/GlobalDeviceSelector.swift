@@ -28,15 +28,15 @@ public struct GlobalDeviceOption: Identifiable, Hashable, Sendable {
 public struct GlobalDeviceSelector: View {
     private let devices: [GlobalDeviceOption]
     @Binding private var selection: Set<String>?
-    private let compact: Bool
+    private let diameter: CGFloat
     private let refresh: (() -> Void)?
     @State private var presented = false
 
     public init(devices: [GlobalDeviceOption], selection: Binding<Set<String>?>,
-                compact: Bool, refresh: (() -> Void)? = nil) {
+                diameter: CGFloat, refresh: (() -> Void)? = nil) {
         self.devices = devices
         _selection = selection
-        self.compact = compact
+        self.diameter = diameter
         self.refresh = refresh
     }
 
@@ -46,62 +46,76 @@ public struct GlobalDeviceSelector: View {
         trigger
             .accessibilityLabel("筛选设备")
             .accessibilityValue(Text(selection == nil ? "全部设备，共 \(count) 台" : "已选择 \(count) 台设备"))
-            .conversationCard(isPresented: $presented) {
+            .conversationCard(isPresented: $presented, above: true) {
                 DeviceMenu(devices: devices, selection: $selection, refresh: refresh) { presented = false }
             }
     }
 
-    @ViewBuilder private var trigger: some View {
-        if compact {
-            Button { presented.toggle() } label: {
-                HStack(spacing: 4) {
-                    symbols
-                    Text("\(count)").font(.system(size: 11, weight: .medium).monospacedDigit())
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 28)
-                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.1)) }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.corptieInline)
-            .help(selection == nil ? "全部设备" : "筛选设备")
-        } else {
-            Button { presented.toggle() } label: {
-                symbols.frame(width: 44, height: 44)
-                    .background(.primary.opacity(0.065), in: Circle())
-                    .overlay(alignment: .topTrailing) {
-                        Text("\(count)").font(.system(size: 10, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(WorkbenchCanvasSurface.defaultColor)
-                            .padding(.horizontal, 3).frame(minWidth: 15, minHeight: 15)
-                            .background(Color.primary, in: Capsule())
+    private var trigger: some View {
+        Button { presented.toggle() } label: {
+            symbols
+                .frame(width: diameter, height: diameter)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.corptieCircle)
+        .help(selection == nil ? "全部设备" : "筛选设备")
+    }
+
+    @ViewBuilder private var symbols: some View {
+        if let selection, !selection.isEmpty {
+            let shown = Self.preview(devices, selection: selection)
+            let remaining = selection.count - shown.count
+            let count = shown.count + (remaining > 0 ? 1 : 0)
+            let side = diameter * (count == 1 ? 0.68 : count == 2 ? 0.50 : 0.39)
+            let step = diameter * 0.165
+            ZStack {
+                ForEach(0..<count, id: \.self) { index in
+                    let more = index == shown.count
+                    Group {
+                        if more {
+                            Text("+\(remaining)")
+                                .font(.system(size: side * 0.42, weight: .bold))
+                                .lineLimit(1).minimumScaleFactor(0.55)
+                                .padding(.horizontal, 2)
+                        } else {
+                            Image(systemName: shown[index].symbol)
+                                .font(.system(size: side * 0.45, weight: .semibold))
+                        }
                     }
-                    .contentShape(Circle())
+                    .frame(width: side, height: side)
+                    .foregroundStyle(more ? WorkbenchCanvasSurface.defaultColor : Color.white)
+                    .background(more ? Color.primary : Self.colors[index], in: Circle())
+                    .overlay { Circle().strokeBorder(WorkbenchCanvasSurface.defaultColor, lineWidth: 1) }
+                    .offset(Self.position(index, count: count, step: step))
+                }
             }
-            .buttonStyle(.corptieCircle)
+        } else {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: diameter * 0.41, weight: .medium))
+                .foregroundStyle(.primary)
         }
     }
 
-    private var symbols: some View {
-        let shown = Self.preview(devices, selection: selection)
-        return HStack(spacing: compact ? -5 : -7) {
-            if shown.isEmpty {
-                Image(systemName: "desktopcomputer").font(.system(size: 13))
-            }
-            ForEach(shown) { option in
-                Image(systemName: option.symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 18, height: 18)
-                    .background(WorkbenchCanvasSurface.defaultColor, in: Circle())
-            }
+    private static let colors: [Color] = [.indigo, Color(red: 0, green: 0.52, blue: 0.50),
+                                           Color(red: 0.87, green: 0.39, blue: 0.10), .purple]
+
+    // The group stays centred in the same circle for one, two, three or more devices.
+    private static func position(_ index: Int, count: Int, step: CGFloat) -> CGSize {
+        switch count {
+        case 1: return .zero
+        case 2:
+            let shift = index == 0 ? -step : step
+            return CGSize(width: shift * 0.8, height: shift * 0.7)
+        case 3:
+            if index == 0 { return CGSize(width: 0, height: -step) }
+            return CGSize(width: index == 1 ? -step : step, height: step * 0.8)
+        default: return CGSize(width: index.isMultiple(of: 2) ? -step : step, height: index < 2 ? -step : step)
         }
-        .accessibilityHidden(true)
     }
 
     static func preview(_ devices: [GlobalDeviceOption], selection: Set<String>?) -> [GlobalDeviceOption] {
-        Array(devices.lazy.filter { selection?.contains($0.id) ?? true }.prefix(3))
+        guard let selection else { return [] }
+        return Array(devices.lazy.filter { selection.contains($0.id) }.prefix(selection.count == 4 ? 4 : 3))
     }
 
     static func toggling(_ id: String, in selection: Set<String>?, devices: [GlobalDeviceOption]) -> Set<String>? {

@@ -432,7 +432,7 @@ struct UnifiedConsoleView: View {
             primary: AnyView(outlineCreationMenu),
             tools: AnyView(outlineOptionsMenu),
             searchLabel: L10n("搜索项目和会话记录"),
-            deviceFilter: AnyView(ConsoleDeviceFilter(directory: deviceProjects))
+            loadsDeviceProjects: true
         )
     }
 
