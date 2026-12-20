@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent } from 'react'
+import { useEffect, useRef, type PointerEvent } from 'react'
 import { column } from './layout'
 
 export function Split({ name, width, min, max, change }: {
@@ -6,6 +6,10 @@ export function Split({ name, width, min, max, change }: {
 }) {
   const start = useRef<{ x: number; width: number } | undefined>(undefined)
   const frame = useRef<number>(0)
+  useEffect(() => () => {
+    cancelAnimationFrame(frame.current)
+    if (start.current) document.body.classList.remove('resizing')
+  }, [])
   function drag(event: PointerEvent) {
     if (!start.current) return
     const target = column(start.current.width + event.clientX - start.current.x, min, max)
@@ -26,9 +30,12 @@ export function Split({ name, width, min, max, change }: {
       cancelAnimationFrame(frame.current)
       change(start.current.width); start.current = undefined; document.body.classList.remove('resizing')
     }} onKeyDown={e => {
+      if (!['Home','End','ArrowRight','ArrowLeft','Enter'].includes(e.key)) return
+      e.preventDefault()
+      if (e.key === 'Enter') change(width ? 0 : Math.min(min, max))
       if (e.key === 'Home') change(0)
       if (e.key === 'End') change(max)
-      if (e.key === 'ArrowRight') change(width ? Math.min(max, width + 16) : min)
+      if (e.key === 'ArrowRight') change(width ? Math.min(max, width + 16) : Math.min(min, max))
       if (e.key === 'ArrowLeft') change(width <= min ? 0 : Math.max(min, width - 16))
     }}/>
 }

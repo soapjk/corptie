@@ -46,9 +46,12 @@ export class Hub {
     if (!entry?.readers.has(reader)) throw new Error('TARGET_CHANGED')
     return entry.channel
   }
-  close() {
+  releaseAll() {
     for (const slot of this.slots.values()) slot.channel.close()
     this.slots.clear()
+  }
+  close() {
+    this.releaseAll()
     this.source.close()
   }
 }

@@ -1,0 +1,137 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { AccountStore, accountAction, publicPicture, sameSubject, type AccountTransport } from '../src/main/account'
+import { avatarAddress } from '../src/main/profileImage'
+import { avatarBackground, initials } from '../src/renderer/ui/avatar'
+
+function fixture() {
+  const state = {
+    present: false,
+    user: { id: 'subject-secret', name: '小白', email: 'sample@example.test', emailVerified: true,
+      image: 'https://example.test/avatar.png', privateEmail: 'private-secret' },
+    device: { id: randomUUID(), kind: 'mac', displayName: '测试设备', publicKey: 'key-secret', authEpoch: 3,
+      revokedAt: null as string | null, lastSeenAt: '2026-01-01T00:00:00Z' },
+    writes: 0
+  }
+  const transport: AccountTransport = {
+    async hasSession() { return state.present },
+    async signIn() { state.present = true },
+    async read() { return state.present ? { user: state.user, session: { token: 'token-secret' } } : null },
+    async devices() { return { devices: [state.device, { ...state.device, id: randomUUID(), revokedAt: '2025-01-01' }] } },
+    async clear() { state.present = false },
+    async signOut() { state.present = false },
+    async edit(subject, edit) {
+      sameSubject({ user: state.user }, subject)
+      state.writes++
+      state.user.name = edit.name
+      state.user.image = edit.picture
+    },
+    async revoke(id) {
+      assert.equal(id, state.device.id)
+      state.writes++
+      state.device.revokedAt = '2026-02-01T00:00:00Z'
+      return { device: state.device }
+    }
+  }
+  return { store: new AccountStore(transport), state, transport }
+}
+
+test('Cloud projection has no auth session, raw principal or device keys and is independent of LAN pairing', async () => {
+  const { store, transport } = fixture()
+  assert.equal((await store.perform({ op: 'restore' })).profile, undefined)
+  const result = await store.perform({ op: 'login' })
+  assert.equal(result.devices.length, 1)
+  assert.equal(result.profile?.verified, true)
+  assert.equal(result.profile?.name, '小白')
+  assert.equal(store.picture(result.revision), result.profile?.picture)
+  assert.doesNotMatch(JSON.stringify(result), /secret|session|token|publicKey|authEpoch/)
+  const restored = await new AccountStore(transport).perform({ op: 'restore' })
+  assert.deepEqual(restored.profile, result.profile)
+  const edited = await store.perform({ op: 'edit', revision: result.revision, edit: { name: '新名称', picture: '' } })
+  assert.equal(edited.profile?.name, '新名称')
+  assert.equal(edited.profile?.picture, '')
+  assert.equal(store.picture(result.revision), undefined)
+  const revoked = await store.perform({ op: 'revoke', revision: edited.revision, id: result.devices[0].id })
+  assert.deepEqual(revoked.devices, [])
+  const logout = await store.perform({ op: 'logout', revision: revoked.revision })
+  assert.equal(logout.profile, undefined)
+  assert.equal(await transport.hasSession(), false)
+})
+
+test('another website subject, revoked list entry or stale profile cannot write', async () => {
+  const { store, state } = fixture()
+  const first = await store.perform({ op: 'login' })
+  const edit = { name: 'First', picture: '' }
+  await assert.rejects(store.perform({ op: 'revoke', revision: first.revision, id: randomUUID() }), /DEVICE_CHANGED/)
+  state.user.id = 'different-account'
+  const expired = await store.perform({ op: 'edit', revision: first.revision, edit })
+  assert.equal(store.picture(first.revision), undefined)
+  assert.equal(state.present, false)
+  assert.equal(expired.issue, 'expired')
+  assert.equal(expired.profile, undefined)
+  const second = await store.perform({ op: 'login' })
+  assert.notEqual(second.revision, first.revision)
+  await assert.rejects(store.perform({ op: 'revoke', revision: first.revision, id: state.device.id }), /ACCOUNT_CHANGED/)
+  await assert.rejects(store.perform({ op: 'logout', revision: first.revision }), /ACCOUNT_CHANGED/)
+  assert.equal(state.writes, 0)
+})
+
+test('account changes are serialized and only confirmed by a matching read-back', async () => {
+  const { store, state, transport } = fixture()
+  const first = await store.perform({ op: 'login' })
+  transport.edit = async () => { state.writes++ }
+  const edit = { name: 'New', picture: '' }
+  const request = store.perform({ op: 'edit', revision: first.revision, edit })
+  await assert.rejects(store.perform({ op: 'restore' }), /ACCOUNT_BUSY/)
+  const result = await request
+  assert.equal(result.issue, 'unconfirmed')
+  assert.equal(result.profile?.name, '小白')
+  await assert.rejects(store.perform({ op: 'edit', revision: result.revision, edit }), /ACCOUNT_CHANGED/)
+  assert.equal(state.writes, 1)
+  const ready = await store.perform({ op: 'restore' })
+  transport.revoke = async () => { throw new Error('RECENT_AUTHENTICATION_REQUIRED') }
+  await assert.rejects(store.perform({ op: 'revoke', revision: ready.revision, id: state.device.id }), /RECENT_AUTHENTICATION_REQUIRED/)
+  transport.revoke = async () => ({ device: { ...state.device, id: randomUUID(), revokedAt: 'today' } })
+  assert.equal((await store.perform({ op: 'revoke', revision: ready.revision, id: state.device.id })).issue, 'unconfirmed')
+})
+
+test('transient restore, unavailable directory, stale authorization and incomplete logout are distinct', async () => {
+  const { store, transport, state } = fixture()
+  state.present = true
+  const original = transport.read
+  transport.read = async () => { throw new Error('offline') }
+  assert.equal((await store.perform({ op: 'restore' })).issue, 'offline')
+  assert.equal(state.present, true)
+  transport.read = original
+  transport.devices = async () => { throw new Error('timeout') }
+  const partial = await store.perform({ op: 'restore' })
+  assert.equal(partial.issue, 'directory')
+  assert.equal(partial.profile?.name, '小白')
+  transport.devices = async () => { throw new Error('ACCOUNT_EXPIRED') }
+  const expired = await store.perform({ op: 'restore' })
+  assert.equal(expired.profile, undefined)
+  assert.equal(expired.issue, 'expired')
+  transport.signOut = async () => { throw new Error('offline') }
+  assert.equal((await store.perform({ op: 'logout', revision: expired.revision })).issue, 'logout')
+  assert.equal(state.present, false)
+})
+
+test('strict account actions, image origins and stable avatar labels', () => {
+  const revision = randomUUID()
+  const action = (name: string, picture: string) => accountAction.safeParse({ op: 'edit', revision, edit: { name, picture } })
+  assert.equal(action('  姓名  ', '').success, true)
+  for (const name of ['  ', 'A\nB', 'A'.repeat(101)]) assert.equal(action(name, '').success, false)
+  for (const url of ['https://a:b@example.test', 'http://example.test/', 'data:image/png;base64,a', 'file:///etc/test']) {
+    assert.equal(action('Name', url).success, false)
+    assert.equal(publicPicture(url), false)
+  }
+  for (const ip of ['127.0.0.1','169.254.169.254','10.0.0.5','172.31.1.2','192.168.1.1','::1']) assert.equal(avatarAddress(ip), false)
+  assert.equal(avatarAddress('8.8.8.8'), true)
+  assert.equal(accountAction.safeParse({ op: 'login', token: 'manual' }).success, false)
+  assert.equal(accountAction.safeParse({ op: 'revoke', revision, id: '../current' }).success, false)
+  assert.equal(initials('图标设计'), '图标')
+  assert.equal(initials('Ada Lovelace'), 'AL')
+  assert.equal(initials('🚲'), '?')
+  assert.equal(avatarBackground('work:a'), avatarBackground('work:a'))
+})

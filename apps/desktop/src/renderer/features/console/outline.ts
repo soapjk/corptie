@@ -1,7 +1,7 @@
 import type { Project, Session } from '../../../bridge/api'
 
 export type Order = 'standard' | 'updated' | 'name'
-export type Mode = 'groups' | 'list'
+export type Mode = 'groups' | 'list' | 'cards'
 export const previewCount = 5
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 function sorted<T extends { updatedAt?: string }>(rows: T[], order: Order, title: (row: T) => string) {
@@ -10,7 +10,7 @@ function sorted<T extends { updatedAt?: string }>(rows: T[], order: Order, title
     : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
 }
 
-export type Group = { project: Project; discussions: Session[]; tasks: Session[] }
+export type Group = { project: Project; unread?: boolean; discussions: Session[]; tasks: Session[] }
 export function outline(projectList: Project[], sessions: Session[], order: Order, custom: string[], pins?: Set<string>) {
   const prioritize = (items: Session[]) => pins?.size ?
     [...items.filter(row => pins.has(row.id)), ...items.filter(row => !pins.has(row.id))] : items
@@ -23,9 +23,10 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
     // Session and project inventories are paged independently. Don't drop a
     // session or infer a creation permission when its project hasn't arrived.
     if (!projects.has(row.projectId)) {
-      projects.set(row.projectId, { project: { id: row.projectId, name: '项目' }, discussions: [], tasks: [] })
+      projects.set(row.projectId, { project: { id: row.projectId, name: '项目', deviceName: row.deviceName, canCreate: false }, discussions: [], tasks: [] })
     }
     const group = projects.get(row.projectId)!
+    if (row.unread) group.unread = true
     if (row.sessionKind === 'projectChat') group.discussions.push(row)
     else tasks.push(row)
   }
@@ -58,5 +59,5 @@ export function outline(projectList: Project[], sessions: Session[], order: Orde
     (rank.get(a.id) ?? custom.length) - (rank.get(b.id) ?? custom.length))
   const groups = sorted(items, order, p => p.name).map(p => projects.get(p.id)!)
   const listed = sorted([...groups.flatMap(g => g.discussions), ...roots], order, s => s.title)
-  return { groups, chats: prioritize(sorted(chats, 'updated', s => s.title)), listed: prioritize(listed), projects, children, parents }
+  return { groups, chats: prioritize(sorted(chats, order === 'name' ? order : 'updated', s => s.title)), listed: prioritize(listed), projects, children, parents }
 }

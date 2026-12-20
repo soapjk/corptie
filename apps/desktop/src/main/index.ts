@@ -6,25 +6,35 @@ import { z } from 'zod'
 import { id } from '../client/session'
 import type { Boot, Desktop, Event } from '../bridge/api'
 import { Connection, decodeInvite } from './connection'
+import { chooseInvitation } from './invitation'
 import { Preview } from './preview'
 import { Remote } from './remote'
 import { fitBounds, WindowBounds } from './bounds'
 import { Hub } from './hub'
+import { DeviceDirectory } from './directory'
+import { rawID, scoped, scopeOf } from '../bridge/devices'
+import { accountAction } from './account'
+import { cloudAccount } from './cloud'
+import { profileImage } from './profileImage'
 import type { Source } from './host'
 
 const home = 'corptie-ui://desktop/'
 const testing = !app.isPackaged && process.env.CORPTIE_DESKTOP_TEST === '1'
+const uiPartition = process.platform === 'win32' && !testing ? 'persist:corptie-ui' : 'corptie-preview'
 app.setName('Corptie Desktop')
 const userData = testing ? mkdtempSync(join(app.getPath('temp'), 'corptie-ui-test-'))
   : join(app.getPath('appData'), 'Corptie Desktop Preview')
 mkdirSync(userData, { recursive: true, mode: 0o700 })
 app.setPath('userData', userData)
+const preferences = !testing && process.platform === 'win32' && process.env.LOCALAPPDATA
+  ? join(process.env.LOCALAPPDATA, 'Corptie Desktop Preview') : userData
+if (preferences !== userData) mkdirSync(preferences, { recursive: true, mode: 0o700 })
 const placement = new WindowBounds(join(userData, 'window-positions.json'))
 protocol.registerSchemesAsPrivileged([{ scheme: 'corptie-ui', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Corptie</title><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>'
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src data: blob:; font-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
 const windowIcon = join(__dirname, 'ui', 'icon.png')
-const windows = new Map<number, { win: BrowserWindow; key: string | null; label?: Boot['label'] }>()
+const windows = new Map<number, { win: BrowserWindow; key: string | null; paused?: boolean; label?: Boot['label'] }>()
 const microphones = new Map<number, { id: string; expires: number }>()
 let pending: { connection: Connection; confirm: () => Promise<void> } | undefined
 function post(to: number, message: Event) {
@@ -32,19 +42,39 @@ function post(to: number, message: Event) {
   if (w && !w.isDestroyed()) w.webContents.send('desktop:event', message)
 }
 function broadcast(event: Event) { for (const to of windows.keys()) post(to, event) }
-function hubFor(source: Source) {
-  return new Hub(source, (to, value) => post(to, { kind: 'feed', value, scope: source.host.scope }))
+function updateFloating() {
+  for (const [reader, window] of windows) {
+    if (!window.key) continue
+    let online = true
+    try { directory.resolve(scopeOf(window.key), true) } catch { online = false }
+    if (online === !window.paused) continue
+    window.paused = !online
+    post(reader, { kind: 'availability', online })
+  }
 }
-let hub = hubFor(new Preview(testing))
+function makeDirectory(source: Source) {
+  return new DeviceDirectory(source, preferences, target => {
+    const scope = target.host.scope
+    return new Hub(target, (to, value) => post(to, { kind: 'feed',
+      value: { ...value, sessionId: scoped(scope, value.sessionId) }, scope }))
+  }, scope => {
+    for (const { key, win } of windows.values()) if (key && scopeOf(key) === scope) win.destroy()
+  })
+}
+let directory = makeDirectory(new Preview(testing))
+let account: ReturnType<typeof cloudAccount> | undefined
 function switchHost(source: Source) {
-  for (const { key, win } of windows.values()) if (key) win.destroy()
   microphones.clear()
   placement.clearSessions()
-  hub.close()
-  hub = hubFor(source)
+  directory.close()
+  directory = makeDirectory(source)
   broadcast({ kind: 'host', host: source.host })
 }
 
+function windowOverlay() {
+  const dark = nativeTheme.shouldUseDarkColors
+  return { height: 32, color: dark ? '#1c1c1e' : '#ffffff', symbolColor: dark ? '#f0f0f2' : '#202022' }
+}
 function openWindow(key: string | null, label?: Boot['label']) {
   const existing = [...windows.values()].find(w => w.key === key)?.win
   if (existing) {
@@ -60,11 +90,13 @@ function openWindow(key: string | null, label?: Boot['label']) {
   const win = new BrowserWindow({
     ...fitBounds(initial, area, !!key), minWidth: key ? 380 : 820, minHeight: 520,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1f1f20' : '#fafafa',
-    show: false, frame: false, autoHideMenuBar: true, title: 'Corptie', icon: windowIcon,
+    show: false, frame: process.platform === 'win32',
+    ...(process.platform === 'win32' && { titleBarStyle: 'hidden' as const, titleBarOverlay: windowOverlay() }),
+    autoHideMenuBar: true, title: 'Corptie', icon: windowIcon,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, nodeIntegration: false,
       contextIsolation: true, webSecurity: true, webviewTag: false, devTools: !app.isPackaged,
-      partition: 'corptie-preview', spellcheck: false, backgroundThrottling: !testing
+      partition: uiPartition, spellcheck: false, backgroundThrottling: !testing
     }
   })
   const contents = win.webContents
@@ -73,10 +105,10 @@ function openWindow(key: string | null, label?: Boot['label']) {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', e => e.preventDefault())
   contents.on('will-attach-webview', e => e.preventDefault())
-  contents.on('render-process-gone', () => hub.release(reader))
-  contents.on('did-start-loading', () => hub.release(reader))
+  contents.on('render-process-gone', () => directory.release(reader))
+  contents.on('did-start-loading', () => directory.release(reader))
   win.on('close', () => placement.remember(key, win.getNormalBounds()))
-  win.once('closed', () => { windows.delete(reader); microphones.delete(reader); hub.release(reader) })
+  win.once('closed', () => { windows.delete(reader); microphones.delete(reader); directory.release(reader) })
   win.once('ready-to-show', () => { if (!testing) win.show() })
   void win.loadURL(home)
 }
@@ -103,8 +135,13 @@ const command = z.discriminatedUnion('op', [
 ])
 const create = z.strictObject({ projectId: id.nullable(), title: key.trim().min(1), providerId: id, agentId: id,
   model: key.max(200).optional(), priority: key.optional(), requestId: request })
-type Context = { reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
+type Context = { hub: Hub; reader: number; label?: Boot['label']; win: BrowserWindow; key: string | null }
 type Operation = Exclude<keyof Desktop, 'onEvent'>
+const threads = new Set<Operation>(['acknowledge','subscribe','unsubscribe','history','quick','composer','command','initialPermissions',
+  'changeSession','inspect','files','usage','abilities','prepareVoice','media','receipt','float'])
+const targeted = new Set<Operation>(['projects','sessions','search','catalog','create'])
+const management = new Set<Operation>(['control','schedule','automation','automationAction','inventory','syncTree',
+  'resources','resource','readVersion','editResource','addResource'])
 function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Desktop[K]>>,
   run: (ctx: Context, ...args: Parameters<Desktop[K]>) => ReturnType<Desktop[K]> | Awaited<ReturnType<Desktop[K]>>) {
   ipcMain.handle('desktop:' + op, async (event, ...raw) => {
@@ -114,29 +151,90 @@ function register<K extends Operation>(op: K, schema: z.ZodType<Parameters<Deskt
     if (!target || !frame || frame !== event.sender.mainFrame || frame.url !== home) throw new Error('DENIED')
     if (target.key && !['boot', 'copy', 'subscribe', 'unsubscribe', 'command', 'media', 'usage', 'abilities', 'prepareVoice', 'composer', 'quick', 'history', 'receipt', 'windowAction'].includes(op))
       throw new Error('DENIED')
+    if (target.key && threads.has(op) && raw[0] !== target.key) throw new Error('DENIED')
+    const original = directory
+    let hub = original.primary
+    const first = raw[0]
+    if (threads.has(op)) {
+      if (typeof first !== 'string') throw new Error('INVALID_INPUT')
+      if (first.includes('/')) {
+        if (!z.uuid().safeParse(scopeOf(first)).success) throw new Error('INVALID_INPUT')
+        hub = original.resolve(scopeOf(first), !!target.key)
+        raw[0] = rawID(first)
+      } else if (!hub.source.host.demo) throw new Error('TARGET_CHANGED')
+    }
     const args = schema.safeParse(raw)
     if (!args.success) throw new Error('INVALID_INPUT')
-    if (target.key && op !== 'boot' && op !== 'copy' && op !== 'windowAction' && args.data[0] !== target.key) throw new Error('DENIED')
-    const original = hub
+    const bound = targeted.has(op) || management.has(op) || threads.has(op)
+    if (targeted.has(op) || management.has(op)) {
+      const requested = targeted.has(op) ? raw.at(-1) : undefined
+      hub = original.resolve(requested ?? original.primary.source.host.scope)
+    }
+    const host = hub.source.host
+    if (bound && host.readOnly && !['projects','sessions','search','control','inventory','automation','resource','resources','readVersion'].includes(op))
+      throw new Error('CAPABILITY_UNSUPPORTED')
     try {
-      const result = await run({ reader, ...target }, ...args.data)
-      if (hub !== original && op !== 'connect' && op !== 'disconnect') throw new Error('TARGET_CHANGED')
+      const result = await run({ reader, hub, ...target }, ...args.data)
+      if (directory !== original && op !== 'connect' && op !== 'disconnect' && op !== 'account' && op !== 'accountPicture')
+        throw new Error('TARGET_CHANGED')
+      if (bound && directory.resolve(host.scope, !!target.key) !== hub) throw new Error('TARGET_CHANGED')
       return result
     } catch (e) {
       const code = e instanceof Error ? e.message : ''
-      if (hub === original && code === 'AUTH_REQUIRED') switchHost(new Preview())
+      if (directory === original && bound && host.online) {
+        const denied = ['AUTH_REQUIRED','HOST_ACCESS_DENIED','DEVICE_REVOKED'].includes(code)
+        const offline = ['HOST_UNREACHABLE','HOST_UNAVAILABLE'].includes(code) ||
+          ['ECONNREFUSED','ENETUNREACH','EHOSTUNREACH','ENOTFOUND'].includes((e as NodeJS.ErrnoException)?.code ?? '')
+        if (denied || offline) {
+          original.unavailable(host.scope, denied ? 'authorization' : 'discovery')
+          updateFloating()
+          broadcast({ kind: 'directoryChanged' })
+        }
+      }
       // Never forward an upstream error payload, request headers, or validation inputs.
       throw new Error(/^[A-Z_]{3,64}$/.test(code) ? code : 'CONNECTION_FAILED')
     }
   })
 }
 register('copy', z.tuple([z.string().min(1).max(1000000)]), (_, text) => clipboard.writeText(text))
-register('boot', z.tuple([]), ({ key, label }) => ({ host: hub.source.host, floating: key, label, platform: process.platform }))
-register('projects', z.tuple([cursor]), (_, c) => hub.source.projects(c))
-register('sessions', z.tuple([cursor, z.boolean()]), (_, c, archived) => hub.source.sessions(c, archived))
-register('search', z.tuple([key.max(200), cursor]), (_, q, c) => hub.source.search(q, c))
-register('control', z.tuple([z.enum(['automations','repositories','agents','skills']), cursor]), (_, kind, c) => hub.source.control(kind, c))
+register('boot', z.tuple([]), ({ key, label, hub }) => ({ host: key ? directory.resolve(scopeOf(key), true).source.host : hub.source.host,
+  floating: key, label, platform: process.platform }))
+register('account', z.tuple([accountAction]), ({ win }, action) => {
+  account ??= cloudAccount(win, testing)
+  return account.perform(action)
+})
+register('accountPicture', z.tuple([z.uuid()]), async (_, owner) => {
+  const value = account?.picture(owner)
+  if (!value) throw new Error('DENIED')
+  const image = await profileImage(value)
+  if (account?.picture(owner) !== value) throw new Error('ACCOUNT_CHANGED')
+  return image
+})
+register('directory', z.tuple([z.uuid(), z.boolean()]), ({ hub, win }, scope, refresh) => {
+  if (hub.source.host.scope !== scope) throw new Error('TARGET_CHANGED')
+  const original = directory
+  return original.list(refresh).then(snapshot => {
+    if (directory !== original || win.isDestroyed()) throw new Error('TARGET_CHANGED')
+    original.releaseHidden(win.webContents.id)
+    updateFloating()
+    return snapshot
+  })
+})
+register('selectDevices', z.tuple([z.uuid(), z.array(id).max(2000).nullable()]), async ({ reader, hub }, scope, ids) => {
+  if (hub.source.host.scope !== scope) throw new Error('TARGET_CHANGED')
+  const original = directory
+  const snapshot = await original.select(ids)
+  if (directory !== original) throw new Error('TARGET_CHANGED')
+  original.releaseHidden(reader)
+  updateFloating()
+  return snapshot
+})
+register('projects', z.tuple([cursor, z.uuid().optional()]), ({ hub }, c) => hub.source.projects(c))
+register('sessions', z.tuple([cursor, z.boolean(), z.uuid().optional()]), ({ hub }, c, archived) => hub.source.sessions(c, archived))
+register('search', z.tuple([key.max(200), cursor, z.uuid()]), ({ hub }, q, c) => hub.source.search(q, c))
+register('control', z.tuple([z.enum(['automations','repositories','agents','skills']), cursor]), ({ hub }, kind, c) => hub.source.control(kind, c))
 function manager(scope: string) {
+  const hub = directory.primary
   if (hub.source.host.scope !== scope) throw new Error('TARGET_CHANGED')
   return hub.source.management
 }
@@ -157,92 +255,97 @@ register('schedule', z.tuple([id, z.strictObject({ sessionId: id, text: z.string
   expiresAt: z.iso.datetime().optional() }).refine(d => Date.parse(d.runAt) > Date.now() &&
     (!d.expiresAt || Date.parse(d.expiresAt) > Date.parse(d.runAt)))]),
   (_, scope, input) => manager(scope).schedule(scope, input))
-register('automation', z.tuple([id]), (_, k) => hub.source.management.automation(k))
+register('automation', z.tuple([id]), ({ hub }, k) => hub.source.management.automation(k))
 register('automationAction', z.tuple([id, z.strictObject({ id, logicalSessionId: id, expectedResourceVersion: revision,
   action: z.enum(['run','resume','cancel']), confirmed: z.literal(true) })]), (_, scope, input) => manager(scope).automationAction(scope, input))
-register('inventory', z.tuple([id]), (_, k) => hub.source.management.inventory(k))
+register('inventory', z.tuple([id]), ({ hub }, k) => hub.source.management.inventory(k))
 register('syncTree', z.tuple([id, z.strictObject({ repository: id, tree: id, branch: key, head: key, confirmed: z.literal(true) })]),
   (_, scope, input) => manager(scope).syncTree(scope, input))
 register('resources', z.tuple([z.string().max(256), z.enum(['all','draft','approved','delivered','kept']), cursor]),
-  (_, q, filter, c) => hub.source.management.resources(q, filter, c))
-register('resource', z.tuple([id]), (_, k) => hub.source.management.resource(k))
-register('readVersion', z.tuple([pin, revision, request]), (_, p, offset, req) => hub.source.management.readVersion(p, offset, req))
+  ({ hub }, q, filter, c) => hub.source.management.resources(q, filter, c))
+register('resource', z.tuple([id]), ({ hub }, k) => hub.source.management.resource(k))
+register('readVersion', z.tuple([pin, revision, request]), ({ hub }, p, offset, req) => hub.source.management.readVersion(p, offset, req))
 register('editResource', z.tuple([id, change]), (_, scope, input) => manager(scope).editResource(scope, input))
 register('addResource', z.tuple([id, z.strictObject({ projectId: id, title, summary, content, requestId: request })]),
   (_, scope, draft) => manager(scope).addResource(scope, draft))
-register('engines', z.tuple([]), () => hub.source.management.engines())
-register('health', z.tuple([]), () => hub.source.management.health())
+register('engines', z.tuple([]), ({ hub }) => hub.source.management.engines())
+register('health', z.tuple([]), ({ hub }) => hub.source.management.health())
 register('cancelPair', z.tuple([]), () => {
   pending?.connection.close()
   pending = undefined
 })
-register('catalog', z.tuple([id.nullable(), id.optional()]), (_, k, provider) => hub.source.catalog(k, provider))
-register('create', z.tuple([create]), async (_, input) => {
-  const source = hub.source
-  const sessionId = await source.create(input)
-  if (hub.source === source) broadcast({ kind: 'refresh' })
-  return sessionId
+register('catalog', z.tuple([id.nullable(), id.optional(), z.uuid()]), ({ hub }, k, provider) => hub.source.catalog(k, provider))
+register('create', z.tuple([create, z.uuid()]), ({ hub }, input) => hub.source.create(input))
+register('acknowledge', z.tuple([id, z.int().positive()]), ({ hub, reader, win }, k, through) => {
+  hub.channel(reader, k)
+  if (!win.isFocused() || !(hub.source instanceof Remote)) throw new Error('DENIED')
+  return hub.source.acknowledge(k, through)
 })
-register('subscribe', z.tuple([id]), (ctx, k) => hub.watch(ctx.reader, k))
-register('unsubscribe', z.tuple([id]), (ctx, k) => hub.unwatch(ctx.reader, k))
+register('subscribe', z.tuple([id]), async ({ reader, hub }, k) => {
+  directory.release(reader, hub)
+  const feed = await hub.watch(reader, k)
+  return { ...feed, sessionId: scoped(hub.source.host.scope, k) }
+})
+register('unsubscribe', z.tuple([id]), (ctx, k) => ctx.hub.unwatch(ctx.reader, k))
 register('history', z.tuple([id, id, z.boolean()]), (ctx, k, anchor, around) => {
-  hub.channel(ctx.reader, k)
-  return hub.source.history(k, anchor, around)
+  ctx.hub.channel(ctx.reader, k)
+  return ctx.hub.source.history(k, anchor, around)
 })
-register('quick', z.tuple([id]), (ctx, k) => { hub.channel(ctx.reader, k); return hub.source.quick(k) })
+register('quick', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.quick(k) })
 const modelChange = z.strictObject({
   field: z.enum(['model', 'reasoningLevel', 'serviceTier']),
   value: z.string().trim().min(1).max(256), revision: z.string().regex(/^[a-f0-9]{64}$/)
 })
 register('composer', z.tuple([id, modelChange.nullable()]), (ctx, k, change) =>
-  hub.channel(ctx.reader, k).composer(k, change))
-register('command', z.tuple([id, command]), (ctx, k, cmd) => hub.channel(ctx.reader, k).command(k, cmd))
+  ctx.hub.channel(ctx.reader, k).composer(k, change))
+register('command', z.tuple([id, command]), (ctx, k, cmd) => ctx.hub.channel(ctx.reader, k).command(k, cmd))
 register('initialPermissions', z.tuple([id, z.enum(['read-only','workspace-write','danger-full-access'])]),
-  (_, k, sandbox) => hub.source.initialPermissions(k, sandbox))
+  (ctx, k, sandbox) => ctx.hub.source.initialPermissions(k, sandbox))
 register('changeSession', z.tuple([id, z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), title: z.string().trim().min(1).max(512) }),
   z.strictObject({ action: z.literal('archive'), archived: z.boolean() })
-])]), async (_, k, change) => {
-  const source = hub.source
+])]), async (ctx, k, change) => {
+  const source = ctx.hub.source
   await source.changeSession(k, change)
-  if (source !== hub.source) throw new Error('TARGET_CHANGED')
+  const target = scoped(source.host.scope, k)
+  if (directory.resolve(source.host.scope) !== ctx.hub) throw new Error('TARGET_CHANGED')
   for (const [reader, w] of windows) {
-    if (w.key !== k) continue
+    if (w.key !== target) continue
     if (change.action === 'rename' && w.label) {
       w.label.title = change.title
-      post(reader, { kind: 'renamed', id: k, title: change.title })
+      post(reader, { kind: 'renamed', id: target, title: change.title })
     } else if (change.action === 'archive' && change.archived) w.win.close()
   }
 })
-register('inspect', z.tuple([id]), (ctx, k) => { hub.channel(ctx.reader, k); return hub.source.inspect(k) })
-register('files', z.tuple([id, z.int().nonnegative()]), (ctx, k, n) => { hub.channel(ctx.reader, k); return hub.source.files(k, n) })
-register('usage', z.tuple([id]), (ctx, k) => { hub.channel(ctx.reader, k); return hub.source.usage(k) })
-register('abilities', z.tuple([id]), (ctx, k) => { hub.channel(ctx.reader, k); return hub.source.abilities(k) })
+register('inspect', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.inspect(k) })
+register('files', z.tuple([id, z.int().nonnegative()]), (ctx, k, n) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.files(k, n) })
+register('usage', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.usage(k) })
+register('abilities', z.tuple([id]), (ctx, k) => { ctx.hub.channel(ctx.reader, k); return ctx.hub.source.abilities(k) })
 register('prepareVoice', z.tuple([id]), async (ctx, k) => {
-  const reader = hub.channel(ctx.reader, k)
+  const reader = ctx.hub.channel(ctx.reader, k)
   if (testing || !ctx.win.isFocused() || !reader.snapshot().actions.audio) throw new Error('CAPABILITY_UNSUPPORTED')
   const settings = await reader.composer(k, null)
   if (!settings.audioInput || !settings.current.model) throw new Error('MODEL_AUDIO_UNAVAILABLE')
-  if (!ctx.win.isFocused() || hub.channel(ctx.reader, k) !== reader) throw new Error('TARGET_CHANGED')
-  microphones.set(ctx.reader, { id: k, expires: Date.now() + 5000 })
+  if (!ctx.win.isFocused() || ctx.hub.channel(ctx.reader, k) !== reader) throw new Error('TARGET_CHANGED')
+  microphones.set(ctx.reader, { id: scoped(ctx.hub.source.host.scope, k), expires: Date.now() + 5000 })
   return settings.current.model
 })
 register('media', z.tuple([id, id, z.enum(['preview','image','audio']), z.int().min(0).max(7)]),
   async (ctx, k, item, kind, index) => {
-    const reader = hub.channel(ctx.reader, k)
+    const reader = ctx.hub.channel(ctx.reader, k)
     const media = await reader.media(k, item, kind, index)
-    if (hub.channel(ctx.reader, k) !== reader) throw new Error('TARGET_CHANGED')
+    if (ctx.hub.channel(ctx.reader, k) !== reader) throw new Error('TARGET_CHANGED')
     return media
   })
 register('receipt', z.tuple([id, request]), (ctx, k, req) => {
-  hub.channel(ctx.reader, k)
-  return hub.source.receipt(k, req)
+  ctx.hub.channel(ctx.reader, k)
+  return ctx.hub.source.receipt(k, req)
 })
 register('float', z.tuple([id, z.string().max(1024), key, z.string().max(512)]), (ctx, k, title, name, project) => {
-  hub.channel(ctx.reader, k)
-  const source = hub.source
+  ctx.hub.channel(ctx.reader, k)
+  const source = ctx.hub.source
   const icon = source instanceof Remote ? source.icon(project) : project === 'corptie' ? '/icon.png' : undefined
-  openWindow(k, { title, project: { id: project, name, icon } })
+  openWindow(scoped(source.host.scope, k), { title, project: { id: project, name, icon } })
 })
 register('windowAction', z.tuple([z.enum(['close','minimize','maximize','pin'])]), ({ win, key }, which) => {
   if (which === 'close') win.close()
@@ -255,14 +358,23 @@ register('theme', z.tuple([z.enum(['system','dark','light'])]), (_, theme) => {
   nativeTheme.themeSource = theme
   broadcast({ kind: 'theme', theme })
 })
-register('pair', z.tuple([z.string().max(2048)]), async (_, value) => {
-  const { invite, origin, tls } = decodeInvite(value)
-  pending?.connection.close()
-  pending = undefined
-  const connection = new Connection(origin, tls)
-  try { pending = { connection, confirm: await connection.claim(invite) } }
-  catch (e) { connection.close(); throw e }
-  return new URL(origin).host
+let importing = false
+register('pair', z.tuple([]), async ({ win, hub }) => {
+  if (importing || pending || !hub.source.host.demo) throw new Error('TARGET_CHANGED')
+  importing = true
+  try {
+    const value = await chooseInvitation(win)
+    if (!value) return null
+    if (hub !== directory.primary || win.isDestroyed()) throw new Error('TARGET_CHANGED')
+    const { invite, origin, tls } = decodeInvite(value)
+    const connection = new Connection(origin, tls)
+    try {
+      const confirm = await connection.claim(invite)
+      if (hub !== directory.primary || win.isDestroyed()) throw new Error('TARGET_CHANGED')
+      pending = { connection, confirm }
+    } catch (e) { connection.close(); throw e }
+    return new URL(origin).host
+  } finally { importing = false }
 })
 register('connect', z.tuple([]), async () => {
   const pair = pending
@@ -281,14 +393,17 @@ register('disconnect', z.tuple([]), () => {
 
 app.whenReady().then(() => {
   if (!app.isPackaged && !testing) app.dock?.setIcon(windowIcon)
-  const profile = session.fromPartition('corptie-preview')
+  if (process.platform === 'win32') nativeTheme.on('updated', () => {
+    for (const { win } of windows.values()) if (!win.isDestroyed()) win.setTitleBarOverlay(windowOverlay())
+  })
+  const profile = session.fromPartition(uiPartition)
   // No persistent grant. Only the focused app frame can consume its own
   // short-lived, one-use audio permission after a model capability check.
   const canRecord = (contents: Electron.WebContents | null) => {
     if (!contents || contents.getURL() !== home || !contents.isFocused()) return false
     const permit = microphones.get(contents.id)
     if (!permit || permit.expires < Date.now()) return false
-    try { return hub.channel(contents.id, permit.id).snapshot().actions.audio === true }
+    try { return directory.resolve(scopeOf(permit.id), !!windows.get(contents.id)?.key).channel(contents.id, rawID(permit.id)).snapshot().actions.audio === true }
     catch { return false }
   }
   profile.setPermissionCheckHandler((contents, permission, _origin, details) =>
@@ -303,14 +418,14 @@ app.whenReady().then(() => {
   profile.protocol.handle('corptie-ui', async req => {
     if (req.url === home) return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': policy } })
     const file = req.url.slice(home.length)
-    const source = hub.source
-    // Only service image requests for advertised projects on the current paired host.
-    const prefix = home + 'avatar/' + source.host.scope + '/'
-    if (source instanceof Remote && req.method === 'GET' && req.url.startsWith(prefix)) {
+    const avatar = /^avatar\/([0-9a-f-]{36})\/([^/]+)$/.exec(file)
+    if (avatar && req.method === 'GET') {
       try {
-        const key = id.parse(decodeURIComponent(req.url.slice(prefix.length)))
+        const source = directory.resolve(avatar[1], true).source
+        if (!(source instanceof Remote)) throw new Error('DENIED')
+        const key = id.parse(decodeURIComponent(avatar[2]))
         const { bytes, mime } = await source.avatar(key)
-        if (hub.source !== source) throw new Error('TARGET_CHANGED')
+        if (directory.resolve(avatar[1], true).source !== source) throw new Error('TARGET_CHANGED')
         return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': mime,
           'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } })
       } catch { return new Response('', { status: 404 }) }
@@ -324,5 +439,5 @@ app.whenReady().then(() => {
   openWindow(null)
   app.on('activate', () => openWindow(null))
 })
-app.on('before-quit', () => { hub.close(); pending?.connection.close() })
+app.on('before-quit', () => { directory.close(); pending?.connection.close() })
 app.on('window-all-closed', () => app.quit())

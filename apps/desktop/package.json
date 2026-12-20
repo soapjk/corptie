@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:desktop": "node tests/desktop.mjs",
+    "test:visual": "node --import tsx tests/visual.mjs",
     "package:win": "npm run build && node scripts/package.mjs win32 x64",
     "package:mac": "npm run build && node scripts/package.mjs darwin arm64"
   },
