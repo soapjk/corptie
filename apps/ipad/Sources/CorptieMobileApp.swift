@@ -49,7 +49,15 @@ struct CorptieMobileApp: App {
                     Color.clear
                     #endif
                 } else if runsIsolatedNativeTests {
+                    #if DEBUG && targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.environment["CORPTIE_ACCOUNT_UI_TEST"] == "1" {
+                        AccountLayoutFixture()
+                    } else {
+                        Color.clear
+                    }
+                    #else
                     Color.clear
+                    #endif
                 } else if connection.connected {
                     PadAppShell(connection: connection)
                 } else if !otherPairedHostIDs.isEmpty {
@@ -77,6 +85,79 @@ struct CorptieMobileApp: App {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+import CorptieClientSecurity
+
+// Exercise the real account and management pages without a paired device or a live account.
+private struct AccountLayoutFixture: View {
+    @State private var workspace = PadWorkspace()
+    @State private var connection: PadConnection?
+
+    var body: some View {
+        NavigationStack {
+            if let connection {
+                PadPhoneAccountPage(connection: connection, workspace: workspace)
+            } else {
+                ProgressView().task {
+                    let endpoint = try! BackendEndpoint(URL(string: "http://127.0.0.1")!)
+                    let configuration = URLSessionConfiguration.ephemeral
+                    configuration.protocolClasses = [AccountFixtureProtocol.self]
+                    let client = try! CloudDeviceClient(endpoint: endpoint, accessToken: "fixture", configuration: configuration)
+                    let identity = try! CloudDeviceIdentity(id: AccountFixtureProtocol.localID, kind: .mobile,
+                        displayName: "iPhone", privateKey: Data(repeating: 7, count: 32))
+                    let credential = CloudCredential(tokens: try! JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
+                        #"{"accessToken":"fixture","refreshToken":"fixture","tokenType":"Bearer","expiresAt":10000000000,"scope":"openid"}"#.utf8)),
+                        identity: identity)
+                    let local = DeviceCredentials(serverId: "fixture", deviceId: "local", accessToken: "",
+                                                  refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
+                    let transport = BackendTransport(endpoint: endpoint, data: { _ in throw CancellationError() },
+                                                     bytes: { _ in throw CancellationError() })
+                    let value = PadConnection(transportOverride: transport, relayFactory: { _ in throw URLError(.timedOut) },
+                        credentials: local, cloudAuthDependencies: .init(load: { _ in credential }, save: { _, _ in },
+                        refresh: { tokens, _ in tokens }, deviceClient: client), phoneScope: PadPhoneDeviceScope())
+                    value.address = "192.0.2.1"
+                    value.serverID = local.serverId
+                    value.connected = true
+                    workspace.realtimeConnected = true
+                    await value.restoreCloudConnection()
+                    connection = value
+                }
+            }
+        }
+    }
+}
+
+private final class AccountFixtureProtocol: URLProtocol, @unchecked Sendable {
+    static let localID = UUID()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        func record(_ id: UUID, _ name: String, _ kind: String = "mac") -> String {
+            """
+            {"id":"\(id)","kind":"\(kind)","displayName":"\(name)","publicKeyAlgorithm":"X25519",
+            "publicKey":"fixture","authEpoch":1,"createdAt":"2026-10-04T00:00:00Z",
+            "updatedAt":"2026-10-04T00:00:00Z","lastSeenAt":"2026-10-04T00:00:00Z"}
+            """
+        }
+        let phone = record(Self.localID, "iPhone", "mobile")
+        let body: String
+        if request.url?.path == "/v1/account" {
+            body = #"{"sub":"fixture","name":"林知夏","email":"zhixia.lin@example.test","email_verified":true,"created_at":"2026-10-04T12:00:00Z"}"#
+        } else if request.httpMethod == "POST" {
+            body = "{\"device\":\(phone)}"
+        } else {
+            let macs = (1...999).map { record(UUID(), $0 < 3 ? "Mac mini" : "Studio \($0)") }
+            body = "{\"devices\":[\(phone),\(macs.joined(separator: ","))]}"
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
+            httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+#endif
 
 private struct PadOfflineProjects: View {
     let primary: PadConnection
@@ -113,6 +194,7 @@ private struct PadOfflineProjects: View {
 
 struct PairingView: View {
     @Bindable var connection: PadConnection
+    @ObservedObject private var profile = AccountProfileStore.shared
     var addingLANHost = false
     var cloudOnly = false
     @Environment(\.dismiss) private var dismiss
@@ -159,29 +241,43 @@ struct PairingView: View {
                 }
                 if !addingLANHost {
                     Section("Corptie Cloud") {
-                        if connection.cloudSignedIn {
-                            Label(connection.cloudAccountStatus, systemImage: "person.crop.circle")
+                        if connection.cloudSignedIn && !profile.requiresProfileLogin {
                             let macs = connection.availableCloudMacs
-                            if macs.isEmpty && connection.cloudAccountState == .authenticated {
+                            if connection.accountDirectory == .registrationRequiresLogin {
+                                Text("本机登记冲突，请重新登录。").foregroundStyle(.secondary)
+                                Button("重新登录") { startCloudSignIn() }
+                                    .corptieFormRow().disabled(connection.cloudSignInPreparing || connection.busy)
+                            } else if connection.cloudAccountNeedsRecovery {
+                                Text(connection.cloudAccountStatus).foregroundStyle(.secondary)
+                            } else if connection.accountDirectory == .unavailable {
+                                Text("设备列表暂未刷新，请重试。").foregroundStyle(.secondary)
+                            } else if let message = connection.targetNotice {
+                                Text(message).foregroundStyle(.secondary)
+                            }
+                            if macs.isEmpty && connection.canSelectCloudMac {
                                 ContentUnavailableView {
                                     Label("没有可连接的 Mac", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                                 } description: {
                                     Text("请在 Mac 上登录同一账号并开启远程连接。")
                                 }
                             } else {
-                                CloudDeviceRows(macs, connected: connection.connectedCloudMacID) { mac, duplicate in
+                                CloudDeviceRows(macs) { mac, duplicate in
                                     CloudDeviceRow(device: mac, isCurrentDevice: false,
-                                        isConnected: connection.connectedCloudMacID == mac.id,
-                                        hasDuplicateName: duplicate,
-                                        busy: connection.busy,
-                                        connect: { Task { await connection.connectCloud(to: mac) } },
+                                        hasDuplicateName: duplicate, busy: connection.busy,
+                                        connect: connection.canSelectCloudMac ? { Task { await connection.connectCloud(to: mac) } } : nil,
                                         remove: { cloudRevocation = mac })
                                 }
                             }
-                            Button("刷新设备列表", systemImage: "arrow.clockwise") {
-                                Task { await connection.refreshCloudDevices() }
+                            if connection.cloudAccountNeedsRecovery {
+                                if connection.cloudAccountState != .restoring {
+                                    Button("重试验证") { Task { await connection.retryCloudRestore() } }
+                                        .corptieFormRow().disabled(connection.busy)
+                                }
+                            } else {
+                                Button("刷新设备列表", systemImage: "arrow.clockwise") {
+                                    Task { await connection.refreshCloudDevices() }
+                                }.corptieFormRow().disabled(connection.busy)
                             }
-                            .corptieFormRow()
                             let mobileDevices = connection.cloudDevices.filter { $0.kind == .mobile && $0.revokedAt == nil }
                             if !mobileDevices.isEmpty {
                                 CloudDeviceRows(mobileDevices, current: connection.cloudCurrentDeviceID) { device, duplicate in
@@ -202,7 +298,9 @@ struct PairingView: View {
                             }
                             .corptieFormRow()
                         } else {
-                            if connection.cloudAccountState == .reauthenticationRequired {
+                            if profile.requiresProfileLogin {
+                                Text("登录已失效，请重新登录")
+                            } else if connection.cloudAccountState == .reauthenticationRequired {
                                 Text(connection.cloudAccountStatus)
                             }
                             Button("登录 Corptie Cloud", systemImage: "person.crop.circle") { startCloudSignIn() }
@@ -252,7 +350,7 @@ struct PairingView: View {
                                     }
                                     let offline = connection.serverID == id && connection.lanRouteUnreachable
                                     ConnectedDeviceRow(address, status: offline ? "已离线" : "已配对", route: .lan,
-                                                       state: offline ? .offline : .unknown, connect: connect) {
+                                                       state: offline ? .offline : nil, connect: connect) {
                                         Button("连接", action: connect)
                                     }
                                 }

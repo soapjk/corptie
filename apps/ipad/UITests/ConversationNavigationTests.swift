@@ -3,6 +3,55 @@ import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
+    func testAccountDirectoryAndSecurityRows() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["CORPTIE_NATIVE_LAYOUT_TESTS"] = "1"
+        app.launchEnvironment["CORPTIE_ACCOUNT_UI_TEST"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        app.launch()
+        let scope = app.buttons["account.cloud.scope"]
+        let password = app.buttons["account.password.recover"]
+        XCTAssertTrue(scope.waitForExistence(timeout: 30))
+        XCTAssertTrue(password.exists)
+        XCTAssertGreaterThanOrEqual(scope.frame.height, 44)
+        XCTAssertLessThan(scope.frame.height, 80)
+        XCTAssertLessThan(password.frame.minY - scope.frame.maxY, 12)
+        XCTAssertLessThan(password.frame.height, 80)
+        XCTAssertTrue(app.staticTexts["当前连接 · 局域网"].exists)
+        capture("account")
+        scope.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        let done = app.buttons["知道了"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        let manage = app.buttons["account.devices.manage"]
+        if !manage.isHittable { app.swipeUp() }
+        XCTAssertTrue(manage.isHittable)
+        manage.tap()
+        let name = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Mac mini")).firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        let group = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "2 条同名登记")).firstMatch
+        XCTAssertTrue(group.exists)
+        group.tap()
+        let records = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "管理设备 Mac mini · "))
+        XCTAssertTrue(records.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(records.count, 2)
+        XCTAssertFalse(app.buttons["管理设备 iPhone"].exists)
+        capture("devices")
+        app.swipeUp()
+        app.swipeUp()
+        app.swipeDown()
+        capture("devices-scroll")
+    }
+
+    @MainActor
     private func compactBack(in app: XCUIApplication) throws -> XCUIElement {
         if UIDevice.current.userInterfaceIdiom == .phone {
             let back = app.navigationBars.firstMatch.buttons.firstMatch

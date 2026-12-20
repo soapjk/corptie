@@ -139,6 +139,7 @@ struct ClientDevicesSettingsView: View {
     @State private var message: String?
     @State private var confirmation: Action?
     @StateObject private var cloud = CloudRemoteAccessController.shared
+    @ObservedObject private var accountProfile = AccountProfileStore.shared
     @State private var cloudRevocation: CloudDevice?
     @State private var deletion: ClientDeviceInventory.Device?
     private struct Action: Identifiable {
@@ -493,23 +494,36 @@ struct ClientDevicesSettingsView: View {
     }
 
     private var cloudDevices: some View {
-        Section("Cloud 设备") {
-            HStack {
-                Text(cloud.status).font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                if cloud.busy || cloud.restoring { ProgressView().controlSize(.small) }
-                Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
-                    .buttonStyle(.corptieAction)
-                    .disabled(cloud.busy || cloud.restoring)
-            }
-            let activeDevices = cloud.devices.filter { $0.revokedAt == nil }
-            if activeDevices.isEmpty {
-                Text("暂无已注册设备").foregroundStyle(.secondary)
+        let directory = cloud.accountDeviceDirectory
+        return Section {
+            if accountProfile.requiresProfileLogin || cloud.needsLogin {
+                Button("登录已失效，前往我的账号") { AppTabRouter.shared.openAccount() }.corptieFormRow()
             } else {
-                CloudDeviceRows(activeDevices, current: cloud.currentDeviceID) { device, duplicate in
+                HStack {
+                    if let message = cloud.accountDirectory.message(hasRecords: directory.registrationCount > 0) {
+                        Text(message).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if cloud.accountDirectory == .registrationRequiresLogin {
+                        Button("重新登录") { AppTabRouter.shared.openAccount() }.buttonStyle(.corptieAction)
+                    }
+                    Spacer()
+                    if cloud.busy || cloud.restoring { ProgressView().controlSize(.small) }
+                    Button("刷新设备") { Task { await cloud.refreshDeviceDirectory() } }
+                        .buttonStyle(.corptieAction)
+                        .disabled(cloud.busy || cloud.restoring)
+                }
+                CloudDeviceRows(directory) { device, duplicate in
                     CloudDeviceRow(device: device, isCurrentDevice: device.id == cloud.currentDeviceID,
                         hasDuplicateName: duplicate, busy: cloud.busy || cloud.restoring,
                         remove: { cloudRevocation = device })
+                }
+            }
+        } header: {
+            HStack {
+                Text("账号设备")
+                if !accountProfile.requiresProfileLogin && !cloud.needsLogin &&
+                    (directory.registrationCount > 0 || cloud.accountDirectory == .ready) {
+                    Text("\(directory.registrationCount) 条登记").foregroundStyle(.secondary)
                 }
             }
         }

@@ -96,7 +96,7 @@ private struct DesktopAccountPage: View {
 
     var body: some View {
         CorptieAccountView(signedIn: cloud.signedIn, busy: cloud.busy || cloud.restoring,
-            devices: cloud.devices, currentDeviceID: cloud.currentDeviceID, connectedDeviceID: nil,
+            directory: cloud.accountDeviceDirectory,
             signIn: { Task { await cloud.signIn() } },
             signOut: { Task { await cloud.signOut() } },
             manageDevices: manageDevices,

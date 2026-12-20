@@ -73,8 +73,8 @@ struct AccountProfileStoreTests {
             return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
         }
         for (width, scheme) in [(CGFloat(790), ColorScheme.light), (CGFloat(450), .dark)] {
-            let page = CorptieAccountView(signedIn: true, busy: false, devices: devices,
-                currentDeviceID: devices[0].id, connectedDeviceID: nil, signIn: {}, signOut: {},
+            let page = CorptieAccountView(signedIn: true, busy: false,
+                directory: .prepare(devices, current: devices[0].id, preferred: nil), signIn: {}, signOut: {},
                 manageDevices: {}, store: store).environment(\.colorScheme, scheme)
             let host = NSHostingView(rootView: page)
             host.sizingOptions = []
