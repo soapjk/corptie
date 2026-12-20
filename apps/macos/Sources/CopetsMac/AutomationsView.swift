@@ -143,8 +143,7 @@ struct AutomationsView: View {
         .mainWindowPageHeader { pageHeader }
         .mainSidebar(.automations, configuration: MainSidebarConfiguration(
             placeholder: L10n("搜索自动化名称、消息或会话"), identifier: "automations.search", text: $searchText,
-            primary: AnyView(createButton), tools: AnyView(refreshButton),
-            deviceFilter: AnyView(ConsoleDeviceFilter(directory: directory, loadProjects: false))
+            primary: AnyView(createButton), tools: AnyView(refreshButton)
         )) { categoryList }
         .safeAreaInset(edge: .bottom) {
             if coverage.local, let error = scheduling.automationsError {

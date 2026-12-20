@@ -14,7 +14,7 @@ final class MainSidebar: ObservableObject {
     private let defaults: UserDefaults
     @Published private(set) var collapsed: Bool
     // Keep the fixed window controls outside the sliding pane. The menu can
-    // occupy the same space as the device filter only after the pane leaves.
+    // occupy the titlebar controls' space only after the pane leaves.
     @Published private(set) var animationTarget: Bool?
     var requestedCollapse: Bool { animationTarget ?? collapsed }
     var showsTabMenu: Bool { collapsed && animationTarget == nil }
@@ -64,10 +64,36 @@ struct MainWindowNavigationRail: View {
     static let bottomInset: CGFloat = 12
     static let clearance = height + bottomInset + 6
     @Binding var selection: AppTab
+    var deviceFilter: ConsoleDeviceFilter?
     @Namespace private var tabHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        HStack(spacing: 10) {
+            tabs
+                .frame(height: Self.height)
+                .background { surface }
+            if let deviceFilter {
+                deviceFilter.background { surface }
+            }
+        }
+        .frame(maxWidth: 320)
+        .padding(.horizontal, 14)
+        .padding(.bottom, Self.bottomInset)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("navigation-rail")
+    }
+
+    // On the square device button the same capsule draws a circle.
+    private var surface: some View {
+        Color.clear
+            .modifier(SessionSidebarFunctionBarGlassModifier(regular: true))
+            .overlay { Capsule().fill(WorkbenchStyle.sidebarColor.opacity(0.82)) }
+            .overlay { Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
+            .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+    }
+
+    private var tabs: some View {
         HStack(spacing: 3) {
             ForEach(AppTab.allCases) { tab in
                 Button {
@@ -94,19 +120,8 @@ struct MainWindowNavigationRail: View {
         }
         .animation(reduceMotion ? nil : SidebarMotion.glide, value: selection)
         .padding(.horizontal, 6)
-        .frame(maxWidth: 320)
-        .frame(height: Self.height)
-        .background {
-            Color.clear
-                .modifier(SessionSidebarFunctionBarGlassModifier(regular: true))
-                .overlay { Capsule().fill(WorkbenchStyle.sidebarColor.opacity(0.82)) }
-                .overlay { Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
-                .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, Self.bottomInset)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("navigation-rail")
+        .accessibilityAddTraits(.isTabBar)
     }
 }
 

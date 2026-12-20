@@ -56,7 +56,7 @@ struct PadAppShell: View {
     }
 
     private var appContent: some View {
-        GeometryReader { _ in
+        GeometryReader { geometry in
         HStack(spacing: 0) {
             if usesNavigationRail {
                 PadNavigationRail(
@@ -78,7 +78,7 @@ struct PadAppShell: View {
                         }
                     }
                 } else {
-                    phoneTabs
+                    phoneTabs(bottomSafeArea: geometry.safeAreaInsets.bottom)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -149,14 +149,15 @@ struct PadAppShell: View {
         }
     }
 
-    private var phoneTabs: some View {
+    private func phoneTabs(bottomSafeArea: CGFloat) -> some View {
         PadPhoneTabs(navigation: navigation, visibleTabs: tabPreferences.visibleTabs,
                      selection: navigation.selection, secondaryTab: navigation.secondaryTab, page: tabPage)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: tab == .workspace || keyboardViewport.isVisible ? .vertical : .top)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if tab != .workspace {
-                PadPhoneBottomBar(navigation: navigation, preferences: tabPreferences, connection: connection)
+                PadPhoneBottomBar(navigation: navigation, preferences: tabPreferences, connection: connection,
+                                  bottomSafeArea: bottomSafeArea)
             }
         }
     }
@@ -477,8 +478,10 @@ private struct PadResidentTabPage: View {
         case .workspace:
             WorkspaceView(connection: connection, workspace: workspace,
                 compactOpenSessionRequest: navigation.compactOpenSessionRequest,
-                phoneBar: usesRail ? nil : PadPhoneBottomBar(navigation: navigation, preferences: preferences,
-                                                           connection: connection),
+                phoneBar: usesRail ? nil : { bottomSafeArea in
+                    PadPhoneBottomBar(navigation: navigation, preferences: preferences, connection: connection,
+                                      bottomSafeArea: bottomSafeArea)
+                },
                 onOpenWorktrees: { open(.worktrees) },
                 openAutomation: { id, preview in
                     if let destination = controls.selectAutomation(id: id, preview: preview) { open(destination) }
@@ -543,7 +546,8 @@ struct PadPhoneDeviceButton: View {
             }
             GlobalDeviceSelector(devices: options, selection: Binding(
                 get: { scope.selection.ids }, set: { connection.selectWorkspaceDevices($0) }
-            ), compact: false)
+            ), diameter: PadPhoneBottomBar.height)
+            .padGlassSurface(in: Circle(), interactive: true)
             .accessibilityIdentifier("phone-device-selector")
         }
     }
@@ -552,21 +556,25 @@ struct PadPhoneDeviceButton: View {
 /// The workbench owns its bottom controls so the native push moves them with
 /// the list. Other tabs keep their bar outside their own navigation stacks.
 struct PadPhoneBottomBar: View {
+    static let height: CGFloat = 60
     fileprivate let navigation: PadMobileNavigation
     let preferences: PadTabPreferences
     let connection: PadConnection
+    let bottomSafeArea: CGFloat
 
     var body: some View {
         let hidden = navigation.keyboardViewport.isVisible
-        HStack(spacing: 8) {
-            PadPhoneTabBar(navigation: navigation, tabs: preferences.visibleTabs, selection: navigation.selection)
-                .frame(maxWidth: .infinity)
-            PadPhoneDeviceButton(connection: connection)
-                .fixedSize()
-                .padGlassSurface(in: Circle(), interactive: true)
+        let tabs = preferences.visibleTabs
+        PlatformNavigationGlassContainer {
+            HStack(spacing: 10) {
+                PadPhoneTabBar(navigation: navigation, tabs: tabs)
+                PadPhoneDeviceButton(connection: connection)
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        // Include the overlap in the inset so the list and resume button move with the bar.
+        .padding(.bottom, bottomSafeArea == 0 ? 4 : -PadPhoneNavigationLayout.bottomOverlap(safeArea: bottomSafeArea))
         .fixedSize(horizontal: false, vertical: true)
         // Keep the device selector alive while its search field owns the keyboard.
         .frame(height: hidden ? 0 : nil)
@@ -576,53 +584,51 @@ struct PadPhoneBottomBar: View {
     }
 }
 
-/// A standalone native tab bar can share one layout row with a non-tab button.
-/// The resident controller below owns the pages but never draws a second bar.
-private struct PadPhoneTabBar: UIViewRepresentable {
+/// The glass capsule and the device button share their visible bounds. A
+/// standalone UITabBar also includes system margins in its reported size.
+private struct PadPhoneTabBar: View {
     let navigation: PadMobileNavigation
     let tabs: [PadTab]
-    let selection: PadTab
+    @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    func makeCoordinator() -> Coordinator { Coordinator(navigation: navigation) }
-
-    func makeUIView(context: Context) -> UITabBar {
-        let bar = UITabBar()
-        bar.delegate = context.coordinator
-        bar.tintColor = .label
-        bar.itemPositioning = .fill
-        bar.accessibilityIdentifier = "phone-tab-bar"
-        return bar
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITabBar, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite else { return nil }
-        let size = uiView.sizeThatFits(CGSize(width: width, height: 56))
-        return CGSize(width: width, height: max(56, size.height))
-    }
-
-    func updateUIView(_ bar: UITabBar, context: Context) {
-        if context.coordinator.tabs != tabs {
-            context.coordinator.tabs = tabs
-            bar.setItems(tabs.map { tab in
-                let item = UITabBarItem(title: tab.title, image: UIImage(systemName: tab.symbol), tag: tab.rawValue)
-                item.accessibilityIdentifier = "tab-\(tab.rawValue)"
-                return item
-            }, animated: false)
+    var body: some View {
+        let selected = tabs.contains(navigation.selection) ? navigation.selection : .workspace
+        HStack(spacing: 0) {
+            ForEach(tabs) { tab in
+                Button {
+                    if navigation.selection != tab { navigation.selection = tab }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: 19, weight: .medium))
+                            .frame(height: 23)
+                        Text(tab.title)
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(tab == selected ? Color.primary : .secondary)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        if tab == selected {
+                            PlatformTabSelectionIndicator(namespace: highlight)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.corptieContainer)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(tab == selected ? .isSelected : [])
+                .accessibilityIdentifier("tab-\(tab.rawValue)")
+            }
         }
-        let selected = tabs.contains(selection) ? selection : .workspace
-        if bar.selectedItem?.tag != selected.rawValue {
-            bar.selectedItem = bar.items?.first { $0.tag == selected.rawValue }
-        }
-    }
-
-    @MainActor final class Coordinator: NSObject, UITabBarDelegate {
-        let navigation: PadMobileNavigation
-        var tabs: [PadTab] = []
-        init(navigation: PadMobileNavigation) { self.navigation = navigation }
-        func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
-            guard let tab = PadTab(rawValue: item.tag), tabs.contains(tab), navigation.selection != tab else { return }
-            navigation.selection = tab
-        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
+        .padding(4)
+        .frame(height: PadPhoneBottomBar.height)
+        .padGlassSurface(in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
+        .accessibilityIdentifier("phone-tab-bar")
     }
 }
 

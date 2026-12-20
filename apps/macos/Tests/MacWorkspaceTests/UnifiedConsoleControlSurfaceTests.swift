@@ -492,7 +492,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(source.contains("primary: AnyView(outlineCreationMenu)"))
         #expect(controls.contains("SidebarEditor(field: search"))
         #expect(controls.contains("project-outline-search-toggle"))
-        #expect(controls.contains("configuration?.deviceFilter"))
+        #expect(controls.contains("configuration?.loadsDeviceProjects"))
         #expect(controls.contains("if tab != .console || showsSearch {"))
         #expect(controls.contains("configuration?.primary?.fixedSize()"))
         #expect(!controls.contains("configuration?.primary?.padding"))
@@ -556,18 +556,9 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleHeaderKeepsAccountDevicesSearchOptionsAndCreateOnOneLine() async throws {
+    func consoleHeaderKeepsAccountSearchOptionsAndCreateOnOneLine() async throws {
         _ = NSApplication.shared
-        let devices = DesktopProjectDirectory()
-        let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
-            data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        for index in 1...3 {
-            let remote = ClientSharedHost(hostId: UUID(), name: "Build server \(index)", scope: "workspace", principalId: UUID())
-            _ = try devices.insert(.init(host: .shared(remote), transport: try base.workspaceTransport(to: remote),
-                                         id: "demo", name: "Demo"))
-        }
-        var configuration = UnifiedConsoleView().sidebarConfiguration
-        configuration.deviceFilter = AnyView(ConsoleDeviceFilter(directory: devices))
+        let configuration = UnifiedConsoleView().sidebarConfiguration
         let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
             configuration: configuration, search: NSTextField())
             .environment(\.accessibilityEnabled, true))
@@ -622,17 +613,15 @@ struct UnifiedConsoleControlSurfaceTests {
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             let account = try #require(frames["project-outline-account"])
             #expect(account.minX >= row.minX + MainSidebar.shared.controls.inset - 1)
-            let device = try #require(frames["project-outline-devices"])
-            #expect(device.height == 28 && device.width <= 100)
-            #expect(account.width >= 20 && account.maxX <= device.minX)
+            #expect(frames["project-outline-devices"] == nil)
             let search = try #require(frames["project-outline-search-toggle"])
-            #expect(device.width > 20 && device.maxX <= search.minX)
+            #expect(account.width >= 20 && account.maxX <= search.minX)
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
             #expect(search.maxX <= options.minX && options.maxX <= create.minX)
             #expect(create.maxX <= row.maxX)
             #expect(create.width >= 28 && create.height == 28)
-            for frame in [account, device, options, create] {
+            for frame in [account, options, create] {
                 #expect(abs(frame.midY - search.midY) < 1)
             }
         }

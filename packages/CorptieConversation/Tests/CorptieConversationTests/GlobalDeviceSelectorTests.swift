@@ -23,7 +23,7 @@ struct GlobalDeviceSelectorTests {
         #expect(GlobalDeviceSelector.toggling("b", in: selected, devices: devices) == nil)
         #expect(GlobalDeviceSelector.toggling("c", in: ["c"], devices: devices) == nil)
         #expect(GlobalDeviceSelector.toggling("a", in: ["b", "offline"], devices: devices) == ["a", "b", "offline"])
-        #expect(GlobalDeviceSelector.preview(devices, selection: nil).map(\.id) == ["local", "a", "b"])
+        #expect(GlobalDeviceSelector.preview(devices, selection: nil).isEmpty)
         #expect(GlobalDeviceSelector.preview(devices, selection: ["b", "c"]).map(\.id) == ["b", "c"])
         #expect(GlobalDeviceSelector.preview([], selection: ["offline"]).isEmpty)
     }
@@ -31,15 +31,14 @@ struct GlobalDeviceSelectorTests {
     @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
         for options in [[], Array(devices.prefix(1)), devices] {
             for scheme in [ColorScheme.light, .dark] {
-                for compact in [true, false] {
-                    let button = GlobalDeviceSelector(devices: options, selection: .constant(nil), compact: compact)
+                for diameter: CGFloat in [46, 60] {
+                    let ids = options.isEmpty ? nil : Set(options.map(\.id))
+                    let button = GlobalDeviceSelector(devices: options, selection: .constant(ids), diameter: diameter)
                         .environment(\.colorScheme, scheme)
                     let renderer = ImageRenderer(content: button)
                     renderer.scale = 1
                     let image = try #require(renderer.cgImage)
-                    #expect(image.height == (compact ? 28 : 44))
-                    if compact { #expect(image.width <= 100) }
-                    else { #expect(image.width == 44) }
+                    #expect(image.width == Int(diameter) && image.height == Int(diameter))
                 }
             }
         }
@@ -67,7 +66,7 @@ struct GlobalDeviceSelectorTests {
         _ = AccountIdentityLabel(signedIn: false, style: .phoneWorkbench)
         _ = AccountIdentityLabel(signedIn: true, style: .desktopWorkbench, needsLogin: true)
         _ = AccountIdentityLabel(signedIn: false, style: .settings)
-        _ = GlobalDeviceSelector(devices: devices, selection: .constant(["local"]), compact: false, refresh: {})
+        _ = GlobalDeviceSelector(devices: devices, selection: .constant(["local"]), diameter: 46, refresh: {})
         _ = CorptieAccountView(signedIn: true, busy: false, devices: [], currentDeviceID: UUID(),
             connectedDeviceID: nil, signIn: {}, signOut: {}, manageDevices: {})
         _ = CorptieAccountView(signedIn: false, busy: true, devices: [], currentDeviceID: nil,

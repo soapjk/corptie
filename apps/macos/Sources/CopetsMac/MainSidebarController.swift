@@ -10,7 +10,7 @@ struct MainSidebarConfiguration {
     var primary: AnyView?
     var tools: AnyView?
     var searchLabel: String?
-    var deviceFilter: AnyView?
+    var loadsDeviceProjects = false
 }
 
 @MainActor
@@ -190,7 +190,10 @@ private struct MainSidebarFrame: View {
                 .overlay(alignment: .bottom) {
                     MainWindowNavigationRail(selection: Binding(get: { tab }, set: {
                         AppTabRouter.shared.selectFromNavigationRail($0)
-                    }))
+                    }), deviceFilter: ConsoleDeviceFilter(
+                        directory: AppStateStore.shared.deviceProjects,
+                        loadProjects: configuration?.loadsDeviceProjects ?? false
+                    ))
                 }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -239,7 +242,6 @@ struct MainSidebarHeader: View {
                 if tab == .console {
                     DesktopAccountButton()
                         .frame(minWidth: 26)
-                    configuration?.deviceFilter?.fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                     Button {
                         if showsSearch { closeSearch() } else { searching = true }
@@ -262,7 +264,6 @@ struct MainSidebarHeader: View {
                 } else {
                     Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
                         .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
-                    configuration?.deviceFilter?.fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                     configuration?.primary
                 }

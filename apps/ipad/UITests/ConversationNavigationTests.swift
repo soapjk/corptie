@@ -65,7 +65,8 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertTrue(selector.isHittable)
         XCTAssertTrue((2...5).contains(bar.buttons.count))
         XCTAssertLessThanOrEqual(bar.frame.maxX, selector.frame.minX)
-        XCTAssertEqual(bar.frame.midY, selector.frame.midY, accuracy: 2)
+        XCTAssertEqual(bar.frame.minY, selector.frame.minY, accuracy: 1)
+        XCTAssertEqual(bar.frame.maxY, selector.frame.maxY, accuracy: 1)
         XCTAssertFalse(bar.descendants(matching: .any)["phone-device-selector"].firstMatch.exists)
         let outline = app.scrollViews["project-outline-scroll"]
         XCTAssertTrue(outline.waitForExistence(timeout: 3))
