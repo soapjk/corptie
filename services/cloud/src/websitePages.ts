@@ -56,7 +56,66 @@ export function renderDownloadPage(catalog: DownloadCatalog): string {
 }
 
 export function renderAccountPage(): string {
-  return layout(`<main id="main" class="wrap narrow" data-account-page><section><p class="eyebrow">Corptie Cloud</p><h1 class="account-title">我的账号</h1><p class="lead">查看账号资料与已登记设备。</p><noscript><p>此页需要 JavaScript 才能检查登录状态并加载你的账号资料。</p><a href="/auth/sign-in">前往登录</a></noscript><p class="status" data-account-status role="status" aria-live="polite">正在检查登录状态…</p><button type="button" data-retry hidden>重新加载账号</button></section><div data-profile hidden><section class="panel" aria-labelledby="profile-title"><h2 id="profile-title">基本资料</h2><dl><dt>姓名</dt><dd data-name></dd><dt>邮箱</dt><dd data-email></dd><dt>邮箱验证</dt><dd data-verified></dd><dt>注册时间</dt><dd data-created></dd></dl><div class="actions"><a href="/auth/recover">找回账号或重置密码</a><button type="button" data-sign-out disabled>退出登录</button></div></section><section class="panel" aria-labelledby="devices-title"><h2 id="devices-title">已登记设备</h2><p class="muted">登记信息不代表设备当前在线。连接状态请以客户端为准。</p><p class="status" data-device-status role="status" aria-live="polite"></p><ul class="devices" data-devices></ul><button type="button" data-device-retry hidden>重新加载设备</button></section></div></main>`, "account");
+  return layout(`<main id="main" class="wrap narrow" data-account-page>
+    <svg width="0" height="0" aria-hidden="true" class="account-symbols">
+      <defs>
+        <linearGradient id="metal"><stop stop-color="#64686b"/><stop offset=".08" stop-color="#c3c5c5"/><stop offset=".5" stop-color="#edf0f0"/><stop offset=".91" stop-color="#d6d9dc"/><stop offset="1" stop-color="#61656c"/></linearGradient>
+        <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a5c8dd"/><stop offset=".55" stop-color="#e9e6d0"/><stop offset="1" stop-color="#dc9476"/></linearGradient>
+        <symbol id="wall" viewBox="0 0 40 24" preserveAspectRatio="none"><path fill="url(#sky)" d="M0 0H40V24H0Z"/><path fill="#f7c199" d="M0 11 20 5 40 19V24H0Z"/><path fill="#6392b2" d="M0 13 9 11l7 2 4-1 8 1 12-7v18H0Z"/><path fill="#35587c" d="m0 7 14 6 4 3 11 2 11-4v10H0Z"/><path fill="#193149" d="m0 15 11 4 10 2 10-3 9-5v11H0Z"/></symbol>
+      </defs>
+    </svg>
+    <template data-icon-mac><svg role="img" aria-label="Mac" viewBox="0 0 48 36" width="42" height="32"><rect x="4.8" y="3.8" width="38.4" height="26" rx="2.5" fill="#262729" stroke="#96999b" stroke-width=".9"/><use href="#wall" x="6.35" y="5.4" width="35.3" height="22.35"/><rect x="21" y="5" width="6" height="1.4" rx=".6" fill="#14181b"/><path d="M.8 29h46.4q0 3-5 3H5.8q-5 0-5-3Z" fill="url(#metal)" stroke="#73757a" stroke-width=".55"/><path fill="#949697" d="M19 29h10l-1 1h-8Z"/></svg></template>
+    <template data-icon-phone><svg role="img" aria-label="手机" viewBox="0 0 48 36" width="42" height="32"><rect x="15.8" y=".9" width="16.4" height="34" rx="4.1" fill="#17191b" stroke="#85868a" stroke-width=".8"/><rect x="17.1" y="2.35" width="13.8" height="31" rx="2.7" fill="#f3c297"/><path d="M17.1 12Q30 19 30.9 4v19q-11 5-13.8-1Z" fill="#d57956"/><path d="M17.1 15q4 8 13.8 1v14q0 3.4-3 3.4h-7.8q-3 0-3-3Z" fill="#92b3c4"/><path d="M17.1 24q10 5 13.8-4v10q0 3.4-3 3.4h-7.8q-3 0-3-3Z" fill="#2e4d6a"/><rect x="21" y="3.5" width="6" height="1.7" rx="1" fill="#191a1d"/></svg></template>
+    <template data-icon-tablet><svg role="img" aria-label="平板电脑" viewBox="0 0 48 36" width="42" height="32"><rect x="10.7" y=".95" width="26.6" height="34.1" rx="3" fill="#161718" stroke="#878a90" stroke-width=".8"/><rect x="12.55" y="2.8" width="22.9" height="30.4" rx="1.55" fill="#cee2eb"/><path d="M12.6 5q20-4 22.8 15V31q0 2-1.6 2H14q-1.4 0-1.4-2Z" fill="#83a5ce"/><path d="M12.6 13q15-2 22.8 11v7q0 2-1.6 2H14q-1.4 0-1.4-2Z" fill="#3d5a94"/><path d="M12.6 19q18 0 22.8 12 0 2-1.6 2H14q-1.4 0-1.4-2Z" fill="#23355d"/></svg></template>
+    <template data-icon-mobile><svg class="account-icon" role="img" aria-label="移动设备" viewBox="0 0 24 24" width="42" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="12.6" y="7" width="8.7" height="15" rx="1.8"/><path d="M10 20H4q-2 0-2-2V4q0-2 2-2h11q2 0 2 2m-.9 15.2h1.8"/></svg></template>
+    <div class="account-row"><h1 class="account-title">我的账号</h1><button data-refresh hidden aria-label="刷新资料" title="刷新资料"><svg class="account-icon" aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19.8 9a8 8 0 1 0 .2 6.3M20 3.6v6h-5.9"/></svg></button></div>
+    <noscript>此页需要 JavaScript 才能检查登录状态并加载账号资料。<a href="/auth/sign-in">前往登录</a></noscript>
+    <p class="status" data-account-status role="status" aria-live="polite">正在检查登录状态…</p>
+    <button type="button" data-retry hidden>重试</button>
+    <a href="/auth/sign-in" data-login hidden>重新登录</a>
+    <div data-profile hidden>
+      <section class="panel account-row account-hero" aria-label="个人资料">
+        <span class="portrait" aria-hidden="true"><img data-avatar hidden alt=""><span data-initial></span></span>
+        <div><h2 data-name></h2><span data-email></span> <span data-verified></span></div>
+        <button class="primary" data-edit><svg class="account-icon" aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 4.5 5 16.6 3.5 21 8 19.7 20.2 7.6C23.1 4.8 19.9 1.6 17 4.5Zm-2.2 2.2 3.3 3.2"/></svg>编辑资料</button>
+      </section>
+      <section aria-labelledby="security-title"><h2 id="security-title">账号与安全</h2>
+        <dl class="panel">
+          <dt><svg class="account-icon" aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 19a5 5 0 0 1-.9-9.9A6.3 6.3 0 0 1 18.4 10a4.5 4.5 0 0 1-.6 9H7Z"/></svg>云端资料</dt><dd><button data-scope>查看保管范围<span aria-hidden="true"> ›</span></button></dd>
+          <dt><svg class="account-icon" aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4.7" y="10" width="14.6" height="11" rx="2.5"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 15v1.5"/></svg>登录密码</dt><dd><a href="/auth/recover">重置密码<span aria-hidden="true"> ↗</span></a></dd>
+          <dt data-date-label><svg class="account-icon" aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M7.5 2.5v4m9-4v4M3 10h18M7.8 14H8m4 0h.2m4 0h.2m-8.6 3.6H8m4 0h.2"/></svg>注册时间</dt><dd data-created></dd>
+        </dl>
+      </section>
+      <section aria-labelledby="devices-title">
+        <div class="account-row"><h2 id="devices-title">账号设备 <span data-count></span></h2><button data-manage hidden>管理设备 ›</button></div>
+        <p class="status" data-device-status role="status" aria-live="polite"></p>
+        <ul class="panel devices" data-devices hidden></ul>
+        <button type="button" data-device-retry hidden>重试</button>
+        <p class="tag" data-device-hint hidden></p>
+      </section>
+      <button data-sign-out disabled><svg class="account-icon" aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H5q-2 0-2 2v12q0 2 2 2h6M9 12h13m-5-5 5 5-5 5"/></svg>退出登录</button>
+    </div>
+    <dialog aria-labelledby="scope-title" data-scope-dialog>
+      <h2 id="scope-title">云端保管范围</h2>
+      <h3>个人资料</h3><p>显示名和头像。使用同一账号登录后，各设备都会显示这份资料。</p>
+      <h3>账号与安全</h3><p>账号标识、登录邮箱、验证状态和注册时间。密码由登录服务单独管理。</p>
+      <h3>设备登记</h3><p>设备名称、类型、登记时间及授权记录，可在“管理设备”中撤销。</p>
+      <p class="muted">项目文件、会话、记忆、模型服务密钥和局域网配对不随账号资料同步。</p>
+      <form method="dialog"><button class="primary">知道了</button></form>
+    </dialog>
+    <dialog aria-labelledby="edit-title" data-editor>
+      <h2 id="edit-title">编辑资料</h2>
+      <div class="account-row">
+        <span class="portrait"><img data-preview alt="头像预览" hidden><span data-placeholder></span></span>
+        <input type="file" hidden data-file accept="image/jpeg,image/png,image/webp">
+        <button data-choose>更换头像</button><button data-default>使用默认头像</button>
+      </div>
+      <label>显示名<input type="text" data-display-name required autocomplete="off"></label>
+      <p class="muted">限 1 到 100 个字符。确认保存时只上传裁剪后的头像。更改需要最近 5 分钟内验证的同一账号。</p>
+      <p data-edit-error role="alert"></p><a data-verify href="/auth/sign-in" hidden>重新登录以验证账号</a>
+      <div class="actions"><button data-cancel>取消</button><button data-save class="primary">确认保存</button></div>
+    </dialog>
+  </main>`, "account");
 }
 
 export function renderRobotsTxt(baseURL: string): string {
@@ -72,7 +131,7 @@ export function createWebsiteHandler(options: WebsiteOptions): (request: Request
   const assetsCache = options.environment === "production" ? "public, max-age=3600" : "no-store";
   const document = (path: string, title: string, description: string, body: string, account = false) => renderDocument({
     title, description, body, styles: ["/assets/theme.css", "/assets/site.css"],
-    scripts: account ? ["/assets/web-http.js", "/assets/account.js"] : [],
+    account, scripts: account ? ["/assets/web-http.js", "/assets/account.js"] : [],
     ...(account ? { noIndex: true } : { canonicalURL: options.baseURL + path }),
     assetVersion: options.version, cacheControl: account ? "no-store" : cache
   });

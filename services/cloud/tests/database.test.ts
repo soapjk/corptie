@@ -28,12 +28,14 @@ test("application schema migrates existing v1 device stores exactly once", () =>
     assert.deepEqual(
       (migrated.prepare(`SELECT version FROM cloud_schema_migrations ORDER BY version`).all() as unknown as Array<{ version: number }>)
         .map((row) => row.version),
-      [1, 2]
+      [1, 2, 3]
     );
     migrated.close();
 
     const reopened = openCloudDatabase(path);
-    assert.equal(reopened.prepare(`SELECT COUNT(*) AS count FROM cloud_schema_migrations`).get()!.count, 2);
+    assert.equal(reopened.prepare(`SELECT COUNT(*) AS count FROM cloud_schema_migrations`).get()!.count, 3);
+    assert.ok(reopened.prepare("PRAGMA table_info(cloud_devices)").all().some(row => row.name === "form_factor"));
+    assert.ok(reopened.prepare("PRAGMA table_info(cloud_account_avatars)").all().some(row => row.name === "jpeg"));
     reopened.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

@@ -55,10 +55,20 @@
 .manage-actions {margin-left:auto;flex-wrap:nowrap;gap:2px}
 .manage .settings-account,.settings-account {height:50px;contain-intrinsic-size:50px}
 .settings-account .account-avatar {width:34px;height:34px;font-size:14px}
-.account-summary .account-avatar {width:48px;height:48px;font-size:18px}
-.account-summary .account-name {flex:1 1 110px;font-size:16px}
-.account-summary .account-name small {font-size:12px}
+.account-summary .account-avatar,.account-photo .account-avatar {width:64px;height:64px;font-size:22px}
+.account-summary .account-name {flex:1 1 135px;font-size:21px;white-space:normal;overflow-wrap:anywhere;color:var(--ink)}
+.account-summary .account-name small {display:block;font-size:13px;color:var(--soft);margin-top:4px}
+.account-summary small span {display:inline-block;margin-left:8px}
+.account-summary .account-verified {color:light-dark(#196945,#7cddb3)}
 .account-summary .icon {margin-left:0}
+.account-heading,.account-photo {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.account-photo {margin:0 0 15px}
+.account-photo input[hidden] {display:none}
+.account-heading button {margin-left:auto}
+.account-security button,.account-heading button {background:none;color:var(--soft)}
+.account-security button:hover,.account-heading button:hover {background:var(--hover)}
+.account-security section {min-height:52px;padding-block:10px}
+.account-security span {font-size:13px}
 .device-actions {display:flex;align-items:center;margin:19px 0 9px;gap:8px}
 .device-actions button,.logout {background:var(--hover)}
 .logout {margin:22px 0 8px;color:var(--warn)}

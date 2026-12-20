@@ -1,6 +1,6 @@
 import Foundation
 
-/// Claims from Cloud's OpenID UserInfo response. No OAuth credentials,
+/// Cloud profile, with a read-only fallback to legacy OpenID UserInfo. No OAuth credentials,
 /// device names or model-provider identities are part of this value.
 public struct CloudAccountProfile: Decodable, Equatable, Sendable, Identifiable {
     public let id: String
@@ -8,10 +8,21 @@ public struct CloudAccountProfile: Decodable, Equatable, Sendable, Identifiable 
     public let email: String?
     public let emailVerified: Bool?
     public let picture: String?
+    public let createdAt: String?
 
     private enum CodingKeys: String, CodingKey {
         case id = "sub", name, email, picture
         case emailVerified = "email_verified"
+        case createdAt = "created_at"
+    }
+
+    public static let jpegPrefix = "data:image/jpeg;base64,"
+
+    public static func jpegData(_ value: String?) -> Data? {
+        guard let value, value.hasPrefix(jpegPrefix), value.utf8.count <= 60_023,
+              let data = Data(base64Encoded: String(value.dropFirst(jpegPrefix.count))),
+              data.starts(with: [0xff, 0xd8]), data.suffix(2).elementsEqual([0xff, 0xd9]) else { return nil }
+        return data
     }
 
     public static func pictureURL(_ value: String?) -> URL? {
@@ -24,6 +35,7 @@ public struct CloudAccountProfile: Decodable, Equatable, Sendable, Identifiable 
     /// A profile picture can be hosted outside Cloud. Never use the bearer
     /// transport or the website's cookie store for such a request.
     public func pictureData() async throws -> Data? {
+        if let jpeg = Self.jpegData(picture) { return jpeg }
         guard let url = Self.pictureURL(picture), let host = url.host else { return nil }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -47,6 +59,7 @@ public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
 
     public let id: UUID
     public let kind: Kind
+    public let formFactor: String?
     public let displayName: String
     public let publicKeyAlgorithm: String
     public let publicKey: String
@@ -60,13 +73,15 @@ public struct CloudDevice: Codable, Equatable, Identifiable, Sendable {
 public struct CloudDeviceRegistration: Encodable, Equatable, Sendable {
     public let id: UUID
     public let kind: CloudDevice.Kind
+    public let formFactor: String?
     public let displayName: String
     public let publicKeyAlgorithm: String
     public let publicKey: String
 
-    public init(id: UUID, kind: CloudDevice.Kind, displayName: String, publicKey: String) {
+    public init(id: UUID, kind: CloudDevice.Kind, displayName: String, publicKey: String, formFactor: String? = nil) {
         self.id = id
         self.kind = kind
+        self.formFactor = kind == .mobile ? formFactor : nil
         self.displayName = displayName
         self.publicKeyAlgorithm = "X25519"
         self.publicKey = publicKey
@@ -89,7 +104,17 @@ public struct CloudDeviceClient: Sendable {
     }
 
     public func accountProfile() async throws -> CloudAccountProfile {
-        var request = try transport.endpoint.request(path: ["api", "auth", "oauth2", "userinfo"])
+        do {
+            return try await readProfile(["v1", "account"])
+        } catch let error as ClientServiceFailure where error.statusCode == 404 {
+            return try await readProfile(["api", "auth", "oauth2", "userinfo"])
+        } catch ClientConnectionError.httpStatus(404) {
+            return try await readProfile(["api", "auth", "oauth2", "userinfo"])
+        }
+    }
+
+    private func readProfile(_ path: [String]) async throws -> CloudAccountProfile {
+        var request = try transport.endpoint.request(path: path)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, _) = try await transport.data(for: request)

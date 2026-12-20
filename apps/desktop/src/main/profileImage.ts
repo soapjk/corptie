@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { get } from 'node:https'
 import { isIPv4 } from 'node:net'
-import { publicPicture } from './account'
+import { publicPicture, thumbnail } from './account'
 
 export function avatarAddress(ip: string) {
   if (!isIPv4(ip)) return false
@@ -14,6 +14,7 @@ export function avatarAddress(ip: string) {
 // No cookies, redirects, authorization headers or second DNS lookup. Resolve
 // only the URL returned by Cloud, never a renderer-supplied preview URL.
 export async function profileImage(value: string): Promise<string> {
+  if (thumbnail(value)) return value
   if (!publicPicture(value)) throw new Error('INVALID_AVATAR')
   const url = new URL(value)
   if (url.port) throw new Error('INVALID_AVATAR')

@@ -1,3 +1,4 @@
+import { readProfile, updateProfile } from "./accountProfile.js";
 import { createWebsiteHandler } from "./websitePages.js";
 import { logCloudError } from "./errorDiagnostics.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -196,6 +197,26 @@ async function dispatch(
   }
 
   enforceOrigin(request, dependencies.config.trustedOrigins);
+  if (url.pathname === "/v1/account" && request.method === "GET") {
+    const bearer = request.headers.has("authorization");
+    const principal = await dependencies.resolvePrincipal(request, []);
+    if (bearer && (!principal.scopes.has("openid") || !principal.scopes.has("profile"))) {
+      throw new AuthorizationError("Profile access required");
+    }
+    return json(200, readProfile(dependencies.database, principal, !bearer || principal.scopes.has("email")));
+  }
+  if (url.pathname === "/v1/account" && request.method === "POST") {
+    // Profile scope grants read access only. Writes require a fresh interactive login.
+    if (request.headers.has("authorization") || !request.headers.has("origin") ||
+        request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+      throw new AuthorizationError("Interactive login required");
+    }
+    const principal = await dependencies.resolvePrincipal(request, []);
+    const now = dependencies.now?.() ?? new Date();
+    requireRecentAuthentication(principal.reauthenticatedAt, now);
+    const body: unknown = await request.json().catch(() => null);
+    return json(200, await updateProfile(dependencies.database, principal, body, now));
+  }
   if (url.pathname === "/v1/devices" && request.method === "GET") {
     const principal = await dependencies.resolvePrincipal(request, ["devices:read"]);
     return json(200, { devices: devices.listForAccount(principal.accountId) });

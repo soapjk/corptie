@@ -1,5 +1,6 @@
 import { loadDownloadCatalog } from "../src/downloads.js";
 import assert from "node:assert/strict";
+import sharp from "sharp";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
 import test from "node:test";
@@ -136,7 +137,7 @@ test("unverified sign-in uses a dedicated verification resend callback", async (
   }
 });
 
-test("native OAuth bearer token can register and list its Cloud device", async () => {
+test("native OAuth preserves profile scopes and separates account edits from device access", async () => {
   const reservation = createServer();
   await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
   const address = reservation.address();
@@ -175,38 +176,92 @@ test("native OAuth bearer token can register and list its Cloud device", async (
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const query = new URLSearchParams({
       client_id: "corptie-ios", redirect_uri: "corptie://oauth/callback", response_type: "code",
-      scope: "openid profile email offline_access devices:read devices:write devices:manage",
       resource: `${baseUrl}/v1`, code_challenge: challenge, code_challenge_method: "S256", state: "b".repeat(43)
     });
-    const authorization = await fetch(`${baseUrl}/api/auth/oauth2/authorize?${query}`, {
-      headers: { cookie }, redirect: "manual"
-    });
-    assert.equal(authorization.status, 200);
-    const callback = new URL((await authorization.json() as { url: string }).url);
-    assert.equal(callback.protocol, "corptie:");
-    const code = callback.searchParams.get("code");
-    assert.ok(code);
-    const token = await fetch(`${baseUrl}/api/auth/oauth2/token`, {
-      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code", client_id: "corptie-ios", code,
-        redirect_uri: "corptie://oauth/callback", code_verifier: verifier, resource: `${baseUrl}/v1`
-      })
-    });
-    assert.equal(token.status, 200);
-    const accessToken = (await token.json() as { access_token: string }).access_token;
-    assert.ok(accessToken);
+    async function authorize(scope: string) {
+      query.set("scope", scope);
+      const authorization = await fetch(`${baseUrl}/api/auth/oauth2/authorize?${query}`, {
+        headers: { cookie }, redirect: "manual"
+      });
+      assert.equal(authorization.status, 200);
+      const callback = new URL((await authorization.json() as { url: string }).url);
+      assert.equal(callback.protocol, "corptie:");
+      const code = callback.searchParams.get("code");
+      assert.ok(code);
+      const token = await fetch(`${baseUrl}/api/auth/oauth2/token`, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code", client_id: "corptie-ios", code,
+          redirect_uri: "corptie://oauth/callback", code_verifier: verifier, resource: `${baseUrl}/v1`
+        })
+      });
+      assert.equal(token.status, 200);
+      const accessToken = (await token.json() as { access_token: string }).access_token;
+      assert.ok(accessToken);
+      return accessToken;
+    }
+    const accessToken = await authorize("openid profile email offline_access devices:read devices:write devices:manage");
     const claims = JSON.parse(Buffer.from(accessToken.split(".")[1]!, "base64url").toString("utf8")) as {
       aud: string[]; iss: string; sid: string; scope: string;
     };
     assert.ok(claims.aud.includes(`${baseUrl}/v1`));
     assert.equal(claims.iss, `${baseUrl}/api/auth`);
     assert.ok(claims.sid);
+    for (const scope of ["openid", "profile", "email"]) assert.ok(claims.scope.split(" ").includes(scope));
     await cloudAuth.resolvePrincipal(new Request(`${baseUrl}/v1/devices`, {
       headers: { authorization: `Bearer ${accessToken}` }
     }), ["devices:write"]);
+    const authHeaders = { authorization: `Bearer ${accessToken}` };
+    const accountUrl = baseUrl + "/v1/account";
+    const anonymous = await fetch(accountUrl);
+    assert.equal(anonymous.status, 401);
+    const profile = await fetch(accountUrl, { headers: authHeaders });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.headers.get("cache-control"), "no-store");
+    const info = await profile.json() as { sub: string; email: string; created_at: string; email_verified: boolean };
+    assert.ok(info.sub && info.created_at);
+    assert.ok(Number.isFinite(Date.parse(info.created_at)));
+    assert.equal(info.email, email);
+    assert.equal(info.email_verified, true);
+    const legacy = await fetch(baseUrl + "/api/auth/oauth2/userinfo", { headers: authHeaders });
+    assert.equal(legacy.status, 200);
+    assert.equal((await legacy.json() as { sub: string }).sub, info.sub);
+    const scopedRead = async (scope: string) => fetch(accountUrl, {
+      headers: { authorization: "Bearer " + await authorize(scope) }
+    });
+    assert.equal((await scopedRead("devices:read")).status, 403);
+    const limited = await scopedRead("openid profile devices:read");
+    assert.equal(limited.status, 200);
+    const limitedInfo = await limited.json() as Record<string, unknown>;
+    assert.equal(limitedInfo.sub, info.sub);
+    assert.ok(!("email" in limitedInfo) && !("email_verified" in limitedInfo));
+    assert.doesNotMatch(JSON.stringify(info), /password|session|token/i);
+    const change = (data: object, extras: Record<string, string> = {}) => fetch(accountUrl, {
+      method: "POST", headers: { ...headers, cookie, ...extras },
+      body: JSON.stringify({ subject: info.sub, name: "新名字", ...data })
+    });
+    assert.equal((await change({}, authHeaders)).status, 403);
+    assert.equal((await change({ subject: "other" })).status, 403);
+    assert.equal((await change({}, { origin: "https://other.example.test" })).status, 403);
+    for (const invalid of [{ email: "change@example.test" }, { name: "a\nb" }, { name: "  " }, { name: "a".repeat(101) },
+      { picture: "data:image/jpeg;base64,/9j/2Q==" }, { picture: "https://attacker.example.test/image" }]) {
+      assert.equal((await change(invalid)).status, 400);
+    }
+    const input = await sharp({ create: { width: 220, height: 192, channels: 3, background: "teal" } })
+      .jpeg().withExif({ IFD0: { Artist: "remove" } }).toBuffer();
+    const upload = await change({ picture: "data:image/jpeg;base64," + input.toString("base64") });
+    assert.equal(upload.status, 200);
+    const updated = await upload.json() as { picture: string; name: string };
+    assert.equal(updated.name, "新名字");
+    const metadata = await sharp(Buffer.from(updated.picture.split(",")[1]!, "base64")).metadata();
+    assert.deepEqual([metadata.width, metadata.height, metadata.exif], [192, 192, undefined]);
+    assert.deepEqual(await (await fetch(accountUrl, { headers: authHeaders })).json(), updated);
+    assert.equal((await change({ name: "保留头像" })).status, 200);
+    assert.equal((await (await fetch(accountUrl, { headers: { cookie } })).json() as typeof updated).picture, updated.picture);
+    assert.equal((await change({ picture: null })).status, 200);
+    assert.equal(database.prepare("SELECT count(*) AS n FROM cloud_account_avatars").get()!.n, 0);
     const device = {
-      id: "a64d49ad-eb0f-44bc-bfe8-048b7cf79d96", kind: "mobile",
+      id: "a64d49ad-eb0f-44bc-bfe8-048b7cf79d96", kind: "mobile", formFactor: "phone",
       displayName: "Test iPhone", publicKeyAlgorithm: "X25519", publicKey: Buffer.alloc(32, 7).toString("base64")
     };
     const registered = await fetch(`${baseUrl}/v1/devices`, {
@@ -218,13 +273,17 @@ test("native OAuth bearer token can register and list its Cloud device", async (
     const listed = await fetch(`${baseUrl}/v1/devices`, {
       headers: { authorization: `Bearer ${accessToken}` }
     });
-    assert.equal(listed.status, 200, JSON.stringify(await listed.json()));
+    assert.equal(listed.status, 200);
+    assert.equal((await listed.json() as {devices: { formFactor: string }[]}).devices[0]?.formFactor, "phone");
     const remove = () => fetch(`${baseUrl}/v1/devices/${device.id}`, {
       method: "DELETE", headers: { authorization: `Bearer ${accessToken}` }
     });
     const signInAt = database.prepare('SELECT createdAt FROM "session" WHERE id = ?').get(claims.sid) as { createdAt: string };
     database.prepare('UPDATE "session" SET createdAt = ? WHERE id = ?')
       .run(new Date(Date.now() - 6 * 60_000).toISOString(), claims.sid);
+    const staleEdit = await change({});
+    assert.equal(staleEdit.status, 403);
+    assert.equal((await staleEdit.json() as { code: string }).code, "RECENT_AUTHENTICATION_REQUIRED");
     const stale = await remove();
     assert.equal(stale.status, 403);
     assert.equal((await stale.json() as { code: string }).code, "RECENT_AUTHENTICATION_REQUIRED");

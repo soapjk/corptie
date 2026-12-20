@@ -30,6 +30,12 @@ struct LocalWallpaperTests {
         CGImageDestinationAddImage(destination, image, nil)
         #expect(CGImageDestinationFinalize(destination))
 
+        let jpeg = try ClientImageProcessor.jpegData(from: bytes as Data, avatar: true)
+        let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let avatar = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(avatar.width == 192 && avatar.height == 192)
+        #expect(jpeg.count <= 45_000)
+        #expect(!wallpaper.hasWallpaper)
         await wallpaper.importImageData(bytes as Data)
         #expect(wallpaper.hasWallpaper)
         #expect(wallpaper.image?.width == 2)

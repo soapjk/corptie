@@ -135,3 +135,38 @@ test('strict account actions, image origins and stable avatar labels', () => {
   assert.equal(initials('🚲'), '?')
   assert.equal(avatarBackground('work:a'), avatarBackground('work:a'))
 })
+
+test('offline refresh retains this session read-only and denied access clears the projection', async () => {
+  const { store, transport } = fixture()
+  const live = await store.perform({ op: 'login' })
+  transport.read = async () => { throw new Error('ACCOUNT_OFFLINE') }
+  const cached = await store.perform({ op: 'restore' })
+  assert.deepEqual(cached.profile, live.profile)
+  assert.equal(cached.issue, 'offline')
+  await assert.rejects(store.perform({ op: 'edit', revision: cached.revision, edit: {name:'test',picture:''} }), /ACCOUNT_CHANGED/)
+  transport.read = async () => { throw new Error('ACCOUNT_RESTRICTED') }
+  const denied = await store.perform({ op: 'restore' })
+  assert.equal(denied.profile, undefined)
+  assert.equal(denied.devices.length, 0)
+})
+
+test('changing an avatar only accepts bounded JPEG thumbnails and verifies normalized data', async () => {
+  const { store, transport, state } = fixture()
+  const live = await store.perform({ op: 'login' })
+  await assert.rejects(store.perform({ op:'edit', revision:live.revision,
+    edit:{name:'新名字',picture:'https://example.test/new.jpg'} }), /ACCOUNT_REJECTED/)
+  const picture = 'data:image/jpeg;base64,/9j/2Q=='
+  const edit = {name:'新名字',picture}
+  const action = {op:'edit',revision:live.revision,edit} as const
+  assert.equal(accountAction.safeParse(action).success,true)
+  assert.equal(accountAction.safeParse({...action,edit:{...edit,picture:picture+'a'.repeat(60001)}}).success,false)
+  transport.edit = async (_, updated, changed) => {
+    assert.equal(changed, true)
+    state.user.image = 'data:image/jpeg;base64,/9j/AQH/2Q=='
+    state.user.name = updated.name
+    return {name:updated.name,picture:state.user.image}
+  }
+  const result = await store.perform(action)
+  assert.equal(result.issue,undefined)
+  assert.equal(result.profile?.picture,state.user.image)
+})

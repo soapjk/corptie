@@ -101,7 +101,9 @@ private struct DesktopAccountPage: View {
             signOut: { Task { await cloud.signOut() } },
             manageDevices: manageDevices,
             notice: cloud.accountNotice,
-            retry: retryRestore)
+            retry: retryRestore, needsLogin: cloud.needsLogin, directoryState: cloud.accountDirectory,
+            refreshDevices: { Task { await cloud.loadAccountDevicesIfNeeded(force: true) } },
+            refreshProfile: { Task { await cloud.refreshAccountProfile() } })
             .accessibilityIdentifier("settings.account.page")
             .task(id: cloud.signedIn && !cloud.enabled) { await cloud.loadAccountDevicesIfNeeded() }
     }

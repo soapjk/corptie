@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import CorptieClientCore
 import CorptieClientSecurity
+@testable import CorptieConversation
 @testable import CorptieMobileState
 
 @Suite(.serialized) @MainActor
@@ -10,6 +11,22 @@ struct PadCloudAccountRecoveryTests {
         CloudCredential(tokens: try JSONDecoder().decode(CloudOAuthTokens.self, from: Data(
             #"{"accessToken":"test-access","refreshToken":"test-refresh","tokenType":"Bearer","expiresAt":-10000000000,"scope":"openid"}"#.utf8)),
             identity: try CloudDeviceIdentity(kind: .mobile, displayName: "Test", privateKey: Data(repeating: 7, count: 32)))
+    }
+
+    @Test func mainPadOwnsProfileButAdditionalHostsCannotReplaceIt() throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LoginProbeProtocol.self]
+        let endpoint = try BackendEndpoint(URL(string: "https://cloud.example.test")!)
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "test-only", configuration: config)
+        defer { AccountProfileStore.shared.disconnect() }
+        let parent = PadConnection()
+        #expect(parent.phoneScope == nil)
+        parent.connectProfile(client, deviceID: UUID())
+        #expect(AccountProfileStore.shared.accountEndpoint?.baseURL == endpoint.baseURL)
+        let second = try BackendEndpoint(URL(string: "https://other.example.test")!)
+        let child = PadConnection(additionalHost: true)
+        child.connectProfile(try CloudDeviceClient(endpoint: second, accessToken: "other", configuration: config), deviceID: UUID())
+        #expect(AccountProfileStore.shared.accountEndpoint?.baseURL == endpoint.baseURL)
     }
 
     @Test func gatewayFailureRetainsAccountAndIdentityWithoutSavingOrDeleting() async throws {

@@ -90,6 +90,15 @@ CREATE UNIQUE INDEX idx_cloud_devices_active_authorization_session
   WHERE revoked_at IS NULL AND authorization_session_id IS NOT NULL;
 `;
 
+const applicationMigrationV3 = `
+CREATE TABLE cloud_account_avatars (
+  account_id TEXT PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+  jpeg BLOB NOT NULL CHECK (length(jpeg) BETWEEN 1 AND 45000),
+  updated_at TEXT NOT NULL
+);
+ALTER TABLE cloud_devices ADD COLUMN form_factor TEXT CHECK (form_factor IN ('phone', 'tablet'));
+`;
+
 export function openCloudDatabase(databasePath: string): DatabaseSync {
   if (databasePath !== ":memory:") {
     const absolutePath = resolve(databasePath);
@@ -107,6 +116,7 @@ export function openCloudDatabase(databasePath: string): DatabaseSync {
     VALUES (1, ?)
   `).run(new Date().toISOString());
   applyMigration(database, 2, applicationMigrationV2);
+  applyMigration(database, 3, applicationMigrationV3);
   return database;
 }
 
@@ -134,7 +144,7 @@ export function checkCloudDatabase(database: DatabaseSync): void {
   if (result?.quick_check !== "ok") {
     throw new Error("SQLite quick_check failed");
   }
-  const requiredTables = ["user", "session", "account", "jwks", "oauthClient", "oauthResource", "cloud_devices"];
+  const requiredTables = ["user", "session", "account", "jwks", "oauthClient", "oauthResource", "cloud_devices", "cloud_account_avatars"];
   const rows = database.prepare(`
     SELECT name FROM sqlite_master
     WHERE type = 'table' AND name IN (${requiredTables.map(() => "?").join(", ")})

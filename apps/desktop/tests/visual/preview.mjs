@@ -41,9 +41,10 @@ export async function renderer() {
     const directory = { devices, selection:null }
     const account = { revision:'fixture', devices:[], issue }
     if (profile) {
-      account.profile = { email:'preview@example.invalid', name:'测试账号 · 设计预览', verified:false, picture:'' }
-      account.devices = ['mac','mobile'].map((kind,i) => ({id:'sample-' + i, kind,
-        displayName:i ? '测试手机' : '测试电脑', lastSeenAt:'2026-01-01T12:00:00Z'}))
+      account.profile = { email:'preview@example.invalid', name:'测试账号 · 设计预览', verified:true, createdAt:'2026-01-01T12:00:00Z', picture:'' }
+      account.devices = ['mac','mobile','mobile'].map((kind,i) => ({id:'sample-' + i, kind,
+        formFactor:[undefined,'phone','tablet'][i], displayName:['测试电脑','测试手机','测试平板'][i],
+        createdAt:'2026-01-01T12:00:00Z', lastSeenAt:'2026-01-01T12:00:00Z'}))
     }
     const view = {
       boot: () => ({ host, platform:'win32', floating:floating ? scoped(host.scope,'corptie-0') : null,

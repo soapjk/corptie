@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { CircleUserRound, Laptop, RefreshCw, Smartphone } from 'lucide-react'
+import { CalendarDays, CircleUserRound, Cloud, Laptop, MonitorSmartphone, Lock, RefreshCw, Smartphone, Tablet } from 'lucide-react'
 import type { Account, AccountAction, AccountDevice, ProfileEdit } from '../../../bridge/account'
 import { Avatar, explain, IconButton, Modal } from '../../ui/common'
-import { Confirm, date } from '../management/Panel'
+import { Confirm } from '../management/Panel'
 
 const feedback = {
   offline: '暂时无法读取账号，检查网络后可重试恢复。',
@@ -62,40 +62,63 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 }
 function useAccount() { return useContext(Context)! }
 
-export function AccountIdentity({ detail = false }: { detail?: boolean }) {
+export function AccountIdentity({ detail = false, verification = false }: { detail?: boolean; verification?: boolean }) {
   const { name, profile, avatar } = useAccount()
   return <>
     <span className="account-avatar" aria-hidden="true">
       {profile ? <Avatar seed={profile.email} name={name} url={avatar}/> : <CircleUserRound/>}
     </span>
     <span className="clip account-name">{name}
-      {detail && <small className="clip">{profile?.email || '我的账号'}</small>}
+      {detail && profile && <small className={verification ? undefined : 'clip'}>{profile.email}
+        {verification && profile.verified !== undefined && <span className={profile.verified ? 'account-verified' : ''}>
+          {profile.verified ? '✓ 已验证' : '尚未验证'}</span>}</small>}
     </span>
   </>
 }
 function Edit({ initial, revision, close }: { initial: ProfileEdit; revision: string; close: () => void }) {
-  const { busy, run, error } = useAccount()
+  const { busy, run, error, avatar } = useAccount()
   const [name, edit] = useState(initial.name)
   const [picture, setPicture] = useState(initial.picture)
   const [invalid, alert] = useState('')
+  const [processing, pending] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  async function choose(blob: File) {
+    pending(true)
+    let bitmap: ImageBitmap | undefined
+    try {
+      if (blob.size > 8388608 || !['image/jpeg','image/png','image/webp'].includes(blob.type)) throw new Error()
+      bitmap = await createImageBitmap(blob)
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 192
+      const side = Math.min(bitmap.width, bitmap.height)
+      canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width-side)/2, (bitmap.height-side)/2, side, side, 0, 0, 192, 192)
+      const data = canvas.toDataURL('image/jpeg', .82)
+      if (data.length > 60023) throw new Error()
+      setPicture(data)
+      alert('')
+    } catch { alert('请选择 8 MB 以内的 JPG、PNG 或 WebP 图片。') }
+    finally { bitmap?.close(); pending(false) }
+  }
   function submit() {
-    const value = picture.trim()
-    if (!name.trim()) return alert('请填写用户名。')
-    if (value) {
-      try {
-        const url = new URL(value)
-        if (url.protocol !== 'https:' || url.username || url.password || new TextEncoder().encode(value).length > 2048) throw new Error()
-      } catch { return alert('请填写不含登录信息的 HTTPS 头像地址，或留空。') }
-    }
+    const value = name.trim()
+    if (!value || [...value].length > 100 || /[\p{Cc}\u2028\u2029]/u.test(value)) return alert('请填写 1 到 100 个字符的单行显示名。')
     alert('')
-    void run({ op: 'edit', revision, edit: { name: name.trim(), picture: value } }).then(done => { if (done) close() })
+    void run({ op: 'edit', revision, edit: { name: value, picture } }).then(done => { if (done) close() })
   }
   return <Modal label="编辑资料" close={() => { if (!busy) close() }}>
     <form onSubmit={e => { e.preventDefault(); submit() }}>
-      <fieldset disabled={busy}>
-        <label>用户名<input required maxLength={100} autoFocus value={name} onChange={e => edit(e.target.value)}/></label>
-        <label>头像地址<input maxLength={2048} value={picture} placeholder="公开 HTTPS 图片地址，留空使用默认头像"
-          onChange={e => setPicture(e.target.value)}/></label>
+      <fieldset disabled={busy || processing}>
+        <div className="account-photo">
+          <span className="account-avatar"><Avatar seed={initial.name} name={name} url={picture === initial.picture ? avatar : picture || undefined}/></span>
+          <input hidden type="file" ref={file} accept="image/jpeg,image/png,image/webp" onChange={e => {
+            const item = e.target.files?.[0]
+            e.target.value = ''
+            if (item) void choose(item)
+          }}/>
+          <button type="button" onClick={() => file.current?.click()}>更换头像</button>
+          <button type="button" disabled={!picture} onClick={() => { setPicture(''); alert('') }}>使用默认头像</button>
+        </div>
+        <label>显示名<input required autoFocus value={name} onChange={e => edit(e.target.value)}/></label>
         <p className="caption">请在 Cloud 登录页验证同一账号，核对后确认保存。</p>
         {(invalid || error) && <p role="alert" className="warning">{invalid || error}</p>}
         <footer><button type="button" onClick={close}>取消</button>
@@ -113,20 +136,20 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
   const names = new Map<string, number>()
   for (const d of devices) names.set(d.displayName, (names.get(d.displayName) ?? 0) + 1)
   const label = (d: AccountDevice) => d.displayName + (names.get(d.displayName)! > 1 ? ' · ' + d.id.slice(0,8) : '')
-  const available = !state.issue
+  const available = !state.issue || state.issue === 'offline'
   return <>
-    <h3 className="subheading">账号设备{available && ' · ' + devices.length}</h3>
+    <h3 className="subheading account-heading">账号设备{available && ' · ' + devices.length}
+      {manage && <button onClick={manage}>管理设备<span aria-hidden="true"> ›</span></button>}</h3>
     <div className="group">
       {available && (preview ? devices.slice(0,3) : devices).map(item => {
-        const Icon = item.kind === 'mac' ? Laptop : Smartphone
+        const Icon = item.kind === 'mac' ? Laptop : item.formFactor === 'tablet' ? Tablet : item.formFactor === 'phone' ? Smartphone : MonitorSmartphone
         return <section key={item.id}><Icon size={19}/><div><strong>{label(item)}</strong>
-          <span>已登记 · 最近在线 {date(item.lastSeenAt)}</span></div>
-          {!preview && <button disabled={busy} onClick={() => confirm({ revision, item })}>撤销设备</button>}</section>
+          </div><span>{item.createdAt ? new Date(item.createdAt).toLocaleDateString('zh-CN') + ' 登记' : '已登记'}</span>
+          {!preview && <button disabled={busy || !!state.issue} onClick={() => confirm({ revision, item })}>撤销设备</button>}</section>
       })}
       {!available ? <section>请刷新账号后核对设备。</section> : !devices.length && <section>暂无已登记设备</section>}
-      {manage && <section><button onClick={manage}>管理设备</button></section>}
     </div>
-    <p className="caption">Cloud 登记不授予工作区访问权限。Windows 通过独立的局域网配对连接主机。</p>
+    <p className="caption">{preview && devices.length > 3 && '仅显示前 3 台。'}Cloud 登记不授予工作区访问权限。Windows 通过独立的局域网配对连接主机。</p>
     {revoke?.revision === revision && <Confirm title="撤销设备" close={() => confirm(undefined)}
       confirm={() => void run({ op: 'revoke', revision, id: revoke.item.id })}>
       撤销「{label(revoke.item)}」的 Cloud 授权并中断它的远程连接？
@@ -136,25 +159,40 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
 
 export function AccountPage({ manage }: { manage: () => void }) {
   const { state, busy, error, profile, run, refresh } = useAccount()
-  const [action, select] = useState<{ revision: string; op: 'edit' | 'logout' }>()
+  const [action, select] = useState<{ revision: string; op: 'edit' | 'logout' | 'scope' }>()
   const close = () => select(undefined)
   const canLogout = profile || state?.issue === 'clear' || state?.issue === 'offline' || state?.issue === 'restricted'
   return <>
     <h1>我的账号</h1>
     <div className="group account-summary">
-      <section><AccountIdentity detail/>
-        {profile && <button disabled={busy || state?.issue === 'unconfirmed'} onClick={() => select({ revision: state!.revision, op: 'edit' })}>编辑资料</button>}
+      <section><AccountIdentity detail verification/>
+        {profile && <button className="primary" disabled={busy || state?.issue === 'unconfirmed' || state?.issue === 'offline'} onClick={() => select({ revision: state!.revision, op: 'edit' })}>编辑资料</button>}
         {!profile && <button disabled={busy} className="primary" onClick={() => void run({ op: 'login' })}>
           {busy ? '正在连接…' : '登录 Corptie Cloud'}</button>}
         <IconButton label="刷新账号" disabled={busy} onClick={refresh}><RefreshCw size={15}/></IconButton>
       </section>
-      {profile && <section>邮箱验证<span>{profile.verified ? '已验证' : '尚未验证'}</span></section>}
     </div>
     {error && <p className="warning" role="alert">{error}<button disabled={busy} onClick={refresh}>重试</button></p>}
     {!profile && <p className="caption">登录后可以编辑账号资料、查看和管理 Cloud 设备。当前主机、演示模式与账号登录相互独立。</p>}
+    {profile && state && <>
+      <h3 className="subheading">账号与安全</h3>
+      <div className="group account-security">
+        <section><Cloud size={18}/>云端资料<button onClick={() => select({ revision: state.revision, op: 'scope' })}>查看保管范围<span aria-hidden="true"> ›</span></button></section>
+        <section><Lock size={18}/>登录密码<button disabled={busy || state.issue === 'offline'}
+          onClick={() => void run({op:'recover',revision:state.revision})}>重置密码<span aria-hidden="true"> ↗</span></button></section>
+        {profile.createdAt && Number.isFinite(Date.parse(profile.createdAt)) &&
+          <section><CalendarDays size={18}/>注册时间<span>{new Date(profile.createdAt).toLocaleDateString('zh-CN',{dateStyle:'long'})}</span></section>}
+      </div>
+    </>}
     <DeviceList preview manage={manage}/>
     {state && canLogout && <button className="logout" disabled={busy} onClick={() => select({ revision: state.revision, op: 'logout' })}>{profile ? '退出登录' : '清除本机登录信息'}</button>}
-    {action && action.revision === state?.revision && (action.op === 'edit' && profile ?
+    {action && action.revision === state?.revision && (action.op === 'scope' ?
+      <Modal label="云端保管范围" close={close}>
+        <p>个人资料包括显示名和头像，使用同一账号登录后可在各设备查看。</p>
+        <p>Cloud 维护账号标识、登录邮箱、验证状态和注册时间，密码由登录服务单独管理。</p>
+        <p>Cloud 登记设备名称、类型、登记时间和授权记录，可在“管理设备”中撤销。</p>
+        <p className="caption">项目文件、会话、记忆、模型服务密钥和局域网配对不随账号资料同步。</p>
+      </Modal> : action.op === 'edit' && profile ?
       <Edit initial={profile} revision={action.revision} close={close}/> :
       <Confirm title="退出登录" close={close} confirm={() => void run({ op: 'logout', revision: action.revision })}>
         退出此客户端的 Corptie Cloud 账号？局域网配对和未发送的草稿将保留。

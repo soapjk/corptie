@@ -1,6 +1,11 @@
-import { BrowserWindow, dialog, session, type Session } from 'electron'
+import { BrowserWindow, dialog, session, shell, type Session } from 'electron'
 import { z } from 'zod'
-import { AccountStore, cloudOrigin, sameSubject } from './account'
+import { AccountStore, cloudOrigin, sameSubject, thumbnail } from './account'
+
+const profileResponse = z.object({
+  sub: z.string().min(1), name: z.string().nullish(), email: z.string(),
+  email_verified: z.boolean().optional(), created_at: z.string().optional(), picture: z.string().nullish()
+})
 
 function trusted(value: string) {
   try {
@@ -49,12 +54,13 @@ function login(parent: BrowserWindow, isolated: Session) {
   })
 }
 
-async function request(ses: Session, path: string, method = 'GET', data?: object) {
+async function request(ses: Session, path: string, method = 'GET', data?: object): Promise<unknown> {
   const res = await ses.fetch(cloudOrigin + path, {
     method, credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15000),
     headers: { Accept: 'application/json', Origin: cloudOrigin, ...(data && { 'Content-Type': 'application/json' }) },
     body: data && JSON.stringify(data)
   })
+  if (res.status === 404 && path === '/v1/account' && method === 'GET') throw new Error('ACCOUNT_LEGACY')
   if (res.status === 401) throw new Error('ACCOUNT_EXPIRED')
   if (res.status === 403) {
     const recent = z.object({ code: z.literal('RECENT_AUTHENTICATION_REQUIRED') })
@@ -75,7 +81,16 @@ export function cloudAccount(parent: BrowserWindow, testing: boolean) {
     await target.clearStorageData()
     await target.cookies.flushStore()
   }
-  const read = (target: Session) => request(target, '/api/auth/get-session')
+  const read = async (target: Session) => {
+    try {
+      const value = profileResponse.parse(await request(target, '/v1/account'))
+      return { user: { id: value.sub, name: value.name, email: value.email, image: value.picture,
+        emailVerified: value.email_verified, createdAt: value.created_at } }
+    } catch (e) {
+      if (e instanceof Error && e.message === 'ACCOUNT_LEGACY') return request(target, '/api/auth/get-session')
+      throw e
+    }
+  }
   const signOut = async (target: Session) => {
     const reply = await request(target, '/api/auth/sign-out', 'POST', {})
     if (!z.object({ success: z.literal(true) }).safeParse(reply).success) throw new Error('ACCOUNT_UNCONFIRMED')
@@ -116,10 +131,20 @@ export function cloudAccount(parent: BrowserWindow, testing: boolean) {
     },
     signOut: () => signOut(active),
     clear: () => clear(active),
-    edit: (subject, edit) => verified(subject, '确认保存账号资料？',
-      edit.name + '\n' + (edit.picture || '使用默认头像'), async () => {
-        const result = await request(verify, '/api/auth/update-user', 'POST', { name: edit.name, image: edit.picture || null })
-        if (!z.object({ status: z.literal(true) }).safeParse(result).success) throw new Error('ACCOUNT_UNCONFIRMED')
+    recover: async () => {
+      if (testing) throw new Error('ACCOUNT_VERIFY')
+      try { await shell.openExternal(cloudOrigin + '/auth/recover') }
+      catch { throw new Error('ACCOUNT_VERIFY') }
+    },
+    edit: (subject, edit, changed) => verified(subject, '确认保存账号资料？',
+      edit.name + (changed ? (edit.picture ? '\n更换头像' : '\n使用默认头像') : ''), async () => {
+        const result = profileResponse.parse(await request(verify, '/v1/account', 'POST',
+          { subject, name: edit.name, ...(changed ? { picture: edit.picture || null } : {}) }))
+        if (result?.sub !== subject || result.name !== edit.name ||
+            (changed && edit.picture ? !thumbnail(result.picture ?? '') : (result.picture ?? '') !== edit.picture)) {
+          throw new Error('ACCOUNT_UNCONFIRMED')
+        }
+        return { name: edit.name, picture: result.picture ?? '' }
       })
   })
 }

@@ -21,6 +21,8 @@ test("public pages, HEAD and private account shell are isolated from API routing
   assert.equal(page!.headers.get("cache-control"), "public, max-age=60");
   const account = await handle(new Request(options.baseURL + "/account"));
   assert.equal(account!.headers.get("cache-control"), "no-store");
+  assert.match(account!.headers.get("content-security-policy")!, /img-src data:;/);
+  assert.doesNotMatch(page!.headers.get("content-security-policy")!, /img-src data:/);
   const html = await account!.text();
   assert.match(html, /noindex, nofollow/); assert.match(html, /data-profile hidden/);
   assert.doesNotMatch(html, /data-name>[^<]+</);

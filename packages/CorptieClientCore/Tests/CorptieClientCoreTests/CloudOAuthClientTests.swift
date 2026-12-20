@@ -124,13 +124,14 @@ struct CloudOAuthClientTests {
         #expect(client.sharesAuthorization(with: client))
         #expect(!client.sharesAuthorization(with: refreshed))
         DeviceStubProtocol.method = "GET"
-        DeviceStubProtocol.response = #"{"sub":"user-a","name":"陈","email":"a@example.test","email_verified":true,"picture":"https://images.example.test/a.jpg"}"#
+        DeviceStubProtocol.response = #"{"sub":"user-a","name":"陈","created_at":"2026-01-01T02:03:04.000Z","email":"a@example.test","email_verified":true,"picture":"https://images.example.test/a.jpg"}"#
         let profile = try await client.accountProfile()
-        #expect(DeviceStubProtocol.path == "/api/auth/oauth2/userinfo")
+        #expect(DeviceStubProtocol.path == "/v1/account")
         #expect(DeviceStubProtocol.authorization == "Bearer authorized")
         #expect(DeviceStubProtocol.body == nil)
         #expect(profile.id == "user-a")
         #expect(profile.name == "陈")
+        #expect(profile.createdAt == "2026-01-01T02:03:04.000Z")
         #expect(profile.email == "a@example.test")
         #expect(profile.emailVerified == true)
         #expect(CloudAccountProfile.pictureURL(profile.picture)?.host == "images.example.test")
@@ -143,6 +144,26 @@ struct CloudOAuthClientTests {
         await #expect(throws: ClientConnectionError.invalidResponse) { try await client.accountProfile() }
         DeviceStubProtocol.response = #"{"name":"No subject"}"#
         await #expect(throws: DecodingError.self) { try await client.accountProfile() }
+    }
+
+    @Test func onlyAnAbsentProfileRouteMayUseLegacyUserInfo() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DeviceStubProtocol.self]
+        let client = try CloudDeviceClient(endpoint: endpoint, accessToken: "active", configuration: configuration)
+        DeviceStubProtocol.method = "GET"
+        DeviceStubProtocol.response = #"{"sub":"current"}"#
+        defer { DeviceStubProtocol.profileStatus = 200 }
+        DeviceStubProtocol.profileStatus = 404
+        let legacy = try await client.accountProfile()
+        #expect(legacy.id == "current")
+        #expect(DeviceStubProtocol.path == "/api/auth/oauth2/userinfo")
+        for status in [401, 403, 503] {
+            DeviceStubProtocol.profileStatus = status
+            await #expect(throws: ClientConnectionError.httpStatus(status)) { try await client.accountProfile() }
+            #expect(DeviceStubProtocol.path == "/v1/account")
+        }
+        #expect(CloudAccountProfile.jpegData("data:image/png;base64,/9j/2Q==") == nil)
+        #expect(CloudAccountProfile.jpegData(CloudAccountProfile.jpegPrefix + "/9j/2Q==") == Data([255,216,255,217]))
     }
 
     private func config() throws -> CloudOAuthConfiguration {
@@ -177,6 +198,7 @@ private final class OAuthStubProtocol: URLProtocol, @unchecked Sendable {
 }
 
 private final class DeviceStubProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var profileStatus = 200
     nonisolated(unsafe) static var method = "GET"
     nonisolated(unsafe) static var response = ""
     nonisolated(unsafe) static var authorization: String?
@@ -189,7 +211,8 @@ private final class DeviceStubProtocol: URLProtocol, @unchecked Sendable {
         Self.authorization = request.value(forHTTPHeaderField: "Authorization")
         Self.body = requestBody(request).map { String(decoding: $0, as: UTF8.self) }
         Self.path = request.url?.path
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let status = Self.path == "/v1/account" ? Self.profileStatus : 200
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(Self.response.utf8))
         client?.urlProtocolDidFinishLoading(self)
