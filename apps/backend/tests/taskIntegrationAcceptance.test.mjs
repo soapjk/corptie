@@ -749,10 +749,12 @@ test("one click merges selected unbound checkouts into project main without adop
   await assert.rejects(git(f.mainPath, ["merge-base", "--is-ancestor", skipped, "HEAD"]));
 });
 
-test("one click promotes two successive conflict resolutions to main on Session completion alone", { timeout: 60000 }, async t => {
+for (const mode of ["direct", "continue", "interrupted", "stalled"]) test("one click delegates all remaining conflicts to one Session: " + mode, { timeout: 60000 }, async t => {
   const f = await fixture(t);
-  const sources = [];
-  for (const name of ["one", "two"]) {
+  const direct = mode === "direct";
+  const parentHead = direct ? await f.commit(f.parent, "ready.txt") : await f.commit(f.parent, "base.txt", "parent\n");
+  const sources = [{ ...f.parentTree, head: parentHead }];
+  for (const name of direct ? ["one", "two"] : ["two"]) {
     const tree = await addStandalone(f, name);
     sources.push({ ...tree, head: await f.commit({ id: name }, "base.txt", name + "\n") });
   }
@@ -767,9 +769,9 @@ test("one click promotes two successive conflict resolutions to main on Session 
   // Stub the Agent turn while exercising the real Git and job persistence paths.
   const sessionId = "session:resolve";
   const turns = [];
-  jobs.launchConflictResolution = async ({ workspace, sourceHead }) => {
-    const instructionId = "resolve:" + sourceHead;
-    turns.push({ workspace, sourceHead, instructionId });
+  jobs.launchConflictResolution = async ({ workspace, remainingSources, continuation }) => {
+    const instructionId = "resolve:" + turns.length;
+    turns.push({ workspace, remainingSources, continuation, instructionId });
     return { sessionId, taskId: "task:resolve", instructionId };
   };
   jobs.store = Object.create(jobs.store, {
@@ -784,39 +786,73 @@ test("one click promotes two successive conflict resolutions to main on Session 
     assert.equal(completed.details.completionEvidence.mainHead, await git(f.mainPath, ["rev-parse", "HEAD"]));
     return { operationId: "cleanup:resolve" };
   };
-  const { job } = await startGraph(f, jobs, sources.map(tree => tree.worktreeId));
+  const { candidate, job } = await startGraph(f, jobs, sources.map(tree => tree.worktreeId));
+  assert.deepEqual(candidate.plan.orchestration.steps.map(step => step.kind), ["merge"]);
   const first = await waitForTerminal(jobs, job.id);
   assert.equal(first.phase, "conflict", first.error);
+  // A released branch (including an already merged Task) can be busy again.
+  jobs.hierarchy.assertIdle = async ids => assert.deepEqual([...ids], [f.mainWorktreeId]);
   await jobs.resolveConflictWithAgent(job.id);
+  const later = await f.commit(f.parent, "later.txt");
   const resolutions = [];
-  for (let round = 0; round < 2; round++) {
+  const pending = sources.slice(-2).map(source => source.head);
+  for (let round = 0; round < (direct ? 1 : 2); round++) {
     // Observe persisted events only. Calling jobs.get here could itself trigger a resume.
     await t.waitFor(() => {
       const current = jobs.observed.get(job.id);
+      assert.equal(turns.length, round + 1);
       assert.equal(current.phase, "conflict_resolution_running", current.error);
       assert.equal(current.dispatchSafety?.verifiedRevision, current.dispatchRevision);
       assert.equal(current.dispatchSafety.safeWorktrees.find(tree => tree.worktreeId === f.mainWorktreeId)?.statusSummary, "");
     }, { timeout: 15000 });
-    const { workspace, sourceHead } = turns[round];
+    const { workspace, remainingSources, continuation } = turns[round];
     assert.equal(workspace.path, turns[0].workspace.path);
     assert.equal(workspace.headOid, await git(f.mainPath, ["rev-parse", "HEAD"]));
-    await assert.rejects(git(workspace.path, ["merge", "--no-ff", "--no-edit", sourceHead]));
-    await writeFile(join(workspace.path, "base.txt"), "resolved " + round + "\n");
-    await git(workspace.path, ["add", "base.txt"]);
-    await git(workspace.path, ["commit", "--no-edit"]);
-    resolutions.push(await git(workspace.path, ["rev-parse", "HEAD"]));
+    assert.equal(Boolean(continuation), round > 0);
+    assert.deepEqual(remainingSources.map(source => source.commitHead ?? source.sourceHeadBefore).sort(), [...pending].sort());
+    for (const source of remainingSources) {
+      if (mode === "stalled") break;
+      const head = source.commitHead ?? source.sourceHeadBefore;
+      if (mode === "interrupted" && round === 1) {
+        assert.equal(await git(workspace.path, ["rev-parse", "MERGE_HEAD"]), head);
+      } else {
+        await assert.rejects(git(workspace.path, ["merge", "--no-ff", "--no-edit", head]));
+      }
+      await writeFile(join(workspace.path, "base.txt"), "resolved " + resolutions.length + "\n");
+      await git(workspace.path, ["add", "base.txt"]);
+      await git(workspace.path, ["commit", "--no-edit"]);
+      resolutions.push(await git(workspace.path, ["rev-parse", "HEAD"]));
+      pending.splice(pending.indexOf(head), 1);
+      if (!direct) break;
+    }
+    if (direct) await git(f.mainPath, ["merge", "--ff-only", resolutions.at(-1)]);
+    if (mode === "interrupted" && round === 0) {
+      await assert.rejects(git(workspace.path, ["merge", "--no-ff", "--no-edit", pending[0]]));
+    }
     const [resumed] = await jobs.reconcileConflictResolutionSession(sessionId);
     assert.equal(resumed.phase, "conflict_resolution_resume_queued", resumed.error);
   }
   const result = await waitForTerminal(jobs, job.id);
+  assert.equal(turns.length, direct ? 1 : 2);
+  if (mode === "stalled") {
+    assert.equal(result.status, "paused");
+    assert.equal(result.conflictResolution.failureCode, "RESOLUTION_SOURCE_MISSING");
+    assert.ok(!result.conflictAutomation.cleanup);
+    assert.equal(await git(f.mainPath, ["rev-parse", "HEAD"]), turns[0].workspace.headOid);
+    return;
+  }
   assert.equal(result.status, "completed", result.error);
   assert.equal(result.conflictAutomation.status, "completed");
-  assert.deepEqual(result.conflictAutomation.completedWorktreeIds, sources.map(tree => tree.worktreeId).sort());
+  assert.deepEqual([...result.conflictAutomation.completedWorktreeIds].sort(), sources.map(tree => tree.worktreeId).sort());
   assert.equal(result.conflictAutomation.cleanup?.operationId, "cleanup:resolve");
-  assert.equal(result.audit.filter(entry => entry.event === "conflict_resolution_verified").length, 2);
+  assert.equal(result.audit.filter(entry => entry.event === "conflict_resolution_verified").length, 1);
+  assert.equal(result.audit.filter(entry => entry.event === "conflict_remaining_requested").length, direct ? 0 : 1);
   assert.equal(result.audit.some(entry => entry.event === "retry_requested"), false);
   assert.equal(result.completionEvidence.mainHead, await git(f.mainPath, ["rev-parse", "HEAD"]));
-  for (const head of [...sources.map(source => source.head), ...resolutions]) {
+  if (direct) assert.equal(result.completionEvidence.mainHead, resolutions.at(-1));
+  await assert.rejects(git(f.mainPath, ["merge-base", "--is-ancestor", later, "HEAD"]));
+  await git(f.mainPath, ["merge-base", "--is-ancestor", resolutions[0], "HEAD"]);
+  for (const head of [...sources.map(source => source.head), resolutions.at(-1)]) {
     assert.ok(result.completionEvidence.verifiedHeads.includes(head));
     await git(f.mainPath, ["merge-base", "--is-ancestor", head, "HEAD"]);
   }

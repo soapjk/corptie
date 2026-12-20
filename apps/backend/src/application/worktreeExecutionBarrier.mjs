@@ -35,7 +35,19 @@ export function ownedPausedConflictTarget(store, taskId, job) {
   return task && store.records?.coordinationDelegation && relatedTaskWorktrees(store,task).some(tree => tree.id === target) ? target : null;
 }
 
-export function assignedConflictTargets(store, task) {
+export function assignedConflictTargets(store, task, sessionId) {
+  if (task.processing_source === "worktree_management" && task.processing_job_id &&
+      sessionId && task.current_session_id === sessionId) {
+    const job = store.getWorktreeIntegrationJob(task.processing_job_id);
+    const { plan, conflictAutomation: owner, conflictResolution: resolution } = job?.details ?? {};
+    if (!resolution?.mergeRemaining || job.details.commitPolicyBlocker || owner?.status !== "running" || owner.taskId !== task.id ||
+        owner.sessionId !== sessionId || !["paused", "running"].includes(job.status) ||
+        !["preparing", "running", "ready"].includes(resolution.status) ||
+        plan.taskScope || plan.orchestration?.mainWorktreeId !== plan.mainWorktreeId) return [];
+    const tree = store.getGitWorktree(plan.mainWorktreeId);
+    return tree?.availability === "available" && tree.repositoryId === job.repositoryId && tree.path === plan.mainPath && plan.targetBranchName
+      ? [{ jobId:job.id, path:tree.path, branchName:plan.targetBranchName, fastForwardOnly:true }] : [];
+  }
   if (!task.parent_task_id) return [];
   const rows = store.records.worktreeExecutionBarrier.conflictDispatches(task.parent_task_id, task.id);
   return rows.flatMap(({id}) => {
@@ -96,6 +108,17 @@ function integrationDispatchBlocker(store,logical,workspaceId,job,inspectOwnedCo
   if (plan?.orchestration || plan?.taskScope) {
     const state = job.details.graphExecution;
     const step = state?.steps[state.index];
+    // Source commits are pinned before execution. Only the current destination can
+    // be written by a delegated merge, even when the Agent has a clean checkout.
+    if (job.details.conflictResolution?.mergeRemaining && workspaceId === plan.mainWorktreeId &&
+        ["preparing", "running", "ready"].includes(job.details.conflictResolution.status)) {
+      return blocked("WORKTREE_INTEGRATION_IN_PROGRESS");
+    }
+    if (job.details.commitPolicyBlocker?.worktreeId === workspaceId || job.details.graphPolicyRecommit?.worktreeId === workspaceId) {
+      return blocked("WORKTREE_INTEGRATION_IN_PROGRESS");
+    }
+    if (state?.phase === "steps" && step?.kind === "merge" && !plan.taskScope &&
+        step.targetWorktreeId !== workspaceId && step.sourceWorktreeIds?.includes(workspaceId)) return null;
     if (job.status === "paused" && ["awaiting_integration_acceptance", "recovery_required"].includes(job.phase)
       && step?.kind === "acceptance" && workspaceId === step.targetWorktreeId
       && (logical.taskId ?? store.getSession?.(logical.legacySessionId)?.taskId) === step.rootTaskId) return null;

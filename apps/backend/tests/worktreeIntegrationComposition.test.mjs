@@ -67,16 +67,12 @@ function conflictInput() {
 }
 
 function assertConflictVerificationPolicy(prompt) {
-  const step = prompt.match(/^4\. (.*?)\n5\. /ms)?.[1];
-  assert.ok(step, "Expected a verification step before the final Git checks");
-  assert.match(step, /仓库约定和验证预算.*本轮合并的实际影响.*针对性测试.*相关性能验证/);
-  assert.match(step, /优先增量构建.*本批测试已覆盖相同目标和配置.*避免单独重复构建/);
-  assert.match(step, /仅在相关代码、依赖和环境未变时沿用已通过的检查/);
-  assert.match(step, /原始诊断.*不能仅凭文件未改动.*归因不明时保持步骤进行中/);
-  assert.match(step, /修复并提交本轮引入的问题.*只重跑失败或受影响的检查/);
-  assert.match(step, /已确认与本轮无关的历史问题.*报告依据.*不擅自修复/);
-  assert.match(step, /阻断必要验证.*标为 blocked.*必要验证未通过时不得完成本轮/);
-  assert.match(step, /验证通过后.*让原集成任务接手/);
+  assert.match(prompt, /所有冲突处理完后.*仓库约定和验证预算.*集中验证一次/);
+  assert.match(prompt, /仅验证解决冲突改动的逻辑及直接影响.*增量、针对性测试/);
+  assert.match(prompt, /沿用未受影响的自测.*不逐分支重测.*不默认全量构建、跑全套测试或打包/);
+  assert.match(prompt, /原始诊断.*只重跑失败或受影响的检查.*历史问题须给出依据/);
+  assert.match(prompt, /阻断必要验证.*标为 blocked.*不能宣告完成/);
+  assert.match(prompt, /无未合并文件或遗留冲突标记.*禁止强制覆盖、推送远端或删除来源/);
 }
 
 test("composition preserves shared Store and explicit integration Git options", async () => {
@@ -111,12 +107,46 @@ test("an existing plan reuses its Session and sends through the common execution
   const [, sessionId, prompt, source, options] = calls[1];
   assert.equal(sessionId, "session");
   assert.ok(prompt.includes("source-head"));
+  assert.match(prompt, /仅在专用工作树中.*由原作业更新本步目标/);
+  assert.doesNotMatch(prompt, /--ff-only/);
   assertConflictVerificationPolicy(prompt);
   assert.equal(source.type, "worktree-integration");
   assert.equal(source.localVisibility, "normal");
   assert.match(source.messageId, /^integration-conflict:/);
   assert.match(source.deliveryId, /^delivery:integration-conflict:/);
   assert.equal(options, undefined);
+});
+
+test("one Session receives every remaining commit and permission to fast-forward only the selected local target", async () => {
+  const checked = [];
+  const { worktreeIntegrationJobService: jobs, calls, store } = fixture({
+    gitWorkspaces: {
+      assertCommitHasNoMainLinkedAgentConfiguration: (...args) => checked.push(args),
+      assertIntegrationTreePolicy: (...args) => checked.push(args)
+    }
+  });
+  const input = conflictInput();
+  Object.assign(input.job.plan, { targetBranchName: "main", mainPath: "/main" });
+  const other = { worktreeId: "two", branchName: "feature/two", path: "/two", commitHead: "two-head", sourceHeadBefore: "stale" };
+  input.remainingSources = [{ ...input.item, sourceHeadBefore: input.sourceHead }, other];
+  store.listTasks = () => assert.fail("a recorded Session needs no Task scan");
+  const first = await jobs.launchConflictResolution(input);
+  const prompt = calls.at(-1)[2];
+  assertConflictVerificationPolicy(prompt);
+  assert.match(prompt, /source @ source-head\n- feature\/two @ two-head/);
+  assert.match(prompt, /已授权你更新本地 main.*--ff-only/);
+  assert.doesNotMatch(prompt, /stale|不得直接修改/);
+  const next = { ...input, continuation: true, remainingSources: [other] };
+  const continuation = await jobs.launchConflictResolution(next);
+  assert.equal(continuation.sessionId, first.sessionId);
+  assert.notEqual(continuation.instructionId, first.instructionId);
+  assert.equal((await jobs.launchConflictResolution(next)).instructionId, continuation.instructionId);
+  assert.match(calls.at(-1)[2], /先接着解决当前冲突/);
+  assert.doesNotMatch(calls.at(-1)[2], /source-head/);
+  assert.deepEqual(checked, [["/two", "/main", "two-head"], ["/main", "two-head", "main-head"]]);
+  assert.deepEqual(calls.map(([kind]) => kind), ["update", "admit", "admit", "admit"]);
+  store.getSession = () => null;
+  await assert.rejects(jobs.launchConflictResolution(next), { code: "CONFLICT_PLAN_SESSION_UNAVAILABLE" });
 });
 
 test("conflict replay preserves the instruction identity until an explicit failed attempt is cleared", async () => {
@@ -269,7 +299,7 @@ test("retry recovers the original unstarted conflict Task and dedicated Worktree
   assert.equal(command.sourceSessionId, "logical:project-chat");
   assert.equal(command.idempotencyKey, "integration-plan:worktree_integration:plan:start");
   assert.equal(command.workspace.path, "/integration");
-  assert.match(command.initialPrompt, /本轮目标分支：parent/);
+  assert.match(command.initialPrompt, /目标分支 parent，基线 main-head/);
   assertConflictVerificationPolicy(command.initialPrompt);
 });
 

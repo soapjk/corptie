@@ -990,9 +990,14 @@ export class GitWorkspaceManager {
     const job = (await this.store.getWorktreeIntegrationJob?.(input.jobId));
     const blocker = job?.details?.commitPolicyBlocker;
     const state = job?.details?.graphExecution;
-    const source = job?.details?.plan?.items.find(item => item.worktreeId === blocker?.worktreeId);
-    if (!job?.details?.plan?.orchestration || job.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution"
-      || state?.steps[state.index]?.kind !== "promote_parent" || !source || source.isMain
+    const plan = job?.details?.plan;
+    const step = state?.steps[state.index];
+    const source = plan?.items.find(item => item.worktreeId === blocker?.worktreeId);
+    if (!plan?.orchestration || job.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution"
+      || !source || source.isMain || blocker.resumeStage !== "merge_source"
+      || step?.targetWorktreeId !== plan.orchestration.mainWorktreeId || !step.sourceWorktreeIds.includes(source.worktreeId)
+      || !(step.kind === "promote_parent" || (step.kind === "merge" &&
+          plan.orchestration.groups.some(group => group.parentWorktreeId === source.worktreeId)))
       || !(blocker.files ?? []).some(file => file.path === input.relativePath && file.contentHash === input.expectedContentHash)
       || !actions.some(action => input.decisionId === `${job.id}:${blocker.id}:${blocker.version}:${input.relativePath}:${action}`)
       || await realpath(source.path) !== await realpath(input.path)) return false;
@@ -1891,12 +1896,23 @@ export class GitWorkspaceManager {
       throw integrationGitError("INTEGRATION_FINAL_TARGET_INVALID", "The final integration target is no longer the reviewed Worktree and branch.");
     }
     await this.#assertNoUnfinishedGitOperation(main.path);
-    for (const head of new Set(input.requiredHeads)) {
-      if (!await this.gitSucceeds(main.path, ["merge-base", "--is-ancestor", head, main.headOid])) {
-        throw integrationGitError("INTEGRATION_RESULT_MISSING", `The integration is not complete.\nTarget: ${main.branchName}\nMain HEAD: ${main.headOid}\nMissing source or resolution commit: ${head}`);
-      }
+    const verifiedHeads = [...new Set(input.requiredHeads)];
+    const [missing] = await this.#missingIntegrationHeads(main.path, main.headOid, verifiedHeads);
+    if (missing) {
+      throw integrationGitError("INTEGRATION_RESULT_MISSING", `The integration is not complete.\nTarget: ${main.branchName}\nMain HEAD: ${main.headOid}\nMissing source or resolution commit: ${missing}`);
     }
-    return { mainWorktreeId: main.worktreeId, mainHead: main.headOid, verifiedHeads: [...new Set(input.requiredHeads)] };
+    return { mainWorktreeId: main.worktreeId, mainHead: main.headOid, verifiedHeads };
+  }
+
+  async #missingIntegrationHeads(path, target, heads) {
+    // The common case needs just one Git process for the whole batch. Identify
+    // individual omissions only if a commit is reachable outside the target.
+    if (heads.length > 1 && !(await this.gitOutput(path, ["rev-list", "-1", ...heads, "--not", target, "--"])).trim()) return [];
+    const missing = [];
+    for (const head of heads) {
+      if (head !== target && !await this.gitSucceeds(path, ["merge-base", "--is-ancestor", head, target])) missing.push(head);
+    }
+    return missing;
   }
 
   async #resolveIntegrationTarget(input, snapshot) {
@@ -2442,7 +2458,8 @@ export class GitWorkspaceManager {
     if (snapshot.repository.id !== input.repositoryId) {
       throw integrationGitError("RESOLUTION_REPOSITORY_CHANGED", "The conflict-resolution Worktree belongs to a different repository.");
     }
-    const main = await this.#resolveIntegrationTarget(input, snapshot);
+    const main = await this.#resolveIntegrationTarget(
+      input.remainingHeads ? { ...input, expectedMainHead: undefined } : input, snapshot);
     const workspace = snapshot.worktrees.find((worktree) => (
       worktree.availability === "available"
         && (worktree.worktreeId === input.workspace?.worktreeId || resolve(worktree.path) === workspacePath)
@@ -2455,11 +2472,12 @@ export class GitWorkspaceManager {
       throw integrationGitError("RESOLUTION_BRANCH_CHANGED", "The conflict-resolution Worktree is no longer on its recorded Integration branch.");
     }
 
-    const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
+    const mainHead = main.headOid;
     await this.#assertNoUnfinishedGitOperation(main.path);
-    if (input.recoveredConflictBaseline && main.branchName !== input.targetBranchName)
-      throw integrationGitError("INTEGRATION_TARGET_CHANGED","父工作树分支已变化，请重新核对目标。");
-    if (mainHead !== input.expectedMainHead) {
+    if ((input.recoveredConflictBaseline || input.remainingHeads) && main.branchName !== input.targetBranchName)
+      throw integrationGitError("INTEGRATION_TARGET_CHANGED","目标工作树分支已变化，请重新核对目标。");
+    const published = mainHead !== input.expectedMainHead;
+    if (published && !input.remainingHeads) {
       throw integrationGitError(
         "MAIN_HEAD_CHANGED",
         "The recorded integration target changed while the conflict Session was working. The result was preserved; review a fresh plan before continuing."
@@ -2467,24 +2485,50 @@ export class GitWorkspaceManager {
     }
 
     const workspaceOperation = await this.integrationOperationState(workspace.path);
-    const trackedDirty = !await this.gitSucceeds(workspace.path, ["diff", "--quiet"])
-      || !await this.gitSucceeds(workspace.path, ["diff", "--cached", "--quiet"]);
-    const untracked = changedFilesFromPorcelain(
-      await this.gitOutput(workspace.path, ["status", "--porcelain=v1", "--untracked-files=all"])
-    ).filter((path) => !DEFAULT_SHARED_AGENT_CONFIGURATION_PATHS.includes(path));
-    if (workspaceOperation) {
+    if (workspaceOperation && !(input.remainingHeads && workspaceOperation === "merge")) {
       throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `The conflict Worktree has an unfinished ${workspaceOperation} operation.`);
     }
-    if (trackedDirty || untracked.length > 0) {
-      throw integrationGitError(
-        "RESOLUTION_WORKTREE_DIRTY",
-        "The conflict result still has uncommitted project files. Include the resolved changes in a commit before publishing it."
-      );
+    if (!workspaceOperation) {
+      const trackedDirty = !await this.gitSucceeds(workspace.path, ["diff", "--quiet"])
+        || !await this.gitSucceeds(workspace.path, ["diff", "--cached", "--quiet"]);
+      const untracked = changedFilesFromPorcelain(
+        await this.gitOutput(workspace.path, ["status", "--porcelain=v1", "--untracked-files=all"])
+      ).filter((path) => !DEFAULT_SHARED_AGENT_CONFIGURATION_PATHS.includes(path));
+      if (trackedDirty || untracked.length > 0) {
+        throw integrationGitError(
+          "RESOLUTION_WORKTREE_DIRTY",
+          "The conflict result still has uncommitted project files. Include the resolved changes in a commit before publishing it."
+        );
+      }
     }
 
     const resolvedHead = (await this.gitOutput(workspace.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!await this.gitSucceeds(workspace.path, ["merge-base", "--is-ancestor", input.expectedMainHead, resolvedHead])) {
       throw integrationGitError("RESOLUTION_BASE_MISSING", "The Agent result is not based on the recorded integration target revision.");
+    }
+    if (input.remainingHeads) {
+      // A delegated fast-forward may have finished before the Session event or a backend restart.
+      // Never publish over a different target. A later descendant is safe to acknowledge only.
+      if (published && resolvedHead !== mainHead &&
+          !await this.gitSucceeds(main.path, ["merge-base", "--is-ancestor", resolvedHead, mainHead])) {
+        throw integrationGitError("MAIN_HEAD_CHANGED", "目标分支已变化且未包含本次解决提交，已保留现场。");
+      }
+      const missingHeads = await this.#missingIntegrationHeads(main.path, published ? mainHead : resolvedHead, [...new Set(input.remainingHeads)]);
+      if (workspaceOperation === "merge") {
+        // An unfinished merge is only eligible for continuation, never promotion.
+        const file = (await this.gitOutput(workspace.path, ["rev-parse", "--git-path", "MERGE_HEAD"])).trim();
+        if (!missingHeads.includes((await readFile(resolve(workspace.path, file), "utf8")).trim())) {
+          throw integrationGitError("UNRELATED_MERGE_IN_PROGRESS", "专用工作树中正在合并其他提交，已保留现场。");
+        }
+      }
+      if (published && missingHeads.length && mainHead !== resolvedHead) {
+        throw integrationGitError("MAIN_HEAD_CHANGED", "目标分支在合并期间发生变化，仍有来源未合入。");
+      }
+      if (published) {
+        await this.assertCommitHasNoMainLinkedAgentConfiguration(workspace.path, main.path, resolvedHead);
+        await this.assertIntegrationTreePolicy(main.path, resolvedHead, input.expectedMainHead);
+      }
+      return { resolvedHead, mainHead, published, missingHeads };
     }
     if (!await this.gitSucceeds(workspace.path, ["merge-base", "--is-ancestor", input.sourceHead, resolvedHead])) {
       throw integrationGitError("RESOLUTION_SOURCE_MISSING", "The Agent result does not contain the conflicted source changes.");

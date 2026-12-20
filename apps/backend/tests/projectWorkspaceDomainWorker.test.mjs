@@ -250,6 +250,36 @@ test('cleanup rejects other tasks and records failure independently of the compl
  }finally{await f.close();}
 });
 
+for (const own of [true, false]) test("conflict cleanup checks the owner of process wakes, answers and checklist continuations: " + own, async () => {
+ const id="worktree_integration:owned", taskId="task:integration_conflicts:owned";
+ const f=await fixture(null,taskId,seed=>{
+   seed.db.run("UPDATE sessions SET status='idle' WHERE id='worker'");
+   seed.db.run("UPDATE tasks SET current_session_id='worker', processing_source='worktree_management', processing_job_id=? WHERE id=?",[id,taskId]);
+   const owner=own ? "session:worker" : "session:source";
+   const now=new Date().toISOString();
+   seed.db.run(`INSERT INTO scheduled_session_tasks (task_id,logical_session_id,message_json,schedule_type,timezone,
+     status,source_type,source_id,environment,created_at,updated_at)
+     VALUES ('test-exit',?,'{}','process','UTC','completed','session',?,'test',?,?)`,[owner,owner,now,now]);
+   seed.upsertTimelineItemProjection("worker",{id:"question",turnId:"turn",type:"userInput",status:"submitted"});
+   for (const [taskId,source] of [
+     ["merge",{type:"worktree-integration"}],
+     ["checklist",{type:"mailbox_event",checklistContinuation:{instructionId:"merge"}}],
+     ["answer",{type:"desktop",userInputItemId:"question",userInputTurnId:"turn"}],
+     ["wake",{type:"scheduled_session_task",scheduledTaskId:"test-exit",triggerKind:"process"}]
+   ]) {
+     seed.enqueueAgentTask({taskId,sessionId:"worker",agentId:"agent:worker",kind:"user",text:taskId,priority:100,source});
+     seed.updateAgentTask(taskId,{status:"completed"});
+   }
+ });
+ try {
+   await f.store.createWorktreeIntegrationJob({id,repositoryId:"repository:one",status:"completed",phase:"completed",
+     planFingerprint:"pin",details:{plan:{items:[]},conflictAutomation:{taskId,sessionId:"worker",workspaceId:"wt:one"}}});
+   const auth=f.store.readTaskDeletionAuthorization({type:"conflict_cleanup",id},taskId);
+   if (own) assert.equal(await auth,true);
+   else await assert.rejects(auth,{code:"CONFLICT_SESSION_CONTINUED"});
+ } finally {await f.close();}
+});
+
 for (const status of ["queued","running","completed"]) test("conflict cleanup preserves an additional user instruction ("+status+")",async()=>{
  const id="worktree_integration:user",taskId="task:integration_conflicts:user";
  const f=await fixture(null,taskId,seed=>{

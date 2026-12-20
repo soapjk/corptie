@@ -415,10 +415,25 @@ export const projectWorkspaceDataHandlers={
       || store.hasPendingScheduledWakeForTask(taskId)) {
       fail("CONFLICT_CLEANUP_BUSY","冲突会话还有待处理的消息或执行，已保留。");
     }
-    // The host only owns the instructions it started. Preserve a conversation
-    // that the user or another workflow has continued, even after it went idle.
-    if (store.selectOne(`SELECT 1 FROM agent_operations WHERE session_id=? AND kind='user'
-      AND COALESCE(json_extract(source_json,'$.type'),'') NOT IN ('session-initialization','worktree-integration')
+    // A completed process wake, checklist continuation or answer can be part of
+    // the merge itself. Require its original record in this Session, never infer
+    // ownership from the message text.
+    if (store.selectOne(`SELECT 1 FROM agent_operations a WHERE a.session_id=? AND a.kind='user'
+      AND CASE json_extract(a.source_json,'$.type')
+        WHEN 'session-initialization' THEN 0
+        WHEN 'worktree-integration' THEN 0
+        WHEN 'mailbox_event' THEN NOT EXISTS (
+          SELECT 1 FROM agent_operations origin WHERE origin.task_id=json_extract(a.source_json,'$.checklistContinuation.instructionId')
+          AND origin.session_id=a.session_id AND json_extract(origin.source_json,'$.type') IN ('session-initialization','worktree-integration'))
+        WHEN 'scheduled_session_task' THEN NOT EXISTS (
+          SELECT 1 FROM scheduled_session_tasks t JOIN logical_sessions l ON l.logical_session_id=t.logical_session_id
+          WHERE t.task_id=json_extract(a.source_json,'$.scheduledTaskId') AND l.legacy_session_id=a.session_id
+          AND t.source_type='session' AND t.source_id=t.logical_session_id AND t.schedule_type='process' AND t.status='completed')
+        ELSE NOT EXISTS (
+          SELECT 1 FROM session_items i WHERE i.id=json_extract(a.source_json,'$.userInputItemId')
+          AND i.session_id=a.session_id AND i.turn_id=json_extract(a.source_json,'$.userInputTurnId')
+          AND i.type='userInput' AND i.status='submitted')
+      END
       LIMIT 1`,[owner.sessionId])) fail("CONFLICT_SESSION_CONTINUED","冲突会话收到其他指令，已保留。");
     const plan = store.records.executionChecklist.currentPlan(taskId);
     if (plan && !plan.closed && plan.lifecycle !== "completed" &&

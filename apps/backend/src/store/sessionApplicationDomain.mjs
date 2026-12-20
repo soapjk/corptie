@@ -116,7 +116,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       [reference.logicalSessionId, reference.logicalSessionId]);
       const toolDomains = gatewayDomains ?? appliedToolDomainIds(
         store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId));
-      const assignedConflicts = assignedConflictTargets(store, task);
+      const assignedConflicts = assignedConflictTargets(store, task, session.id);
       baseContext = buildProjectSessionContext({ session, task, project,
         coordination: task ? {
           delegationKind: delegation?.kind,

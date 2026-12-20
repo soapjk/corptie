@@ -213,7 +213,7 @@ export function createSessionInteractionCommands({
             || session?.turnState === "running" || session?.status === "running") {
             await interruptUnifiedSession(sessionId, source, { reason: "user_input_answer" });
           }
-          await sendUnifiedSessionMessage(sessionId, text, source);
+          await sendUnifiedSessionMessage(sessionId, text, { ...source, userInputItemId: item.id, userInputTurnId: item.turnId });
         }
         result = await store.getSession(reference.sessionId);
       } else {

@@ -1273,7 +1273,7 @@
 "View Resolution Session" = "查看冲突解决会话";
 "Revalidate and Continue" = "重新验证并继续";
 "Synchronizing %d Worktree(s)" = "正在同步 %d 个 Worktree";
-"Role is resolving conflicts…" = "角色正在解决冲突…";
+"The Session stopped before the merge was confirmed. Open the Session to review its progress or resume." = "任务会话已停止，合并结果尚未确认。请打开会话查看进度或继续。";
 "Role finished; automatic validation needs attention" = "角色已完成，但自动验证需要处理";
 "Session resolved the conflicts; validating and continuing automatically…" = "会话已解决冲突，正在验证并自动继续…";
 "Retry Role for Remaining Worktrees" = "重试角色并继续剩余 Worktree";
@@ -1290,9 +1290,9 @@
 "Role is resolving conflicts" = "角色正在解决冲突";
 "Conflict resolved; continuing automatically" = "冲突已解决，正在自动继续";
 "Validating the Session result" = "正在验证会话处理结果";
-"The conflict Session finished in its dedicated Integration Worktree. Corptie is validating the committed result and will continue automatically; main remains untouched until validation passes." = "冲突会话已在专用 Integration Worktree 中完成。Corptie 正在验证提交结果并将自动继续；验证通过前 main 保持不变。";
-"Session %@ is resolving conflicts only in %@. main remains unchanged; Corptie will validate the result and continue automatically when it finishes." = "会话 %@ 仅在 %@ 中处理冲突，main 保持不变；会话完成后 Corptie 会自动验证并继续执行。";
-"The Session result was not promoted: %@ Nothing changed in main. Fix the dedicated Integration Worktree, then revalidate and continue, or stop and re-preflight." = "会话结果未合入：%@ main 未发生任何变化。请修复专用 Integration Worktree 后重新验证并继续，或停止并重新预检。";
+"Corptie is checking the target branch and will continue the merge automatically." = "Corptie 正在核对目标分支，随后将自动继续合并。";
+"Session %@ is resolving conflicts in %@. Corptie will check the merged commits and continue automatically." = "任务会话 %@ 正在 %@ 中解决冲突。Corptie 会核对已合入的提交并自动继续。";
+"Corptie could not confirm the merge. %@ Review the target branch and resolution, then revalidate and continue." = "暂时无法确认合并结果。%@ 请检查目标分支和冲突处理结果，再重新验证并继续。";
 "Pushed to GitHub" = "已推送到 GitHub";
 "GitHub did not confirm that the branch was pushed." = "GitHub 未确认分支已成功推送。";
 "Pushed %@ to %@ and configured its upstream branch." = "已将 %@ 推送到 %@，并配置其上游分支。";

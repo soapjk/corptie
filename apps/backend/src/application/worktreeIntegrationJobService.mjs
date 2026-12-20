@@ -1031,6 +1031,12 @@ export class WorktreeIntegrationJobService {
 
   #writeScope(job) {
     const plan = job.details.plan;
+    const graph = job.details.graphExecution;
+    const step = graph?.phase === "steps" && graph.steps[graph.index];
+    if (job.details.graphPolicyRecommit) return new Set(plan.writeWorktreeIds);
+    if (step?.kind === "merge") return new Set([step.targetWorktreeId]);
+    if (step?.kind === "merge_children") return new Set([step.targetWorktreeId, ...step.sourceWorktreeIds]);
+    if (graph?.phase === "steps" && !step) return new Set([plan.orchestration.mainWorktreeId]);
     if (plan.operationType === "sync") {
       const writes = integrationWriteWorktreeIds(plan);
       if (Array.isArray(writes) && writes.length && writes.every(Boolean)) return new Set(writes);
@@ -1736,6 +1742,9 @@ export class WorktreeIntegrationJobService {
     const item = job.details.plan.items.find((candidate) => candidate.worktreeId === blocker.worktreeId);
     if (!item) throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND", "The blocked Worktree no longer exists.", 404);
     const decisionItem = { ...item, path: blocker.decisionPath ?? item.path };
+    if (job.details.plan.orchestration && blocker.resumeStage === "merge_source" && decisionItem.path === item.path) {
+      await this.hierarchy.assertIdle([item.worktreeId], false);
+    }
     const pendingFiles = blocker.files.filter((file) => !file.appliedAction);
     if (pendingFiles.length > 0) {
       const inspected = await this.inspectCommitPolicyFiles({
@@ -1793,9 +1802,7 @@ export class WorktreeIntegrationJobService {
     let refreshed = await this.#refreshWorktreeItem(job, blocker.worktreeId);
     if (job.details.plan.orchestration && blocker.resumeStage === "merge_source"
       && decisionItem.path === item.path && refreshed.item.dirty) {
-      // A publication-time delete/ignore/artifact decision changes the accepted
-      // parent code. Commit only that explicitly reviewed decision, then demand
-      // a new acceptance snapshot; never publish under the previous receipt.
+      // Record the reviewed file decisions on the source branch before resuming.
       const changed = { ...refreshed.item, commitStatus: "pending", commitHead: null,
         commitMessage: `Corptie: apply Markdown decisions in ${item.branchName}`,
         commitProtection: withProtectedPathsDigest(await this.inspectCommitProtection(item.path)) };
@@ -1964,7 +1971,7 @@ export class WorktreeIntegrationJobService {
     let retryCount = 0;
     try {
       let job = (await this.#requireJob(key));
-      await this.#assertPlanBinding(job.details.plan, { sourceId: job.details.currentWorktreeId });
+      await this.#assertPlanBinding(job.details.plan, { sourceId: job.details.currentWorktreeId, checkOwners: true });
       const item = job.details.plan.items.find((candidate) => candidate.worktreeId === job.details.currentWorktreeId);
       if (job.status !== "paused"
         || !["conflict", "conflict_resolution_preparing"].includes(job.phase)
@@ -2079,6 +2086,14 @@ export class WorktreeIntegrationJobService {
           auditData: { sessionId: created.sessionId, worktreeId: sessionWorkspace.worktreeId }
         }));
       }
+      // A reviewed one-click step has one authorized target and fixed source commits.
+      // Child deliveries, synchronization and convergence retain their own boundaries.
+      const { plan } = job.details;
+      const remainingSources = plan.operationType === "merge" && !plan.taskScope
+        && plan.orchestration?.mainWorktreeId === plan.mainWorktreeId && job.details.graphExecution?.phase === "steps"
+        && job.details.graphExecution.activeStepId
+        ? pendingMergeSources(plan) : null;
+      if (remainingSources) await this.#assertIntegrationScopeFresh(job);
       let workspace = resolution?.workspace ?? null;
       if (!workspace) {
         failureStage = "workspace_creation";
@@ -2150,6 +2165,7 @@ export class WorktreeIntegrationJobService {
             ...job.details,
             conflictResolution: {
               status: "preparing",
+              ...(remainingSources && { mergeRemaining: true }),
               worktreeId: item.worktreeId,
               conflictKey,
               workspace
@@ -2175,6 +2191,7 @@ export class WorktreeIntegrationJobService {
             item,
             workspace,
             sourceHead,
+            remainingSources,
             expectedMainHead: workspace.headOid ?? expectedMainHead
           });
           break;
@@ -2215,6 +2232,7 @@ export class WorktreeIntegrationJobService {
           },
           conflictResolution: {
             status: "running",
+            ...(remainingSources && { mergeRemaining: true }),
             worktreeId: item.worktreeId,
             conflictKey,
             workspace,
@@ -2242,6 +2260,13 @@ export class WorktreeIntegrationJobService {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       const job = (await this.store.getWorktreeIntegrationJob(key));
       if (job) {
+        if (error.code === "GIT_ARTIFACT_POLICY_REJECTED" && error.policySourceId && job.status === "paused") {
+          const source = pendingMergeSources(job.details.plan).find(entry => entry.worktreeId === error.policySourceId);
+          if (source) {
+            await this.#pauseForCommitPolicy(job, source, error, { resumeStage:"merge_source" });
+            return presentJob(await this.#requireJob(key));
+          }
+        }
         const item = job.details.plan.items.find((candidate) => candidate.worktreeId === job.details.currentWorktreeId);
         const existingResolution = job.details.conflictResolution;
         const blocked = (await this.#update(job, {
@@ -2590,11 +2615,15 @@ export class WorktreeIntegrationJobService {
         const source = job.details.plan.items.find(item => item.worktreeId === job.details.graphPolicyRecommit.worktreeId);
         const index = state.index;
         const { graphPolicyRecommit: _done, ...details } = job.details;
+        const resumeBatch = state.steps[index].kind === "merge" && state.phase === "steps";
         (await this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
-          details: { ...details, graphExecution: { ...state, index, activeStepId: null,
+          details: { ...details,
+            ...(resumeBatch && { plan: { ...details.plan, writeWorktreeIds: [details.plan.mainWorktreeId] } }),
+            graphExecution: { ...state, index, activeStepId: resumeBatch ? state.activeStepId : null,
             expectedHeads: { ...state.expectedHeads, [source.worktreeId]: source.commitHead ?? source.sourceHeadBefore },
             reviewedItems:state.reviewedItems.map(item=>item.worktreeId===source.worktreeId ? source : item),
-            steps: state.steps.map((step, at) => at === index ? {...step,status:"pending"} : step) } }, auditEvent: "integration_policy_requires_new_acceptance" }));
+            steps: resumeBatch ? state.steps : state.steps.map((step, at) => at === index ? {...step,status:"pending"} : step) } },
+          auditEvent: resumeBatch ? "integration_policy_source_committed" : "integration_policy_requires_new_acceptance" }));
         this.#schedule(jobId);
         return;
       }
@@ -2648,12 +2677,17 @@ export class WorktreeIntegrationJobService {
           continue;
         }
         if (await this.#stopIfRequested(jobId)) return;
-        const refreshed = await this.#refreshWorktreeItem(job, item.worktreeId, {
-          commitPendingSourceChanges: item.worktreeId !== job.details.plan.projectGitBinding?.worktreeId
-        });
-        job = refreshed.job;
-        item = refreshed.item;
-        items = job.details.plan.items;
+        // A one-click job already committed every source before opening its first merge.
+        // Never absorb a new edit from a released source while another conflict is pending.
+        const fixedSources = job.details.graphExecution?.phase === "steps" && !job.details.plan.taskScope;
+        if (!fixedSources) {
+          const refreshed = await this.#refreshWorktreeItem(job, item.worktreeId, {
+            commitPendingSourceChanges: item.worktreeId !== job.details.plan.projectGitBinding?.worktreeId
+          });
+          job = refreshed.job;
+          item = refreshed.item;
+          items = job.details.plan.items;
+        }
         let sourceHead = item.resolutionHead ?? item.commitHead ?? item.sourceHeadBefore;
         const resolution = job.details.conflictResolution;
         const originalSourceHead = item.commitHead ?? item.sourceHeadBefore;
@@ -2675,8 +2709,25 @@ export class WorktreeIntegrationJobService {
             return;
           }
           sourceHead = verified.resolvedHead;
+          if (resolution.mergeRemaining) {
+            if (verified.missingHeads.length) {
+              await this.#continueMissingSources(job, item, resolution, verified);
+              return;
+            }
+            if (verified.published) {
+              expectedMainHead = verified.mainHead;
+              job = await this.#item(job, item.worktreeId, {
+                resolutionHead: sourceHead, mergeMainHead: expectedMainHead, mergeStatus: "recovered",
+                conflictFiles: [], error: null
+              }, "validating_resolution", "conflict_resolution_verified", {
+                forRemaining: true, clearConflictResolution: true, auditData: { targetHead: expectedMainHead }
+              });
+              break;
+            }
+          }
           job = (await this.#item(job, item.worktreeId, {
             resolutionHead: verified.resolvedHead,
+            ...(resolution.mergeRemaining && { includesRemaining: true, conflictTargetHead: verified.mainHead }),
             conflictFiles: [],
             error: null
           }, "validating_resolution", "conflict_resolution_verified", {
@@ -2690,7 +2741,7 @@ export class WorktreeIntegrationJobService {
           }));
           item = job.details.plan.items.find(entry => entry.worktreeId === item.worktreeId);
         }
-        await this.#assertWorktreeIdle(job.repositoryId, item.worktreeId);
+        if (!fixedSources) await this.#assertWorktreeIdle(job.repositoryId, item.worktreeId);
         const allowRecordedMergeRecovery = ["running", "conflict", "failed"].includes(item.mergeStatus);
         const targetId = job.details.plan.mainWorktreeId;
         // Capture only at the first write to this target. A legacy interrupted
@@ -2731,7 +2782,7 @@ export class WorktreeIntegrationJobService {
               }
               expectedMainHead = recoveringStep ? recovered.expectedMainHead : target.headOid;
               const applyingResolution = sourceHead !== originalSourceHead;
-              if (applyingResolution) expectedMainHead = expectedResolutionMainHead;
+              if (applyingResolution) expectedMainHead = item.includesRemaining ? item.conflictTargetHead : expectedResolutionMainHead;
               result = await this.mergeSource({
                 mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
                 sourceHead,
@@ -2786,7 +2837,8 @@ export class WorktreeIntegrationJobService {
 
             conflictFiles: [],
             error: null
-          }, "merging", "merge_completed"));
+          }, "merging", "merge_completed", { forRemaining: item.includesRemaining }));
+          if (item.includesRemaining) break;
         } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
           job = (await this.#item(job, item.worktreeId, {
@@ -2926,6 +2978,7 @@ export class WorktreeIntegrationJobService {
     if (job.status === "paused" && job.phase === "conflict" && item?.mergeStatus === "conflict"
       && (!plan.operationType || plan.operationType === "merge") && isDispatchSafe(target)
       && target.path === plan.mainPath && target.branchName === (plan.targetBranchName ?? plan.items.find(entry => entry.isMain)?.branchName)
+      && !job.details.conflictResolution?.mergeRemaining
       && job.details.conflictResolution?.status !== "running" && this.containsMergeHeads) {
       const heads = [expectedMainHeadBefore(plan,item.worktreeId), item.commitHead ?? item.sourceHeadBefore];
       if (heads.every(Boolean)) resolved = await this.containsMergeHeads(target,heads);
@@ -2986,8 +3039,11 @@ export class WorktreeIntegrationJobService {
         && resolution?.status === "ready" && resolution.worktreeId === item.worktreeId
         && item.conflictTargetHead === baseline.headOid && current?.dirty === false
         && plan.items.some(entry => entry.worktreeId === targetId && !entry.dirty && entry.statusSummary === "");
+      // The batch inspector below must prove containment before accepting a changed target.
+      const delegated = resolution?.mergeRemaining && resolution.status === "ready" &&
+        item?.mergeStatus === "conflict" && resolution.worktreeId === item.worktreeId;
       if (!isDispatchSafe(current) || current.path !== baseline.path || current.branchName !== baseline.branchName
-          || current.headOid !== expectedHead || (current.statusSummary ?? "") !== (restored ? "" : baseline.statusSummary)) {
+          || (!delegated && current.headOid !== expectedHead) || (current.statusSummary ?? "") !== (restored ? "" : baseline.statusSummary)) {
         throw new WorktreeIntegrationJobError("INTEGRATION_BASELINE_CHANGED","暂停期间目标工作树已变化，请重新核对合并计划。",409,
           { expectedHead, actualHead: current?.headOid });
       }
@@ -3014,7 +3070,9 @@ export class WorktreeIntegrationJobService {
     await this.integrationGraph.assertFresh(graph);
     // Once admitted, queued messages are waiting behind this job. Only
     // dispatched work can block execution; counting queued rows creates a cycle.
-    (await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds, job.status === "awaiting_confirmation"));
+    const { plan, graphExecution } = job.details;
+    const ids = graphExecution?.activeStepId ? [...this.#writeScope(job)] : plan.reservedWorktreeIds;
+    await this.hierarchy.assertIdle(ids, job.status === "awaiting_confirmation");
   }
 
   async #prepareGraphStep(job) {
@@ -3033,25 +3091,30 @@ export class WorktreeIntegrationJobService {
         job=(await this.#update(job,{details:{...job.details,graphExecution:state},auditEvent:"legacy_acceptance_gate_skipped"}));
         continue;
       }
-      const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: state.reviewedItems.map(item => item.worktreeId), reason: "integration_graph_step" })));
+      const ids = [step.targetWorktreeId, ...step.sourceWorktreeIds];
+      const inspection = await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: ids, reason: "integration_graph_step" });
       if (await this.#stopIfRequested(job.id)) return null;
       const byId = new Map(inspection.worktrees.map(tree => [tree.worktreeId, tree]));
       // Compare only the reviewed dependency closure. HEAD changes created by
       // completed steps are recorded, not mistaken for external mutations.
-      for (const reviewed of state.reviewedItems) {
-        const tree = byId.get(reviewed.worktreeId);
-        if (!tree || tree.path !== reviewed.path || tree.branchName !== reviewed.branchName || tree.availability !== "available"
-          || tree.operationState) {
-          throw new WorktreeIntegrationJobError("INTEGRATION_GRAPH_STATE_CHANGED", `The reviewed Worktree ${reviewed.branchName} changed outside this plan. Completed steps were preserved; review a new plan.`, 409);
+      const reviewedById = new Map(state.reviewedItems.map(item => [item.worktreeId, item]));
+      // Older acceptance jobs have no commit barrier and must refresh their sources.
+      const fixedSources = state.phase === "steps" && step.kind === "merge";
+      for (const id of ids) {
+        const reviewed = reviewedById.get(id);
+        const tree = byId.get(id);
+        if (!reviewed || !tree || (fixedSources && !state.expectedHeads?.[id]) || tree.path !== reviewed.path || tree.branchName !== reviewed.branchName || tree.availability !== "available"
+          || ((id === step.targetWorktreeId || !fixedSources) && tree.operationState)) {
+          throw new WorktreeIntegrationJobError("INTEGRATION_GRAPH_STATE_CHANGED", `The reviewed Worktree ${reviewed?.branchName ?? id} changed outside this plan. Completed steps were preserved; review a new plan.`, 409);
         }
       }
       const target = byId.get(step.targetWorktreeId);
-      const ids = [step.targetWorktreeId, ...step.sourceWorktreeIds];
       const items = ids.map((id, index) => {
-        const original = state.reviewedItems.find(item => item.worktreeId === id);
+        const original = reviewedById.get(id);
         const tree = byId.get(id);
         return { ...original, ordinal: index, isMain: index === 0, actualIsMain: tree.isMain,
-          sourceHeadBefore: tree.headOid, commitHead: tree.headOid===original.sourceHeadBefore ? original.commitHead ?? null : null, commitStatus: "not_needed", commitMessage: null,
+          sourceHeadBefore: index === 0 || !fixedSources ? tree.headOid : state.expectedHeads[id],
+          commitHead: null, commitStatus: "not_needed", commitMessage: null,
           statusSummary: tree.statusSummary ?? "", dirty: tree.dirty === true, changedFiles: tree.changedFiles ?? [], commitProtection: null,
           mergeStatus: index === 0 ? "not_needed" : "pending", mergeMainHead: null, resolutionHead: null, conflictFiles: [], error: null };
       });
@@ -3507,9 +3570,11 @@ export class WorktreeIntegrationJobService {
     }
   }
 
-  async #persistItem(job, worktreeId, patch, phase, event, { clearConflictResolution = false, auditData = {} } = {}) {
+  async #persistItem(job, worktreeId, patch, phase, event, { clearConflictResolution = false, forRemaining = false, auditData = {} } = {}) {
     const latest = (await this.store.getWorktreeIntegrationJob(job.id)) ?? job;
-    const items = latest.details.plan.items.map((item) => item.worktreeId === worktreeId ? { ...item, ...patch } : item);
+    const items = latest.details.plan.items.map(item =>
+      item.worktreeId === worktreeId || (forRemaining && !item.isMain && item.mergeStatus === "pending")
+        ? { ...item, ...patch } : item);
     const details = clearConflictResolution
       ? withoutConflictResolution(latest.details)
       : latest.details;
@@ -3578,8 +3643,34 @@ export class WorktreeIntegrationJobService {
     const plan = job.details.plan;
     return {repositoryId:job.repositoryId, targetWorktreeId:plan.mainWorktreeId,
       mainPath:plan.executionPath ?? plan.mainPath, workspace:resolution.workspace,
+      ...(resolution.mergeRemaining && { remainingHeads: pendingMergeSources(plan).map(source => source.commitHead ?? source.sourceHeadBefore) }),
       recoveredConflictBaseline:item.recoveredConflictBaseline, targetBranchName:plan.targetBranchName,
-      sourceHead:item.commitHead ?? item.sourceHeadBefore, expectedMainHead:expectedMainHeadBefore(plan,item.worktreeId)};
+      sourceHead:item.commitHead ?? item.sourceHeadBefore, expectedMainHead:resolution.publishedHead ?? expectedMainHeadBefore(plan,item.worktreeId)};
+  }
+
+  async #continueMissingSources(job, item, resolution, { missingHeads, mainHead }) {
+    // Allow one reminder even if the first turn did nothing. Subsequent turns must make progress.
+    if (resolution.lastMissingCount != null && missingHeads.length >= resolution.lastMissingCount) {
+      return this.#rejectConflictResolution(job, item, resolution, {
+        code: "RESOLUTION_SOURCE_MISSING", message: `任务会话未能继续合并，仍缺少提交：${missingHeads.join("、")}。`
+      });
+    }
+    if (await this.#stopIfRequested(job.id)) return;
+    const missing = new Set(missingHeads);
+    const remainingSources = pendingMergeSources(job.details.plan).filter(source => missing.has(source.commitHead ?? source.sourceHeadBefore));
+    const next = await this.launchConflictResolution({
+      job: presentJob(job), item, workspace: resolution.workspace, sourceHead: item.commitHead ?? item.sourceHeadBefore,
+      expectedMainHead: mainHead, remainingSources, continuation: true
+    });
+    if (next.sessionId !== resolution.sessionId || !next.instructionId) {
+      throw new WorktreeIntegrationJobError("CONFLICT_INSTRUCTION_FAILED", "未能在原任务会话继续合并。", 409);
+    }
+    return this.#update(job, {
+      status: "paused", phase: "conflict_resolution_running", error: null,
+      details: { ...job.details, conflictResolution: { ...resolution, status: "running",
+        instructionId: next.instructionId, lastMissingCount: missing.size, publishedHead: mainHead } },
+      auditEvent: "conflict_remaining_requested", auditData: { count: missing.size }
+    });
   }
 
   async #rejectConflictResolution(job, item, resolution, error) {
@@ -3647,9 +3738,17 @@ export class WorktreeIntegrationJobService {
       message: "The conflict-resolution Session no longer exists. Start another resolution Session, resolve the conflict manually, or cancel the integration."
     }));
     const operations = (await this.store.listAgentTasksForSession?.(resolution.sessionId)) ?? [];
-    const instruction = resolution.instructionId
+    let instruction = resolution.instructionId
       ? operations.find(operation => operation.taskId === resolution.instructionId)
       : operations.filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
+    // Answering an async question can interrupt its original Provider turn.
+    // Only a reply tied to that turn may supply the replacement execution evidence.
+    for (const operation of operations) {
+      if (instruction?.targetTurnId && operation.source?.userInputItemId &&
+          operation.source.userInputTurnId === instruction.targetTurnId) instruction = operation;
+    }
+    const wait = await this.store.readConflictDecisionWait?.(resolution.taskId, resolution.sessionId, instruction?.taskId ?? resolution.instructionId);
+    if (wait?.answering) return job;
     if (instruction && ["failed", "cancelled"].includes(instruction.status)) {
       return (await this.#rejectConflictResolution(job, item, resolution, {
         code: "CONFLICT_INSTRUCTION_FAILED",
@@ -3658,7 +3757,6 @@ export class WorktreeIntegrationJobService {
     }
     if (!["failed","cancelled"].includes(session.status) && (resolution.status === "running" ||
         resolution.failureCode === "RESOLUTION_WORKTREE_DIRTY")) {
-      const wait = await this.store.readConflictDecisionWait?.(resolution.taskId, resolution.sessionId, resolution.instructionId);
       const pending = resolution.decisionNotice;
       if (wait?.question) {
         const phase = wait.kind === "blocked" ? "conflict_resolution_blocked" : "conflict_waiting_for_user";
@@ -4356,6 +4454,10 @@ function progressFor(items) {
   const total = items.length + mergeItems.length + convergenceItems.length;
   const completed = commitDone + mergeDone + convergenceDone;
   return { completed, total, fraction: total ? completed / total : 1 };
+}
+
+function pendingMergeSources(plan) {
+  return plan.items.filter(item => !item.isMain && ["conflict", "pending"].includes(item.mergeStatus));
 }
 
 function completedMergeWorktreeIds(items) {

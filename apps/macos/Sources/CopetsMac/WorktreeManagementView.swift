@@ -1643,7 +1643,7 @@ struct WorktreeManagementView: View {
                 conflictAgentProgress(job: job, resolution: resolution)
                 if job.phase == "failed", let error = job.error {
                     Text(L10nFormat(
-                        "The Session result was not promoted: %@ Nothing changed in main. Fix the dedicated Integration Worktree, then revalidate and continue, or stop and re-preflight.",
+                        "Corptie could not confirm the merge. %@ Review the target branch and resolution, then revalidate and continue.",
                         error
                     ))
                     .font(.caption)
@@ -1651,11 +1651,11 @@ struct WorktreeManagementView: View {
                     .textSelection(.enabled)
                 } else {
                     Text(resolution.status == "ready"
-                        ? L10n("The conflict Session finished in its dedicated Integration Worktree. Corptie is validating the committed result and will continue automatically; main remains untouched until validation passes.")
+                        ? L10n("Corptie is checking the target branch and will continue the merge automatically.")
                         : (resolution.status == "failed"
-                            ? L10n("The conflict Session stopped before completing. Corptie did not promote anything to main; open its Session to inspect or resume it.")
+                            ? L10n("The Session stopped before the merge was confirmed. Open the Session to review its progress or resume.")
                             : L10nFormat(
-                                "Session %@ is resolving conflicts only in %@. main remains unchanged; Corptie will validate the result and continue automatically when it finishes.",
+                                "Session %@ is resolving conflicts in %@. Corptie will check the merged commits and continue automatically.",
                                 resolution.agentName ?? L10n("Role"),
                                 resolution.workspace.branchName ?? resolution.workspace.path
                             )))

@@ -38,7 +38,7 @@ export class WorktreeIntegrationGraph {
     const requested = [...new Set(requestedIds)].sort();
     const included = new Set();
     const groups = new Map();
-    const ordinary = [];
+    const directSources = [];
     const ensureGroup = async taskId => {
       if(groups.has(taskId)) return groups.get(taskId);
       const root=(await this.hierarchy.resolveTaskDelivery(taskId,{allowAdoption:false}));
@@ -57,7 +57,7 @@ export class WorktreeIntegrationGraph {
       const tree=byId.get(id);
       if(!tree || tree.worktreeId === targetWorktreeId) throw fail("WORKTREE_NOT_FOUND",`Invalid source Worktree: ${id}.`);
       included.add(id);
-      if(!tree.hierarchy) {ordinary.push(id);continue;}
+      if(!tree.hierarchy) {directSources.push(id);continue;}
       let delivery=(await this.hierarchy.resolveTaskDelivery(tree.hierarchy.taskId,{allowAdoption:false}));
       const seen=new Set();
       while(delivery.binding.worktree_id !== targetWorktreeId && delivery.task.parent_task_id) {
@@ -78,17 +78,17 @@ export class WorktreeIntegrationGraph {
       sourceBranchNames: step.sourceWorktreeIds.map(id => byId.get(id)?.branchName ?? id),
       targetBranchName: byId.get(step.targetWorktreeId)?.branchName ?? step.targetWorktreeId, ...step });
     const ordered=await this.store.readTaskIntegrationGroupOrder([...groups.values()]);
+    const roots = [];
     for(const group of ordered) {
       if(group.childWorktreeIds.length) add({kind:"merge_children",rootTaskId:group.rootTaskId,
         sourceWorktreeIds:group.childWorktreeIds,targetWorktreeId:group.parentWorktreeId});
-      if(group.parentWorktreeId !== targetWorktreeId && !(await this.store.getTask(group.rootTaskId))?.parent_task_id) {
-        if (targetWorktreeId === inspection.mainWorktreeId) add({kind:"merge_main_into_parent",rootTaskId:group.rootTaskId,
-          sourceWorktreeIds:[main.worktreeId],targetWorktreeId:group.parentWorktreeId});
-        add({kind:targetWorktreeId === inspection.mainWorktreeId ? "promote_parent" : "merge",
-          ...(targetWorktreeId === inspection.mainWorktreeId ? {rootTaskId:group.rootTaskId} : {}), sourceWorktreeIds:[group.parentWorktreeId],targetWorktreeId:main.worktreeId});
+      // Children must traverse their immediate parents. All ready roots share
+      // one destination and never need a reverse merge from that destination.
+      if(group.parentWorktreeId !== targetWorktreeId && !group.bindings[0].parentTaskId) {
+        roots.push(group.parentWorktreeId);
       }
     }
-    if (ordinary.length) add({ kind: "merge", sourceWorktreeIds: ordinary, targetWorktreeId: main.worktreeId });
+    if (roots.length || directSources.length) add({ kind: "merge", sourceWorktreeIds: [...roots, ...directSources], targetWorktreeId: main.worktreeId });
     included.delete(targetWorktreeId);
     for(const notice of decorated.deliveryNotices ?? []) if(included.has(notice.parentWorktreeId)) onNotice(notice);
     return { version: 1, mainWorktreeId: main.worktreeId, requestedWorktreeIds: requested, includedWorktreeIds: [...included].sort(),

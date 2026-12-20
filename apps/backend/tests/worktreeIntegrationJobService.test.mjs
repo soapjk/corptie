@@ -10,9 +10,44 @@ import {
   WorktreeIntegrationJobService,
   presentJob
 } from "../src/application/worktreeIntegrationJobService.mjs";
-import { unresolvedMergeTarget } from "../src/application/worktreeExecutionBarrier.mjs";
+import { assignedConflictTargets, unresolvedMergeTarget, worktreeDispatchBlocker } from "../src/application/worktreeExecutionBarrier.mjs";
+import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
 import { withWorktreeOperationLock } from "../src/runtime/worktreeOperationLock.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+
+test("only the assigned batch Session receives the local target and frozen sources remain usable", () => {
+  const task = { id:"task:merge", project_id:"project", current_session_id:"session:merge", title:"Merge",
+    processing_source:"worktree_management", processing_job_id:"job", revision:1, resource_version:1 };
+  const session = { id:task.current_session_id, projectId:task.project_id, taskId:task.id, sessionKind:"worker", cwd:"/integration" };
+  const job = { id:"job", repositoryId:"repo", status:"paused", phase:"conflict_resolution_running", details:{
+    plan:{ mainPath:"/main", targetBranchName:"main", mainWorktreeId:"target", reservedWorktreeIds:["target","source"],
+      orchestration:{mainWorktreeId:"target"} },
+    graphExecution:{ phase:"steps", index:0, steps:[{kind:"merge", targetWorktreeId:"target", sourceWorktreeIds:["source"]}] },
+    conflictAutomation:{status:"running", taskId:task.id, sessionId:session.id},
+    conflictResolution:{mergeRemaining:true,status:"running"},
+    dispatchSafety:{safeWorktrees:[{worktreeId:"target"}]}
+  }};
+  const store = {getWorktreeIntegrationJob:()=>job, getLatestWorktreeIntegrationJob:()=>job,
+    getGitWorktree:()=>({path:"/main", repositoryId:"repo", availability:"available"})};
+  const assignedConflicts = assignedConflictTargets(store,task,session.id);
+  const context = buildProjectSessionContext({task, session, coordination:{assignedConflicts}});
+  assert.deepEqual(context.delegatedWorktrees, ["/integration","/main"]);
+  assert.match(context.prompt,/fast-forward after verification/);
+  assert.deepEqual(assignedConflictTargets(store,task,"another"),[]);
+  const blocker = activeWorkspaceId => worktreeDispatchBlocker(store, { logicalSession:{repositoryId:"repo", activeWorkspaceId} });
+  assert.equal(blocker("source"),null);
+  assert.equal(blocker("target").reason,"WORKTREE_INTEGRATION_IN_PROGRESS");
+  job.details.graphPolicyRecommit = {worktreeId:"source"};
+  assert.equal(blocker("source").reason,"WORKTREE_INTEGRATION_IN_PROGRESS");
+  delete job.details.graphPolicyRecommit;
+  job.details.dispatchSafety.blockedWorktreeIds = ["source"];
+  assert.equal(blocker("source").reason,"WORKTREE_CONFLICT_OR_RECOVERY");
+  job.details.plan.taskScope = {rootTaskId:"parent"};
+  assert.deepEqual(assignedConflictTargets(store,task,session.id),[]);
+  job.details.plan.taskScope = null;
+  job.status = "cancellation_requested";
+  assert.deepEqual(assignedConflictTargets(store,task,session.id),[]);
+});
 
 function memoryFixture({
   conflictOnce = false,
@@ -2303,6 +2338,31 @@ test("graph commit resumes after exact Markdown tracking approval without invali
   assert.equal(completed.audit.some(entry => entry.code === "PLAN_STALE"), false);
 });
 
+test("a pending batch source with a document decision pauses before Session delivery and resumes the same job", async () => {
+  const policy = Object.assign(new Error("Approval required"), {
+    code: "GIT_ARTIFACT_POLICY_REJECTED", policySourceId: "wt:feature-two",
+    violations: [{ code: "GIT_MARKDOWN_PROMOTION_REQUIRED", path: "pending.md" }]
+  });
+  const { service, calls } = memoryFixture({ featureDirty:false, conflictAttempts:[2,0], launchConflictErrors:[policy] });
+  service.hierarchy.decorateInspection = async inspection => inspection;
+  const options = { operationType:"integrate", sourceWorktreeIds:["wt:feature","wt:feature-two"], targetWorktreeId:"wt:main" };
+  const candidate = await service.createCandidate("repository:1",options);
+  const job = await service.startCandidate("repository:1",{...options, candidateId:candidate.id,
+    candidateFingerprint:candidate.planFingerprint, idempotencyKey:"graph:pending-policy"});
+  await waitForJob(service, job.id, "paused");
+  const paused = await service.resolveConflictWithAgent(job.id);
+  assert.equal(paused.phase, "awaiting_commit_policy_resolution");
+  assert.equal(paused.commitPolicyBlocker.worktreeId, "wt:feature-two");
+  assert.equal(paused.commitPolicyBlocker.decisionPath, "/repo-feature-two");
+  service.inspectConflictResolution = async input => ({resolvedHead:"integration:"+input.sourceHead, mainHead:input.expectedMainHead,
+    missingHeads:[], published:false});
+  await service.resolveCommitPolicy(job.id, {blockerId:paused.commitPolicyBlocker.id, version:paused.commitPolicyBlocker.version,
+    decisions:[{path:"pending.md",action:"track"}]});
+  const completed = await waitForJob(service, job.id, "completed");
+  assert.equal(completed.status, "completed");
+  assert.ok(calls.includes("track:pending.md"));
+});
+
 test("Markdown policy decisions apply a different supported action to every file", async () => {
   const paths = ["docs/keep.md", "docs/remove.md", "docs/archive.md", "docs/track.md"];
   const policy = Object.assign(new Error("Markdown approval required"), {
@@ -2815,6 +2875,25 @@ test("failed first instruction cannot be mistaken for completion of a newly crea
   assert.equal(rejected.conflictAutomation.status, "blocked");
   assert.match(rejected.error, /Provider Session unavailable/);
   assert.equal(calls.some(call => call.startsWith("merge:integration:")), false);
+});
+
+test("a submitted answer can finish its interrupted merge turn without accepting an unrelated follow-up", async () => {
+  const { service, store } = memoryFixture({ conflictOnce: true, conflictSessionStatus: "running" });
+  const plan = await service.preflight("repository:1");
+  await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
+  await waitForJob(service, plan.id, "paused");
+  await service.resolveConflictWithAgent(plan.id);
+  const operations = [{taskId:"original",status:"cancelled",targetTurnId:"question-turn",source:{type:"worktree-integration"}}];
+  store.listAgentTasksForSession = (_, options) => options?.statuses ? [] : operations;
+  store.getSession = id => ({ id, status:"complete" });
+  store.getMessageDelivery = () => ({bindingId:"binding"});
+  store.getSessionTurn = (_session,_binding,turn) => ({execution_status:turn === "answer-turn" ? "completed" : "cancelled"});
+  operations.push({taskId:"answer",status:"completed",targetTurnId:"answer-turn",
+    source:{type:"desktop",userInputItemId:"question",userInputTurnId:"question-turn",deliveryId:"answer"}});
+  operations.push({taskId:"other",status:"completed",targetTurnId:"other-turn",source:{type:"desktop",deliveryId:"other"}});
+  const resumed = await service.get(plan.id);
+  assert.equal(resumed.phase,"conflict_resolution_resume_queued",resumed.error);
+  await waitForJob(service, plan.id, "completed");
 });
 
 test("idle Session without a successful instruction and Turn does not promote any result", async () => {
