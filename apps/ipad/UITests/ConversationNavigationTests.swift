@@ -13,6 +13,8 @@ final class ConversationNavigationTests: XCTestCase {
         let account = app.buttons["workbench-account"]
         XCTAssertTrue(account.isHittable)
         XCTAssertGreaterThanOrEqual(account.frame.height, 44)
+        XCTAssertFalse(account.label.isEmpty)
+        XCTAssertFalse(account.label.hasPrefix("工作台，"))
         app.buttons["project-outline-search"].tap()
         let field = app.textFields["搜索项目和会话"]
         XCTAssertTrue(field.waitForExistence(timeout: 3))
@@ -52,6 +54,14 @@ final class ConversationNavigationTests: XCTestCase {
         XCTAssertLessThanOrEqual(bar.frame.maxX, selector.frame.minX)
         XCTAssertEqual(bar.frame.midY, selector.frame.midY, accuracy: 2)
         XCTAssertFalse(bar.descendants(matching: .any)["phone-device-selector"].firstMatch.exists)
+        let outline = app.scrollViews["project-outline-scroll"]
+        XCTAssertTrue(outline.waitForExistence(timeout: 3))
+        XCTAssertGreaterThanOrEqual(outline.frame.maxY, max(bar.frame.maxY, selector.frame.maxY))
+        let resume = app.buttons["project-outline-resume"]
+        if resume.exists {
+            XCTAssertTrue(resume.isHittable)
+            XCTAssertLessThanOrEqual(resume.frame.maxY, min(bar.frame.minY, selector.frame.minY))
+        }
         let workbench = bar.buttons["tab-0"]
         XCTAssertTrue(workbench.isSelected)
         selector.tap()

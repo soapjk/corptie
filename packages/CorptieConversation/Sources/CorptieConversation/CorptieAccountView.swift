@@ -66,10 +66,7 @@ public struct AccountIdentityLabel: View {
                 .fixedSize().layoutPriority(1)
             switch style {
             case .phoneWorkbench:
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("工作台").font(.title3.weight(.semibold))
-                    Text(name).font(.subheadline).foregroundStyle(.secondary)
-                }
+                Text(name).font(.title3.weight(.semibold))
             case .desktopWorkbench:
                 Text(name).font(.system(size: 12, weight: .medium))
                     .frame(minWidth: 0, alignment: .leading)
@@ -79,7 +76,7 @@ public struct AccountIdentityLabel: View {
         }
         .lineLimit(1).truncationMode(.tail)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(style == .phoneWorkbench ? "工作台，\(name)" : name))
+        .accessibilityLabel(Text(name))
     }
 }
 

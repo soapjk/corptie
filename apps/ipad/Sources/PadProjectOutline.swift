@@ -248,6 +248,7 @@ struct PadProjectOutline: View {
             .padding(.vertical, 4)
             .environment(\.layoutDirection, .leftToRight)
         }
+        .accessibilityIdentifier("project-outline-scroll")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isPhone && !isSearching { phoneBottomBar }
         }
@@ -406,7 +407,7 @@ struct PadProjectOutline: View {
                 .accessibilityHint("打开我的账号")
                 .accessibilityIdentifier("workbench-account")
             } else {
-                Text(showingArchived ? "归档会话" : focusedProject?.displayName ?? "工作台")
+                Text(showingArchived ? "归档会话" : focusedProject?.displayName ?? hostName)
                     .font(.title.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 0)
@@ -486,12 +487,11 @@ struct PadProjectOutline: View {
                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 14).frame(minHeight: 44)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                .padGlassSurface(in: Capsule(), interactive: true)
             }
             .accessibilityIdentifier("project-outline-resume")
-            .buttonStyle(.corptieInline).font(.subheadline)
+            .buttonStyle(.corptieContainer).font(.subheadline)
             .padding(.horizontal, 16).padding(.vertical, 6)
-            .background(Color(uiColor: .systemGroupedBackground))
             .environment(\.layoutDirection, .leftToRight)
         }
     }
