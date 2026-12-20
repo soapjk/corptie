@@ -100,8 +100,6 @@ func nativeTimelineTimestampText(createdAt: String?) -> String {
     ConversationTimestampText.messageLabel(createdAt: createdAt)
 }
 
-typealias DetailView = SessionConversationContent
-
 @MainActor
 enum AssistantIntroductionPresentation {
     static func localizedText(for item: CodexThreadItem) -> String? {

@@ -45,12 +45,16 @@ extension SessionPagePresenting { var settledSessionID: String? { nil } }
     }
 }
 
+/// A detached page keeps its own fixed Session even when the console changes selection.
+enum SessionPageWindow { case main, detached }
+
 /// Typed inputs for one retained page. This is presentation state, not a
 /// BackendClient proxy or an alternative owner of commands and business data.
 /// The native page controller resumes it when the target page is selected.
 @MainActor @Observable
 final class SessionPageRenderInputs {
     let scope: ClientDetailBusinessScope
+    let window: SessionPageWindow
     let activity = ConversationDetailPresentationActivity()
     private(set) var session: TaskSession
     private(set) var syncActivity: String?
@@ -106,6 +110,8 @@ final class SessionPageRenderInputs {
     @ObservationIgnored private let binding: Binding
     @ObservationIgnored let catalog: ProviderCatalogStore
     @ObservationIgnored private let backend: BackendClient
+    @ObservationIgnored private let detachedUsageState: SessionSupplementaryDataController?
+    private(set) var detachedUsageController: SessionUsageController?
     @ObservationIgnored private let sourceState: AppStateStore
     @ObservationIgnored private let timeline: SessionTimelineState
     @ObservationIgnored private let projection: SessionPresentationState
@@ -120,6 +126,7 @@ final class SessionPageRenderInputs {
     @ObservationIgnored private var scheduled = false
     @ObservationIgnored private(set) var refreshCount = 0
     @ObservationIgnored private var cacheKey: CacheKey?
+    @ObservationIgnored var onRouteChange: (() -> Void)?
     @ObservationIgnored var suspendNativePresentation: (() -> Void)?
     @ObservationIgnored var resumeNativePresentation: (() -> Void)?
     @ObservationIgnored private var retainedEditor: ComposerEditorController?
@@ -159,7 +166,9 @@ final class SessionPageRenderInputs {
     init(session: TaskSession, scope: ClientDetailBusinessScope, backend: BackendClient,
          timeline: SessionTimelineState, projection: SessionPresentationState,
          entities: EntityAPIClient = .shared, search: UnifiedSearchNavigation = .shared,
-         sourceState: AppStateStore? = nil) {
+         sourceState: AppStateStore? = nil, window: SessionPageWindow = .main) {
+        self.window = window
+        self.detachedUsageState = window == .detached ? SessionSupplementaryDataController() : nil
         self.session = session; self.scope = scope; self.backend = backend; self.binding = Binding(session)
         if let target = backend.appState.deviceProjects.target(session.projectId) {
             let selected = ProviderCatalogStore(baseURL: backend.baseURL, publishError: { _ in })
@@ -187,6 +196,7 @@ final class SessionPageRenderInputs {
         observe(projection.objectWillChange, .projection)
         observe(backend.objectWillChange, .backend)
         observe(backend.supplementaryDataController.objectWillChange, .supplementary)
+        if let detachedUsageState { observe(detachedUsageState.objectWillChange, .supplementary) }
         observe(backend.sessionCommandController.objectWillChange, .commands)
         observe(catalog.objectWillChange, .catalog)
         observe(entities.sessionGroupingDidChange, .entities)
@@ -196,6 +206,8 @@ final class SessionPageRenderInputs {
         observe(backend.sessionSelectionController.$selectedSessionID.map { _ in () }, [.backend, .supplementary])
     }
     private func stopSubscriptions() {
+        detachedUsageController?.stopRefreshing()
+        detachedUsageController = nil
         subscriptionGeneration &+= 1
         transcriptFlush?.cancel()
         transcriptFlush = nil
@@ -204,6 +216,32 @@ final class SessionPageRenderInputs {
         pending = []
     }
     var subscriptionCount: Int { subscriptions.count }
+
+    private func updateSupplementaryData(ownsSelection: Bool) {
+        // Prefer the existing refresh while both windows are on the same Session.
+        if ownsSelection || !online || session.awaitingStartupBinding || session.archived == true {
+            if let controller = detachedUsageController {
+                controller.stopRefreshing()
+                detachedUsageController = nil
+            }
+        } else if let detachedUsageState, detachedUsageController == nil {
+            let controller = backend.usageController.scoped(to: scope.sessionID, state: detachedUsageState)
+            detachedUsageController = controller
+            controller.publishCachedUsage(for: scope.sessionID)
+            controller.startRefreshing(for: scope.sessionID)
+        }
+
+        if ownsSelection {
+            let source = backend.supplementaryDataController
+            workspaceRecovery = source.workspaceRecoveryStatus
+            repositoryStatus = source.selectedRepositoryWorktreeStatus
+            usage = source.selectedSessionUsage
+            usageLoadState = source.usageLoadState
+        } else if let detachedUsageState {
+            usage = detachedUsageState.selectedSessionUsage
+            usageLoadState = detachedUsageState.usageLoadState
+        }
+    }
 
     func setLiveResizing(_ resizing: Bool) {
         guard liveResizing != resizing else { return }
@@ -298,21 +336,25 @@ final class SessionPageRenderInputs {
     }
     /// Display values never authorize an operation. Re-read the exact binding.
     func actionSession(generation: UInt64) -> TaskSession? {
-        guard !retired, active, validBinding(), activity.allows(generation: generation),
-              scope.serverID == backend.baseURL.absoluteString, scope.ownerID == backend.detailBusinessOwnerID,
-              backend.sessionSelectionController.selectedSessionID == scope.sessionID,
-              let current = latestSession(), current.archived != true,
-              current.taskId == scope.taskID, current.projectId == scope.projectID else { return nil }
+        guard !retired, active, activity.allows(generation: generation),
+              window == .detached || backend.sessionSelectionController.selectedSessionID == scope.sessionID,
+              let current = latestSession(), current.archived != true, validBinding(current) else { return nil }
         return current
     }
     private func latestSession() -> TaskSession? {
         (sourceState.session(scope.sessionID) ?? backend.archivedSessions.first { $0.id == scope.sessionID }).map(timeline.presenting)
     }
     private func validBinding() -> Bool {
-        guard !businessHandle.retired, let current = latestSession(), current.hasValidProductClassification else { return false }
-        return current.id == scope.sessionID && current.taskId == scope.taskID && current.projectId == scope.projectID
+        guard let current = latestSession() else { return false }
+        return validBinding(current)
+    }
+    private func validBinding(_ current: TaskSession) -> Bool {
+        matchesScope(current) && Binding(current) == binding
+    }
+    private func matchesScope(_ current: TaskSession) -> Bool {
+        !businessHandle.retired && current.hasValidProductClassification
+            && current.id == scope.sessionID && current.taskId == scope.taskID && current.projectId == scope.projectID
             && scope.serverID == backend.baseURL.absoluteString && scope.ownerID == backend.detailBusinessOwnerID
-            && Binding(current) == binding
     }
     private func observe<P: Publisher>(_ publisher: P, _ change: Changes) where P.Failure == Never {
         let generation = subscriptionGeneration
@@ -321,7 +363,14 @@ final class SessionPageRenderInputs {
             self.pending.formUnion(change)
             // Binding/permission invalidation is an intentional exception to
             // freezing: an invalid cached surface must become unusable at once.
-            if !change.intersection([.metadata, .backend]).isEmpty, !self.validBinding() { self.retire(); return }
+            if !change.intersection([.metadata, .backend]).isEmpty, !self.validBinding() {
+                // A Provider change replaces the page, never its action authority.
+                // A removed Session or revoked owner must stay retired.
+                let sameScope = self.latestSession().map(self.matchesScope) == true
+                self.retire()
+                if sameScope { self.onRouteChange?() }
+                return
+            }
             if self.liveResizing, self.timelineSnapshot != nil, change.isSubset(of: .transcript) {
                 self.scheduleTranscript()
                 return
@@ -375,17 +424,21 @@ final class SessionPageRenderInputs {
         let ownsSelection = backend.sessionSelectionController.selectedSessionID == scope.sessionID
         if changes.contains(.backend) {
             online = backend.isOnline
-            loading = ownsSelection ? backend.isLoadingDetail : timelineSnapshot == nil
-            loadError = ownsSelection ? backend.selectedTimelineLoadError : nil
             lastError = ownsSelection ? backend.lastError : nil
             historicalThreadID = ownsSelection ? backend.viewingHistoricalThreadId : nil
             verifyingBinding = backend.bindingVerificationSessionIDs.contains(scope.sessionID)
         }
-        if changes.contains(.supplementary), ownsSelection {
-            let source = backend.supplementaryDataController
-            workspaceRecovery = source.workspaceRecoveryStatus; repositoryStatus = source.selectedRepositoryWorktreeStatus
-            usage = source.selectedSessionUsage
-            usageLoadState = source.usageLoadState
+        if !changes.intersection([.backend, .timeline]).isEmpty {
+            if ownsSelection {
+                loadError = backend.selectedTimelineLoadError
+                loading = backend.isLoadingDetail
+            } else {
+                loadError = timeline.loadError
+                loading = timelineSnapshot == nil && loadError == nil && !session.awaitingStartupBinding
+            }
+        }
+        if changes.contains(.supplementary) || (window == .detached && !changes.intersection([.backend, .metadata]).isEmpty) {
+            updateSupplementaryData(ownsSelection: ownsSelection)
         }
         if changes.contains(.commands) {
             let source = backend.sessionCommandController

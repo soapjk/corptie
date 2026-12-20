@@ -130,7 +130,7 @@ private final class DetachedChatWindowController: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
-        panel.minSize = NSSize(width: 220, height: 420)
+        panel.minSize = DetachedChatWindowGeometry.minimumSize
         panel.maxSize = NSSize(width: 10_000, height: 10_000)
         let frameName = DetachedChatWindowFrameStore.name(for: sessionID)
         if panel.setFrameUsingName(frameName) {
@@ -228,10 +228,13 @@ enum DetachedChatWindowPreset: String, CaseIterable, Sendable {
 }
 
 enum DetachedChatWindowGeometry {
+    // Leave the standard toolbar a 240 pt content lane plus its insets and gutters.
+    static let minimumSize = NSSize(width: 320, height: 420)
+
     static func constrainedSize(
         _ requested: NSSize,
         in visibleFrame: NSRect,
-        minimumSize: NSSize = NSSize(width: 220, height: 420)
+        minimumSize: NSSize = DetachedChatWindowGeometry.minimumSize
     ) -> NSSize {
         NSSize(
             width: min(visibleFrame.width, max(minimumSize.width, requested.width)),
@@ -243,7 +246,7 @@ enum DetachedChatWindowGeometry {
         _ requested: NSRect,
         in visibleFrames: [NSRect],
         fallback: NSRect,
-        minimumSize: NSSize = NSSize(width: 220, height: 420)
+        minimumSize: NSSize = DetachedChatWindowGeometry.minimumSize
     ) -> NSRect {
         let overlap: (NSRect) -> CGFloat = { frame in
             let intersection = frame.intersection(requested)
@@ -271,11 +274,7 @@ enum DetachedChatWindowGeometry {
             let size = constrainedSize(normalSize, in: visibleFrame, minimumSize: minimumSize)
             return centeredFrame(size: size, in: visibleFrame)
         case .narrowRight, .narrowLeft:
-            let previousWidth = min(
-                visibleFrame.width,
-                max(minimumSize.width, visibleFrame.width / 8)
-            )
-            let width = min(visibleFrame.width, previousWidth * 2)
+            let width = min(visibleFrame.width, max(minimumSize.width, 440, visibleFrame.width / 4))
             let x = preset == .narrowRight ? visibleFrame.maxX - width : visibleFrame.minX
             return NSRect(x: x, y: visibleFrame.minY, width: width, height: visibleFrame.height)
         case .maximized:
@@ -341,10 +340,9 @@ private final class DetachedChatHostingView<Content: View>: NSHostingView<Conten
 }
 
 private struct DetachedChatWindowView: View {
-    @ObservedObject private var backendClient = BackendClient.shared
-    @ObservedObject private var archivedSessionState = BackendClient.shared.archivedSessionController
-    @StateObject private var layoutState = PanelLayoutState()
-    @State private var draftRepository = ComposerDraftRepository.shared
+    @State private var presentation = SessionPagePresentationState()
+    @State private var detailPresentation = ConversationDetailPresentationRepository(defaults: CorptieAppEnvironment.userDefaults)
+    @State private var layout = PanelLayoutState()
     @State private var showsWindowPresets = false
 
     let sessionID: String
@@ -352,165 +350,66 @@ private struct DetachedChatWindowView: View {
     let returnToMain: () -> Void
     let applyWindowPreset: (DetachedChatWindowPreset) -> Void
 
-    private var session: TaskSession? {
-        backendClient.sessions.first(where: { $0.id == sessionID })
-            ?? backendClient.archivedSessions.first(where: { $0.id == sessionID })
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            windowHeader
-            Divider()
-
-            if let session {
-                DetailView(
-                    sessionId: session.id,
-                    presentationCache: .shared,
-                    composerDraftRepository: draftRepository,
-                    initialTimelinePosition: SessionViewportController.shared.position(for: session.id),
-                    showsHeader: false,
-                    allowsModelSwitch: false,
-                    topChromeClearance: 0,
-                    compactComposer: true
-                )
-                .padding(.horizontal, 4)
-                .padding(.bottom, 10)
-            } else {
-                ContentUnavailableView(
-                    L10n("Session unavailable"),
-                    systemImage: "bubble.left.and.exclamationmark.bubble.right"
-                )
-            }
+        ResidentSessionPageSwitcher(presentation: presentation, selectedSessionID: sessionID, isActive: true,
+            backend: .shared, cache: .shared, drafts: .shared, viewport: .shared,
+            detailPresentation: detailPresentation, layout: layout, window: .detached) {
+            ContentUnavailableView(
+                L10n("Session unavailable"),
+                systemImage: "bubble.left.and.exclamationmark.bubble.right"
+            )
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(WorkbenchStyle.canvas)
+        .overlay(alignment: .topLeading) {
+            windowControls
+                .frame(height: MainWindowPageLayoutMetrics.headerPrimaryRowHeight)
+                .padding(.leading, 4)
+                .padding(.top, 2)
+        }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .environmentObject(backendClient)
-        .environmentObject(layoutState)
-        .environment(\.isLiquidGlass, false)
-        .modifier(ConversationSkinHost())
-        .onAppear {
-            layoutState.canRenderDetailMessages = true
-        }
-        .task(id: sessionID) {
-            guard let session else { return }
-            await backendClient.loadSessionMessages(session)
-        }
     }
 
-    private var windowHeader: some View {
-        GeometryReader { geometry in
-            HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 0) {
-                    PersistentRedWindowCloseButton(action: close)
+    private var windowControls: some View {
+        HStack(spacing: 0) {
+            PersistentRedWindowCloseButton(action: close)
 
-                    DetachedWindowTrafficLightButton(
-                        color: Color(red: 1, green: 0.741, blue: 0.180),
-                        systemImage: "arrow.uturn.backward",
-                        help: L10n("Return to main window"),
-                        action: returnToMain
-                    )
+            DetachedWindowTrafficLightButton(
+                color: Color(red: 1, green: 0.741, blue: 0.180),
+                systemImage: "arrow.uturn.backward",
+                help: L10n("Return to main window"),
+                action: returnToMain
+            )
 
-                    DetachedWindowTrafficLightButton(
-                        color: Color(red: 0.188, green: 0.784, blue: 0.251),
-                        systemImage: "rectangle.3.group",
-                        help: L10n("Window size and position"),
-                        action: { showsWindowPresets.toggle() }
-                    )
-                    .conversationCard(isPresented: $showsWindowPresets, above: true) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(DetachedChatWindowPreset.allCases, id: \.self) { preset in
-                                Button {
-                                    showsWindowPresets = false
-                                    applyWindowPreset(preset)
-                                } label: {
-                                    Label(preset.title, systemImage: preset.systemImage)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 6)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.corptieInline)
-                            }
+            DetachedWindowTrafficLightButton(
+                color: Color(red: 0.188, green: 0.784, blue: 0.251),
+                systemImage: "rectangle.3.group",
+                help: L10n("Window size and position"),
+                action: { showsWindowPresets.toggle() }
+            )
+            .conversationCard(isPresented: $showsWindowPresets, above: true) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(DetachedChatWindowPreset.allCases, id: \.self) { preset in
+                        Button {
+                            showsWindowPresets = false
+                            applyWindowPreset(preset)
+                        } label: {
+                            Label(preset.title, systemImage: preset.systemImage)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
                         }
-                        .padding(6)
-                        .frame(minWidth: 180)
+                        .buttonStyle(.corptieInline)
                     }
                 }
-
-                Spacer(minLength: 0)
-                DetachedChatWindowTitle(
-                    session: session,
-                    maximumWidth: DetachedChatWindowTitleLayout.maximumWidth(
-                        for: geometry.size.width
-                    )
-                )
-                Spacer(minLength: 0)
-                Color.clear.frame(width: 76, height: 1)
+                .padding(6)
+                .frame(minWidth: 180)
             }
-            .padding(.horizontal, 4)
-            .frame(maxHeight: .infinity)
         }
-        .frame(height: 40)
-        .background { DetachedChatWindowDragArea() }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
-enum DetachedChatWindowTitleLayout {
-    static let maximumWidth: CGFloat = 280
-
-    static func maximumWidth(for availableWidth: CGFloat) -> CGFloat {
-        min(maximumWidth, max(44, availableWidth - 176))
-    }
-}
-
-private struct DetachedChatWindowTitle: View {
-    @ObservedObject private var entityClient = EntityAPIClient.shared
-    let session: TaskSession?
-    let maximumWidth: CGFloat
-
-    private var project: Project? {
-        guard let session else { return nil }
-        let projectID = session.projectId ?? session.taskId.flatMap { taskID in
-            entityClient.tasks.first(where: { $0.id == taskID })?.projectId
-        }
-        return entityClient.projects.first(where: { $0.id == projectID })
-    }
-
-    var body: some View {
-        VStack(spacing: 1) {
-            HStack(spacing: 4) {
-                Text(session?.title ?? L10n("Chat"))
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                if let session { SessionTitleBadges(session: session, size: 12) }
-            }
-            if let project {
-                HStack(spacing: 4) {
-                    ObjectiveAvatarView(objectiveID: project.id, name: project.name,
-                                        avatarPath: project.avatarPath, size: 12)
-                    Text(project.name)
-                        .lineLimit(1)
-                }
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .frame(maxWidth: maximumWidth)
-        .fixedSize(horizontal: true, vertical: false)
-        .overlay { DetachedChatWindowDragArea() }
-        .fixedSize(horizontal: false, vertical: true)
-        .help(session?.title ?? L10n("Chat"))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("detached-chat-title")
-    }
-}
-
-private struct DetachedChatWindowDragArea: NSViewRepresentable {
+struct DetachedChatWindowDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> DragView {
         DragView()
     }

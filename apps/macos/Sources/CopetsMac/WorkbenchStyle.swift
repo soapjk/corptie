@@ -39,10 +39,9 @@ enum WorkbenchStyle {
 
 /// One horizontal layout for the checklist and input dock.
 struct WorkbenchReadingLane: ViewModifier {
-    let compact: Bool
     func body(content: Content) -> some View {
-        content.frame(maxWidth: compact ? .infinity : WorkbenchStyle.readingWidth)
-            .padding(.horizontal, compact ? 0 : WorkbenchStyle.readingInset)
+        content.frame(maxWidth: WorkbenchStyle.readingWidth)
+            .padding(.horizontal, WorkbenchStyle.readingInset)
             .frame(maxWidth: .infinity)
     }
 }
@@ -51,7 +50,7 @@ struct WorkbenchReadingLane: ViewModifier {
 /// centred reading lane is applied to its table by
 /// `AppKitChatTimelineCoordinator`, which keeps the trailing gutter free for
 /// the overlay scroller instead of letting the indicator paint over the last
-/// message card. Compact/floating pages keep their narrow, full-width table.
+/// message card.
 struct WorkbenchTimelineViewport: ViewModifier {
     func body(content: Content) -> some View {
         content.frame(maxWidth: .infinity)

@@ -122,12 +122,30 @@ final class ComposerShellPolicyTests: XCTestCase {
         XCTAssertEqual(ComposerShellMetrics.actionVisualEdge, 22)
     }
 
-    func testCompactComposerDefaultsToOneLineAndBoundsGrowth() {
-        XCTAssertEqual(CompactComposerLayout.maximumWidth, 460)
-        XCTAssertEqual(CompactComposerLayout.resolvedInputHeight(12), 30)
-        XCTAssertEqual(CompactComposerLayout.resolvedInputHeight(50), 50)
-        XCTAssertEqual(CompactComposerLayout.resolvedInputHeight(120), 72)
-        XCTAssertLessThan(CompactComposerLayout.textInsetHeight, ComposerShellMetrics.textInsetHeight)
+    @MainActor func testTwoWindowsCannotSubmitOrRestoreAStaleEditorOverTheSharedDraft() throws {
+        _ = NSApplication.shared
+        let draft = ComposerDraftBuffer(text: "initial")
+        let main = ComposerEditorController(draft: draft)
+        let detached = ComposerEditorController(draft: draft)
+        let mainText = NSTextView(), detachedText = NSTextView()
+        mainText.string = draft.text
+        detachedText.string = draft.text
+        main.attach(mainText)
+        detached.attach(detachedText)
+        detachedText.string = "from the floating window"
+        detached.recordEditorText(detachedText.string)
+
+        XCTAssertNil(main.submission())
+        XCTAssertEqual(mainText.string, detachedText.string)
+        let submission = try XCTUnwrap(main.submission())
+        XCTAssertTrue(main.clear(ifUnchangedSince: submission))
+        detached.synchronizeExternalDraft()
+        XCTAssertTrue(detachedText.string.isEmpty)
+        XCTAssertNil(detached.submission())
+        detachedText.string = "new draft"
+        detached.recordEditorText(detachedText.string)
+        XCTAssertFalse(main.restoreAfterFailedSubmission(submission))
+        XCTAssertEqual(draft.text, "new draft")
     }
 
     func testDesktopInputLayoutDelegatesToSharedClamp() {

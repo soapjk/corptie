@@ -81,7 +81,7 @@ final class ComposerRegionIsolationTests: XCTestCase {
             return VStack {
                 ComposerEditorSurface(sessionId: "isolation", editorController: controller,
                     backendClient: BackendClient.shared, renderInputs: nil,
-                    legacyMentionCatalogRevision: 0, compact: false,
+                    legacyMentionCatalogRevision: 0,
                     hasSendableText: $sendable, selectedMentions: $mentions,
                     onPasteImages: { _ in false }, onSubmit: { _ in })
                 ComposerActionSurface(canStop: controls.running) {

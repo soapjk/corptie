@@ -24,6 +24,13 @@ final class SessionTimelineState: ObservableObject {
     var syncBefore: String?
     private(set) var syncTurn: ConversationExecutionTurn?
     private(set) var syncActivity: String?
+    private(set) var loadError: String?
+
+    func setLoadError(_ error: String?) {
+        guard error != loadError else { return }
+        objectWillChange.send()
+        loadError = error
+    }
 
     func acceptSyncPage(_ page: SessionSyncPagePresentation, revision: String?) -> Bool {
         if let old = syncRevision, let revision,
@@ -70,6 +77,7 @@ final class SessionTimelineState: ObservableObject {
         syncStatus = nil
         syncTurn = nil
         syncActivity = "无法访问该会话"
+        loadError = syncActivity
         syncedItemIDs.removeAll()
         retainedTurnContext.removeAll()
         presentationDetail = nil

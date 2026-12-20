@@ -16,6 +16,28 @@ final class SessionUsageControllerTests: XCTestCase {
         XCTAssertEqual(client.fetchCount, 0)
     }
 
+    func testDetachedUsageSharesTheCacheButPublishesOnlyToItsOwnWindow() async {
+        let service = UsageServingStub()
+        let mainState = SessionSupplementaryDataController()
+        let detachedState = SessionSupplementaryDataController()
+        let main = SessionUsageController(client: service, state: mainState, selectedSessionID: { "main" })
+        let detached = main.scoped(to: "detached", state: detachedState)
+        let value = sampleUsage()
+        service.onFetch = { id in
+            XCTAssertEqual(id, "detached")
+            return value
+        }
+        await detached.loadUsage(for: "main")
+        XCTAssertEqual(service.fetchCount, 0)
+        await detached.refreshSelectedUsage()
+        XCTAssertEqual(service.fetchCount, 1)
+        XCTAssertEqual(detachedState.selectedSessionUsage, value)
+        XCTAssertEqual(service.values["detached"], value)
+        XCTAssertNil(mainState.selectedSessionUsage)
+        XCTAssertNil(service.values["main"])
+        detached.stopRefreshing()
+    }
+
     func testLateResponseDoesNotPublishOrCacheAfterSelectionChanges() async {
         let client = UsageServingStub()
         let state = SessionSupplementaryDataController()

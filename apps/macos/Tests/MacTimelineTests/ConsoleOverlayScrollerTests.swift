@@ -212,10 +212,10 @@ struct ConsoleOverlayScrollerTests {
         let content = try String(contentsOf: root.appendingPathComponent("AppKitChatTimelineView.swift"), encoding: .utf8)
 
         #expect(conversation.contains(".modifier(WorkbenchTimelineViewport())"))
-        #expect(conversation.contains("reservesVerticalScrollerGutter: !compactComposer"))
-        #expect(conversation.contains("centersReadingLane: !compactComposer"))
+        #expect(conversation.contains("reservesVerticalScrollerGutter: true"))
+        #expect(conversation.contains("centersReadingLane: true"))
         #expect(content.contains("WorkbenchStyle.lane(viewportWidth: viewportWidth)"))
-        #expect(coordinator.contains("model.readingLane(viewportWidth: bounds.width)"))
+        #expect(coordinator.contains("updateLane(model.readingLane(viewportWidth: width), width: width, model: model)"))
         #expect(coordinator.contains("input.centersReadingLane && input.reservesVerticalScrollerGutter"))
         #expect(content.contains("TelegramTimeline(input: self)"))
         #expect(scrollViews.contains("guard trailingScrollerExtension > 0 else { return }"))

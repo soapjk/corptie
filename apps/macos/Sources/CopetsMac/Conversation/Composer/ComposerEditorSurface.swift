@@ -12,7 +12,6 @@ struct ComposerEditorSurface: View {
     let backendClient: BackendClient
     let renderInputs: SessionPageRenderInputs?
     let legacyMentionCatalogRevision: UInt64
-    let compact: Bool
     @Binding var hasSendableText: Bool
     @Binding var selectedMentions: [ConversationMention]
     let onPasteImages: (NSPasteboard) -> Bool
@@ -35,16 +34,15 @@ struct ComposerEditorSurface: View {
         return ComposerInputTextView(
             controller: editorController,
             placeholder: L10n("Send an instruction"),
-            font: WorkbenchTypography.nativeFont(for: compact ? .compactComposerInput : .composerInput),
-            textInsetHeight: compact ? CompactComposerLayout.textInsetHeight : ComposerShellMetrics.textInsetHeight,
+            font: WorkbenchTypography.nativeFont(for: .composerInput),
+            textInsetHeight: ComposerShellMetrics.textInsetHeight,
             onFocusChange: { _ in },
             onSendableTextChange: { nextValue in
                 if acceptsPresentationUpdates, hasSendableText != nextValue { hasSendableText = nextValue }
             },
             onContentHeightChange: { nextHeight in
                 guard acceptsPresentationUpdates else { return }
-                let resolved = compact ? CompactComposerLayout.resolvedInputHeight(nextHeight) : nextHeight
-                if abs(inputHeight - resolved) > 0.5 { inputHeight = resolved }
+                if abs(inputHeight - nextHeight) > 0.5 { inputHeight = nextHeight }
             },
             onPasteImages: onPasteImages,
             onMentionQueryChange: updateMentionQuery,
@@ -52,7 +50,7 @@ struct ComposerEditorSurface: View {
             onMentionCommand: handleMentionCommand,
             onSubmit: onSubmit
         )
-        .frame(height: compact ? CompactComposerLayout.resolvedInputHeight(inputHeight) : max(44, inputHeight))
+        .frame(height: max(44, inputHeight))
         .conversationCard(isPresented: $presentation.isPresented,
                  anchor: mentions.anchorPoint, above: true) {
             ComposerMentionMenu(search: mentionSearch, select: mentionSelection)
@@ -90,7 +88,6 @@ struct ComposerEditorSurface: View {
             if editorController.draft.text.isEmpty { inputHeight = ComposerInputLayout.minimumHeight }
         }
         .onDisappear { mentionSearch.invalidate() }
-        .accessibilityHint(compact ? L10n("Press Return to send; Shift-Return for a new line") : "")
     }
 
     private var mentionSearchRequest: ComposerMentionSearch.Request {

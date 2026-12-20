@@ -144,10 +144,12 @@ extension BackendClient {
         return current
     }
 
-    func reloadSelectedSessionMessages() async {
-        guard let session = selectedSession else { return }
-        selectedTimelineLoadError = nil
-        isLoadingDetail = cachedDetail(for: session.id) == nil
+    func reloadSessionMessages(for session: TaskSession) async {
+        SessionTimelineRepository.shared.state(for: session.id).setLoadError(nil)
+        if selectedSession?.id == session.id {
+            selectedTimelineLoadError = nil
+            isLoadingDetail = cachedDetail(for: session.id) == nil
+        }
         await loadSessionMessages(session)
     }
 
