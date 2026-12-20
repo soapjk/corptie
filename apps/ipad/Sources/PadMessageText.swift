@@ -46,6 +46,7 @@ struct PadMessageText: UIViewRepresentable {
         var insertionTime: CFTimeInterval?
         var text: String?
         var fromUser: Bool?
+        var preparedText: ConversationMessageRenderer.Text?
         var steps: [ConversationExecutionStep]?
         var boundary: MessageTextBoundary?
         var layoutEntry: PadMessageLayout.Entry?
@@ -227,7 +228,10 @@ struct PadMessageText: UIViewRepresentable {
         let sameMessage = animatedMessageID != nil && context.coordinator.animatedMessageID == animatedMessageID
         let insertion = animatedMessageID == nil ? nil : context.environment.conversationLiveInsertionTime
         let newInsertion = insertion != nil && insertion != context.coordinator.insertionTime
-        guard newInsertion || context.coordinator.animatedMessageID != animatedMessageID || context.coordinator.skin != skin || context.coordinator.text != text || context.coordinator.fromUser != fromUser
+        // The renderer can publish new font runs for the same text on a size change.
+        guard newInsertion || context.coordinator.preparedText !== prepared?.text
+            || context.coordinator.animatedMessageID != animatedMessageID || context.coordinator.skin != skin
+            || context.coordinator.text != text || context.coordinator.fromUser != fromUser
             || (steps != nil && context.coordinator.languageCode != context.environment.locale.identifier)
             || context.coordinator.steps != steps || context.coordinator.boundary != boundary else { return }
         context.coordinator.unbind()
@@ -237,6 +241,7 @@ struct PadMessageText: UIViewRepresentable {
         context.coordinator.skin = skin
         context.coordinator.text = text
         context.coordinator.fromUser = fromUser
+        context.coordinator.preparedText = prepared?.text
         context.coordinator.steps = steps
         context.coordinator.boundary = boundary
         if let steps {

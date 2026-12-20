@@ -80,6 +80,7 @@ struct PadProjectOutline: View {
     @State private var renamingChat = false
     @State private var deletingChat = false
     @State private var modifyingChat = false
+    @State private var activeSwipeID: String?
     @State private var visibleChats: [ClientSession] = []
     @State private var isSearching = false
     @State private var searchText = ""
@@ -92,12 +93,12 @@ struct PadProjectOutline: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .headline) private var phoneHeaderFontSize: CGFloat = 16
+    private var phoneFonts: PadPhoneTypography { PadPhoneTypography(dynamicTypeSize) }
     private var sort: PadOutlineSort { PadOutlineSort(rawValue: sortRaw) ?? .standard }
     private var hasSearch: Bool { !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var headerFont: Font {
-        isPhone ? .system(size: phoneHeaderFontSize, weight: .semibold) : PadOutlineMetrics.projectTitle
+        isPhone ? phoneFonts.title : PadOutlineMetrics.projectTitle
     }
 
     private func headerColor(selected: Bool) -> Color {
@@ -120,6 +121,7 @@ struct PadProjectOutline: View {
             revealSelectedChild()
         }
         .onChange(of: "\(connection.automationNotificationScope)|\(connection.address)", initial: true) { _, _ in
+            activeSwipeID = nil
             workspace.prepareTaskChildrenScope(connection)
             expandedParentIDs.removeAll()
             revealedSelection = nil
@@ -127,9 +129,9 @@ struct PadProjectOutline: View {
         }
         .onChange(of: expandedParentIDs) { _, _ in rebuildOrder() }
         .onChange(of: sortRaw) { _, _ in rebuildOrder() }
-        .onChange(of: viewMode) { _, _ in rebuildOrder() }
-        .onChange(of: searchText) { _, _ in rebuildOrder() }
-        .onChange(of: showingArchived) { _, _ in rebuildOrder() }
+        .onChange(of: viewMode) { _, _ in activeSwipeID = nil; rebuildOrder() }
+        .onChange(of: searchText) { _, _ in activeSwipeID = nil; rebuildOrder() }
+        .onChange(of: showingArchived) { _, _ in activeSwipeID = nil; rebuildOrder() }
         .onChange(of: workspace.sessions) { _, _ in rebuildOrder() }
         .onChange(of: workspace.latestSessionActivityByProject) { _, activity in
             guard sort == .updated else { return }
@@ -249,6 +251,10 @@ struct PadProjectOutline: View {
             .environment(\.layoutDirection, .leftToRight)
         }
         .accessibilityIdentifier("project-outline-scroll")
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { activeSwipeID = nil }
+        }
+        .simultaneousGesture(TapGesture().onEnded { activeSwipeID = nil }, isEnabled: isPhone)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isPhone && !isSearching { phoneBottomBar }
         }
@@ -401,6 +407,7 @@ struct PadProjectOutline: View {
                 Button(action: openAccount) {
                     AccountIdentityLabel(signedIn: connection.cloudSignedIn, style: .phoneWorkbench,
                                          needsLogin: connection.cloudNeedsLogin)
+                        .font(PadPhoneTypography.navigationTitle)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieContainer)
@@ -408,7 +415,7 @@ struct PadProjectOutline: View {
                 .accessibilityIdentifier("workbench-account")
             } else {
                 Text(showingArchived ? "归档会话" : focusedProject?.displayName ?? hostName)
-                    .font(.title.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
+                    .font(PadPhoneTypography.navigationTitle).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 0)
             HStack(spacing: 0) {
@@ -482,7 +489,7 @@ struct PadProjectOutline: View {
                 HStack(spacing: 7) {
                     Image(systemName: "arrow.uturn.backward")
                     Text("回到").foregroundStyle(.secondary)
-                    Text(session.title).fontWeight(.semibold).lineLimit(1)
+                    Text(session.title).font(phoneFonts.title).lineLimit(1)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }
@@ -693,22 +700,53 @@ struct PadProjectOutline: View {
                             sessionRow(session, layout: sessionListRow(session, grouped: true, showsSeparator: index + 1 < visibleChats.count))
                                 .contextMenu {
                                     Button {
-                                        actionChat = session
-                                        chatTitle = session.title
-                                        renamingChat = true
+                                        renameChat(session)
                                     } label: { Label("重命名", systemImage: "pencil") }
                                     .disabled(!connection.connected || modifyingChat)
                                     Button(role: .destructive) {
-                                        actionChat = session
-                                        deletingChat = true
+                                        confirmChatDeletion(session)
                                     } label: { Label("删除", systemImage: "trash") }
                                     .disabled(!connection.connected || modifyingChat)
                                 }
+                                .modifier(sessionSwipe(session))
                         }
                     }
                     .background(isPhone ? Color(uiColor: .secondarySystemGroupedBackground) : .clear,
                                 in: RoundedRectangle(cornerRadius: 18))
                 }
+            }
+        }
+    }
+
+    private func renameChat(_ chat: ClientSession) {
+        actionChat = chat
+        chatTitle = chat.title
+        renamingChat = true
+    }
+
+    private func confirmChatDeletion(_ chat: ClientSession) {
+        actionChat = chat
+        deletingChat = true
+    }
+
+    private func sessionSwipe(_ session: ClientSession, task: ClientTask? = nil) -> PadSessionSwipe {
+        let kind: PadSessionSwipeOptions.Kind = task.map { $0.archived ? .archivedTask : .task } ?? .chat
+        let options = PadSessionSwipeOptions(kind: kind, unread: workspace.unreadSessionIDs.contains(session.id))
+        let allowed = isPhone && isActive && connection.connected && connection.showsCurrentDevice
+            && connection.recoveryBlockedMessage == nil
+            && (task == nil ? !modifyingChat : !entityCommands.isBusy && task?.deletionStatus != "deleting")
+        return PadSessionSwipe(sessionID: session.id, options: options, activeID: $activeSwipeID, enabled: allowed) { action in
+            switch action {
+            case .read:
+                workspace.acknowledgeSession(session.id, connection: connection)
+            case .rename:
+                if let task { onEntityRoute(.renameTask(task, session)) }
+                else { renameChat(session) }
+            case .archive, .restore:
+                if let task, task.archived == (action == .restore) { toggleTaskArchive(task) }
+            case .delete:
+                if let task { onEntityRoute(.deleteTask(task)) }
+                else { confirmChatDeletion(session) }
             }
         }
     }
@@ -760,7 +798,7 @@ struct PadProjectOutline: View {
         _ session: ClientSession, layout: PadSessionListRow, activity: TaskSessionActivity?, lifecycleState: String,
         @ViewBuilder indicators: () -> Indicators, @ViewBuilder actions: () -> Actions
     ) -> some View {
-        layout.phoneContent(session.title, largeText: dynamicTypeSize.isAccessibilitySize) {
+        layout.phoneContent(session.title, dynamicTypeSize: dynamicTypeSize) {
             phoneTimestamp(ConversationTimestampText.date(from: workspace.phoneMessageTime(session)))
         } status: {
             HStack(spacing: 4) {
@@ -781,7 +819,7 @@ struct PadProjectOutline: View {
                     PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 18)
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .foregroundStyle(.secondary)
         } actions: {
             actions()
         }
@@ -812,18 +850,18 @@ struct PadProjectOutline: View {
                         if let project { phoneProjectIcon(project, size: 24) }
                         Text(project?.displayName ?? "项目").lineLimit(1)
                         Spacer(minLength: 4)
-                        phoneTimestamp(date)
+                        phoneTimestamp(date).font(phoneFonts.date)
                     }
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(phoneFonts.preview).foregroundStyle(.secondary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(session.title).font(card ? .headline : .body.weight(.semibold))
+                    Text(session.title).font(phoneFonts.title)
                         .multilineTextAlignment(.leading).lineLimit(card || dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 0)
-                    if !card { phoneTimestamp(date) }
+                    if !card { phoneTimestamp(date).font(phoneFonts.date) }
                 }
                 if card, let summary = session.summary, !summary.isEmpty, summary != session.title {
-                    Text(summary).font(.subheadline).foregroundStyle(.secondary)
+                    Text(summary).font(phoneFonts.preview).foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading).lineLimit(2)
                 }
                 HStack(spacing: 6) {
@@ -850,7 +888,7 @@ struct PadProjectOutline: View {
                         Image(systemName: "chevron.right").font(.caption2)
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(phoneFonts.preview).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, card ? 15 : 12)
@@ -872,7 +910,7 @@ struct PadProjectOutline: View {
                     Text(date, format: .dateTime.month(.defaultDigits).day())
                 }
             }
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            .foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
@@ -906,7 +944,7 @@ struct PadProjectOutline: View {
             VStack(alignment: .leading, spacing: 2) {
                 ProjectOutlineSessionRow(session.title, activity: activity, lifecycleState: lifecycleState,
                     isActive: isActive, isUnread: workspace.unreadSessionIDs.contains(session.id),
-                    titleFont: isPhone ? .subheadline.weight(.semibold) : PadOutlineMetrics.sessionTitle) {
+                    titleFont: PadOutlineMetrics.sessionTitle) {
                         trailing()
                         if let roleID = session.roleId {
                             PadRoleAvatar(roleID: roleID, reference: controls.roleAvatars[roleID], size: 23)
@@ -1186,6 +1224,7 @@ struct PadProjectOutline: View {
                 }
             }
             .modifier(layout)
+            .modifier(sessionSwipe(session, task: task))
             if let parentID = hierarchyProjection.footerParentByRowID[task.id],
                let parentTask = hierarchyProjection.taskByID[parentID] {
                 childrenFooter(parentTask)
@@ -1198,9 +1237,9 @@ struct PadProjectOutline: View {
         let pending = showingArchived ? [] : (parent.hierarchy?.pendingChildren ?? [])
         ForEach(pending) { child in
             let label = HStack {
-                Text(child.title).lineLimit(1)
+                Text(child.title).font(isPhone ? phoneFonts.title : nil).lineLimit(1)
                 Spacer()
-                Text(child.activity.title).font(.caption).foregroundStyle(.secondary)
+                Text(child.activity.title).font(isPhone ? phoneFonts.preview : .caption).foregroundStyle(.secondary)
             }.frame(minHeight: 44).contentShape(Rectangle())
             if let target = child.activity.deliveryTarget {
                 OutlineDeliveryButton(target: target, api: {
@@ -1386,6 +1425,7 @@ struct PadProjectOutline: View {
 /// Additional sources keep their own cursor and authorization. Searching and
 /// sorting only re-project loaded rows, without starting a request per keypress.
 struct PadPhoneHostSessions: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let device: PadWorkspaceDevice
     let gateway: PadConnection
     let active: Bool
@@ -1477,7 +1517,10 @@ struct PadPhoneHostSessions: View {
             } else {
                 let row = PadSessionListRow(grouped: false, selected: false, showsSeparator: session.id != visible.last?.id)
                 Button { opened = session } label: {
-                    row.label { Text(session.title).lineLimit(2).frame(minHeight: 44) }
+                    row.label {
+                        Text(session.title).font(PadPhoneTypography(dynamicTypeSize).title)
+                            .lineLimit(2).frame(minHeight: 44)
+                    }
                 }
                 .buttonStyle(ProjectOutlineRowButtonStyle())
                 .modifier(row)
@@ -1536,6 +1579,7 @@ private struct PadProjectHostHeader: View {
 private struct PadHostProjectLabel: View {
     let project: ClientProject
     let hostName: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -1546,7 +1590,7 @@ private struct PadHostProjectLabel: View {
                 style: UIDevice.current.userInterfaceIdiom == .phone ? .projectCircle : .project)
             VStack(alignment: .leading, spacing: 2) {
                 Text(project.displayName)
-                    .font(tablet ? PadOutlineMetrics.projectTitle : .body)
+                    .font(tablet ? PadOutlineMetrics.projectTitle : PadPhoneTypography(dynamicTypeSize).title)
                     .foregroundStyle(tablet ? PadOutlineMetrics.projectColor(scheme) : Color.primary)
                     .lineLimit(2)
                 if let hostName { Text(hostName).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
@@ -1979,7 +2023,7 @@ struct PadHostProjectWorkspace: View {
                 Button("完成") { dismiss() }.buttonStyle(.corptieAction)
             }.padding(.horizontal).padding(.vertical, 8)
             WorkspaceView(connection: connection, workspace: workspace, compactOpenSessionRequest: openRequest,
-                onCompactRootChange: { _ in }, onOpenWorktrees: { controlTab = .worktrees },
+                onOpenWorktrees: { controlTab = .worktrees },
                 openAutomation: { id, preview in controlTab = controls.selectAutomation(id: id, preview: preview) },
                 focusedProject: project, startInCreation: project == nil && initialSession == nil)
                 .environment(controls)

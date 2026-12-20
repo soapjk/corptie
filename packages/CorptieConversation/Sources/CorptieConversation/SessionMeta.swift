@@ -436,11 +436,13 @@ public struct ConversationHeaderStatusRow: View {
     public let executionState: SessionExecutionState?
     public let activity: String?
     private let queuePaused: Bool
+    private let font: Font
     @State private var showingNotReadyReason = false
 
     public init(isReady: Bool, readinessTitle: String, readinessMessage: String,
                 readinessCode: String?, executionState: SessionExecutionState?, activity: String?,
-                queuePaused: Bool = false) {
+                queuePaused: Bool = false, font: Font? = nil) {
+        self.font = font ?? .system(size: 11, weight: .semibold)
         self.queuePaused = queuePaused
         self.isReady = isReady
         self.readinessTitle = readinessTitle
@@ -533,7 +535,7 @@ public struct ConversationHeaderStatusRow: View {
             executionStatus
                 .accessibilityIdentifier("conversation-execution-state")
         }
-        .font(.system(size: 11, weight: .semibold))
+        .font(font)
         .foregroundStyle(ComposerPalette.secondaryText)
     }
 }

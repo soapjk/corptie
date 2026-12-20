@@ -86,6 +86,7 @@ struct PadNativeTimeline<Row: View, Composer: View>: UIViewControllerRepresentab
     var resizeMode = ConversationTextMeasurement.ResizeMode.configured
     var rowAliases: [String: String] = [:]
     var renderSessionID: String? = nil
+    let dynamicTypeSize: DynamicTypeSize
     let row: (String, CGFloat) -> Row
     let composer: Composer
     let onScrollView: (UIScrollView) -> Void
@@ -293,6 +294,8 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
             return message
         }
         prefetch?.cancel()
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        let size = input.dynamicTypeSize
         prefetch = Task.detached(priority: .utility) { [messageRenderer] in
             for message in messages {
                 guard !Task.isCancelled else { return }
@@ -305,7 +308,7 @@ final class PadNativeTimelineController<Row: View, Composer: View>: UIViewContro
                 let user = message.type == "userMessage"
                 let request = ConversationMessageRenderer.Request(sessionID: session, messageID: message.id,
                     text: body, style: user ? .user : .agent,
-                    typography: ConversationSkin.defaultSessionSkin.typography(for: user ? .user : .assistant))
+                    typography: PadPhoneTypography.message(user ? .user : .assistant, isPhone: isPhone, size: size))
                 _ = try? await messageRenderer.prepare(request)
             }
         }

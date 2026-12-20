@@ -280,7 +280,7 @@ public enum MessageMarkdown {
             } else if let quote = blockQuote(in: displayLine) {
                 attributed.append(blockLine(
                     "│  \(quote)",
-                    baseFont: baseFont,
+                    baseFont: typography.isChat ? .systemFont(ofSize: typography.chatBlockSize) : baseFont,
                     color: quoteColor,
                     headIndent: 8,
                     firstLineHeadIndent: 0,
@@ -435,7 +435,7 @@ public enum MessageMarkdown {
         paragraphStyle.paragraphSpacingBefore = paragraphSpacingBefore
         paragraphStyle.paragraphSpacing = typography.isReading && font == nil ? max(paragraphSpacing, bodyParagraphSpacing ?? typography.paragraphSpacing) : paragraphSpacing
         paragraphStyle.lineSpacing = lineSpacing ?? typography.lineSpacing
-        if typography.isReading && font == nil {
+        if typography.proseLineHeightMultiple > 1 && font == nil {
             // CSS line-height is a baseline line box, not extra native leading.
             // Leave the maximum open so emoji and formula attachments can grow.
             paragraphStyle.minimumLineHeight = effectiveFont.pointSize *
@@ -469,7 +469,10 @@ public enum MessageMarkdown {
             if isCode {
                 replacement = .monospacedSystemFont(ofSize: effectiveFont.pointSize, weight: isStrong ? .bold : .regular)
             } else {
-                if isStrong { replacement = .systemFont(ofSize: effectiveFont.pointSize, weight: .bold) }
+                if isStrong {
+                    replacement = .systemFont(ofSize: effectiveFont.pointSize,
+                        weight: isEmphasized && typography.isChat ? .semibold : .bold)
+                }
                 if isEmphasized { replacement = italic(replacement ?? effectiveFont) }
             }
             if let replacement {

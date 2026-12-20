@@ -19,6 +19,7 @@ struct PadThreadMetaView: View {
     let activity: String?
     let capabilities: ClientSessionCapabilities?
     var queuePaused = false
+    var statusFont: Font?
 
     private var isReady: Bool {
         // Older hosts do not project readiness; treat their sessions as ready like the desktop did.
@@ -33,7 +34,7 @@ struct PadThreadMetaView: View {
             readinessMessage: SessionReadinessPresentation.message(code: reason?.code, fallback: reason?.message),
             readinessCode: reason?.code,
             executionState: SessionExecutionState(executionStatus: executionStatus),
-            activity: activity, queuePaused: queuePaused
+            activity: activity, queuePaused: queuePaused, font: statusFont
         )
     }
 }

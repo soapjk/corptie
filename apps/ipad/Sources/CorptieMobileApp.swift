@@ -351,7 +351,7 @@ struct WorkspaceView: View {
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let compactOpenSessionRequest: Int
-    let onCompactRootChange: (Bool) -> Void
+    var phoneBar: PadPhoneBottomBar? = nil
     let onOpenWorktrees: () -> Void
     let openAutomation: (String, ClientControlItem?) -> Void
     private func onOpenAutomation(_ id: String) { openAutomation(id, nil) }
@@ -374,6 +374,7 @@ struct WorkspaceView: View {
     @State private var entityRoute: PadEntityRoute?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let commands = connection.projectCommands()
@@ -388,6 +389,7 @@ struct WorkspaceView: View {
                         openCompactSession(id)
                     })
                     .environment(\.compactCreationControls, geometry.size.width < ComposerToolbarDensity.collapseBelow)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar }
             } else if connection.phoneScope == nil, PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
                 isRegularWidth: horizontalSizeClass == .regular,
                 width: geometry.size.width
@@ -424,7 +426,6 @@ struct WorkspaceView: View {
             }
         }
         .toolbar(removing: .sidebarToggle)
-        .toolbar(compactPath.first == .account ? .visible : .hidden, for: .navigationBar)
         // Same trigger set as macOS `markOpenedSessionRead`: open, scene active, new agent output.
         .onChange(of: readAcknowledgementKey, initial: true) {
             workspace.acknowledgeOpenedSession(connection, isActive: scenePhase == .active)
@@ -498,6 +499,8 @@ struct WorkspaceView: View {
     private func compactWorkspace(_ commands: PadEntityCommandState) -> some View {
         NavigationStack(path: $compactPath) {
             projectColumn(commands, showsPersistentSelection: false, onOpenSession: openCompactSession)
+                .safeAreaInset(edge: .bottom, spacing: 0) { phoneBar }
+                .toolbar(.hidden, for: .navigationBar)
                 // The native horizontal pan cancels only its own touch sequence.
                 // Vertical scrolling and the next tap are handled by the scroll view.
                 .modifier(CompactPageSwipe(onBack: nil, onOpenDetail: {
@@ -510,6 +513,7 @@ struct WorkspaceView: View {
                     switch page {
                     case .account:
                         PadPhoneAccountPage(connection: connection, workspace: workspace)
+                            .toolbar(.visible, for: .navigationBar)
                     case .conversation(let id):
                         ConversationView(connection: connection, workspace: workspace, sessionID: id,
                             messageImages: messageImages,
@@ -520,6 +524,7 @@ struct WorkspaceView: View {
                             navigationGesturesEnabled: navigationGesturesEnabled && compactPath.last == .conversation(id))
                             .id(id)
                             .padWorkspaceNavigationBackground()
+                            .navigationTransition(conversationTransition)
                     case .detail(let id):
                         PadConversationInspector(workspace: workspace, connection: connection, sessionID: id,
                             onOpenAutomation: onOpenAutomation, entityCommands: commands, detailPresentation: detailPresentation)
@@ -532,7 +537,6 @@ struct WorkspaceView: View {
                     }
                 }
         }
-        .toolbar(compactPath.first == .account ? .visible : .hidden, for: .navigationBar)
         .accessibilityIdentifier("compact-workspace")
         .onChange(of: [connection.serverID, connection.deviceID ?? ""], initial: true) {
             if UIDevice.current.userInterfaceIdiom == .phone {
@@ -540,7 +544,6 @@ struct WorkspaceView: View {
             }
         }
         .onChange(of: compactPath, initial: true) { _, path in
-            onCompactRootChange(path.isEmpty)
             if case .conversation(let id) = path.first {
                 workspace.rememberOpenedMobileTask(connection, sessionID: id,
                     defaults: UIDevice.current.userInterfaceIdiom == .phone ? .standard : nil)
@@ -550,16 +553,38 @@ struct WorkspaceView: View {
             guard compactPath.first != .account else { return }
             guard let id else { compactPath = []; return }
             guard compactPath.last != .conversation(id), compactPath.last != .detail(id) else { return }
-            compactPath = [.conversation(id)]
+            showCompactConversation(id)
         }
         .onChange(of: compactOpenSessionRequest) {
-            if let id = workspace.selection { compactPath = [.conversation(id)] }
+            if let id = workspace.selection { showCompactConversation(id) }
         }
     }
 
     private func openCompactSession(_ id: String) {
         workspace.selection = id
-        compactPath = [.conversation(id)]
+        showCompactConversation(id)
+    }
+
+    // Telegram's chat slide follows UIKit's fluid push. Leave the two screens,
+    // corner masks, parallax, dimming and swipe reversal on that single timeline.
+    private var conversationTransition: AnyNavigationTransition {
+        if UIDevice.current.userInterfaceIdiom == .phone && reduceMotion {
+            return AnyNavigationTransition(.crossFade)
+        }
+        return AnyNavigationTransition(.automatic)
+    }
+
+    private func showCompactConversation(_ id: String) {
+        let page = CompactWorkspacePage.conversation(id)
+        if compactPath.isEmpty, UIDevice.current.userInterfaceIdiom == .phone {
+            // Only the push gets the transition. A selection change also loads
+            // the conversation, which must not animate its initial layout.
+            withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.30, dampingFraction: 1)) {
+                compactPath.append(page)
+            }
+        } else if compactPath.last != page {
+            compactPath = [page]
+        }
     }
 
     private var compactDetailHeader: some View {
@@ -689,6 +714,7 @@ struct WorkspaceView: View {
 struct ConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var composerColorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let connection: PadConnection
     @Bindable var workspace: PadWorkspace
     let sessionID: String
@@ -745,10 +771,38 @@ struct ConversationView: View {
     private var draft: Binding<String> {
         Binding(get: { workspace.drafts[sessionID] ?? "" }, set: { workspace.drafts[sessionID] = $0 })
     }
+    private var usesPhoneNavigationBar: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && onOpenDetail != nil
+    }
+
     var body: some View {
+        if usesPhoneNavigationBar, let onOpenDetail {
+            let info = headerInfo
+            conversationPage
+                // The shared canvas is clear. While dragging, the moving page
+                // must cover the outline everywhere inside its own bounds.
+                .background(WorkbenchCanvasSurface.defaultColor, ignoresSafeAreaEdges: .all)
+                .toolbar(.visible, for: .navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        phoneConversationTitle(title: info.title, session: info.session,
+                                               scheduled: info.scheduled, showInfo: onOpenDetail)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        phoneConversationActions(title: info.title, showInfo: onOpenDetail)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            conversationPage.toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    private var conversationPage: some View {
         SessionConversationPage(jumpAlignment: .bottomTrailing) {
             VStack(spacing: 0) {
-                conversationHeader
+                if !usesPhoneNavigationBar { conversationHeader }
                 if hasShadowHistory && !showsShadowHistoryInline {
                     shadowHistory(compact: true)
                 }
@@ -783,7 +837,6 @@ struct ConversationView: View {
                 .environment(\.padKeyboardViewport, keyboardViewport)
         }
         .coordinateSpace(name: "conversation-viewport")
-        .toolbar(.hidden, for: .navigationBar)
     }
 
     private var hasShadowHistory: Bool {
@@ -818,6 +871,7 @@ struct ConversationView: View {
             tracksVisibleFrames: false,
             rowAliases: workspace.timelineRowAliases,
             renderSessionID: workspace.detailSession(sessionID)?.logicalSessionId ?? sessionID,
+            dynamicTypeSize: dynamicTypeSize,
             row: { id, width in timelineRow(id: id, width: width) },
             composer: EmptyView(),
             onScrollView: { timelineScrollView = $0 },
@@ -1248,119 +1302,114 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder private var conversationHeader: some View {
+    private var headerInfo: (title: String, session: ClientSession?, scheduled: Bool) {
         let session = workspace.sessionsByID[sessionID]
         let task = workspace.tasks.first(where: { $0.id == session?.taskId })
         let rawTitle = session?.title ?? task?.title ?? "会话"
         let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "会话" : rawTitle
-        if UIDevice.current.userInterfaceIdiom == .phone, let onBack, let onOpenDetail {
-            phoneConversationHeader(title: title, session: session, scheduled: task?.hasPendingScheduledWake == true,
-                                    back: onBack, showInfo: onOpenDetail)
-        } else {
-            HStack(spacing: 8) {
-                if let onBack {
-                    Button(action: onBack) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.corptieInline)
-                    .accessibilityLabel("返回项目")
-                    .accessibilityIdentifier("conversation-back")
-                }
-                Button {
-                    UIPasteboard.general.string = title
-                    UIAccessibility.post(notification: .announcement, argument: "标题已复制")
-                } label: {
-                    Text(title)
+        return (title, session, task?.hasPendingScheduledWake == true)
+    }
+
+    @ViewBuilder private var conversationHeader: some View {
+        let (title, _, scheduled) = headerInfo
+        HStack(spacing: 8) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
                         .font(.system(size: 16, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .truncationMode(.tail)
-                        .multilineTextAlignment(.leading)
-                        .frame(minHeight: 44, alignment: .leading)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
-                .accessibilityLabel("复制标题：\(title)")
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("conversation-task-title")
-                PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
-                                  capabilities: workspace.capabilities,
-                                  queuePaused: workspace.messageQueue.pausedGeneration != nil)
-                    .layoutPriority(1)
-                Spacer(minLength: 0)
-                if task?.hasPendingScheduledWake == true {
-                    ScheduledWakeIcon(isActive: scenePhase == .active)
-                        .accessibilityIdentifier("conversation-task-scheduled-wake")
-                }
-                if let onOpenDetail {
-                    Button(action: onOpenDetail) {
-                        Image(systemName: "sidebar.right")
-                            .font(.system(size: 16, weight: .medium))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.corptieInline)
-                    .accessibilityLabel("打开 Detail")
-                    .accessibilityIdentifier("conversation-open-detail")
-                }
+                .accessibilityLabel("返回项目")
+                .accessibilityIdentifier("conversation-back")
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, onBack == nil ? 16 : 4)
-        }
-    }
-
-    private func phoneConversationHeader(title: String, session: ClientSession?, scheduled: Bool,
-                                         back: @escaping () -> Void, showInfo: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button(action: back) {
-                Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44).background(Color(uiColor: .secondarySystemBackground), in: Circle())
+            Button {
+                UIPasteboard.general.string = title
+                UIAccessibility.post(notification: .announcement, argument: "标题已复制")
+            } label: {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.corptieCircle)
-            .accessibilityLabel("返回工作台").accessibilityIdentifier("conversation-back")
-            VStack(spacing: 0) {
-                Button(action: showInfo) {
-                    HStack(spacing: 5) {
-                        Text(title).font(.headline).lineLimit(1)
-                            .minimumScaleFactor(0.75).truncationMode(.tail)
-                        if scheduled {
-                            ScheduledWakeIcon(isActive: scenePhase == .active)
-                                .accessibilityIdentifier("conversation-task-scheduled-wake")
-                        }
-                    }.frame(maxWidth: .infinity)
+            .buttonStyle(.corptieInline)
+            .accessibilityLabel("复制标题：\(title)")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("conversation-task-title")
+            PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
+                              capabilities: workspace.capabilities,
+                              queuePaused: workspace.messageQueue.pausedGeneration != nil)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            if scheduled {
+                ScheduledWakeIcon(isActive: scenePhase == .active)
+                    .accessibilityIdentifier("conversation-task-scheduled-wake")
+            }
+            if let onOpenDetail {
+                Button(action: onOpenDetail) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.corptieInline)
-                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel("打开 Detail")
                 .accessibilityIdentifier("conversation-open-detail")
-                .accessibilityHint("打开会话信息")
-                .contextMenu { copyTitleButton(title) }
-                HStack(spacing: 5) {
-                    if let id = session?.projectId, let project = workspace.projects.first(where: { $0.id == id }) {
-                        Text(project.displayName).lineLimit(1)
-                        Text("·")
-                    }
-                    PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
-                                      capabilities: workspace.capabilities,
-                                      queuePaused: workspace.messageQueue.pausedGeneration != nil)
-                        .layoutPriority(1)
-                }
-                .font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            Menu {
-                Button("会话信息", systemImage: "info.circle", action: showInfo)
-                copyTitleButton(title)
-            } label: {
-                Image(systemName: "ellipsis").font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44).background(Color(uiColor: .secondarySystemBackground), in: Circle())
-            }
-            .corptieIconMenuStyle()
-            .accessibilityLabel("会话操作").accessibilityIdentifier("conversation-actions")
         }
-        .padding(.horizontal, 12).padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, onBack == nil ? 16 : 4)
+    }
+
+    private func phoneConversationTitle(title: String, session: ClientSession?, scheduled: Bool,
+                                        showInfo: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
+            Button(action: showInfo) {
+                HStack(spacing: 5) {
+                    Text(title).font(PadPhoneTypography.navigationTitle).lineLimit(1)
+                        .truncationMode(.tail)
+                    if scheduled {
+                        ScheduledWakeIcon(isActive: scenePhase == .active)
+                            .accessibilityIdentifier("conversation-task-scheduled-wake")
+                    }
+                }.frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.corptieInline)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("conversation-open-detail")
+            .accessibilityHint("打开会话信息")
+            .contextMenu { copyTitleButton(title) }
+            HStack(spacing: 5) {
+                if let id = session?.projectId, let project = workspace.projects.first(where: { $0.id == id }) {
+                    Text(project.displayName).lineLimit(1)
+                    Text("·")
+                }
+                PadThreadMetaView(executionStatus: workspace.syncExecutionStatus, activity: workspace.syncActivity,
+                                  capabilities: workspace.capabilities,
+                                  queuePaused: workspace.messageQueue.pausedGeneration != nil,
+                                  statusFont: PadPhoneTypography.navigationSubtitle)
+                    .layoutPriority(1)
+            }
+            .font(PadPhoneTypography.navigationSubtitle).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    private func phoneConversationActions(title: String, showInfo: @escaping () -> Void) -> some View {
+        Menu {
+            Button("会话信息", systemImage: "info.circle", action: showInfo)
+            copyTitleButton(title)
+        } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold))
+                .frame(width: 44, height: 44).background(Color(uiColor: .secondarySystemBackground), in: Circle())
+        }
+        .corptieIconMenuStyle()
+        .accessibilityLabel("会话操作").accessibilityIdentifier("conversation-actions")
     }
 
     private func copyTitleButton(_ title: String) -> some View {
@@ -1559,8 +1608,8 @@ private struct CompactConversationPan: UIViewRepresentable {
                 if let controller = current as? UIViewController,
                    let owner = controller.viewIfLoaded, owner.window === window {
                     onAttachmentChange?(owner)
-                    if let nativeBack = controller.navigationController?.interactivePopGestureRecognizer {
-                        onNativeBack?(nativeBack)
+                    if let navigation = controller.navigationController {
+                        onNativeBack?(navigation)
                     }
                     return
                 }
@@ -1568,7 +1617,7 @@ private struct CompactConversationPan: UIViewRepresentable {
             }
             onAttachmentChange?(nil)
         }
-        var onNativeBack: ((UIGestureRecognizer) -> Void)?
+        var onNativeBack: ((UINavigationController) -> Void)?
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -1577,6 +1626,7 @@ private struct CompactConversationPan: UIViewRepresentable {
         weak var region: UIView?
         private weak var attachmentView: UIView?
         private weak var nativeBack: UIGestureRecognizer?
+        private weak var nativeContentBack: UIGestureRecognizer?
         private lazy var leftEdge = makeEdge(.left)
         private lazy var rightEdge = makeEdge(.right)
         private func makeEdge(_ edge: UIRectEdge) -> UIScreenEdgePanGestureRecognizer {
@@ -1590,11 +1640,18 @@ private struct CompactConversationPan: UIViewRepresentable {
             leftEdge.isEnabled = enabled && onBack != nil
             rightEdge.isEnabled = enabled && onOpenDetail != nil
         }
-        func preferNativeBack(_ native: UIGestureRecognizer) {
-            guard nativeBack !== native else { return }
-            nativeBack = native
-            leftEdge.require(toFail: native)
-            pan.require(toFail: native)
+        func preferNativeBack(_ navigation: UINavigationController) {
+            if let native = navigation.interactivePopGestureRecognizer, native !== nativeBack {
+                nativeBack = native
+                leftEdge.require(toFail: native)
+                pan.require(toFail: native)
+            }
+            // A cancelled interactive pop must not trigger the page swipe on lift.
+            if onBack != nil, onOpenDetail != nil, UIDevice.current.userInterfaceIdiom == .phone,
+               let content = navigation.interactiveContentPopGestureRecognizer, content !== nativeContentBack {
+                nativeContentBack = content
+                pan.require(toFail: content)
+            }
         }
         private lazy var pan: UIPanGestureRecognizer = {
             let value = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -1616,6 +1673,11 @@ private struct CompactConversationPan: UIViewRepresentable {
         func detach() {
             for recognizer in [pan, leftEdge, rightEdge] { attachmentView?.removeGestureRecognizer(recognizer) }
             attachmentView = nil
+        }
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            // A swipe outside a session can still return to the previous conversation.
+            recognizer === pan && other is PadSessionRowPan
         }
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let recognizer = recognizer as? UIPanGestureRecognizer else { return false }
@@ -2456,6 +2518,7 @@ struct MobileMessageBubble: View {
     @State private var selectedGallery: MobileImageGalleryPreview?
     @State private var linkFailed = false
     @Environment(\.padMessageRendering) private var rendering
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var messageBody = PadMessageBody()
 
     private struct RenderKey: Equatable {
@@ -2543,7 +2606,8 @@ struct MobileMessageBubble: View {
         let displayText = self.displayText
         let request = ConversationMessageRenderer.Request(sessionID: resourceSessionID, messageID: message.id,
             text: displayText, style: fromUser ? .user : .agent,
-            typography: messageSkin.typography(for: fromUser ? .user : .assistant))
+            typography: PadPhoneTypography.message(fromUser ? .user : .assistant,
+                isPhone: UIDevice.current.userInterfaceIdiom == .phone, size: dynamicTypeSize))
         let key = RenderKey(request: request, lane: laneWidth, geometry: imageGeometries, fullLane: usesFullLane,
                             suggestions: !suggestedReplies.isEmpty, handlers: message.messageHandlers?.isEmpty == false,
                             voice: message.audio != nil)

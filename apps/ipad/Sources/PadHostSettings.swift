@@ -548,14 +548,16 @@ struct PadArchivedSessionRow: View {
     let session: ClientSession
     let connection: PadConnection
     let active: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let commands = connection.projectCommands()
+        let phoneFonts = UIDevice.current.userInterfaceIdiom == .phone ? PadPhoneTypography(dynamicTypeSize) : nil
         HStack {
             VStack(alignment: .leading, spacing: 5) {
-                Text(session.title).lineLimit(2)
+                Text(session.title).font(phoneFonts?.title).lineLimit(2)
                 Text(session.sessionKind == "worker" ? "任务会话" : "聊天")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(phoneFonts?.preview ?? .caption).foregroundStyle(.secondary)
             }
             Spacer()
             if let logicalID = session.logicalSessionId, connection.supportsHostManagement {

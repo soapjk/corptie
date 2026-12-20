@@ -4,6 +4,30 @@ import CorptieConversation
 @testable import CorptieMobileState
 
 struct PadStandardTimelinePolicyTests {
+    @MainActor @Test func resizingChatTextReplacesPreparedRowsEvenWhenTheTextIsUnchanged() async throws {
+        let worker = ConversationMessageRenderer()
+        let rendering = PadMessageRendering(worker: worker, motion: nil) {}
+        let row = PadMessageBody()
+        func request(_ typography: ConversationTypography) -> ConversationMessageRenderer.Request {
+            .init(sessionID: "s", messageID: "row", text: String(repeating: "消息 Message 123。", count: 40),
+                  style: .agent, typography: typography)
+        }
+        let initial = request(.chat(bodySize: 17))
+        let larger = request(.chat(bodySize: 23))
+        let original = try await worker.layout(worker.prepare(initial), width: 288)
+        await row.publish(original, in: rendering)
+        #expect(row.visible(for: initial, worker: worker)?.content === original.content)
+        #expect(row.visible(for: larger, worker: worker) == nil)
+        #expect(worker.cachedSnapshot(for: larger) == nil)
+        let resized = try await worker.layout(worker.prepare(larger), width: 288)
+        await row.publish(resized, in: rendering)
+        #expect(row.visible(for: larger, worker: worker)?.content === resized.content)
+        let oldHeight = try #require(original.fragments.first).height
+        let newHeight = try #require(resized.fragments.first).height
+        #expect(newHeight > oldHeight)
+        #expect(!request(.chat(bodySize: 14)).belongsToSameMessage(as: request(.codexReading)))
+    }
+
     @MainActor @Test func lateHistoryWaitsForIdleWithoutFreezingNewRepliesOrDeletes() {
         let motion = PadTimelineMotion()
         let before = ["a", "b"]

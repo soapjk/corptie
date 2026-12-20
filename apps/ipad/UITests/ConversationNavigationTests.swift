@@ -3,6 +3,19 @@ import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
+    private func compactBack(in app: XCUIApplication) throws -> XCUIElement {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let back = app.navigationBars.firstMatch.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["conversation-back"].exists, "The phone must have a single native back control")
+            return back
+        }
+        let back = app.buttons["conversation-back"]
+        guard back.waitForExistence(timeout: 3) else { throw XCTSkip("Requires compact layout") }
+        return back
+    }
+
+    @MainActor
     func testPhoneAccountReturnsToWorkbenchAndSettingsHasItsOwnRoute() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
         let app = XCUIApplication()
@@ -110,6 +123,45 @@ final class ConversationNavigationTests: XCTestCase {
     }
 
     @MainActor
+    func testPhoneTaskSwipesRevealActionsWithoutOpeningTheConversation() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        let task = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "project-task-")).firstMatch
+        guard task.waitForExistence(timeout: 10), task.isHittable,
+              !app.buttons["返回活动会话"].exists else {
+            throw XCTSkip("Requires a paired iPhone with an active task row")
+        }
+        let bounds = task.frame
+        func point(_ position: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: bounds.minX + bounds.width * position, dy: bounds.minY + 18))
+        }
+        func drag(_ start: XCUICoordinate, dx: CGFloat) {
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: 0)),
+                        withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        drag(point(0.70), dx: -104)
+        let archive = app.buttons["session-swipe-archive"]
+        XCTAssertTrue(archive.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["session-swipe-delete"].isHittable)
+        XCTAssertFalse(app.scrollViews["conversation-timeline"].exists)
+        point(0.20).tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: archive)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 3), .completed)
+        XCTAssertFalse(app.scrollViews["conversation-timeline"].exists)
+
+        drag(point(0.28), dx: 104)
+        let rename = app.buttons["session-swipe-rename"]
+        XCTAssertTrue(rename.waitForExistence(timeout: 3))
+        XCTAssertFalse(archive.exists)
+        rename.tap()
+        let sheet = app.navigationBars["重命名会话"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        sheet.buttons["取消"].tap()
+    }
+
+    @MainActor
     func testOutlinePlusOpensCreationComposerDirectly() throws {
         let app = XCUIApplication()
         app.launch()
@@ -160,8 +212,7 @@ final class ConversationNavigationTests: XCTestCase {
             throw XCTSkip("Requires a paired iPhone with scrollable conversation history")
         }
         session.tap()
-        let back = app.buttons["conversation-back"]
-        guard back.waitForExistence(timeout: 3) else { throw XCTSkip("Requires compact layout") }
+        let back = try compactBack(in: app)
         let timeline = app.scrollViews["conversation-timeline"].firstMatch
         XCTAssertTrue(timeline.waitForExistence(timeout: 10))
         timeline.swipeDown()
@@ -221,9 +272,7 @@ final class ConversationNavigationTests: XCTestCase {
             throw XCTSkip("A paired test device with message history is required")
         }
         session.tap()
-        guard app.buttons["conversation-back"].waitForExistence(timeout: 3) else {
-            throw XCTSkip("This regression exercises the compact iPhone conversation")
-        }
+        _ = try compactBack(in: app)
         let timeline = app.scrollViews["conversation-timeline"].firstMatch
         let composer = app.otherElements["conversation-composer"].firstMatch
         let latest = app.otherElements["conversation-latest-entry"].firstMatch
@@ -268,10 +317,14 @@ final class ConversationNavigationTests: XCTestCase {
         guard session.waitForExistence(timeout: 20) else {
             throw XCTSkip("No independent session is available on this paired device")
         }
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let tabs = app.tabBars["phone-tab-bar"]
+        if phone { XCTAssertTrue(tabs.isHittable) }
         session.tap()
-        let back = app.buttons["conversation-back"]
-        guard back.waitForExistence(timeout: 3) else {
-            throw XCTSkip("This window is using the wide three-column workbench")
+        let back = try compactBack(in: app)
+        if phone {
+            XCTAssertFalse(tabs.exists)
+            XCTAssertTrue(app.buttons["conversation-actions"].isHittable)
         }
 
         XCTAssertTrue(app.scrollViews["conversation-timeline"].waitForExistence(timeout: 10))
@@ -290,6 +343,7 @@ final class ConversationNavigationTests: XCTestCase {
 
         back.tap()
         XCTAssertTrue(session.waitForExistence(timeout: 5))
+        if phone { XCTAssertTrue(tabs.isHittable) }
         session.tap()
         XCTAssertTrue(openDetail.waitForExistence(timeout: 5),
                       "Opening the same Task again must return to its conversation")
@@ -308,8 +362,13 @@ final class ConversationNavigationTests: XCTestCase {
         app.buttons["conversation-detail-back"].tap()
         let backSwipeStart = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
         backSwipeStart.press(forDuration: 0.05,
-            thenDragTo: backSwipeStart.withOffset(CGVector(dx: 120, dy: 0)))
+            thenDragTo: backSwipeStart.withOffset(CGVector(dx: 120, dy: 0)), withVelocity: .fast, thenHoldForDuration: 0)
         XCTAssertTrue(session.waitForExistence(timeout: 5))
+        if phone {
+            XCTAssertEqual(app.tabBars.matching(identifier: "phone-tab-bar").count, 1)
+            XCTAssertTrue(tabs.buttons["tab-0"].isSelected)
+            XCTAssertTrue(app.descendants(matching: .any)["phone-device-selector"].firstMatch.isHittable)
+        }
     }
 
     @MainActor

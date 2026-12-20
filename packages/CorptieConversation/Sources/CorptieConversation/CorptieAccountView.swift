@@ -66,7 +66,7 @@ public struct AccountIdentityLabel: View {
                 .fixedSize().layoutPriority(1)
             switch style {
             case .phoneWorkbench:
-                Text(name).font(.title3.weight(.semibold))
+                Text(name)
             case .desktopWorkbench:
                 Text(name).font(.system(size: 12, weight: .medium))
                     .frame(minWidth: 0, alignment: .leading)
