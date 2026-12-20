@@ -169,10 +169,10 @@ struct PairingView: View {
                                     Text("请在 Mac 上登录同一账号并开启远程连接。")
                                 }
                             } else {
-                                ForEach(macs) { mac in
+                                CloudDeviceRows(macs, connected: connection.connectedCloudMacID) { mac, duplicate in
                                     CloudDeviceRow(device: mac, isCurrentDevice: false,
                                         isConnected: connection.connectedCloudMacID == mac.id,
-                                        hasDuplicateName: macs.filter { $0.displayName == mac.displayName }.count > 1,
+                                        hasDuplicateName: duplicate,
                                         busy: connection.busy,
                                         connect: { Task { await connection.connectCloud(to: mac) } },
                                         remove: { cloudRevocation = mac })
@@ -184,10 +184,10 @@ struct PairingView: View {
                             .buttonStyle(.corptieRow)
                             let mobileDevices = connection.cloudDevices.filter { $0.kind == .mobile && $0.revokedAt == nil }
                             if !mobileDevices.isEmpty {
-                                ForEach(mobileDevices) { device in
+                                CloudDeviceRows(mobileDevices, current: connection.cloudCurrentDeviceID) { device, duplicate in
                                     CloudDeviceRow(device: device,
                                         isCurrentDevice: device.id == connection.cloudCurrentDeviceID,
-                                        hasDuplicateName: mobileDevices.filter { $0.displayName == device.displayName }.count > 1,
+                                        hasDuplicateName: duplicate,
                                         busy: connection.busy, remove: { cloudRevocation = device })
                                 }
                             }

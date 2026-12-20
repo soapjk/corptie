@@ -68,6 +68,17 @@ export class RelayHub {
     }
   }
 
+  // The same device will reconnect with its new authorization. Peers must
+  // drop the old channels, but must not retire the device as revoked.
+  disconnectDevice(accountId: string, deviceId: string): void {
+    for (const peer of this.peers) {
+      if (peer.accountId === accountId && peer.device.id === deviceId) {
+        this.removePeer(peer);
+        peer.socket.terminate();
+      }
+    }
+  }
+
   revokeAccount(accountId: string): void {
     for (const peer of this.peers) {
       if (peer.accountId === accountId) {

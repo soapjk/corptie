@@ -18,7 +18,7 @@ import {
   CloudDeviceService,
   DeviceConflictError,
   DeviceNotFoundError,
-  registerDeviceInputSchema
+  deviceRequestSchema
 } from "./devices.js";
 import {
   InvitationError,
@@ -202,7 +202,13 @@ async function dispatch(
   }
   if (url.pathname === "/v1/devices" && request.method === "POST") {
     const principal = await dependencies.resolvePrincipal(request, ["devices:write"]);
-    const input = registerDeviceInputSchema.parse(await request.json());
+    const input = deviceRequestSchema.parse(await request.json());
+    if (input.renewal) {
+      const result = devices.renew(principal.accountId, principal.authorizationSessionId, input);
+      if (result.challenge) return json(200, { challenge: result.challenge });
+      if (result.transferred) relay.disconnectDevice(principal.accountId, result.device.id);
+      return json(200, { device: result.device });
+    }
     return json(201, { device: devices.register(principal.accountId, principal.authorizationSessionId, input) });
   }
   if (url.pathname === "/v1/devices/current" && request.method === "DELETE") {

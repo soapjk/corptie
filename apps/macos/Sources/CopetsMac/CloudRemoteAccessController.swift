@@ -198,7 +198,7 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
             let configuration = try Self.configuration()
             let generation = UUID(); operationGeneration = generation
             refreshTask?.cancel(); refreshTask = nil
-            let expected = try await vault.state(configuration: configuration).generation
+            let stored = try await vault.state(configuration: configuration)
             let authorization = try CloudOAuthAuthorization(configuration: configuration)
             let callback = try await authenticate(at: authorization.url)
             let code = try authorization.code(from: callback, configuration: configuration)
@@ -206,14 +206,21 @@ final class CloudRemoteAccessController: NSObject, ObservableObject, ASWebAuthen
                 code: code, verifier: authorization.verifier
             )
             let name = Host.current().localizedName ?? "Corptie Mac"
-            let identity = try CloudDeviceIdentity(
-                kind: .mac, displayName: name, privateKey: CloudRelayDeviceKey().privateKeyData
+            guard generation == operationGeneration else { return }
+            // A successful session transfer closes the old relay immediately.
+            // Stop it before renewal so its recovery cannot race the vault save.
+            stopAgent()
+            defer { if !installedNewLogin && enabled && signedIn { startAgent() } }
+            let identity = try await CloudDeviceIdentity.forSignIn(
+                kind: .mac, displayName: name, previous: stored.credential?.identity,
+                client: CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
             )
             let next = CloudCredential(tokens: tokens, identity: identity)
             guard generation == operationGeneration else { return }
-            let savedGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: expected)
+            let savedGeneration = try await vault.save(next, configuration: configuration, expectedGeneration: stored.generation)
             guard generation == operationGeneration else { return }
-            stopAgent()
+            cloudAuthGeneration = UUID()
+            directoryPolicy.invalidate()
             restored = true
             try install(next, generation: savedGeneration, configuration: configuration)
             installedNewLogin = true

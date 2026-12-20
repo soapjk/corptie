@@ -123,6 +123,75 @@ public struct ConnectedDeviceRow<Actions: View>: View {
     }
 }
 
+/// Names organize the display only. Connections, removals and auto-selection
+/// always use the individual registration, never a group representative.
+struct CloudRegistrationGroup: Identifiable {
+    private struct Name: Hashable {
+        let kind: CloudDevice.Kind
+        let value: String
+    }
+    let primary: CloudDevice
+    let registrations: [CloudDevice]
+    var id: UUID { primary.id }
+
+    static func groups(_ devices: [CloudDevice], current: UUID?, connected: UUID?) -> [Self] {
+        var seen = Set<UUID>()
+        let active = devices.filter { $0.revokedAt == nil && seen.insert($0.id).inserted }
+        let byName = Dictionary(grouping: active) { Name(kind: $0.kind, value: $0.displayName) }
+        var emitted = Set<Name>()
+        return active.compactMap { device in
+            let name = Name(kind: device.kind, value: device.displayName)
+            guard emitted.insert(name).inserted, let entries = byName[name] else { return nil }
+            guard entries.count > 1 else { return Self(primary: device, registrations: entries) }
+            let first = entries.first { $0.id == current } ?? entries.first { $0.id == connected } ?? device
+            return Self(primary: first, registrations: [first] + entries.filter { $0.id != first.id })
+        }
+    }
+
+    func status(current: UUID?, connected: UUID?) -> String {
+        let state = id == current ? "本机" : (id == connected ? "当前连接" : nil)
+        guard registrations.count > 1 else { return state ?? "已登记" }
+        let count = "\(registrations.count) 条同名登记"
+        return state.map { "\($0) · \(count)" } ?? count
+    }
+}
+
+public struct CloudDeviceRows<Row: View>: View {
+    private let groups: [CloudRegistrationGroup]
+    private let current: UUID?
+    private let connected: UUID?
+    private let row: (CloudDevice, Bool) -> Row
+
+    public init(_ devices: [CloudDevice], current: UUID? = nil, connected: UUID? = nil,
+                @ViewBuilder row: @escaping (CloudDevice, Bool) -> Row) {
+        self.groups = CloudRegistrationGroup.groups(devices, current: current, connected: connected)
+        self.current = current
+        self.connected = connected
+        self.row = row
+    }
+
+    public var body: some View {
+        ForEach(groups) { group in
+            if group.registrations.count == 1 {
+                row(group.primary, false)
+            } else {
+                DisclosureGroup {
+                    ForEach(group.registrations) { device in
+                        VStack(alignment: .leading, spacing: 4) {
+                            row(device, true)
+                            Text("最近登记 \(device.lastSeenAt.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                } label: {
+                    ConnectedDeviceRow(group.primary.displayName, status: group.status(current: current, connected: connected),
+                                       route: .cloud, hasActions: false) { EmptyView() }
+                }
+            }
+        }
+    }
+}
+
 public struct CloudDeviceRow: View {
     private let device: CloudDevice
     private let isCurrentDevice: Bool

@@ -506,11 +506,10 @@ struct ClientDevicesSettingsView: View {
             if activeDevices.isEmpty {
                 Text("暂无已注册设备").foregroundStyle(.secondary)
             } else {
-                ForEach(activeDevices) { device in
+                CloudDeviceRows(activeDevices, current: cloud.currentDeviceID) { device, duplicate in
                     CloudDeviceRow(device: device, isCurrentDevice: device.id == cloud.currentDeviceID,
-                        hasDuplicateName: activeDevices.contains {
-                            $0.id != device.id && $0.kind == device.kind && $0.displayName == device.displayName
-                        }, busy: cloud.busy || cloud.restoring, remove: { cloudRevocation = device })
+                        hasDuplicateName: duplicate, busy: cloud.busy || cloud.restoring,
+                        remove: { cloudRevocation = device })
                 }
             }
         }

@@ -223,29 +223,28 @@ public struct CorptieAccountView: View {
     }
 
     private var deviceOverview: some View {
-        let active = requiresLogin ? [] : devices.filter { $0.revokedAt == nil }
-        let preview = Self.preview(active, current: currentDeviceID, connected: connectedDeviceID)
+        let groups = CloudRegistrationGroup.groups(requiresLogin ? [] : devices, current: currentDeviceID, connected: connectedDeviceID)
+        let registrationCount = groups.reduce(0) { $0 + $1.registrations.count }
+        let preview = Self.preview(groups.map(\.primary), current: currentDeviceID, connected: connectedDeviceID)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("账号设备").font(.headline)
-                if !active.isEmpty { Text("\(active.count)").foregroundStyle(.secondary) }
+                if !groups.isEmpty { Text("\(registrationCount) 条登记").foregroundStyle(.secondary) }
                 Spacer()
                 Button("管理设备", action: manageDevices).buttonStyle(.corptieLink)
             }
             if requiresLogin {
                 Text(connectedDeviceID == nil ? "无需登录也可管理局域网配对。" : "正在使用独立的设备连接，登录后可查看 Cloud 设备。")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if active.isEmpty {
+            } else if groups.isEmpty {
                 Text("暂未列出 Cloud 设备，可在设备管理中刷新。").font(.callout).foregroundStyle(.secondary)
             } else {
                 ForEach(preview) { device in
-                    let duplicate = active.contains {
-                        $0.id != device.id && $0.displayName == device.displayName
+                    if let group = groups.first(where: { $0.id == device.id }) {
+                        ConnectedDeviceRow(device.displayName,
+                            status: group.status(current: currentDeviceID, connected: connectedDeviceID),
+                            route: .cloud, hasActions: false) { EmptyView() }
                     }
-                    let name = duplicate ? device.displayName + " · " + String(device.id.uuidString.prefix(8)) : device.displayName
-                    ConnectedDeviceRow(name, status: device.id == currentDeviceID ? "本机" :
-                        (device.id == connectedDeviceID ? "当前连接" : "已登记"), route: .cloud,
-                        hasActions: false) { EmptyView() }
                 }
             }
         }

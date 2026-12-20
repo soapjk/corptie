@@ -756,17 +756,20 @@ final class PadConnection {
         await performCloud {
             guard let authorization = cloudAuthorization else { throw CloudOAuthError.invalidCallback }
             defer { cloudAuthorization = nil }
+            let generation = cloudAuthGeneration
             let configuration = try Self.cloudConfiguration()
             let code = try authorization.code(from: callback, configuration: configuration)
             let tokens = try await CloudOAuthTokenClient(configuration: configuration).exchange(
                 code: code, verifier: authorization.verifier
             )
-            let identity = try CloudDeviceIdentity(
-                kind: .mobile,
-                displayName: deviceName,
-                privateKey: CloudRelayDeviceKey().privateKeyData
+            let saved = cloudCredential == nil ? try await loadCloudCredential(configuration) : cloudCredential
+            guard generation == cloudAuthGeneration else { throw CancellationError() }
+            let identity = try await CloudDeviceIdentity.forSignIn(
+                kind: .mobile, displayName: deviceName, previous: saved?.identity,
+                client: CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
             )
             let credential = CloudCredential(tokens: tokens, identity: identity)
+            guard generation == cloudAuthGeneration else { throw CancellationError() }
             resetCloudAuthGeneration()
             try await cloudVault.save(credential, configuration: configuration)
             let priorTarget = phoneScope == nil ? nil : cloudTargetMacID
