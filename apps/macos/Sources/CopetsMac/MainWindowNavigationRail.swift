@@ -178,8 +178,13 @@ struct MainHeaderMetrics {
     let trailing: CGFloat
     let compact: Bool
 
-    @MainActor init(available: CGFloat, sidebar: MainSidebar) {
-        leading = sidebar.requestedCollapse ? max(228, min(sidebar.width + 1, available - 360)) : 0
+    @MainActor init(available: CGFloat, sidebar: MainSidebar, window: SessionPageWindow = .main) {
+        switch window {
+        case .main:
+            leading = sidebar.requestedCollapse ? max(228, min(sidebar.width + 1, available - 360)) : 0
+        case .detached:
+            leading = 60 // Three 20 pt window controls.
+        }
         trailing = MainWindowLayoutMetrics.titlebarTrailingInset
         compact = available - leading - trailing < 275
     }
@@ -187,15 +192,16 @@ struct MainHeaderMetrics {
 
 struct MainHeaderInset: ViewModifier {
     var outerInset: CGFloat = 0
+    @Environment(\.sessionPageWindow) private var window
     @ObservedObject private var sidebar = MainSidebar.shared
     func body(content: Content) -> some View {
         GeometryReader { proxy in
-            let metrics = MainHeaderMetrics(available: proxy.size.width, sidebar: sidebar)
+            let metrics = MainHeaderMetrics(available: proxy.size.width, sidebar: sidebar, window: window)
             content
                 .environment(\.compactMainHeader, metrics.compact)
                 .environment(\.wideTaskStatus, proxy.size.width - metrics.leading >= 600)
                 .padding(.leading, metrics.leading)
-                .animation(sidebar.animationTarget == nil ? nil : SidebarMotion.glide, value: sidebar.requestedCollapse)
+                .animation(window == .main && sidebar.animationTarget != nil ? SidebarMotion.glide : nil, value: sidebar.requestedCollapse)
                 .padding(.trailing, metrics.trailing - outerInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

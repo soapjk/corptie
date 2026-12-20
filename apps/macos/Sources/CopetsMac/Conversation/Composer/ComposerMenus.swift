@@ -134,7 +134,7 @@ struct SessionModelMenuSurface: View {
             defer { fetchingLevels = false }
             do {
                 let response = try await catalog.fetchModels(for: provider, forceRefresh: false)
-                guard canAct, backendClient.isOnline, let live = backendClient.selectedSession,
+                guard canAct, backendClient.isOnline, let live = backendClient.appState.session(session.id),
                       live.reasoningTarget(defaultModel: currentModelId) == session.reasoningTarget(defaultModel: currentModelId),
                       live.canSwitchReasoningNow else { return }
                 catalog.acceptModels(response, for: provider)

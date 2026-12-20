@@ -58,7 +58,7 @@ struct CreationConversationTimeline<Footer: View>: View {
                 footer()
             }
             .fixedSize(horizontal: false, vertical: true)
-            .modifier(WorkbenchReadingLane(compact: false))
+            .modifier(WorkbenchReadingLane())
         }
         .onAppear { draft.followupEditor.resumePresentation() }
     }

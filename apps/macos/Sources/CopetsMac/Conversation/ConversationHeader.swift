@@ -49,6 +49,7 @@ struct SessionConversationHeaderSurface: View {
     let historicalWorkspacePath: String?
     var activity: ConversationDetailPresentationActivity? = nil
     private var isPresentationActive: Bool { activity?.isActive ?? true }
+    private var isDetached: Bool { renderInputs?.window == .detached }
     private var canAct: Bool {
         if let renderInputs { return renderInputs.actionSession(generation: renderInputs.activity.generation) != nil }
         return (activity?.allows(generation: activity?.generation ?? 0) ?? true)
@@ -110,7 +111,7 @@ struct SessionConversationHeaderSurface: View {
                 guard let status else { return }
                 lastRepositoryStatus = RepositoryStatusSnapshot(serverID: backendClient.baseURL.absoluteString, sessionID: session?.id, workspacePath: workspacePath, status: status)
             }
-            .onReceive(backendClient.gitHubPushController.$preparation.dropFirst().whilePresented(isPresentationActive)) { preparation in
+            .onReceive(backendClient.gitHubPushController.$preparation.dropFirst().whilePresented(isPresentationActive && !isDetached)) { preparation in
                 guard canAct else { return }
                 if let preparation {
                     GitHubPushConfirmationWindowManager.shared.show(
@@ -186,43 +187,44 @@ struct SessionConversationHeaderSurface: View {
                 if !compactMainHeader, let action = primaryHeaderAction { headerActionButton(action) }
                 if session != nil {
                     if !compactMainHeader {
-                    if let visibility = detailColumnVisibility {
-                        Button {
-                            guard canAct else { return }
-                            mailboxVisibility?.wrappedValue = true
-                            if mailboxVisibility?.wrappedValue == true { visibility.wrappedValue = true }
-                        } label: {
-                            HStack(spacing: 2) {
-                                Image(systemName: "envelope")
-                                if let count = session?.mailboxPendingCount, count > 0 { Text(count > 99 ? "99+" : "\(count)").font(.caption2) }
-                            }.frame(minWidth: 28, minHeight: 28)
-                        }.buttonStyle(.corptieInline).disabled(mailboxVisibility == nil).help("打开会话信箱").accessibilityLabel("打开会话信箱")
-                        Button {
-                            visibility.wrappedValue.toggle()
-                        } label: {
-                            Image(systemName: "sidebar.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .frame(width: 28, height: 28)
+                        if let visibility = detailColumnVisibility {
+                            Button {
+                                guard canAct else { return }
+                                mailboxVisibility?.wrappedValue = true
+                                if mailboxVisibility?.wrappedValue == true { visibility.wrappedValue = true }
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "envelope")
+                                    if let count = session?.mailboxPendingCount, count > 0 { Text(count > 99 ? "99+" : "\(count)").font(.caption2) }
+                                }.frame(minWidth: 28, minHeight: 28)
+                            }.buttonStyle(.corptieInline).disabled(mailboxVisibility == nil).help("打开会话信箱").accessibilityLabel("打开会话信箱")
+                            Button {
+                                visibility.wrappedValue.toggle()
+                            } label: {
+                                Image(systemName: "sidebar.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.corptieInline)
+                            .help(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail"))
+                            .accessibilityLabel(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail"))
+                            .accessibilityIdentifier("session.detail.toggle-column")
+                            .background(DetailToggleClickTarget())
                         }
-                        .buttonStyle(.corptieInline)
-                        .help(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail"))
-                        .accessibilityLabel(L10n(visibility.wrappedValue ? "Hide Detail" : "Show Detail"))
-                        .accessibilityIdentifier("session.detail.toggle-column")
-                        .background(DetailToggleClickTarget())
-                    }
-                    Button {
-                        guard canAct, let session else { return }
-                        DetachedChatWindowManager.shared.show(session: session)
-                    } label: {
-                        Image(systemName: "macwindow.on.rectangle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.corptieInline)
-                    .help(L10n("Open chat in floating window"))
-                    .accessibilityLabel(L10n("Open chat in floating window"))
-                    .accessibilityIdentifier("session.detail.detach")
-
+                        if !isDetached {
+                            Button {
+                                guard canAct, let session else { return }
+                                DetachedChatWindowManager.shared.show(session: session)
+                            } label: {
+                                Image(systemName: "macwindow.on.rectangle")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 28, height: 28)
+                            }
+                            .buttonStyle(.corptieInline)
+                            .help(L10n("Open chat in floating window"))
+                            .accessibilityLabel(L10n("Open chat in floating window"))
+                            .accessibilityIdentifier("session.detail.detach")
+                        }
                     }
                     Menu {
                         if compactMainHeader {
@@ -236,8 +238,10 @@ struct SessionConversationHeaderSurface: View {
                                     visibility.wrappedValue.toggle()
                                 }
                             }
-                            Button(L10n("Open chat in floating window")) {
-                                if canAct, let session { DetachedChatWindowManager.shared.show(session: session) }
+                            if !isDetached {
+                                Button(L10n("Open chat in floating window")) {
+                                    if canAct, let session { DetachedChatWindowManager.shared.show(session: session) }
+                                }
                             }
                         }
                         headerActionMenu
@@ -412,7 +416,7 @@ struct SessionConversationHeaderSurface: View {
         switch action {
         case .returnToActiveThread:
             Button {
-                guard canAct else { return }
+                guard canAct, backendClient.selectedSession?.id == session?.id else { return }
                 backendClient.returnToActiveThread()
             } label: {
                 Label(L10n("Active thread"), systemImage: "arrow.forward.circle")
@@ -422,8 +426,8 @@ struct SessionConversationHeaderSurface: View {
             .help(L10n("Return to the active workspace thread"))
         case .reconnect:
             Button {
-                guard canAct else { return }
-                backendClient.reconnectSelectedSession()
+                guard canAct, let session else { return }
+                backendClient.reconnect(session: session)
             } label: {
                 Image(systemName: "link")
                     .font(.system(size: 11, weight: .bold))
@@ -438,7 +442,7 @@ struct SessionConversationHeaderSurface: View {
     private var headerActionMenu: some View {
         if showsHistoricalThread {
             Button {
-                guard canAct else { return }
+                guard canAct, backendClient.selectedSession?.id == session?.id else { return }
                 backendClient.returnToActiveThread()
             } label: {
                 Label(L10n("Active thread"), systemImage: "arrow.forward.circle")
@@ -447,8 +451,8 @@ struct SessionConversationHeaderSurface: View {
 
         if canReconnectSelectedSession {
             Button {
-                guard canAct else { return }
-                backendClient.reconnectSelectedSession()
+                guard canAct, let session else { return }
+                backendClient.reconnect(session: session)
             } label: {
                 Label(L10n("Reconnect session"), systemImage: "link")
             }

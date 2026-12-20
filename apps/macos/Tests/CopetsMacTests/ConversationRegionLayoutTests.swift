@@ -177,7 +177,7 @@ import XCTest
             } content: {
                 DockMarker(name: "responsive-editor").frame(height: editorHeight).padding(.horizontal, 10)
             }
-            .modifier(WorkbenchReadingLane(compact: false))
+            .modifier(WorkbenchReadingLane())
         }
     }
 

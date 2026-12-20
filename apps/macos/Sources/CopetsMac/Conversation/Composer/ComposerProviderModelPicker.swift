@@ -28,7 +28,7 @@ extension BackendClient {
         backend.composerReasoningChanges.select(value, for: target) {
             // A queued choice may outlive the card or the session's original binding.
             guard canAct(), !backend.isSwitchingModel, !backend.isSwitchingReasoning,
-                  let live = backend.selectedSession, live.canSwitchReasoningNow,
+                  let live = backend.appState.session(session.id), live.canSwitchReasoningNow,
                   live.external?.providerSwitchInFlight != true,
                   live.reasoningTarget(defaultModel: catalog.defaultModel(for: live.external?.provider) ?? modelID) == target,
                   catalog.models(for: live.external?.provider).first(where: { $0.id == modelID })?.reasoningLevels?.contains(value) == true
@@ -39,7 +39,9 @@ extension BackendClient {
                 throw BackendError.message(L10n("The reasoning response did not match the current session."))
             }
         } onFailure: { error in
-            if backend.selectedSession?.reasoningTarget(defaultModel: modelID) == target { onFailure(error.localizedDescription) }
+            if canAct(), backend.appState.session(session.id)?.reasoningTarget(defaultModel: modelID) == target {
+                onFailure(error.localizedDescription)
+            }
         }
     }
 }

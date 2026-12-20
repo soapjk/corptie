@@ -269,9 +269,12 @@ final class ComposerEditorController {
             window.makeFirstResponder(textView)
             return false
         }
-        recordEditorText(textView.string)
+        // Another window may have edited this draft while this window was inactive.
+        if presentedDraftRevision == draft.revision { recordEditorText(textView.string) }
         return true
     }
+
+    func belongs(to window: NSWindow) -> Bool { textView?.window === window }
 
     func synchronizeExternalDraft() {
         guard isPresentationEnabled, let textView, !textView.hasMarkedText(), presentedDraftRevision != draft.revision else { return }
@@ -322,6 +325,10 @@ final class ComposerEditorController {
     func submission(allowingImageOnly: Bool = false) -> ComposerDraftBuffer.Submission? {
         if let textView {
             guard !textView.hasMarkedText() else { return nil }
+            guard presentedDraftRevision == draft.revision else {
+                synchronizeExternalDraft()
+                return nil
+            }
             draft.updateFromEditor(textView.string)
             presentedDraftRevision = draft.revision
         }

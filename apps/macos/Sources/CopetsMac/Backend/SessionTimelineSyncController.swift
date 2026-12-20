@@ -96,6 +96,7 @@ extension BackendClient {
         guard ChatTimelineFeatureFlags.current.fixtureMode != .standard else { return }
         let observation = UUID().uuidString
         let sessionID = session.id
+        let state = SessionTimelineRepository.shared.state(for: sessionID)
         pageLog.notice("pageOpen session=\(sessionID, privacy: .public) observation=\(observation, privacy: .public)")
         let firstPageDeadline = Task {
             try await Task.sleep(for: .seconds(10))
@@ -110,9 +111,11 @@ extension BackendClient {
                 guard !Task.isCancelled else { return }
                 switch result {
                 case let .success(snapshot):
+                    state.setLoadError(nil)
                     storeCachedDetail(snapshot.detail, for: session.id, timelineRevision: snapshot.timelineRevision)
                     if selectedSession?.id == session.id { selectedTimelineLoadError = nil }
                 case let .failure(error):
+                    state.setLoadError(error.localizedDescription)
                     if selectedSession?.id == session.id {
                         selectedTimelineLoadError = error.localizedDescription
                         isLoadingDetail = false
@@ -133,6 +136,8 @@ extension BackendClient {
                 wireID = sessionID
             }
         } catch {
+            guard !Task.isCancelled else { return }
+            state.setLoadError(error.localizedDescription)
             if selectedSession?.id == sessionID { selectedTimelineLoadError = error.localizedDescription; isLoadingDetail = false }
             return
         }
@@ -147,7 +152,6 @@ extension BackendClient {
             if client == nil { await messageController.restoreFailedMessages(for: session) }
         }
         defer { restore.cancel() }
-        let state = SessionTimelineRepository.shared.state(for: session.id)
         let observerID = UUID()
         state.historyHandles[observerID] = handle
         defer { state.historyHandles[observerID] = nil }
@@ -201,13 +205,15 @@ extension BackendClient {
                         }
                     }
                 }
-                if selectedSession?.id == session.id {
-                    switch update.status {
-                    case .failed, .protocolUnsupported:
+                switch update.status {
+                case .failed, .protocolUnsupported:
+                    state.setLoadError(page.activity)
+                    if selectedSession?.id == session.id {
                         selectedTimelineLoadError = page.activity
                         isLoadingDetail = false
-                    default: break
                     }
+                case .live: state.setLoadError(nil)
+                default: break
                 }
                 guard let revision = update.revision else {
                     if firstPageOnly {
@@ -244,6 +250,7 @@ extension BackendClient {
                 if firstPageOnly { break }
             } catch {
                 ClientFailureDiagnostics.log(error, operation: "sessionSync.present", sessionID: sessionID)
+                if !Task.isCancelled { state.setLoadError(error.localizedDescription) }
                 if !Task.isCancelled, selectedSession?.id == session.id {
                     selectedTimelineLoadError = error.localizedDescription
                     isLoadingDetail = false

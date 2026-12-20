@@ -23,6 +23,11 @@ final class SessionUsageController {
         self.selectedSessionID = selectedSessionID
     }
 
+    /// Share the per-Session cache, keeping publication and cancellation local to each visible window.
+    func scoped(to sessionID: String, state: SessionSupplementaryDataController) -> SessionUsageController {
+        SessionUsageController(client: client, state: state, selectedSessionID: { sessionID })
+    }
+
     func publishCachedUsage(for sessionID: String) {
         fetchGeneration &+= 1
         state.selectedSessionUsage = client.cached(for: sessionID)
@@ -40,7 +45,7 @@ final class SessionUsageController {
     func startRefreshing(for sessionID: String) {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
-            while !Task.isCancelled {
+            while !Task.isCancelled, self != nil {
                 await self?.loadUsage(for: sessionID)
                 try? await Task.sleep(for: .seconds(30))
                 if Task.isCancelled { return }

@@ -6,6 +6,8 @@ struct IsLiquidGlassEnvironmentKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry var sessionPageWindow: SessionPageWindow = .main
+
     var isLiquidGlass: Bool {
         get { self[IsLiquidGlassEnvironmentKey.self] }
         set { self[IsLiquidGlassEnvironmentKey.self] = newValue }

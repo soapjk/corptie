@@ -138,7 +138,7 @@ import class TGUIKit.TableView
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-09-01",
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
-    private func makeInputs(richToolbar: Bool = false, sessionID: String = "page-a",
+    private func makeInputs(richToolbar: Bool = false, sessionID: String = "page-a", window: SessionPageWindow = .main,
                             projection: SessionPresentationState? = nil) -> (SessionPageRenderInputs, AppStateStore, BackendClient, SessionTimelineState) {
         let client = BackendClient(), source = AppStateStore()
         var value = session(sessionID)
@@ -160,7 +160,7 @@ import class TGUIKit.TableView
             taskID: value.taskId, projectID: value.projectId)
         let inputs = SessionPageRenderInputs(session: value, scope: scope, backend: client,
             timeline: timeline, projection: projection ?? SessionPresentationState(cache: nil),
-            entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
+            entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source, window: window)
         return (inputs, source, client, timeline)
     }
     private func detail(_ count: Int) -> SessionTimelineSnapshot {
@@ -328,6 +328,154 @@ import class TGUIKit.TableView
         client.sessionSelectionController.select("page-other")
         XCTAssertNil(inputs.actionSession(generation: current))
     }
+
+    func testDetachedPageKeepsItsOwnSessionAndLifetimeWhenMainSelectionChanges() async {
+        let (main, source, client, timeline) = makeInputs()
+        let floating = SessionPageRenderInputs(session: main.session, scope: main.scope, backend: client,
+            timeline: timeline, projection: SessionPresentationState(cache: nil), sourceState: source, window: .detached)
+        defer { floating.retire(); main.retire() }
+        main.resume()
+        floating.resume()
+        let generation = floating.activity.generation
+        let drafts = ComposerDraftRepository()
+        let mainEditor = main.editorController(for: drafts)
+        let floatingEditor = floating.editorController(for: drafts)
+        XCTAssertTrue(mainEditor !== floatingEditor)
+        XCTAssertTrue(mainEditor.draft === floatingEditor.draft)
+        client.sessionSelectionController.select("other")
+        client.selectedTimelineLoadError = "other Session failure"
+        timeline.setLoadError("floating Session failure")
+        await settle()
+        XCTAssertNil(main.actionSession(generation: main.activity.generation))
+        XCTAssertEqual(floating.actionSession(generation: generation)?.id, "page-a")
+        XCTAssertEqual(floating.loadError, "floating Session failure")
+        XCTAssertFalse(floating.loading)
+        XCTAssertTrue(floatingEditor.permitsFocus?() == true)
+        XCTAssertFalse(mainEditor.permitsFocus?() == true)
+        timeline.setLoadError(nil)
+        timeline.apply(detail(3))
+        await settle()
+        XCTAssertNotNil(floating.timelineSnapshot)
+        XCTAssertNil(floating.loadError)
+        XCTAssertEqual(client.sessionSelectionController.selectedSessionID, "other")
+
+        floating.freeze()
+        XCTAssertNil(floating.actionSession(generation: generation))
+        XCTAssertEqual(floating.subscriptionCount, 0)
+        floating.resume()
+        XCTAssertNil(floating.actionSession(generation: generation))
+        XCTAssertNotNil(floating.actionSession(generation: floating.activity.generation))
+        source.acceptCreatedSession(session(task: "another-task"))
+        XCTAssertNil(floating.actionSession(generation: floating.activity.generation))
+        await settle()
+        XCTAssertTrue(floating.retired)
+    }
+
+    func testDetachedHostReplacesAChangedRouteWithoutReusingPriorActions() async throws {
+        let (first, source, client, timeline) = makeInputs(richToolbar: true, window: .detached)
+        let id = first.scope.sessionID
+        client.sessionSelectionController.clear()
+        let controller = ResidentSessionPageHostController(fallback: ConsolePaneContent { Text("Fallback") },
+            makeInputs: { requested in
+                guard requested == id, let value = source.session(id) else { return nil }
+                if !first.retired { return first }
+                return SessionPageRenderInputs(session: value, scope: first.scope, backend: client,
+                    timeline: timeline, projection: SessionPresentationState(cache: nil),
+                    sourceState: source, window: .detached)
+            }, root: { Text($0.session.title) })
+        defer { controller.disposeAll() }
+        controller.update(fallback: ConsolePaneContent { Text("Fallback") }, selectedSessionID: id, isActive: true)
+        XCTAssertTrue(controller.current?.inputs === first)
+        let generation = first.activity.generation
+        var replacement = first.session
+        replacement.external = nil
+        source.acceptCreatedSession(replacement)
+        await settle()
+        let current = try XCTUnwrap(controller.current?.inputs)
+        XCTAssertTrue(first.retired)
+        XCTAssertNil(first.actionSession(generation: generation))
+        XCTAssertTrue(current !== first)
+        XCTAssertEqual(controller.entries.count, 1)
+        XCTAssertEqual(current.actionSession(generation: current.activity.generation)?.id, id)
+        XCTAssertNil(client.sessionSelectionController.selectedSessionID)
+    }
+
+    func testDetachedResidentPageMountsTheStandardHeaderTimelineAndEditorAtEveryWidth() async throws {
+        _ = NSApplication.shared
+        let id = UUID().uuidString
+        let cache = SessionPresentationCache(), drafts = ComposerDraftRepository()
+        let (inputs, source, client, timeline) = makeInputs(richToolbar: true, sessionID: id, window: .detached,
+            projection: cache.state(for: id))
+        var value = inputs.session
+        value.title = String(repeating: "长标题 Long title ", count: 12)
+        source.acceptCreatedSession(value)
+        client.markBackendConnectedFromSessionStream()
+        timeline.apply(detail(8))
+        let main = SessionPageRenderInputs(session: value, scope: inputs.scope, backend: client,
+            timeline: timeline, projection: cache.state(for: id), sourceState: source)
+        func mount(_ page: SessionPageRenderInputs) -> (NSPanel, NSView) {
+            page.resume()
+            let root = ResidentSessionPageRoot(inputs: page, backend: client, cache: cache,
+                drafts: drafts, viewport: SessionViewportController(repository: nil),
+                detailPresentation: ConversationDetailPresentationRepository(), layout: PanelLayoutState())
+            let host = NSHostingView(rootView: root.environment(\.accessibilityEnabled, true))
+            host.sizingOptions = []
+            let panel = NSPanel(contentRect: .init(x: -10000, y: -10000, width: 560, height: 640),
+                styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.contentView = host
+            panel.orderBack(nil)
+            return (panel, host)
+        }
+        let (mainWindow, mainHost) = mount(main)
+        let (panel, host) = mount(inputs)
+        defer {
+            inputs.retire(); main.retire()
+            for window in [panel, mainWindow] { window.contentView = nil; window.close() }
+            SessionTimelineRepository.shared.remove(id)
+        }
+        await settle(); host.layoutSubtreeIfNeeded(); mainHost.layoutSubtreeIfNeeded(); await settle()
+        func visibleTable() throws -> NSTableView {
+            let tables = host.dockViews(TableView.self).filter { !$0.isHiddenOrHasHiddenAncestor }
+                .compactMap { $0.documentView as? NSTableView }
+            XCTAssertEqual(tables.count, 1)
+            return try XCTUnwrap(tables.first)
+        }
+        let table = try visibleTable()
+        let editor = try XCTUnwrap(findEditor(host))
+        let reference = try transcript(in: mainHost)
+        XCTAssertFalse(editor === reference.editor)
+        XCTAssertFalse(table === reference.table)
+        func toolbarFrame(in view: NSView) throws -> NSRect {
+            let toolbar = try XCTUnwrap(view.dockElement("conversation-composer-toolbar"))
+            return try XCTUnwrap(view.window).convertFromScreen(XCTUnwrap(toolbar.accessibilityFrame?()))
+        }
+        for width: CGFloat in [560, DetachedChatWindowGeometry.minimumSize.width, 880, 440] {
+            for window in [panel, mainWindow] { window.setContentSize(.init(width: width, height: 640)) }
+            host.layoutSubtreeIfNeeded(); mainHost.layoutSubtreeIfNeeded(); await settle()
+            host.layoutSubtreeIfNeeded(); mainHost.layoutSubtreeIfNeeded()
+            XCTAssertTrue(try visibleTable() === table)
+            XCTAssertTrue(findEditor(host) === editor)
+            let toolbar = try toolbarFrame(in: host)
+            let mainToolbar = try toolbarFrame(in: mainHost)
+            let lane = WorkbenchStyle.lane(viewportWidth: width - 2 * MainWindowPageLayoutMetrics.outerPadding)
+            XCTAssertEqual(reference.chrome.dockFrame.width, lane.width, accuracy: 1)
+            XCTAssertEqual(toolbar.width, mainToolbar.width, accuracy: 1)
+            XCTAssertEqual(toolbar.midX, host.dockFrame.midX, accuracy: 1)
+            XCTAssertTrue(reference.chrome.dockFrame.insetBy(dx: -1, dy: -1).contains(toolbar))
+            XCTAssertEqual(editor.dockFrame.width, reference.editor.dockFrame.width, accuracy: 1)
+            let title = try XCTUnwrap(host.dockElement("conversation-task-title"))
+            let titleFrame = panel.convertFromScreen(try XCTUnwrap(title.accessibilityFrame?()))
+            XCTAssertGreaterThanOrEqual(titleFrame.minX, 64)
+            XCTAssertGreaterThan(titleFrame.width, 0)
+            XCTAssertLessThanOrEqual(titleFrame.maxX, width)
+            XCTAssertNotNil(host.dockElement("session.detail.actions"))
+            XCTAssertNil(host.dockElement("session.detail.detach"))
+            XCTAssertNotNil(host.dockElement("composer-provider-model-picker"))
+            XCTAssertNotNil(host.dockElement("composer.more-actions"))
+        }
+    }
+
     func testFrozenBindingChangeRejectsActionsAndRetiresBeforeResume() async {
         let (inputs, source, _, timeline) = makeInputs()
         timeline.apply(detail(1)); inputs.resume(); await settle(); inputs.freeze()
@@ -416,7 +564,6 @@ import class TGUIKit.TableView
         }
         let host = NSHostingView(rootView: SessionMessageComposerSurface(sessionId: inputs.scope.sessionID,
             draftRepository: drafts, modelCatalog: client.modelCatalog, backendClient: client,
-            compact: true,
             renderInputs: inputs))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 600, height: 120),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -861,15 +1008,15 @@ import class TGUIKit.TableView
         try assertDockBoundary()
     }
 
-    func testCompactOfflineSessionKeepsQuickMessagesVisibleButDisablesSending() async throws {
+    func testDetachedOfflineSessionKeepsQuickMessagesVisibleButDisablesSending() async throws {
         _ = NSApplication.shared
         let id = UUID().uuidString
-        let (inputs, _, client, timeline) = makeInputs(sessionID: id)
+        let (inputs, _, client, timeline) = makeInputs(sessionID: id, window: .detached)
         timeline.apply(detail(1))
         inputs.resume(); await settle()
         let host = NSHostingView(rootView: SessionConversationSurface(sessionId: id,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
-            backendClient: client, showsHeader: false, compactComposer: true,
+            backendClient: client, showsHeader: false,
             renderInputs: inputs).environment(\.accessibilityEnabled, true).environment(\.layoutDirection, .leftToRight))
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 320, height: 480),
             styleMask: .borderless, backing: .buffered, defer: false)

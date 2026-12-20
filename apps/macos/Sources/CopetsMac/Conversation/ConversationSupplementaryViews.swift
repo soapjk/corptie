@@ -9,6 +9,7 @@ struct OrphanedWorkspaceRecoveryView: View {
     @EnvironmentObject private var backendClient: BackendClient
     @ObservedObject private var commandState = BackendClient.shared.sessionCommandController
     let status: WorkspaceRecoveryStatus
+    let sessionID: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -35,36 +36,39 @@ struct OrphanedWorkspaceRecoveryView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                if status.canRebuild == true {
-                    Button(L10n("Rebuild Workspace")) {
-                        backendClient.recoverSelectedWorkspace(action: "rebuild")
+            if let session = backendClient.selectedSession, session.id == sessionID {
+                HStack(spacing: 8) {
+                    if status.canRebuild == true {
+                        Button(L10n("Rebuild Workspace")) {
+                            guard backendClient.selectedSession?.id == sessionID else { return }
+                            backendClient.recoverSelectedWorkspace(action: "rebuild")
+                        }
+                        .buttonStyle(.corptiePrimary)
+                        .controlSize(.small)
+                        .disabled(backendClient.isRecoveringWorkspace)
                     }
-                    .buttonStyle(.corptiePrimary)
-                    .controlSize(.small)
-                    .disabled(backendClient.isRecoveringWorkspace)
-                }
 
-                Menu(L10n("Switch Workspace")) {
-                    ForEach(status.worktrees) { worktree in
-                        Button(worktree.isMain
-                            ? L10nFormat("Main — %@", worktree.path)
-                            : L10nFormat("%@ — %@", worktree.branchName ?? L10n("detached HEAD"), worktree.path)) {
-                            backendClient.recoverSelectedWorkspace(
-                                action: "switch",
-                                targetWorktreeId: worktree.worktreeId
-                            )
+                    Menu(L10n("Switch Workspace")) {
+                        ForEach(status.worktrees) { worktree in
+                            Button(worktree.isMain
+                                ? L10nFormat("Main — %@", worktree.path)
+                                : L10nFormat("%@ — %@", worktree.branchName ?? L10n("detached HEAD"), worktree.path)) {
+                                guard backendClient.selectedSession?.id == sessionID else { return }
+                                backendClient.recoverSelectedWorkspace(
+                                    action: "switch",
+                                    targetWorktreeId: worktree.worktreeId
+                                )
+                            }
                         }
                     }
-                }
-                .corptieMenuStyle()
-                .controlSize(.small)
-                .disabled(status.worktrees.isEmpty || backendClient.isRecoveringWorkspace)
+                    .corptieMenuStyle()
+                    .controlSize(.small)
+                    .disabled(status.worktrees.isEmpty || backendClient.isRecoveringWorkspace)
 
-                Spacer()
+                    Spacer()
 
-                if let session = backendClient.selectedSession {
                     Button(L10n("Delete Session Only"), role: .destructive) {
+                        guard backendClient.selectedSession?.id == sessionID else { return }
                         backendClient.delete(session: session)
                     }
                     .buttonStyle(.corptieAction)
@@ -73,7 +77,7 @@ struct OrphanedWorkspaceRecoveryView: View {
                 }
             }
 
-            if let error = backendClient.lastError {
+            if backendClient.selectedSession?.id == sessionID, let error = backendClient.lastError {
                 Text(error)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.red)
@@ -95,6 +99,7 @@ struct ChatUsageBar: View {
     var compact = false
     var accountSupported: Bool? = nil
     var contextSupported: Bool? = nil
+    var usageController: SessionUsageController? = nil
     @State private var isResetNoticePresented = false
     @State private var bankedResetState: BankedResetState = .idle
 
@@ -133,7 +138,8 @@ struct ChatUsageBar: View {
                 return
             }
             bankedResetState = .loading
-            let refreshed = await BackendClient.shared.usageController.refreshFreshAccount(for: sessionID)
+            let controller = usageController ?? BackendClient.shared.usageController
+            let refreshed = await controller.refreshFreshAccount(for: sessionID)
             guard !Task.isCancelled else { return }
             if let refreshed {
                 bankedResetState = .ready(refreshed.account.rateLimitResetCredits)

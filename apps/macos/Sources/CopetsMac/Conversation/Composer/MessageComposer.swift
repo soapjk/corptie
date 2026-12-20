@@ -52,7 +52,6 @@ struct MessageComposer: View {
     let draftRepository: ComposerDraftRepository
     let modelCatalog: ProviderCatalogStore
     var allowsModelSwitch = true
-    var compact = false
     var onSubmissionStarted: () -> Void = {}
     var onJumpToLatest: (() -> Void)? = nil
     var hasUnreadMessagesBelow = false
@@ -62,7 +61,7 @@ struct MessageComposer: View {
     var body: some View {
         SessionMessageComposerSurface(sessionId: sessionId, draftRepository: draftRepository,
             modelCatalog: modelCatalog, backendClient: backendClient,
-            allowsModelSwitch: allowsModelSwitch, compact: compact,
+            allowsModelSwitch: allowsModelSwitch,
             onSubmissionStarted: onSubmissionStarted, onJumpToLatest: onJumpToLatest,
             hasUnreadMessagesBelow: hasUnreadMessagesBelow, quickMessagePresentation: quickMessagePresentation, legacyRevision: revision,
             legacyMentionCatalogRevision: mentionCatalogRevision)
@@ -102,7 +101,6 @@ struct SessionMessageComposerSurface: View {
     let sessionId: String
     let draftRepository: ComposerDraftRepository
     let allowsModelSwitch: Bool
-    let compact: Bool
     let onSubmissionStarted: () -> Void
     let onJumpToLatest: (() -> Void)?
     let hasUnreadMessagesBelow: Bool
@@ -135,7 +133,6 @@ struct SessionMessageComposerSurface: View {
         modelCatalog: ProviderCatalogStore,
         backendClient: BackendClient,
         allowsModelSwitch: Bool = true,
-        compact: Bool = false,
         onSubmissionStarted: @escaping () -> Void = {},
         onJumpToLatest: (() -> Void)? = nil, hasUnreadMessagesBelow: Bool = false,
         quickMessagePresentation: ComposerQuickMessagePresentation? = nil,
@@ -150,7 +147,6 @@ struct SessionMessageComposerSurface: View {
         self.legacyMentionCatalogRevision = legacyMentionCatalogRevision
         self.draftRepository = draftRepository
         self.allowsModelSwitch = allowsModelSwitch
-        self.compact = compact
         self.onSubmissionStarted = onSubmissionStarted
         self.onJumpToLatest = onJumpToLatest
         self.hasUnreadMessagesBelow = hasUnreadMessagesBelow
@@ -186,11 +182,11 @@ struct SessionMessageComposerSurface: View {
                                 defer { stoppingCapacityWait = false }
                                 do {
                                     try await DesktopSessionSync.client(for: session.id).stop(request)
-                                    guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
+                                    guard acceptsPresentationUpdates, allowsActions else { return }
                                     capacityPickerSessionID = session.id
                                 } catch {
                                     ClientFailureDiagnostics.log(error, operation: "MessageComposer." + #function)
-                                    if acceptsPresentationUpdates, backendClient.selectedSession?.id == session.id {
+                                    if acceptsPresentationUpdates, allowsActions {
                                         capacityStopError = error.localizedDescription
                                     }
                                 }
@@ -201,19 +197,16 @@ struct SessionMessageComposerSurface: View {
                     }
                 }
             }
-            if compact {
-                compactEditorRow
-                    .frame(maxWidth: CompactComposerLayout.maximumWidth)
-            } else {
-                SessionComposerLayout {
-                    editorRow
-                } toolbar: {
-                    composerToolbar
-                }
-                .environment(\.composerRecordingGrid, voiceDraft.hasRecording)
-                .frame(maxWidth: .infinity)
-                .opacity(ComposerCreationTransition.shared.concealedSessionID == sessionId ? 0 : 1)
-                .background(ComposerTransitionAnchor(sessionID: sessionId))
+            SessionComposerLayout {
+                editorRow
+            } toolbar: {
+                composerToolbar
+            }
+            .environment(\.composerRecordingGrid, voiceDraft.hasRecording)
+            .frame(maxWidth: .infinity)
+            .opacity(renderInputs?.window != .detached && ComposerCreationTransition.shared.concealedSessionID == sessionId ? 0 : 1)
+            .background {
+                if renderInputs?.window != .detached { ComposerTransitionAnchor(sessionID: sessionId) }
             }
             if isImportingImages {
                 HStack(spacing: 6) {
@@ -238,10 +231,13 @@ struct SessionMessageComposerSurface: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .composerDraftRestored)) { notification in
             guard notification.object as? String == sessionId, acceptsPresentationUpdates else { return }
-            selectedMentions = editorController.draft.mentions
-            attachedImages = editorController.draft.images
-            hasSendableText = editorController.draft.hasSendableText
-            editorController.synchronizeExternalDraft()
+            synchronizeDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .whilePresented(acceptsPresentationUpdates)) { notification in
+            // Reconcile two native editors on focus handoff without publishing every keystroke.
+            guard let window = notification.object as? NSWindow, editorController.belongs(to: window) else { return }
+            synchronizeDraft()
         }
         .onChange(of: attachedImages) { _, images in
             if acceptsPresentationUpdates { editorController.draft.images = images }
@@ -251,7 +247,7 @@ struct SessionMessageComposerSurface: View {
             if let session, capacityPickerSessionID == session.id {
                 ComposerProviderModelPicker(context: .session(session), activeModels: modelCatalog.models(for: session.external?.provider),
                     activeModelID: session.external?.currentModel ?? "", catalog: modelCatalog, backend: backendClient,
-                    canAct: { allowsActions && backendClient.selectedSession?.id == session.id })
+                    canAct: { allowsActions && self.session?.id == session.id })
                     .disabled(session.executionTaskStatus == .running)
             }
         }
@@ -276,10 +272,10 @@ struct SessionMessageComposerSurface: View {
         }
         .task(id: renderInputs?.activity.isActive) {
             guard !ClientWorkspaceScope.isScoped(sessionId), acceptsPresentationUpdates, allowsActions, allowsModelSwitch,
-                  backendClient.selectedSession?.id == sessionId else { return }
-            let provider = backendClient.selectedSession?.external?.provider ?? "codex-pty"
-            if modelCatalog.codexModels.isEmpty || modelCatalog.loadedModelProvider != provider {
-                await backendClient.loadModelsForSelectedSession()
+                  let session, session.id == sessionId else { return }
+            let provider = session.external?.provider ?? "codex-pty"
+            if modelCatalog.models(for: provider).isEmpty {
+                await modelCatalog.loadModels(for: provider)
             }
         }
         .sheet(isPresented: $isShowingScheduleSheet) {
@@ -294,11 +290,17 @@ struct SessionMessageComposerSurface: View {
         }
     }
 
+    private func synchronizeDraft() {
+        let draft = editorController.draft
+        editorController.synchronizeExternalDraft()
+        if attachedImages != draft.images { attachedImages = draft.images }
+        if selectedMentions != draft.mentions { selectedMentions = draft.mentions }
+        if hasSendableText != draft.hasSendableText { hasSendableText = draft.hasSendableText }
+    }
+
     private func synchronizePresentation() {
         if acceptsPresentationUpdates {
-            attachedImages = editorController.draft.images
-            selectedMentions = editorController.draft.mentions
-            hasSendableText = editorController.draft.hasSendableText
+            synchronizeDraft()
             imageImportState.activate()
         } else {
             screenshot.cancel()
@@ -333,7 +335,7 @@ struct SessionMessageComposerSurface: View {
             ComposerVoiceEditor(draft: voiceDraft) {
                 ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
                     backendClient: backendClient, renderInputs: renderInputs,
-                    legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
+                    legacyMentionCatalogRevision: legacyMentionCatalogRevision,
                     hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
                     onPasteImages: importImagesFromPasteboard, onSubmit: send)
                     .frame(minWidth: 0, maxWidth: .infinity)
@@ -391,9 +393,14 @@ struct SessionMessageComposerSurface: View {
             } send: { sendButton }
         }
         .onChange(of: "\(session?.external?.provider ?? ""):\(session?.external?.currentModel ?? "")") { _, _ in
-            guard !ClientWorkspaceScope.isScoped(sessionId), acceptsPresentationUpdates, backendClient.selectedSession?.id == sessionId else { return }
-            backendClient.usageController.invalidateConfiguration()
-            Task { await backendClient.usageController.loadUsage(for: sessionId) }
+            guard acceptsPresentationUpdates else { return }
+            if let controller = renderInputs?.detachedUsageController {
+                controller.invalidateConfiguration()
+                Task { await controller.loadUsage(for: sessionId) }
+            } else if !ClientWorkspaceScope.isScoped(sessionId), backendClient.selectedSession?.id == sessionId {
+                backendClient.usageController.invalidateConfiguration()
+                Task { await backendClient.usageController.loadUsage(for: sessionId) }
+            }
         }
         .onGeometryChange(for: Bool?.self) { geometry in
             ComposerToolbarDensity.compactPreference(for: geometry.size.width)
@@ -409,36 +416,6 @@ struct SessionMessageComposerSurface: View {
 
     private var showsStopControl: Bool {
         !viewsHistoricalThread && session?.executionTaskStatus == .running && session?.canInterruptNow == true
-    }
-
-    private var compactEditorRow: some View {
-        VStack(spacing: 0) {
-            if attachmentCount > 0 {
-                ComposerAttachmentsSurface(images: attachedImages, voiceDraft: voiceDraft, onRemove: removeAttachedImage)
-            }
-            HStack(alignment: .bottom, spacing: 2) {
-                moreMenu.disabled(voiceDraft.busy).padding(.leading, 4)
-                ComposerVoiceEditor(draft: voiceDraft) {
-                    ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
-                        backendClient: backendClient, renderInputs: renderInputs,
-                        legacyMentionCatalogRevision: legacyMentionCatalogRevision, compact: compact,
-                        hasSendableText: $hasSendableText, selectedMentions: $selectedMentions,
-                        onPasteImages: importImagesFromPasteboard, onSubmit: send)
-                        .frame(minWidth: 0, maxWidth: .infinity)
-                        .padding(.leading, 2)
-                        .padding(.trailing, 2)
-                        .layoutPriority(-1)
-                }
-                voiceButton
-                sendButton.padding(.trailing, 4)
-            }
-        }
-        .shortcutCardBackground(RoundedRectangle(cornerRadius: ComposerShellMetrics.cornerRadius, style: .continuous))
-        .environment(\.colorScheme, .light)
-        .environment(\.solidConversationChrome, true)
-        .onDrop(of: [UTType.fileURL.identifier, UTType.image.identifier], isTargeted: nil) { providers in
-            importDroppedImages(providers)
-        }
     }
 
     private func voiceModel() async throws -> String? {
@@ -463,7 +440,7 @@ struct SessionMessageComposerSurface: View {
 
     private var sendButton: ComposerSendControl {
         ComposerSendControl(disabled: !canSend || voiceDraft.busy, busy: sendingMessage || isImportingImages,
-                            expandedHitArea: !compact, draftIsEmpty: !voiceDraft.busy && !hasSendableText && attachmentCount == 0,
+                            expandedHitArea: true, draftIsEmpty: !voiceDraft.busy && !hasSendableText && attachmentCount == 0,
                             sendLabel: Text(isImportingImages ? L10n("正在导入图片…") : L10n("Send instruction")),
                             queue: SessionTimelineRepository.shared.state(for: sessionId).messageQueue,
                             queueAPI: {
@@ -811,17 +788,6 @@ enum ComposerInputLayout {
         text.isEmpty ? minimumHeight : resolvedHeight(for: measuredHeight)
     }
 }
-
-enum CompactComposerLayout {
-    static let maximumWidth: CGFloat = 460
-    static let maximumInputHeight: CGFloat = 72
-    static let textInsetHeight: CGFloat = 3
-
-    static func resolvedInputHeight(_ measuredHeight: CGFloat) -> CGFloat {
-        min(maximumInputHeight, max(ComposerInputLayout.minimumHeight, measuredHeight))
-    }
-}
-
 
 @MainActor
 enum ComposerSendPolicy {

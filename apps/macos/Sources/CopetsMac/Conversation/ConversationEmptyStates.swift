@@ -233,6 +233,7 @@ struct ReadOnlyComposer: View {
 struct WorkspaceMissingComposer: View {
     @EnvironmentObject private var backendClient: BackendClient
     let status: WorkspaceRecoveryStatus
+    let sessionID: String
 
     var body: some View {
         HStack(spacing: 10) {
@@ -248,8 +249,9 @@ struct WorkspaceMissingComposer: View {
 
             Spacer(minLength: 0)
 
-            if status.canRebuild == true {
+            if status.canRebuild == true, backendClient.selectedSession?.id == sessionID {
                 Button(L10n("Rebuild Workspace")) {
+                    guard backendClient.selectedSession?.id == sessionID else { return }
                     backendClient.recoverSelectedWorkspace(action: "rebuild")
                 }
                 .buttonStyle(.corptiePrimary)

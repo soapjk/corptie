@@ -15,18 +15,21 @@ struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentabl
     let viewport: SessionViewportController
     let detailPresentation: ConversationDetailPresentationRepository
     let layout: PanelLayoutState
+    var window: SessionPageWindow = .main
     @ViewBuilder let fallback: () -> Fallback
 
     func makeNSViewController(context: Context) -> ResidentSessionPageHostController<ResidentSessionPageRoot, Fallback> {
         let controller = ResidentSessionPageHostController(fallback: ConsolePaneContent(content: fallback),
             makeInputs: { id in
                 guard let session = backend.appState.session(id) ?? backend.archivedSessions.first(where: { $0.id == id })
-                    ?? backend.selectedSession.flatMap({ $0.id == id ? $0 : nil }) else { return nil }
+                    ?? backend.selectedSession.flatMap({ $0.id == id ? $0 : nil }),
+                      session.id == id, session.hasValidProductClassification else { return nil }
                 return SessionPageRenderInputs(session: session,
                     scope: ClientDetailBusinessScope(serverID: backend.baseURL.absoluteString,
                         ownerID: backend.detailBusinessOwnerID, principalID: ClientWorkspaceScope.parse(id)?.scope.key ?? "local-user", sessionID: id,
                         taskID: session.taskId, projectID: session.projectId), backend: backend,
-                    timeline: SessionTimelineRepository.shared.state(for: id), projection: cache.state(for: id))
+                    timeline: SessionTimelineRepository.shared.state(for: id), projection: cache.state(for: id),
+                    window: window)
             }, root: { inputs in
                 ResidentSessionPageRoot(inputs: inputs, backend: backend, cache: cache,
                     drafts: drafts, viewport: viewport, detailPresentation: detailPresentation, layout: layout)
@@ -48,7 +51,11 @@ struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentabl
 
 struct ResidentSessionPageRoot: View {
     @State private var showsMailbox = false
-    @AppStorage("ui.conversation.showDetails", store: CorptieAppEnvironment.userDefaults) private var showsDetailColumn = false
+    @AppStorage("ui.conversation.showDetails", store: CorptieAppEnvironment.userDefaults) private var mainDetailColumn = false
+    @State private var detachedDetailColumn = false
+    private var detailColumn: Binding<Bool> {
+        inputs.window == .detached ? $detachedDetailColumn : $mainDetailColumn
+    }
     let inputs: SessionPageRenderInputs
     let backend: BackendClient
     let cache: SessionPresentationCache
@@ -66,13 +73,16 @@ struct ResidentSessionPageRoot: View {
     }
     private var page: some View {
         AdaptiveConversationColumns(isVisible: Binding(
-            get: { showsDetailColumn && inputs.activity.isActive },
-            set: { if inputs.activity.isActive { showsDetailColumn = $0 } }
+            get: { detailColumn.wrappedValue && inputs.activity.isActive },
+            set: { if inputs.activity.isActive { detailColumn.wrappedValue = $0 } }
         )) {
             SessionConversationSurface(sessionId: inputs.scope.sessionID, presentationCache: cache,
                 composerDraftRepository: drafts, backendClient: backend,
                 initialTimelinePosition: viewport.position(for: inputs.scope.sessionID),
-                onTimelinePositionChange: { viewport.store($0, for: inputs.scope.sessionID) },
+                onTimelinePositionChange: { position in
+                    // A second viewport can scroll independently without replacing the main reading anchor.
+                    if inputs.window == .main { viewport.store(position, for: inputs.scope.sessionID) }
+                },
                 showsHeader: false, editorBottomInset: MainWindowPageLayoutMetrics.outerPadding, renderInputs: inputs)
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
                 .modifier(ConversationColumnSurface(.transcript))
@@ -93,16 +103,21 @@ struct ResidentSessionPageRoot: View {
             .frame(maxHeight: .infinity)
         } header: {
             SessionConversationHeaderSurface(inputs: inputs, backendClient: backend)
+                .background {
+                    if inputs.window == .detached { DetachedChatWindowDragArea() }
+                }
         }
         .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
         .padding(.top, 2)
         // Both columns share the full-height viewport. Compensating only the
         // transcript leaves Detail's clip edge below the floating controls.
         .ignoresSafeArea(.container, edges: .top)
-        .environment(\.detailColumnVisibility, $showsDetailColumn)
+        .environment(\.sessionPageWindow, inputs.window)
+        .environment(\.isLiquidGlass, false)
+        .environment(\.detailColumnVisibility, detailColumn)
         .environment(\.sessionMailboxVisibility, ClientWorkspaceScope.isScoped(inputs.scope.sessionID) ? nil : $showsMailbox)
         .onChange(of: inputs.activity.isActive) { _, active in if !active { showsMailbox = false } }
-        .onChange(of: showsDetailColumn) { _, visible in if !visible { showsMailbox = false } }
+        .onChange(of: detailColumn.wrappedValue) { _, visible in if !visible { showsMailbox = false } }
         .modifier(ConversationSkinHost())
         .environmentObject(layout)
         .environmentObject(backend)
@@ -323,6 +338,12 @@ struct ResidentSessionPageRoot: View {
             // Pressure-mode surplus is removed after the target is visible.
             trim(to: min(SessionSwitchingPreferences.maximumResidentPages - 1, max(1, capacity - 1)))
             guard let inputs = makeInputs(sessionID) else { return false }
+            if inputs.window == .detached {
+                inputs.onRouteChange = { [weak self, weak inputs] in
+                    guard let self, let inputs, self.current?.inputs === inputs, self.isActive else { return }
+                    self.update(fallback: self.fallbackRoot, selectedSessionID: sessionID, isActive: true)
+                }
+            }
             inputs.setLiveResizing(liveResizing)
             inputs.resume()
             entry = Entry(inputs: inputs, root: root(inputs))

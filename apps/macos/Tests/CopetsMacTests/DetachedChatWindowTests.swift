@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import SwiftUI
 import Testing
 @testable import CorptieMac
 
@@ -31,7 +30,8 @@ struct DetachedChatWindowTests {
         #expect(source.contains("func returnToMain(sessionID: String)"))
         #expect(source.contains("close(sessionID: sessionID)"))
         #expect(source.contains("AppDelegate.shared?.openSessionInMainWindow(sessionID: sessionID)"))
-        #expect(source.contains("DetachedChatWindowDragArea()"))
+        let page = try contents(of: "Console/SessionPageHostSwitcher.swift")
+        #expect(page.contains("DetachedChatWindowDragArea()"))
         #expect(source.contains("override func mouseDragged(with event: NSEvent)"))
         #expect(source.contains("window?.performDrag(with: event)"))
         #expect(source.contains("func windowDidEndLiveResize(_ notification: Notification)"))
@@ -60,88 +60,60 @@ struct DetachedChatWindowTests {
     }
 
     @Test
-    func detachedHeaderUsesAFixedOpaqueFullWidthBar() throws {
-        let source = try contents(of: "DetachedChatWindowManager.swift")
+    func bothWindowsMountTheSameResidentChatPage() throws {
+        let main = try contents(of: "UnifiedConsoleView.swift")
+        let detached = try contents(of: "DetachedChatWindowManager.swift")
+        let page = try contents(of: "Console/SessionPageHostSwitcher.swift")
+        let header = try contents(of: "Conversation/ConversationHeader.swift")
+        let composer = try contents(of: "Conversation/Composer/MessageComposer.swift")
 
-        #expect(source.contains("DetachedChatWindowTitle("))
-        #expect(source.contains("ObjectiveAvatarView(objectiveID: project.id"))
-        #expect(source.contains("Text(project.name)"))
-        #expect(!source.contains(".platformGlassSurface(in: Capsule(), variant: .clear)"))
-        #expect(source.contains(".background(Color(nsColor: .windowBackgroundColor))"))
-        #expect(!source.contains(".background(.regularMaterial)"))
-        #expect(source.contains("PersistentRedWindowCloseButton(action: close)"))
-        #expect(source.contains("VStack(spacing: 0) {\n            windowHeader\n            Divider()"))
-        #expect(source.contains("topChromeClearance: 0"))
-        #expect(source.contains(".frame(maxWidth: maximumWidth)\n        .fixedSize(horizontal: true, vertical: false)"))
-        #expect(source.contains(".overlay { DetachedChatWindowDragArea() }"))
-        #expect(source.contains("DetachedChatWindowTitleLayout.maximumWidth("))
+        for window in [main, detached] {
+            #expect(window.contains("ResidentSessionPageSwitcher("))
+        }
+        #expect(detached.contains("selectedSessionID: sessionID"))
+        #expect(detached.contains("window: .detached"))
+        #expect(detached.contains("cache: .shared, drafts: .shared"))
+        #expect(!detached.contains("DetachedChatWindowTitle"))
+        #expect(!detached.contains("loadSessionMessages("))
+        #expect(page.contains("SessionConversationHeaderSurface(inputs: inputs"))
+        #expect(page.contains("SessionConversationSurface(sessionId: inputs.scope.sessionID"))
+        #expect(header.contains(".accessibilityValue(selectedTitle)"))
+        #expect(!composer.contains("compactEditorRow"))
+        #expect(composer.contains("SessionComposerLayout {"))
+        #expect(composer.contains("ComposerModelSelectionSurface("))
     }
 
     @Test @MainActor
-    func titleFitsShortTextAndCapsLongText() {
-        func measuredWidth(_ title: String, maximumWidth: CGFloat) -> CGFloat {
-            NSHostingView(rootView: Text(title)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .frame(maxWidth: maximumWidth)
-                .fixedSize(horizontal: true, vertical: false)
-            ).fittingSize.width
+    func detachedHeaderReservesOnlyItsOwnWindowControls() throws {
+        let suite = "DetachedChatWindowTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sidebar = MainSidebar(defaults: defaults)
+        for collapsed in [true, false] {
+            sidebar.synchronize(collapsed)
+            let narrow = MainHeaderMetrics(available: 308, sidebar: sidebar, window: .detached)
+            let normal = MainHeaderMetrics(available: 548, sidebar: sidebar, window: .detached)
+            #expect(narrow.leading == 60)
+            #expect(normal.leading == narrow.leading)
+            #expect(narrow.compact && !normal.compact)
+            #expect((MainHeaderMetrics(available: 548, sidebar: sidebar).leading > 0) == collapsed)
         }
-
-        let shortWidth = measuredWidth("Chat", maximumWidth: 280)
-        let longWidth = measuredWidth(String(repeating: "Long session title ", count: 12), maximumWidth: 280)
-        #expect(shortWidth < 100)
-        #expect(longWidth <= 280)
-        #expect(longWidth > shortWidth)
-        #expect(measuredWidth("Chat", maximumWidth: 560) < 100)
-        #expect(measuredWidth(String(repeating: "Long session title ", count: 20), maximumWidth: 560) <= 560)
-        #expect(DetachedChatWindowTitleLayout.maximumWidth(for: 220) == 44)
-        #expect(DetachedChatWindowTitleLayout.maximumWidth(for: 560) == 280)
     }
 
     @Test
-    func mainChatTitleCapsuleFitsContentWithoutLosingItsMaximum() throws {
-        let source = try contents(of: "Conversation/ConversationHeader.swift")
-        #expect(source.contains(".frame(maxWidth: 560)\n        .fixedSize(horizontal: true, vertical: false)"))
-        #expect(source.contains(".accessibilityValue(selectedTitle)"))
-    }
-
-    @Test
-    func detachedWindowKeepsCompactComposerActionsInsideItsInput() throws {
-        let window = try contents(of: "DetachedChatWindowManager.swift")
-        let conversation = try contents(of: "Conversation/SessionConversationContent.swift")
-        let composer = try contents(of: "Conversation/Composer/MessageComposer.swift")
-
-        #expect(window.contains("compactComposer: true"))
-        #expect(window.contains("topChromeClearance: 0"))
-        #expect(window.contains(".padding(.horizontal, 4)"))
-        #expect(window.contains(".frame(height: 40)"))
-        #expect(conversation.contains("reservesVerticalScrollerGutter: !compactComposer"))
-        #expect(window.contains(".font(.system(size: 11, weight: .semibold))"))
-        #expect(conversation.contains("compact: compactComposer"))
-        #expect(!composer.contains("MacComposerQuickMessages("))
-        #expect(composer.contains("SessionComposerLayout {"))
-        #expect(composer.contains("if compact {\n                compactEditorRow"))
-        #expect(composer.contains("compactEditorRow\n                    .frame(maxWidth: CompactComposerLayout.maximumWidth)"))
-        #expect(composer.contains("} else {\n                SessionComposerLayout {"))
-        #expect(!composer.contains("ConversationComposerChrome(verticalPadding: compact"))
-        #expect(composer.contains("private var compactEditorRow: some View"))
-        #expect(composer.contains("sendButton\n                if showsStopControl"))
-        #expect(composer.contains("stopButton(compact: true)"))
-        #expect(composer.contains("moreMenu\n                    .padding(.trailing, 4)"))
-        #expect(composer.contains("CompactComposerLayout.maximumWidth"))
-        // The refresh task now belongs to the non-compact child, so compact
-        // floating inputs never create its lifecycle observers or network work.
-        #expect(!composer.contains("recommendationRefreshKey"))
-        let recommendations = try contents(of: "Conversation/Composer/MacComposerQuickMessages.swift")
-        #expect(recommendations.contains(".task(id: refreshKey)"))
-        #expect(composer.contains("let submittedImages = attachedImages"))
+    func restoredSmallPanelFitsTheFullComposer() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let oldFrame = NSRect(x: 1220, y: 150, width: 220, height: 520)
+        let restored = DetachedChatWindowGeometry.constrainedFrame(oldFrame, in: [screen], fallback: screen)
+        #expect(restored.width == DetachedChatWindowGeometry.minimumSize.width)
+        #expect(restored.maxX == screen.maxX)
+        #expect(WorkbenchStyle.lane(viewportWidth: restored.width - 2 * MainWindowPageLayoutMetrics.outerPadding).width >= 268)
     }
 
     @Test
     func detachedWindowPresetsUseTheCurrentScreensVisibleFrame() {
         let screen = NSRect(x: 100, y: 50, width: 3_200, height: 1_800)
-        let minimum = NSSize(width: 220, height: 420)
+        let minimum = DetachedChatWindowGeometry.minimumSize
         let normal = NSSize(width: 560, height: 640)
 
         let right = DetachedChatWindowGeometry.frame(
@@ -288,7 +260,8 @@ struct DetachedChatWindowTests {
         let stopButton = try contents(of: "SessionComposerStopButton.swift")
         #expect(stopButton.contains("backendClient.interrupt(session: session, surface: .sessionDetailComposerControl)"))
         #expect(!stopButton.contains("backendClient.selectedSession"))
-        #expect(composer.contains("backendClient.sessions.first(where: { $0.id == sessionId })"))
+        #expect(composer.contains("if let renderInputs { return renderInputs.session }"))
+        #expect(composer.contains("backendClient.interrupt(session: target, surface: .sessionDetailComposerControl)"))
     }
 
     @Test

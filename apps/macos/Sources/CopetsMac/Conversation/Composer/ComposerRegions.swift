@@ -41,7 +41,8 @@ struct ComposerUsageSurface: View {
                 usage: page.usage?.matching(provider: external?.provider, model: external?.currentModel),
                 loadState: page.usageLoadState, inline: true, compact: compact,
                 accountSupported: provider?.supports("usage.account.read"),
-                contextSupported: provider?.supports("usage.session.read"))
+                contextSupported: provider?.supports("usage.session.read"),
+                usageController: page.detachedUsageController)
         } else {
             ThreadUsageView(sessionID: sessionID, compact: compact)
         }

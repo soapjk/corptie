@@ -12,14 +12,15 @@ struct SessionMessageLoadFailureInteractionTests {
     }
 
     @Test
-    func messageFailureSurfaceOffersRetryThroughTheSameSelectedSessionLoader() throws {
+    func messageFailureRetriesTheSessionDisplayedInTheWindow() throws {
         let view = try source("Conversation/SessionConversationContent.swift")
         let emptyStates = try source("Conversation/ConversationEmptyStates.swift")
         let failureViewStart = try #require(emptyStates.range(of: "struct SessionMessageLoadFailureView"))
         let failureView = emptyStates[failureViewStart.lowerBound..<emptyStates.endIndex]
 
         #expect(view.contains("backendClient.selectedTimelineLoadError"))
-        #expect(view.contains("Task { await backendClient.reloadSelectedSessionMessages() }"))
+        #expect(view.contains("Task { await backendClient.reloadSessionMessages(for: session) }"))
+        #expect(!view.contains("reloadSelectedSessionMessages()"))
         #expect(failureView.contains("Text(L10n(\"Messages could not be loaded\"))"))
         #expect(failureView.contains("Button(L10n(\"Reload messages\"), action: retry)"))
     }

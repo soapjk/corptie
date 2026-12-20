@@ -6,8 +6,8 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Compatibility shell for existing single-page and detached-window callers.
-/// Retained pages instantiate SessionConversationSurface directly and therefore
+/// Compatibility shell for workspace cards.
+/// The console and floating windows instantiate SessionConversationSurface directly and
 /// never subscribe their render tree to these global legacy publishers.
 struct SessionConversationContent: View {
     @EnvironmentObject private var panelLayoutState: PanelLayoutState
@@ -20,7 +20,6 @@ struct SessionConversationContent: View {
     let showsHeader: Bool
     let allowsModelSwitch: Bool
     let topChromeClearance: CGFloat
-    let compactComposer: Bool
     let presentation: SessionConversationPresentation
     private let updates: AnyPublisher<Void, Never>
     @State private var revision: UInt64 = 0
@@ -30,12 +29,12 @@ struct SessionConversationContent: View {
          initialTimelinePosition: AppKitChatTimelinePosition? = nil,
          onTimelinePositionChange: @escaping (AppKitChatTimelinePosition) -> Void = { _ in },
          showsHeader: Bool = true, allowsModelSwitch: Bool = true, topChromeClearance: CGFloat = 0,
-         compactComposer: Bool = false, presentation: SessionConversationPresentation = .standard) {
+         presentation: SessionConversationPresentation = .standard) {
         self.sessionId = sessionId; self.presentationCache = presentationCache
         self.composerDraftRepository = composerDraftRepository; self.backendClient = backendClient
         self.initialTimelinePosition = initialTimelinePosition; self.onTimelinePositionChange = onTimelinePositionChange
         self.showsHeader = showsHeader; self.allowsModelSwitch = allowsModelSwitch
-        self.topChromeClearance = topChromeClearance; self.compactComposer = compactComposer; self.presentation = presentation
+        self.topChromeClearance = topChromeClearance; self.presentation = presentation
         let publishers: [AnyPublisher<Void, Never>] = [
             backendClient.objectWillChange.eraseToAnyPublisher(),
             backendClient.timelineHistoryController.objectWillChange.eraseToAnyPublisher(),
@@ -53,7 +52,7 @@ struct SessionConversationContent: View {
             composerDraftRepository: composerDraftRepository, backendClient: backendClient,
             initialTimelinePosition: initialTimelinePosition, onTimelinePositionChange: onTimelinePositionChange,
             showsHeader: showsHeader, allowsModelSwitch: allowsModelSwitch, topChromeClearance: topChromeClearance,
-            compactComposer: compactComposer, presentation: presentation, legacyRevision: revision, legacyCanRenderMessages: panelLayoutState.canRenderDetailMessages)
+            presentation: presentation, legacyRevision: revision, legacyCanRenderMessages: panelLayoutState.canRenderDetailMessages)
         .onReceive(updates) { _ in revision &+= 1 }
         .onReceive(panelLayoutState.objectWillChange) { _ in revision &+= 1 }
     }
@@ -179,7 +178,6 @@ struct SessionConversationSurface: View {
     let showsHeader: Bool
     let allowsModelSwitch: Bool
     let topChromeClearance: CGFloat
-    let compactComposer: Bool
     let presentation: SessionConversationPresentation
 
     init(
@@ -193,7 +191,6 @@ struct SessionConversationSurface: View {
         editorBottomInset: CGFloat = 0,
         allowsModelSwitch: Bool = true,
         topChromeClearance: CGFloat = 0,
-        compactComposer: Bool = false,
         presentation: SessionConversationPresentation = .standard,
         renderInputs: SessionPageRenderInputs? = nil,
         legacyRevision: UInt64 = 0, legacyCanRenderMessages: Bool = true,
@@ -216,7 +213,6 @@ struct SessionConversationSurface: View {
         self.showsHeader = showsHeader
         self.allowsModelSwitch = allowsModelSwitch
         self.topChromeClearance = topChromeClearance
-        self.compactComposer = compactComposer
         self.presentation = presentation
         let presentationState = presentationCache.state(for: sessionId)
         self.presentationState = presentationState
@@ -321,7 +317,7 @@ struct SessionConversationSurface: View {
     }
 
     private var showsWelcome: Bool {
-        guard presentation == .standard, !compactComposer else { return false }
+        guard presentation == .standard else { return false }
         return ConversationWelcomePolicy.showsWelcome(
             detail: displayedTimelineSnapshot, sessionID: sessionId,
             isAssistant: selectedSession?.resolvedSessionKind == .assistantChat,
@@ -348,7 +344,7 @@ struct SessionConversationSurface: View {
             ), isRecovering: false)
         } else if let recovery = pageWorkspaceRecovery,
                   recovery.blocksSessionInput {
-            WorkspaceMissingComposer(status: recovery)
+            WorkspaceMissingComposer(status: recovery, sessionID: sessionId)
         } else {
             // Keep the editor identity stable across transient Provider and
             // Binding readiness changes. MessageComposer gates submission from
@@ -357,7 +353,7 @@ struct SessionConversationSurface: View {
             if let renderInputs {
                 SessionMessageComposerSurface(sessionId: sessionId, draftRepository: composerDraftRepository,
                     modelCatalog: renderInputs.catalog, backendClient: backendClient,
-                    allowsModelSwitch: allowsModelSwitch, compact: compactComposer,
+                    allowsModelSwitch: allowsModelSwitch,
                     onSubmissionStarted: { if acceptsPresentationUpdates { hasSubmittedMessage = true } },
                     onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                     quickMessagePresentation: quickMessagePresentation, renderInputs: renderInputs)
@@ -368,7 +364,6 @@ struct SessionConversationSurface: View {
                 draftRepository: composerDraftRepository,
                 modelCatalog: backendClient.modelCatalog,
                 allowsModelSwitch: allowsModelSwitch,
-                compact: compactComposer,
                 onSubmissionStarted: { hasSubmittedMessage = true },
                 onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                 quickMessagePresentation: quickMessagePresentation
@@ -654,7 +649,7 @@ struct SessionConversationSurface: View {
                         Group {
                             if showsShadowHistoryInline {
                                 shadowHistory(compact: false)
-                                    .modifier(WorkbenchReadingLane(compact: compactComposer))
+                                    .modifier(WorkbenchReadingLane())
                                     .padding(.bottom, bottomClearance)
                             } else if showsWelcome {
                                 ConversationWelcomeView(
@@ -663,7 +658,7 @@ struct SessionConversationSurface: View {
                                         detail.items.first, sessionID: sessionId
                                     )
                                 )
-                                .modifier(WorkbenchReadingLane(compact: false))
+                                .modifier(WorkbenchReadingLane())
                                 .padding(.vertical, WorkbenchStyle.readingInset)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .padding(.bottom, bottomClearance)
@@ -699,7 +694,8 @@ struct SessionConversationSurface: View {
                             ?? displayedLastError
                             ?? L10n("No detail is available for this task."),
                         retry: {
-                            Task { await backendClient.reloadSelectedSessionMessages() }
+                            guard acceptsPresentationUpdates, let session = selectedSession else { return }
+                            Task { await backendClient.reloadSessionMessages(for: session) }
                         }
                     )
                 case .empty:
@@ -712,11 +708,9 @@ struct SessionConversationSurface: View {
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-            .background {
-                if !compactComposer { WorkbenchStyle.canvas }
-            }
+            .background(WorkbenchStyle.canvas)
 //             .overlay(alignment: .leading) {
-//                 if !compactComposer, !showsWelcome, displayedTimelineSnapshot != nil {
+//                 if !showsWelcome, displayedTimelineSnapshot != nil {
 //                     UserMessageNavigationRail(baseURL: backendClient.baseURL, sessionID: sessionId,
 //                         active: acceptsPresentationUpdates, residentItems: displayedTimelineSnapshot?.items ?? [], navigate: navigateToUserMessage)
 //                         .id(sessionId + ":" + (displayedTimelineSnapshot?.id ?? ""))
@@ -747,7 +741,7 @@ struct SessionConversationSurface: View {
             dockQuickMessages(panel)
         }
         .id(sessionId)
-        .modifier(WorkbenchReadingLane(compact: compactComposer))
+        .modifier(WorkbenchReadingLane())
     }
 
     private var childProgress: ConversationChildProgress? {
@@ -778,7 +772,7 @@ struct SessionConversationSurface: View {
                 }
             }
         }
-        .modifier(WorkbenchReadingLane(compact: compactComposer))
+        .modifier(WorkbenchReadingLane())
     }
 
     private var conversationTopChrome: some View {
@@ -797,7 +791,7 @@ struct SessionConversationSurface: View {
             }
             backendConnectionBanner
             if let recovery = pageWorkspaceRecovery, recovery.orphaned {
-                OrphanedWorkspaceRecoveryView(status: recovery)
+                OrphanedWorkspaceRecoveryView(status: recovery, sessionID: sessionId)
             }
         }
     }
@@ -894,10 +888,10 @@ struct SessionConversationSurface: View {
                 historyRequestEpoch: historyRequestEpoch,
                 topClearance: topChromeClearance,
                 bottomClearance: bottomClearance,
-                reservesVerticalScrollerGutter: !compactComposer,
+                reservesVerticalScrollerGutter: true,
                 trailingScrollerExtension: 0,
-                centersReadingLane: !compactComposer,
-                awaitsFirstSubmission: !compactComposer && SessionViewportController.shared.pendingCreationSessionID == sessionId,
+                centersReadingLane: true,
+                awaitsFirstSubmission: renderInputs?.window != .detached && SessionViewportController.shared.pendingCreationSessionID == sessionId,
                 onFirstSubmissionPositioned: {
                     if SessionViewportController.shared.pendingCreationSessionID == sessionId {
                         SessionViewportController.shared.pendingCreationSessionID = nil
@@ -975,7 +969,7 @@ struct SessionConversationSurface: View {
     }
 
     private var usesComposerJumpToLatest: Bool {
-        !compactComposer && displayedOnline && pageWorkspaceRecovery?.blocksSessionInput != true
+        displayedOnline && pageWorkspaceRecovery?.blocksSessionInput != true
     }
 
     private var composerJumpToLatestAction: (() -> Void)? {
@@ -1228,13 +1222,13 @@ struct SessionConversationSurface: View {
             Task {
                 do { try await backendClient.deleteUnreceivedMessage(sessionID: sessionId, messageID: messageID) }
                 catch { backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId) }
-                await backendClient.reloadSelectedSessionMessages()
+                if let session = selectedSession { await backendClient.reloadSessionMessages(for: session) }
             }
         case .endReceiptWait(let taskID):
             Task {
                 do { try await backendClient.endReceiptWait(sessionID: sessionId, taskID: taskID) }
                 catch { backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId) }
-                await backendClient.reloadSelectedSessionMessages()
+                if let session = selectedSession { await backendClient.reloadSessionMessages(for: session) }
             }
         case .cancelQueuedMessage(let taskID):
             Task {
@@ -1243,7 +1237,7 @@ struct SessionConversationSurface: View {
                 } catch {
                     backendClient.reportConversationFailure(error.localizedDescription, sessionID: sessionId)
                 }
-                await backendClient.reloadSelectedSessionMessages()
+                if let session = selectedSession { await backendClient.reloadSessionMessages(for: session) }
             }
         case .openMessageMemories(let itemID):
             AppTabRouter.shared.openMessageMemories(sessionID: sessionId, itemID: itemID)
@@ -1370,14 +1364,15 @@ struct SessionConversationSurface: View {
             while let requested = pendingNavigationMessageID {
                 pendingNavigationMessageID = nil
                 guard !Task.isCancelled, navigationEpoch == epoch, acceptsPresentationUpdates,
-                      let session = selectedSession, session.id == sessionId,
-                      let generation = backendClient.selectionGenerationToken(for: sessionId) else { return }
+                      let session = selectedSession, session.id == sessionId, allowsPageActions else { return }
+                let generation = renderInputs?.window == .detached ? nil : backendClient.selectionGenerationToken(for: sessionId)
+                guard generation != nil || renderInputs?.window == .detached else { return }
                 let rowID = "message:" + requested
                 let result = await backendClient.loadTimelineWindow(for: session, anchorRowID: rowID,
                     expectedSelectionGeneration: generation, retainedTailLimit: 240,
                     acceptsResult: { navigationEpoch == epoch && pendingNavigationMessageID == nil && acceptsPresentationUpdates && !Task.isCancelled })
-                guard !Task.isCancelled, acceptsPresentationUpdates,
-                      backendClient.selectedSession?.id == sessionId else { return }
+                guard !Task.isCancelled, acceptsPresentationUpdates, allowsPageActions,
+                      renderInputs?.window == .detached || backendClient.selectedSession?.id == sessionId else { return }
                 // Coalesce rapid clicks: an older load must not move the viewport.
                 if pendingNavigationMessageID != nil { continue }
                 guard result == .found, let detail = detailForTimelineAction() else {
