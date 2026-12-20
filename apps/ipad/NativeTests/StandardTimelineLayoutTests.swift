@@ -15,7 +15,7 @@ import UIKit
                        saved: PadTimelineReadingPosition? = nil) -> PadNativeTimeline<AnyView, AnyView> {
         .init(ids: (first..<count).map { "row:\($0)" }, versions: [:], ready: ready,
             savedPosition: saved, jumpRevision: 0, keyboard: .init(), handle: handle,
-            imageStore: imageStore,
+            imageStore: imageStore, dynamicTypeSize: .large,
             row: { id, width in
                 let index = Int(id.split(separator: ":").last!)!
                 return AnyView(Text(id).frame(width: width,

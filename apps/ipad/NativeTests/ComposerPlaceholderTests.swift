@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import CorptieConversation
 @testable import CorptieMobile
 
 @MainActor final class ComposerPlaceholderTests: XCTestCase {
@@ -11,6 +12,41 @@ import UIKit
 
     private func placeholder(_ view: UITextView) throws -> UILabel {
         try XCTUnwrap(view.subviews.compactMap { $0 as? UILabel }.first)
+    }
+
+    func testCreationPlaceholderMatchesFirstCaretBeforeAndAfterClearing() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let view = makeEditor()
+        view.placeholder = "输入一些文字"
+        let height = ComposerShellMetrics.maximumInputHeight
+        view.frame.size.height = height
+        controller.view.addSubview(view)
+        view.layoutIfNeeded()
+        let label = try placeholder(view)
+        let origin = label.frame.origin
+        XCTAssertTrue(view.becomeFirstResponder())
+
+        for size in [CGSize(width: 320, height: height),
+                     CGSize(width: 320, height: height - ComposerShellMetrics.attachmentStripHeight),
+                     CGSize(width: 720, height: height)] {
+            view.frame.size = size
+            view.layoutIfNeeded()
+            let caret = view.caretRect(for: view.beginningOfDocument)
+            XCTAssertFalse(label.isHidden)
+            XCTAssertEqual(label.frame.origin, origin)
+            XCTAssertEqual(label.frame.minX, caret.minX, accuracy: 1)
+            XCTAssertEqual(label.frame.midY, caret.midY, accuracy: 1)
+            XCTAssertLessThanOrEqual(label.frame.maxY, size.height)
+            view.insertText("字")
+            XCTAssertTrue(label.isHidden)
+            view.deleteBackward()
+        }
     }
 
     func testRestoredDraftAndClearingSynchronizeWithoutDelegate() throws {

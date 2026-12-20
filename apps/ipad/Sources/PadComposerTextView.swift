@@ -53,11 +53,7 @@ struct PadComposerTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> SubmitTextView {
         let textView = SubmitTextView()
         textView.delegate = context.coordinator
-        textView.font = .systemFont(ofSize: ComposerShellMetrics.inputFontSize, weight: .medium)
         textView.backgroundColor = .clear
-        textView.textContainerInset = UIEdgeInsets(top: ComposerShellMetrics.textInsetHeight, left: 0,
-                                                   bottom: ComposerShellMetrics.textInsetHeight, right: 0)
-        textView.textContainer.lineFragmentPadding = 0
         textView.showsHorizontalScrollIndicator = false
         textView.alwaysBounceVertical = false
         textView.keyboardDismissMode = .none
@@ -154,7 +150,11 @@ struct PadComposerTextView: UIViewRepresentable {
 
         override init(frame: CGRect, textContainer: NSTextContainer?) {
             super.init(frame: frame, textContainer: textContainer)
-            placeholderLabel.font = .systemFont(ofSize: ComposerShellMetrics.inputFontSize, weight: .medium)
+            font = .systemFont(ofSize: ComposerShellMetrics.inputFontSize, weight: .medium)
+            textContainerInset = UIEdgeInsets(top: ComposerShellMetrics.textInsetHeight, left: 0,
+                                              bottom: ComposerShellMetrics.textInsetHeight, right: 0)
+            self.textContainer.lineFragmentPadding = 0
+            placeholderLabel.font = font
             placeholderLabel.textColor = .secondaryLabel
             placeholderLabel.isUserInteractionEnabled = false
             placeholderLabel.isAccessibilityElement = false
@@ -168,11 +168,14 @@ struct PadComposerTextView: UIViewRepresentable {
             // UIKit can change its buffer without a delegate callback (draft
             // restoration, undo, dictation and input-method composition).
             updatePlaceholder()
-            let size = placeholderLabel.intrinsicContentSize
-            placeholderLabel.frame = CGRect(x: textContainerInset.left,
-                                            y: max(0, (bounds.height - size.height) / 2),
-                                            width: max(0, bounds.width - textContainerInset.left - textContainerInset.right),
-                                            height: size.height)
+            if !placeholderLabel.isHidden {
+                // Match the first line even when the creation editor has room for several.
+                let inset = textContainerInset
+                let padding = textContainer.lineFragmentPadding
+                placeholderLabel.frame = CGRect(x: inset.left + padding, y: inset.top,
+                    width: max(0, bounds.width - inset.left - inset.right - 2 * padding),
+                    height: placeholderLabel.intrinsicContentSize.height)
+            }
             if bounds.width != lastLayoutWidth {
                 lastLayoutWidth = bounds.width
                 reportHeight()

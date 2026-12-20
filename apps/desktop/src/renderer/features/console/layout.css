@@ -91,7 +91,7 @@
 .modal:has(.creation) {width:min(530px,92vw);top:50%;max-height:92vh}
 .creation-title,.creation-options {display:flex;align-items:center;gap:7px}
 .creation-title input {flex:1}
-.creation textarea {resize:none;min-height:80px;height:min(16vh,130px);border-radius:12px;padding:12px;background:var(--column);
+.creation textarea {resize:none;min-height:80px;height:min(14vh,112px);border-radius:12px;padding:12px;background:var(--column);
   line-height:1.55;border:1px solid var(--line);user-select:text}
 .creation textarea:focus {background:var(--hover)}
 .creation-options {flex-wrap:wrap}
