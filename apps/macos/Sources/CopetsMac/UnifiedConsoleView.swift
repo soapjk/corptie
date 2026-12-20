@@ -941,14 +941,14 @@ struct UnifiedConsoleView: View {
             selectedTaskId = nil
             backendClient.closeDetail()
         } label: {
-            Image(systemName: "square.and.pencil")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.primary)
-                .frame(width: 28, height: 28)
-                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
+            Image(systemName: "plus")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color(nsColor: .textBackgroundColor))
+                .frame(width: 32, height: 32)
+                .background(Color.primary, in: Circle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.corptieInline)
+        .buttonStyle(.corptieShaped)
         .help(L10n("新建会话"))
         .accessibilityLabel(L10n("新建会话"))
         .accessibilityIdentifier("project-outline-create")

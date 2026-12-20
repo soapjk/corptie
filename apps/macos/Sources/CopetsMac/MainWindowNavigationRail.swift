@@ -126,12 +126,36 @@ struct MainWindowNavigationRail: View {
 }
 
 struct MainSidebarHeading: View {
+    private static let toggleWidth: CGFloat = 26
+    private static let spacing: CGFloat = 6
+    static let toggleInset = toggleWidth + spacing
+
     @ObservedObject private var sidebar = MainSidebar.shared
     @Binding var selection: AppTab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var sidebarToggle: some View {
+        let collapsed = sidebar.requestedCollapse
+        let action = L10n(collapsed ? "Show Sidebar" : "Hide Sidebar")
+        return Button {
+            sidebar.controller?.setProjectColumnCollapsed(!sidebar.requestedCollapse)
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 12, weight: .light))
+                .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
+                .frame(width: Self.toggleWidth, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.corptieInline)
+        .help(action)
+        .accessibilityLabel(action)
+        .accessibilityValue(L10n(collapsed ? "Collapsed" : "Expanded"))
+        .accessibilityIdentifier("main-window.sidebar")
+    }
+
     var body: some View {
-        Group {
+        HStack(spacing: Self.spacing) {
+            sidebarToggle
             if sidebar.showsTabMenu {
                 Menu {
                     ForEach(AppTab.allCases) { tab in

@@ -705,7 +705,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         // A system Sidebar item adds a full-column material behind them.
         let sidebar = NSSplitViewItem(viewController: sidebarController)
         sidebar.allowsFullHeightLayout = true
-        sidebar.canCollapse = true
+        // Only the fixed titlebar button changes isCollapsed. The divider resizes.
+        sidebar.canCollapse = false
         sidebar.minimumThickness = MainWindowMinimumSizePolicy.projectColumnMinimumWidth
         sidebar.maximumThickness = 900
         // Window resizing belongs to the transcript. AppKit still lets the
@@ -848,18 +849,6 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             detailRootCommitCount += 1
             SessionSwitchTrace.shared.finish(detailTrace)
         }
-    }
-
-    override func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
-        let defaultResult = super.splitView(splitView, shouldHideDividerAt: dividerIndex)
-        return dividerIndex == 0 ? false : defaultResult
-    }
-
-    override func splitView(_ splitView: NSSplitView, additionalEffectiveRectOfDividerAt dividerIndex: Int) -> NSRect {
-        let defaultRect = super.splitView(splitView, additionalEffectiveRectOfDividerAt: dividerIndex)
-        guard dividerIndex == 0, splitViewItems.first?.isCollapsed == true else { return defaultRect }
-        // AppKit still owns divider tracking; leave a narrow reachable edge.
-        return NSRect(x: 0, y: 0, width: 6, height: splitView.bounds.height)
     }
 
     private var widthKey: String {

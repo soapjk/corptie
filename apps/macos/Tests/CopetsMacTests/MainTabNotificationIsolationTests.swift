@@ -66,7 +66,7 @@ struct MainTabNotificationIsolationTests {
             .appendingPathComponent("MainSidebarController.swift"), encoding: .utf8)
         #expect(chrome.components(separatedBy: "MainWindowNavigationRail(selection:").count == 2)
         #expect(rail.contains("main-window.tab-menu"))
-        #expect(!rail.contains("MainWindowSidebarToggleButton"))
+        #expect(rail.components(separatedBy: "main-window.sidebar").count == 2)
         #expect(chrome.components(separatedBy: "deviceFilter: ConsoleDeviceFilter(").count == 2)
         #expect(rail.contains("if let deviceFilter"))
         #expect(chrome.contains("DesktopAccountButton()"))

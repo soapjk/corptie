@@ -208,7 +208,7 @@ private struct DesktopAccountButton: View {
         Button { AppTabRouter.shared.openAccount() } label: {
             AccountIdentityLabel(signedIn: cloud.signedIn, style: .desktopWorkbench, needsLogin: cloud.needsLogin)
                 .lineLimit(1).truncationMode(.tail)
-                .frame(height: 28).contentShape(Rectangle())
+                .frame(minHeight: 32).contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
         .accessibilityIdentifier("project-outline-account")
@@ -240,8 +240,6 @@ struct MainSidebarHeader: View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
             HStack(spacing: 3) {
                 if tab == .console {
-                    DesktopAccountButton()
-                        .frame(minWidth: 26)
                     Spacer(minLength: 0)
                     Button {
                         if showsSearch { closeSearch() } else { searching = true }
@@ -259,8 +257,7 @@ struct MainSidebarHeader: View {
                     .keyboardShortcut("f", modifiers: .command)
                     .accessibilityIdentifier("project-outline-search-toggle")
                     .accessibilityLabel(showsSearch ? "关闭搜索" : "搜索项目和会话记录")
-                    configuration?.tools?.fixedSize()
-                    configuration?.primary?.fixedSize()
+                    configuration?.tools?.fixedSize().frame(width: 32)
                 } else {
                     Text(tab.title).font(WorkbenchTypography.font(for: .conversationTitle))
                         .lineLimit(1).minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
@@ -268,8 +265,8 @@ struct MainSidebarHeader: View {
                     configuration?.primary
                 }
             }
-            .padding(.leading, sidebar.controls.inset)
-            .padding(.trailing, 6)
+            .padding(.leading, sidebar.controls.inset + MainSidebarHeading.toggleInset)
+            .padding(.trailing, tab == .console ? 16 : 6)
             .frame(height: MainWindowLayoutMetrics.titlebarHeight)
             .offset(y: sidebar.controls.centerY - MainWindowLayoutMetrics.titlebarHeight / 2)
             // Only the moving titlebar controls share space with the fixed window controls.
@@ -277,6 +274,16 @@ struct MainSidebarHeader: View {
             .allowsHitTesting(sidebar.animationTarget == nil)
             .animation(reduceMotion || sidebar.animationTarget != nil ? nil : .easeOut(duration: 0.10),
                        value: sidebar.animationTarget)
+            if tab == .console {
+                HStack(spacing: 0) {
+                    DesktopAccountButton()
+                    Spacer(minLength: 8)
+                    configuration?.primary?.fixedSize()
+                }
+                .frame(height: 50)
+                .padding(.horizontal, 16)
+                Divider().padding(.horizontal, 16)
+            }
             if tab != .console || showsSearch {
                 toolbar.transition(.opacity.combined(with: .offset(y: 3)))
             }

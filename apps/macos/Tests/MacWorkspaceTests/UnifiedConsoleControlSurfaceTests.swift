@@ -248,7 +248,13 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(!row[..<disclosure.lowerBound].contains(".padding(.leading"))
             #expect(text.contains("加载更多子会话"))
             #expect(row.contains(collapseLabel))
-            #expect(row[disclosure.lowerBound...].contains("task.hierarchy?.disclosureSummary("))
+            if disclosureCall.hasPrefix("ConsoleRowDisclosureButton") {
+                let shared = try source(named: "Console/ConsoleSessionRows.swift")
+                #expect(shared.contains("trailingDisclosure.environment(\\.consoleChildProgress"))
+                #expect(shared.contains("hierarchy.disclosureSummary("))
+            } else {
+                #expect(row[disclosure.lowerBound...].contains("task.hierarchy?.disclosureSummary("))
+            }
         }
         let native = try source(named: "Console/ConsoleNativeOutline.swift")
         #expect(native.contains("let leading = rect(ofColumn: column).minX + ConsoleSessionItemLayout.compactLeadingInset"))
@@ -483,7 +489,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func navigationControlsUseNativeTrafficLightGeometryAndOneActionRow() throws {
+    func navigationControlsKeepNativeTrafficLightGeometryAndAccountRow() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(AppTab.console.extendsUnderTransparentTitlebar)
         let controls = try self.source(named: "MainSidebarController.swift")
@@ -556,7 +562,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func consoleHeaderKeepsAccountSearchOptionsAndCreateOnOneLine() async throws {
+    func consoleHeaderKeepsAccountAndCreationBelowSearchAndOptions() async throws {
         _ = NSApplication.shared
         let configuration = UnifiedConsoleView().sidebarConfiguration
         let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
@@ -592,7 +598,7 @@ struct UnifiedConsoleControlSurfaceTests {
             (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
-        #expect(height == MainWindowLayoutMetrics.titlebarHeight)
+        #expect(height > MainWindowLayoutMetrics.titlebarHeight + 50)
         for (width, appearance) in cases {
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(.init(width: width, height: height))
@@ -600,7 +606,7 @@ struct UnifiedConsoleControlSurfaceTests {
             _ = host.accessibilityChildrenInNavigationOrder()
             try await Task.sleep(for: .milliseconds(60))
             let views = descendants(host)
-            // The native divider owns collapse and expansion.
+            // The toggle belongs to the fixed window heading, not the moving sidebar.
             #expect(!views.compactMap { $0 as? NSButton }.contains {
                 $0.accessibilityIdentifier() == "project-outline-collapse"
                     || $0.accessibilityIdentifier() == "main-window.sidebar"
@@ -612,18 +618,19 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(editor == nil)
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
             let account = try #require(frames["project-outline-account"])
-            #expect(account.minX >= row.minX + MainSidebar.shared.controls.inset - 1)
+            #expect(abs(account.minX - row.minX - 16) < 1)
             #expect(frames["project-outline-devices"] == nil)
             let search = try #require(frames["project-outline-search-toggle"])
-            #expect(account.width >= 20 && account.maxX <= search.minX)
+            #expect(search.minX >= row.minX + MainSidebar.shared.controls.inset + MainSidebarHeading.toggleInset - 1)
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
-            #expect(search.maxX <= options.minX && options.maxX <= create.minX)
-            #expect(create.maxX <= row.maxX)
-            #expect(create.width >= 28 && create.height == 28)
-            for frame in [account, options, create] {
-                #expect(abs(frame.midY - search.midY) < 1)
-            }
+            #expect(search.maxX <= options.minX && abs(options.midY - search.midY) < 1)
+            #expect(account.width >= 32 && account.maxX + 8 <= create.minX)
+            #expect(abs(create.maxX - row.maxX + 16) < 1)
+            #expect(create.width == 32 && create.height == 32)
+            #expect(abs(create.midX - options.midX) < 1)
+            #expect(abs(create.midY - account.midY) < 1)
+            #expect(create.maxY < search.minY)
         }
 
         let button = try #require(searchButton)
@@ -639,7 +646,7 @@ struct UnifiedConsoleControlSurfaceTests {
         collectSwiftUIFrames(host, into: &expandedFrames)
         let create = try #require(expandedFrames["project-outline-create"])
         let toggle = try #require(expandedFrames["project-outline-search-toggle"])
-        #expect(abs(create.midY - toggle.midY) < 1)
+        #expect(create.maxY < toggle.minY)
         let handled = editor.delegate?.control?(editor, textView: NSTextView(),
                                                  doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         #expect(handled == true)
@@ -1392,20 +1399,19 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func taskRowsUseOneLineAndDoNotExposeSessionStartupAsTaskState() throws {
+    func taskRowsSeparateLastMessageTimeFromActivityAndKeepStartupOutOfTaskState() throws {
         let row = try source(named: "Console/ConsoleSessionRows.swift")
 
         #expect(row.contains("ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback, title: task.title"))
-        #expect(row.contains("ProjectOutlineSessionRow(title, activity: activity"))
-        let shared = try sharedSource(named: "ProjectOutlineParts.swift")
-        let start = try #require(shared.range(of: "public struct ProjectOutlineSessionRow<"))
-        let end = try #require(shared[start.upperBound...].range(of: "public struct ProjectOutlineSessionCard:"))
-        let titleRow = shared[start.lowerBound..<end.lowerBound]
-        #expect(titleRow.contains("titleFont: Font = .subheadline.weight(.semibold)"))
-        #expect(titleRow.contains("Text(title).font(titleFont).lineLimit(1)"))
-        // SwiftUI defaults to tail truncation when the row does not override it.
-        #expect(!titleRow.contains(".truncationMode(.head)"))
-        #expect(!titleRow.contains(".truncationMode(.middle)"))
+        let start = try #require(row.range(of: "struct ConsoleSessionListItem:"))
+        let end = try #require(row.range(of: "private struct ConsoleSessionTime:"))
+        let item = row[start.lowerBound..<end.lowerBound]
+        #expect(item.contains("Text(title)"))
+        #expect(item.contains(".truncationMode(.tail)"))
+        #expect(item.contains("session?.lastMessageAt"))
+        #expect(!item.contains("updatedAt"))
+        #expect(item.contains("TaskActivityIndicator(activity: activity"))
+        #expect(item.contains("Text(status)"))
         #expect(!row.contains("ViewThatFits(in: .horizontal)"))
         #expect(!row.contains("L10n(\"Not started\")"))
         #expect(!row.contains("Text(session == nil"))
@@ -1413,7 +1419,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func projectChatUsesTheSameSingleLineVisualContractAsTaskRows() throws {
+    func projectChatUsesTheSameTwoLineVisualContractAsTaskRows() throws {
         let host = try source(named: "Console/UnifiedConsoleWorkTaskList.swift")
         let row = try source(named: "Console/ConsoleSessionRows.swift")
 
@@ -1421,7 +1427,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!host.contains("sessionRow(row, subtitle: L10n(\"Project discussion\"))"))
         #expect(row.contains("ConsoleObservedSessionItem(row: row, title: row.session.title"))
         #expect(row.contains("inProjectOutline: inProjectOutline, title: title ?? row.listTitle"))
-        #expect(row.contains("ProjectOutlineSessionRow(title, activity: activity"))
+        #expect(row.contains("ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,"))
         #expect(row.contains("if let projectName"))
         #expect(ConsoleSessionItemLayout.projectDiscussion.height == ConsoleSessionItemLayout.groupedTask.height)
         #expect(row.contains(".lineLimit(1)"))
@@ -1448,7 +1454,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let observed = try #require(row.range(of: "struct ConsoleObservedSessionItem:"))
         #expect(row[observed.upperBound...].contains("ConsoleSessionListItem(showsHoverFeedback: showsHoverFeedback,"))
         #expect(row.contains("if let projectName"))
-        #expect(row.contains(".frame(height: inProjectOutline && !inCard ? layout.height : nil)"))
+        #expect(row.contains(".frame(height: inCard ? nil : layout.height)"))
         #expect(ConsoleSessionItemLayout.chat.height == ConsoleSessionItemLayout.compact.height)
         #expect(row.contains("if isUnread { UnreadSessionDot(label: L10n(\"Unread Session\"), color: .blue)"))
         let shared = try sharedSource(named: "ProjectOutlineParts.swift")
@@ -1456,8 +1462,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(shared.contains(".frame(width: ProjectOutlineMetrics.unreadDotDiameter, height: ProjectOutlineMetrics.unreadDotDiameter)"))
         #expect(ProjectOutlineMetrics.unreadDotDiameter == 8)
         #expect(!row.contains("SessionBranchLabel(path:"))
-        #expect(row.contains("hidesIdleIndicator: true"))
-        #expect(ConsoleSessionItemLayout.chat.height == 32)
+        #expect(row.contains("case .idle: L10n(\"已完成\")"))
+        #expect(ConsoleSessionItemLayout.chat.height == 48)
         #expect(ConsoleSessionItemLayout.listedTask.height == ConsoleSessionItemLayout.chat.height)
         #expect(!row.contains("CompactSessionRow("))
     }
