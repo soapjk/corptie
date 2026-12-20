@@ -117,7 +117,7 @@ public struct ConversationDetailTurnCard: View {
                         }
                         if let cursor = trace.nextCursor {
                             if state.error != nil {
-                                Button("重试读取更多") { Task { await loadTrace(more: true) } }.buttonStyle(.corptieAction).font(.caption)
+                                Button("重试读取更多") { Task { await loadTrace(more: true) } }.buttonStyle(.corptieActionRow).font(.caption)
                             } else {
                                 ProgressView().controlSize(.small).task(id: cursor) { await loadTrace(more: true) }
                             }
@@ -132,7 +132,7 @@ public struct ConversationDetailTurnCard: View {
                 if trace.windowClipped { Text("已达本次诊断窗口上限，未继续读取").font(.caption2).foregroundStyle(.secondary) }
             }
         } else {
-            Button("重试读取 Trace") { Task { await loadTrace() } }.buttonStyle(.corptieAction).font(.caption)
+            Button("重试读取 Trace") { Task { await loadTrace() } }.buttonStyle(.corptieActionRow).font(.caption)
         }
     }
     private func load(force: Bool = false) async {

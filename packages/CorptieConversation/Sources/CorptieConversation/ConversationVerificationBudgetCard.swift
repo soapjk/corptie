@@ -92,7 +92,9 @@ public struct VerificationBudgetSettingsView: View {
             Stepper("默认 \(limit) 次", value: $limit, in: 1...100).disabled(busy || saved == nil)
             Text("只影响新建预算，已有额度不变。仅约束统一验证入口，原生 Shell 等其他通道仍可绕过。")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("保存验证预算") { Task { await save() } }.buttonStyle(.corptiePrimary)
+            Button("保存验证预算") { Task { await save() } }
+                .fontWeight(.semibold)
+                .buttonStyle(.corptieActionRow)
                 .disabled(busy || saved == nil || saved == limit)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
         }.task {

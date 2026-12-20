@@ -1,6 +1,36 @@
 import SwiftUI
 import CorptieClientCore
 
+/// Derive controls from the original plan so users can undo a toggle that resolved a blocker.
+public struct TaskDeletionOptionVisibility {
+    public private(set) var stopRunning = false
+    public private(set) var stopBackground = false
+    public private(set) var cancelStartup = false
+    public private(set) var deleteAssociatedTasks = false
+    public private(set) var cancelIntegration = false
+    public let childCount: Int
+
+    public init(blockerCodes: some Sequence<String>, childCount: Int) {
+        self.childCount = childCount
+        for code in blockerCodes {
+            switch code {
+            case "SESSION_BUSY": stopRunning = true
+            case "TASK_BACKGROUND_WORK_RUNNING":
+                stopRunning = true
+                stopBackground = true
+            case "START_IN_PROGRESS": cancelStartup = true
+            case "SHARED_WITH_ACTIVE_TASK": deleteAssociatedTasks = true
+            case "ACTIVE_WORKTREE_INTEGRATION_JOB": cancelIntegration = true
+            default: break
+            }
+        }
+    }
+
+    public var hasContent: Bool {
+        stopRunning || cancelStartup || deleteAssociatedTasks || cancelIntegration || childCount > 0
+    }
+}
+
 /// No polling or view-owned inspection: renders the deletion plan's snapshot.
 public struct TaskDeletionProcessDetails: View {
     private let processes: [ClientDeletionProcess]

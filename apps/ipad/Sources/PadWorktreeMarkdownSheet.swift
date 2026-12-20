@@ -65,12 +65,12 @@ struct PadWorktreeMarkdownSheet: View {
                             if await manager.handleMarkdown(jobID: jobID, decisions: selected, reviewedJob: reviewedJob, connection: connection) { dismiss() }
                         }
                     }
-                    .buttonStyle(.corptiePrimary)
+                    .corptieFormRow().fontWeight(.semibold)
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("worktree.commit-policy.confirm-and-continue")
                     Button("重新读取处理要求") {
                         Task { _ = await manager.handleMarkdown(jobID: jobID, connection: connection) }
-                    }.buttonStyle(.corptieRow).disabled(manager.jobBusy || job?.commitPolicyResidue != nil)
+                    }.corptieFormRow().disabled(manager.jobBusy || job?.commitPolicyResidue != nil)
                 }
             }
             .navigationTitle("处理 Markdown 文件")

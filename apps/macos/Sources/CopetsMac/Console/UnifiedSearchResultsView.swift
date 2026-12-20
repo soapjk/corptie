@@ -287,11 +287,11 @@ struct UnifiedSearchResultsView: View {
                         if model.isLoading { ProgressView().controlSize(.small) }
                         if let error = model.error {
                             Text(error).font(.caption).foregroundStyle(.red)
-                            Button(L10n("Retry")) { retryRevision &+= 1 }.buttonStyle(.corptieAction)
+                            Button(L10n("Retry")) { retryRevision &+= 1 }.buttonStyle(.corptieActionRow)
                         }
                         if model.cursor != nil, !model.isLoading {
                             Button(L10n("Load more")) { Task { await model.loadMore() } }
-                                .buttonStyle(.corptieAction)
+                                .buttonStyle(.corptieActionRow)
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)

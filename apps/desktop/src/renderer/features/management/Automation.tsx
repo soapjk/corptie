@@ -47,7 +47,8 @@ export function Automation({ item, host, open, operation, refresh }: {
         {item.description && <span>{item.description}</span>}</div><span>{label(data.status)}</span></section>
       {(data.nextRunAt || (detail?.runAt && data.status === 'active')) && <section>下次运行<time>{date(data.nextRunAt || detail?.runAt)}</time></section>}
       {data.expiresAt && <section>到期时间<time>{date(data.expiresAt)}</time></section>}
-      {session && <section>关联会话<button onClick={() => open(session)}>打开会话</button></section>}
+      {session && <button type="button" className="action-row" aria-label="打开会话" aria-description="关联会话"
+        onClick={() => open(session)}>关联会话<span>打开会话</span></button>}
     </div>
     {!host.automationDetails ? <p className="caption">此主机只提供自动化概览。</p> :
       !detail ? <Status error={error} retry={refresh}/> : <>

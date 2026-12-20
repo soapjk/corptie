@@ -145,7 +145,7 @@ public struct CoordinationProgressCard: View {
             }
             if !progress.focus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text("当前重点：\(progress.focus)", bundle: .module).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
             if !progress.decision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Label { Text("需要你决定：\(progress.decision)", bundle: .module) } icon: { Image(systemName: "questionmark.circle") }.font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
-            if progress.hasMore || progress.total > 3 { Button { showingAll = true } label: { Text("查看全部 \(progress.total) 项", bundle: .module) }.buttonStyle(.corptieAction).font(.caption) }
+            if progress.hasMore || progress.total > 3 { Button { showingAll = true } label: { Text("查看全部 \(progress.total) 项", bundle: .module) }.buttonStyle(.corptieActionRow).font(.caption) }
         }
         .coordinationCardSurface()
         .sheet(isPresented: $showingAll) {
@@ -284,7 +284,7 @@ private struct CoordinationProgressRows: View {
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
-            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.buttonStyle(.corptieAction).disabled(loading) }
+            if progress.hasMore, api != nil, nextOffset != nil { Button(loading ? "正在加载…" : "加载更多") { request = Task { await load() } }.corptieFormRow().disabled(loading) }
         }
         .task { if progress.hasMore, items.isEmpty { await load() } }
         .onDisappear { request?.cancel(); request = nil }
@@ -425,7 +425,7 @@ private struct CoordinationResultChecklist: View {
                 VStack {
                     Text("无法读取执行清单", bundle: .module).foregroundStyle(.secondary)
                     Button { attempt += 1 } label: { Text("重试", bundle: .module) }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                 }
             } else { ProgressView().controlSize(.small) }
         }.task(id: attempt) {
@@ -968,7 +968,7 @@ public struct MessageHandlerControl: View {
                     VStack(alignment: .leading) {
                         if handler.canOpenSession {
                             Button(handler.title) { dismiss(); open(handler) }
-                                .buttonStyle(.corptieAction)
+                                .buttonStyle(.corptieActionRow)
                         } else { Text(handler.title) }
                         Text(handler.statusTitle).font(.caption)
                         if let reason = handler.detailReason { Text(reason).font(.caption) }

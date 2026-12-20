@@ -124,7 +124,7 @@ function DeviceList({ preview, manage }: { preview?: boolean; manage?: () => voi
           {!preview && <button disabled={busy} onClick={() => confirm({ revision, item })}>撤销设备</button>}</section>
       })}
       {!available ? <section>请刷新账号后核对设备。</section> : !devices.length && <section>暂无已登记设备</section>}
-      {manage && <section><button onClick={manage}>管理设备</button></section>}
+      {manage && <button type="button" className="action-row" onClick={manage}>管理设备</button>}
     </div>
     <p className="caption">Cloud 登记不授予工作区访问权限。Windows 通过独立的局域网配对连接主机。</p>
     {revoke?.revision === revision && <Confirm title="撤销设备" close={() => confirm(undefined)}

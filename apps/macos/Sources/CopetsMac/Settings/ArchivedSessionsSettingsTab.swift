@@ -85,7 +85,7 @@ struct ArchivedSessionsSettingsTab: View {
                 if page.error != nil || page.cursor != nil {
                     Button(L10n(page.error == nil ? "加载更多" : "重试")) {
                         Task { await directory.load(key, next: page.cursor != nil) }
-                    }.buttonStyle(.corptieLink)
+                    }.buttonStyle(.corptieActionRow)
                 }
             }
         } header: {

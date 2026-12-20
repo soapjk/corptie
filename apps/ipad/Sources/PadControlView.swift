@@ -118,7 +118,7 @@ struct PadControlView: View {
                             }
                             if store.cursors[kind] != nil {
                                 Button("加载更多") { Task { await store.refresh(kind, connection: connection, more: true) } }
-                                    .buttonStyle(.corptieRow)
+                                    .corptieFormRow()
                                     .disabled(store.loading.contains(kind))
                             }
                         }
@@ -243,7 +243,7 @@ struct PadControlView: View {
         }
         if store.cursors[.automations] != nil {
             Button("加载更多") { Task { await source.refresh(.automations, more: true) } }
-                .buttonStyle(.corptieRow).disabled(store.loading.contains(.automations))
+                .corptieFormRow().disabled(store.loading.contains(.automations))
         }
     }
 
@@ -347,13 +347,13 @@ struct PadControlView: View {
                             LabeledContent("最近执行", value: PadControlPresentation.status(status))
                                 .foregroundStyle(isPhone && ["failed", "error"].contains(status) ? Color.red : Color.primary)
                         }
-                        if !isPhone, let id = item.sessionId { Button("进入目标会话") { openSession(id) }.buttonStyle(.corptieRow) }
+                        if !isPhone, let id = item.sessionId { Button("进入目标会话") { openSession(id) }.corptieFormRow() }
                     }
                     if isPhone, let id = item.sessionId {
                         Section("目标任务会话") {
                             Button { open(id, on: source) } label: {
                                 Label("进入目标任务会话", systemImage: "bubble.left")
-                            }.buttonStyle(.corptieRow)
+                            }.corptieFormRow()
                         }
                     }
                 }

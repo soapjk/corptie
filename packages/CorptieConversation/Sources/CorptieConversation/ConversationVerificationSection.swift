@@ -62,7 +62,7 @@ struct ConversationVerificationSection: View {
                             }.font(.caption)
                         }
                         if (extraRuns.isEmpty ? budget.runsHasMore : nextCursor != nil), readRecords != nil {
-                            Button { Task { await loadMore(budget) } } label: { Text("读取更早记录", bundle: .module) }.buttonStyle(.corptieAction)
+                            Button { Task { await loadMore(budget) } } label: { Text("读取更早记录", bundle: .module) }.buttonStyle(.corptieActionRow)
                                 .disabled(loadingRecords)
                         }
                         } }.frame(maxHeight: 200)

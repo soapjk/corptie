@@ -696,7 +696,7 @@ struct MemoryCenterQueueView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(Self.status(job)).font(WorkbenchTypography.font(for: .cardTitle))
                         Button { AppTabRouter.shared.openSession(job.sessionId, source: .userSelection) } label: { Text(job.sessionId).lineLimit(1) }
-                            .buttonStyle(.corptieAction)
+                            .buttonStyle(.corptieActionRow)
                         Text("\(job.reason) · \(job.attempts) \(L10n("attempts"))").font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                         if let retry = job.retryAt { Text("\(L10n("Next retry")): \(retry)").font(WorkbenchTypography.font(for: .metadata)) }
                         if let error = job.lastError { Text(error).font(WorkbenchTypography.font(for: .technical)).textSelection(.enabled) }
@@ -775,7 +775,7 @@ struct MemoryCenterHistoryView: View {
                         Text(recall.injectionStatus ?? L10n("Not recorded"))
                         if let session = recall.sessionId {
                             Button(session) { AppTabRouter.shared.openSession(session, source: .userSelection); dismiss() }
-                                .buttonStyle(.corptieAction)
+                                .buttonStyle(.corptieActionRow)
                         }
                         Text(recall.createdAt).font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                     }.padding(.vertical, 6)

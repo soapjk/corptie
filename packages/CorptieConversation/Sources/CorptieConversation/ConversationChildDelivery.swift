@@ -239,9 +239,9 @@ public struct ConversationChildDelivery: View {
                 DeliveryArtifactLinks(files: value.artifacts, openArtifact: openArtifact)
             }
             if value.withdrawalVersion != nil {
-                Button("撤销回收并恢复开发") { Task { await withdraw(value) } }.buttonStyle(.corptieAction).font(.caption)
+                Button("撤销回收并恢复开发") { Task { await withdraw(value) } }.buttonStyle(.corptieActionRow).font(.caption)
             }
-            if value.canRetry { Button("重试交付") { Task { await retry(value) } }.buttonStyle(.corptieAction).font(.caption) }
+            if value.canRetry { Button("重试交付") { Task { await retry(value) } }.buttonStyle(.corptieActionRow).font(.caption) }
         }
     }
     private func label(_ value: ClientChildDelivery) -> String {

@@ -15,6 +15,20 @@ const states = [], failures = []
 const requested = new Set(process.argv.slice(2))
 const narrow = { width:820,height:540 }
 const click = (p,name) => p.getByRole('button',{name,exact:true}).click()
+async function checkActionRow(p, name) {
+  const row = p.locator('.manage:visible').getByRole('button', { name, exact: true })
+  await row.scrollIntoViewIfNeeded()
+  const fullWidth = await row.evaluate(button => {
+    const group = button.closest('.group')
+    if (!group) return false
+    const rect = button.getBoundingClientRect()
+    if (Math.abs(group.clientWidth - rect.width) > 1) return false
+    return [rect.left + 3, rect.right - 3].every(x =>
+      button.contains(document.elementFromPoint(x, rect.top + rect.height / 2)))
+  })
+  if (!fullWidth) throw Error(name + ' 未覆盖分组整行')
+  return row
+}
 const close = p => p.keyboard.press('Escape')
 const session = (p,text) => p.locator('.session-item').filter({hasText:text})
 const wait = (p,css) => p.locator(css).first().waitFor()
@@ -154,6 +168,7 @@ try {
   await group('manage', {}, async (p,shot) => {
     await click(p,'自动化')
     await shot('automations','.operations')
+    await checkActionRow(p, '打开会话')
     await click(p,'立即运行')
     await shot('confirm','.modal')
     await close(p)
@@ -180,6 +195,7 @@ try {
   await group('library', {}, async (p,shot) => {
     await click(p,'资源管理')
     await shot('resource','.preview-btn')
+    await checkActionRow(p, '打开会话')
     await click(p,'预览此版本')
     await shot('version','.text-version')
     for (const [action,label] of [['新建版本','publish'],['编辑信息','edit'],['新建交付物','new']]) {
@@ -215,7 +231,8 @@ try {
     await click(p,'退出登录')
     await shot('logout','.modal')
     await close(p)
-    await click(p,'管理设备')
+    const manage = await checkActionRow(p, '管理设备')
+    await manage.click({ position: { x: 4, y: 16 } })
     await shot('devices')
     await p.getByRole('button',{name:'撤销设备'}).first().click()
     await shot('revoke','.modal')
@@ -247,6 +264,7 @@ try {
     for (const name of ['自动化','Worktree','资源管理']) {
       await click(p,name)
       await shot(name,'.manage:visible .settings-body h1')
+      if (name !== 'Worktree') await checkActionRow(p, '打开会话')
     }
     await click(p,'工作台')
     await click(p,'新建会话')

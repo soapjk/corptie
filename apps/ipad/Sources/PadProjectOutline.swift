@@ -1468,7 +1468,7 @@ struct PadPhoneHostSessions: View {
                         let commands = source.projectCommands()
                         if commands.pending?.kind == "task_archive" {
                             Button("核对恢复结果") { Task { await commands.reconcile(source) } }
-                                .buttonStyle(.corptieInline).disabled(commands.checking || commands.submitting)
+                                .buttonStyle(.corptieActionRow).disabled(commands.checking || commands.submitting)
                         }
                         if !commands.notice.isEmpty &&
                             (commands.outcome?.pending.kind == "task_archive" || commands.pending != nil) {
@@ -1481,9 +1481,9 @@ struct PadPhoneHostSessions: View {
                     ProgressView().accessibilityLabel("正在读取会话")
                 } else if let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
-                    Button("重试") { revision &+= 1 }.buttonStyle(.corptieAction)
+                    Button("重试") { revision &+= 1 }.buttonStyle(.corptieActionRow)
                 } else if let next {
-                    Button("加载更多") { cursor = next }.buttonStyle(.corptieRow)
+                    Button("加载更多") { cursor = next }.buttonStyle(.corptieActionRow)
                 }
             }
         }
@@ -1635,7 +1635,7 @@ struct PadPairedHostProjects: View {
             }
             if let failure {
                 if !useSharedReads || relayHost == nil { Text(grouped ? failure : "\(address) · \(failure)").font(.caption).foregroundStyle(.secondary) }
-                Button("重试直连") { revision += 1 }.buttonStyle(.corptieAction)
+                Button("重试直连") { revision += 1 }.buttonStyle(.corptieActionRow)
                 if let relayHost {
                     if useSharedReads {
                         PadSharedHostProjects(connection: gateway, host: relayHost, query: query, grouped: grouped, sort: sort)
@@ -1668,7 +1668,7 @@ struct PadPairedHostProjects: View {
                 }
                 .disabled(failure != nil || commands == nil)
                 if expanded.contains(project.id), failure == nil {
-                    Button("打开项目工作区") { openedProject = project }.buttonStyle(.corptieAction)
+                    Button("打开项目工作区") { openedProject = project }.buttonStyle(.corptieActionRow)
                         .padding(.leading, ConsoleProjectOutlineMetrics.childIndent)
                     PadPairedProjectTasks(connection: connection, project: project, revision: revision) {
                         route = .editTask($0)
@@ -1678,11 +1678,11 @@ struct PadPairedHostProjects: View {
                 }
             }
             if !grouped, projects.isEmpty, commands != nil, failure == nil {
-                Button("在 \(address) 新建项目") { route = .createProject }.buttonStyle(.corptieAction)
+                Button("在 \(address) 新建项目") { route = .createProject }.buttonStyle(.corptieActionRow)
             }
             if let commands, commands.pending != nil {
                 Button("核对操作状态") { Task { await commands.reconcile(connection) } }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                     .disabled(commands.checking)
             }
         }
@@ -1764,7 +1764,7 @@ private struct PadPairedProjectTasks: View {
             if loading { ProgressView().controlSize(.small) }
             else if let error {
                 Text(error).font(.caption).foregroundStyle(.secondary)
-                Button("重试") { retry += 1 }.buttonStyle(.corptieAction)
+                Button("重试") { retry += 1 }.buttonStyle(.corptieActionRow)
             } else if tasks.isEmpty {
                 Text("暂无进行中的会话").font(.caption).foregroundStyle(.secondary)
             } else {
@@ -1898,7 +1898,7 @@ private struct PadSharedHostProjects: View {
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.secondary)
-                Button("重试") { revision += 1 }.buttonStyle(.corptieAction)
+                Button("重试") { revision += 1 }.buttonStyle(.corptieActionRow)
             } else if loading { ProgressView() }
             else if projects.isEmpty { Text("暂无项目").font(.caption).foregroundStyle(.secondary) }
             ForEach(sort.projects(projects).filter { query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query) }) { project in
@@ -1967,15 +1967,15 @@ struct PadSharedHostDirectory: View {
             List {
                 if let error {
                     Text(error)
-                    Button("重试") { retry += 1 }.buttonStyle(.corptieRow)
+                    Button("重试") { retry += 1 }.corptieFormRow()
                 } else if let listing {
                     DirectoryPathLabel(listing.path)
-                    if let parent = listing.parent { Button("上一级") { path = parent }.buttonStyle(.corptieRow) }
+                    if let parent = listing.parent { Button("上一级") { path = parent }.corptieFormRow() }
                     ForEach(listing.directories, id: \.self) { name in
                         Button { path = (listing.path as NSString).appendingPathComponent(name) } label: {
                             DirectoryPathLabel(name)
                         }
-                        .buttonStyle(.corptieRow)
+                        .corptieFormRow()
                     }
                 } else { ProgressView() }
             }

@@ -50,7 +50,7 @@ public struct ConversationSessionAbilities: View {
                     }
                 }
                 if rows.count > preview.count && !showAll {
-                    Button("显示全部 \(rows.count) 项") { showAll = true }.buttonStyle(.corptieAction)
+                    Button("显示全部 \(rows.count) 项") { showAll = true }.buttonStyle(.corptieActionRow)
                 }
                 if loaded && rows.isEmpty { Text("尚未安装 Skill 或 MCP").font(.caption) }
                 if pending { ProgressView("正在保存并核对…") }

@@ -124,11 +124,12 @@ public struct CorptieAccountView: View {
                     Text(notice).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if let retry {
-                    Button("重试恢复", action: retry).buttonStyle(.corptieAction).disabled(busy)
+                    Button("重试恢复", action: retry).buttonStyle(.corptieActionRow).disabled(busy)
                 }
                 if requiresLogin {
                     Button(signedIn ? "重新登录" : "登录 Corptie Cloud", action: signIn)
-                        .buttonStyle(.corptiePrimary).disabled(busy)
+                        .fontWeight(.semibold)
+                        .buttonStyle(.corptieActionRow).disabled(busy)
                 } else {
                     profileActions
                 }
@@ -137,7 +138,7 @@ public struct CorptieAccountView: View {
                 if signedIn {
                     Divider()
                     Button("退出账号", role: .destructive) { confirmingSignOut = true }
-                        .buttonStyle(.corptieDestructive)
+                        .buttonStyle(.corptieActionRow)
                         .disabled(busy || store.phase == .saving)
                         .confirmationDialog("退出当前 Corptie 账号？", isPresented: $confirmingSignOut,
                                             titleVisibility: .visible) {

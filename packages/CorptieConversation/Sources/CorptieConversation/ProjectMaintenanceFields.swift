@@ -76,8 +76,9 @@ public struct ProjectGitCreationFields: View {
         VStack(alignment: .leading, spacing: 8) {
             if let failure {
                 Text(failure).foregroundStyle(.red).textSelection(.enabled)
-                Button { reload() } label: { Text("重新读取分支", bundle: .module) }
-                    .buttonStyle(.corptieAction)
+                let retry = Button { reload() } label: { Text("重新读取分支", bundle: .module) }
+                if compact { retry.buttonStyle(.corptieAction) }
+                else { retry.buttonStyle(.corptieActionRow) }
             } else if state.source != source {
                 ProgressView { Text("正在读取仓库…", bundle: .module) }.controlSize(.small)
             } else if state.legacy {

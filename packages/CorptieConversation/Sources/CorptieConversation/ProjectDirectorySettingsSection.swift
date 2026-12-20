@@ -38,20 +38,30 @@ public struct ProjectDirectorySettingsSection: View {
                     .accessibilityLabel(Text("目录操作") + Text(verbatim: " " + path))
                 }
             }
-            HStack {
-                Menu("添加目录") {
-                    if let chooseLocalDirectories {
-                        Button("选择本机文件夹…") {
-                            for url in chooseLocalDirectories() { append(url.path) }
-                        }
+            let addDirectory = Menu {
+                if let chooseLocalDirectories {
+                    Button("选择本机文件夹…") {
+                        for url in chooseLocalDirectories() { append(url.path) }
                     }
-                    Button("输入主机路径…") { enteringPath = true }
                 }
-                .corptieMenuStyle()
-                .disabled(saved.isEmpty)
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                if draft != saved {
+                Button("输入主机路径…") { enteringPath = true }
+            } label: {
+                HStack {
+                    Text("添加目录")
+                    if draft == saved && busy {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .disabled(saved.isEmpty)
+            if draft == saved {
+                addDirectory.menuStyle(.button).corptieFormRow()
+            } else {
+                HStack {
+                    addDirectory.corptieMenuStyle()
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small) }
                     Button("取消") { draft = saved }.buttonStyle(.corptieInline)
                     Button("保存") { Task { await update(save: true) } }.buttonStyle(.corptiePrimary)
                 }
@@ -66,7 +76,7 @@ public struct ProjectDirectorySettingsSection: View {
             }
             if let error {
                 Text(error).foregroundStyle(.red)
-                if saved.isEmpty { Button("重新加载") { Task { await update(save: false) } }.buttonStyle(.corptieAction) }
+                if saved.isEmpty { Button("重新加载") { Task { await update(save: false) } }.corptieFormRow() }
             }
         }
         .disabled(busy)

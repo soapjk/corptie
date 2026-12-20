@@ -90,8 +90,10 @@ function ResourceView({ id, open, refresh, edit, keep, busy, recovering }: {
         {can('metadata') && <button disabled={busy || recovering} onClick={() => edit({ mode: 'metadata', item })}>编辑信息</button>}
       </section>
       {item.summary && <section className="resource-summary">{item.summary}</section>}
-      {item.sourceSessionId && <section><div>来源会话<span>{item.sourceTitle}</span></div>
-        <button onClick={() => open(item.sourceSessionId!)}>打开会话</button></section>}
+      {item.sourceSessionId && <button type="button" className="action-row" aria-label="打开会话"
+        aria-description={item.sourceTitle} onClick={() => open(item.sourceSessionId!)}>
+        来源会话<span>{item.sourceTitle}</span><span>打开会话</span>
+      </button>}
     </div>
     <h3 className="subheading">版本记录</h3>
     {version ? <>

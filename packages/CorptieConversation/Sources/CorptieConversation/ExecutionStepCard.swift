@@ -53,7 +53,7 @@ public struct ExecutionStepCard<TextContent: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !isCommentary, hasOverflow {
-                Button("查看完整内容") { showsFull = true }.buttonStyle(.corptieAction)
+                Button("查看完整内容") { showsFull = true }.buttonStyle(.corptieActionRow)
                     .font(.caption2)
                     .accessibilityIdentifier("execution-step-full-details")
             }

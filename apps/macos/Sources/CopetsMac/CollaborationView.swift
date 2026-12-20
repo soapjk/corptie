@@ -229,7 +229,7 @@ private struct SessionChannelDetailView: View {
                     if pendingCount > 0 { Text("\(L10n("Pending")) · \(pendingCount)").font(.caption).foregroundStyle(.secondary) }
                 }
                 if hasOlderMessages {
-                    Button(L10n("Load older messages"), action: loadOlder).buttonStyle(.corptieAction).disabled(isLoading)
+                    Button(L10n("Load older messages"), action: loadOlder).buttonStyle(.corptieActionRow).disabled(isLoading)
                 }
                 ForEach(messages) { message in
                     VStack(alignment: .leading, spacing: 6) {

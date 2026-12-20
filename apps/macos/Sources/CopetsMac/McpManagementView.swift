@@ -80,7 +80,7 @@ private struct McpCredentialFields: View {
             Button("添加\(kind == "stdio" ? "环境变量" : "请求 Header")") {
                 rows.append(McpCredentialInput())
             }
-            .buttonStyle(.corptieAction)
+            .buttonStyle(.corptieActionRow)
             .disabled(rows.count >= 16)
             Text("凭证值不会显示在 Server 列表或配置编辑页。")
                 .font(.caption).foregroundStyle(.secondary)
@@ -1506,7 +1506,7 @@ private struct McpInstallView: View {
                         } ?? []
                     }
                 }
-                .buttonStyle(.corptieAction)
+                .buttonStyle(.corptieActionRow)
                 .disabled(model.isWorking || packageSource.isEmpty
                           || (packageSourceType == "local" && !packageSource.hasPrefix("/")))
                 if let packageDiscovery {
@@ -1860,7 +1860,7 @@ private struct McpPackageVersionsView: View {
                         } ?? []
                     }
                 }
-                .buttonStyle(.corptieAction)
+                .buttonStyle(.corptieActionRow)
                 .disabled(model.isWorking || source.isEmpty
                           || (sourceType == "local" && !source.hasPrefix("/")))
                 if let discovery {
@@ -1902,7 +1902,7 @@ private struct McpPackageVersionsView: View {
                                                          roleId: roleId) { dismiss() }
                         }
                     }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                     .disabled(model.isWorking || !canUpdate)
                 }
             }
@@ -1940,7 +1940,7 @@ private struct McpPackageVersionsView: View {
                         Button("回滚到 v\(rollbackVersion.revision)", role: .destructive) {
                             showRollbackConfirmation = true
                         }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                         .disabled(model.isWorking || !canRollback)
                     }
                 }

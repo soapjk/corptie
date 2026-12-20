@@ -281,11 +281,11 @@ private struct ConversationDetailForm: View {
             if draft.conflict {
                 Label("Resource changed. Reload before submitting.", systemImage: "exclamationmark.triangle").font(.caption)
                 Button("Reload") { draft.reload(values: source, resourceRevision: action?.expectedResourceRevision) }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
             }
             if let action {
                 Button(action.label.fallback) { actions.perform(action, draft.values) }
-                    .buttonStyle(.corptieAction)
+                    .buttonStyle(.corptieActionRow)
                     .disabled(draft.conflict || !valid || !action.available || !actions.canPerform(action))
             }
         }

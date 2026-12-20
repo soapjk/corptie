@@ -5,8 +5,86 @@ import SwiftUI
 import Testing
 @testable import CorptieConversation
 
+// The window tests share AppKit's event loop and first responder handling.
+@Suite(.serialized)
 @MainActor
 struct CorptieControlStyleTests {
+    @Test func deletionOptionsOnlyAppearForVisibleControlsOrCascadeNotice() {
+        for codes in [[], ["TASK_DELETE_SCOPE_INVALID"], ["WORKTREE_LOCKED", "MAIN_WORKTREE"]] {
+            #expect(!TaskDeletionOptionVisibility(blockerCodes: codes, childCount: 0).hasContent)
+        }
+        let children = TaskDeletionOptionVisibility(blockerCodes: [], childCount: 2)
+        #expect(children.hasContent && children.childCount == 2)
+        #expect(!children.stopRunning && !children.stopBackground)
+
+        let running = TaskDeletionOptionVisibility(blockerCodes: ["SESSION_BUSY"], childCount: 0)
+        #expect(running.hasContent && running.stopRunning && !running.stopBackground)
+        let background = TaskDeletionOptionVisibility(blockerCodes: ["TASK_BACKGROUND_WORK_RUNNING"], childCount: 0)
+        #expect(background.hasContent && background.stopRunning && background.stopBackground)
+        for code in ["START_IN_PROGRESS", "SHARED_WITH_ACTIVE_TASK", "ACTIVE_WORKTREE_INTEGRATION_JOB"] {
+            let options = TaskDeletionOptionVisibility(blockerCodes: [code], childCount: 0)
+            #expect(options.hasContent && !options.stopRunning)
+            #expect(options.cancelStartup == (code == "START_IN_PROGRESS"))
+            #expect(options.deleteAssociatedTasks == (code == "SHARED_WITH_ACTIVE_TASK"))
+            #expect(options.cancelIntegration == (code == "ACTIVE_WORKTREE_INTEGRATION_JOB"))
+        }
+    }
+
+    @Test func destructiveRowUsesRedInkWithoutAnInnerButtonSurface() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let row = Button(role: .destructive, action: {}) {
+                Rectangle().frame(width: 12, height: 12)
+            }
+            .corptieFormRow()
+            .frame(width: 240)
+            .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = 1
+            let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            let y = image.pixelsHigh / 2
+            let ink = try #require(image.colorAt(x: 6, y: y)?.usingColorSpace(.sRGB))
+            #expect(ink.redComponent > ink.greenComponent && ink.redComponent > ink.blueComponent)
+            for x in [14, 120, 236] {
+                let pixel = try #require(image.colorAt(x: x, y: y))
+                #expect(pixel.alphaComponent == 0)
+            }
+        }
+    }
+
+    @Test func actionRowsOwnBlankSpaceWithoutActivatingNeighboursOrDisabledActions() throws {
+        _ = NSApplication.shared
+        var actions: [String] = []
+        let rows = VStack(spacing: 12) {
+            Button("Retry") { actions.append("retry") }.buttonStyle(.corptieActionRow)
+            Button("Delete", role: .destructive) { actions.append("delete") }.corptieFormRow()
+            Button("Disabled") { actions.append("disabled") }.corptieFormRow().disabled(true)
+        }.frame(width: 320)
+        let host = NSHostingView(rootView: rows)
+        let size = host.fittingSize
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+
+        let rowHeight = (size.height - 24) / 3
+        func click(_ x: CGFloat, _ y: CGFloat) throws {
+            let point = NSPoint(x: x, y: y)
+            try sendMouse(.leftMouseDown, to: window, at: point)
+            try sendMouse(.leftMouseUp, to: window, at: point)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        try click(316, size.height - rowHeight / 2)
+        try click(5, size.height / 2)
+        try click(316, size.height / 2)
+        try click(316, rowHeight + 6)
+        try click(316, rowHeight / 2)
+        #expect(actions == ["retry", "delete", "delete"])
+    }
+
     @Test func smallAttributeKeepsItsFillInsideTheLargerTouchTarget() throws {
         let button = Button {} label: { Color.clear.frame(width: 60, height: 24) }
             .buttonStyle(.corptieAttribute(minimumHitSize: 44))

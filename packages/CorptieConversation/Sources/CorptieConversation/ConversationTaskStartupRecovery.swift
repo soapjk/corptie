@@ -83,11 +83,12 @@ public struct ConversationTaskStartupRecovery: View {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 if let sessionId = value.sessionId, value.status == "ready" {
                     Button(localize("打开会话")) { openSession(sessionId); dismiss() }
-                        .buttonStyle(.corptiePrimary)
+                        .fontWeight(.semibold)
+                        .buttonStyle(.corptieActionRow)
                 }
                 if value.canRetry, let operation = value.startupOperationId {
                     Button(localize("重试启动")) { Task { await load(operation) } }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                         .accessibilityIdentifier("task.startup.retry")
                 }
                 if let cleanup = value.cleanup {
@@ -95,25 +96,25 @@ public struct ConversationTaskStartupRecovery: View {
                     if let code = cleanup.errorCode { Text(verbatim: code).font(.caption.monospaced()) }
                     if cleanup.state == "failed", cleanup.retryable {
                         Button(localize("重试清理")) { Task { await load(cleanup.operationId) } }
-                            .buttonStyle(.corptieAction)
+                            .buttonStyle(.corptieActionRow)
                     }
                 } else if value.status == "failed", value.parentTaskId != nil {
                     if let delivery, let id = delivery.preservableStartupId {
                         Button(localize("保留工作树和分支，仅清理失败子会话")) {
                             Task { await reclaim(preserving: (id,delivery.operationId)) }
                         }
-                        .buttonStyle(.corptieAction)
+                        .buttonStyle(.corptieActionRow)
                     } else if let reclamationBatch {
                         Text(verbatim: reclamationBatch).font(.caption.monospaced()).textSelection(.enabled)
                     } else {
                         Button(localize("回收此子会话")) { Task { await reclaim() } }
-                            .buttonStyle(.corptieAction)
+                            .buttonStyle(.corptieActionRow)
                             .accessibilityIdentifier("task.startup.reclaim")
                     }
                 }
                 if let parent = value.parentTaskId, let openParent {
                     Button(localize("打开父会话")) { openParent(parent); dismiss() }
-                        .buttonStyle(.corptieInline)
+                        .buttonStyle(.corptieActionRow)
                 }
             }
             if let failure { Text(failure).foregroundStyle(.secondary).textSelection(.enabled) }

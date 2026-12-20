@@ -64,12 +64,16 @@ private struct ScheduleList: View {
                 if loading {
                     ProgressView().controlSize(.small)
                 } else if failed {
-                    HStack {
-                        Text("无法读取计划任务", bundle: .module).foregroundStyle(.secondary)
-                        Button(action: loadPage) { Text("重试", bundle: .module) }.buttonStyle(.corptieAction)
+                    Button(action: loadPage) {
+                        HStack {
+                            Text("无法读取计划任务", bundle: .module).foregroundStyle(.secondary)
+                            Spacer()
+                            Text("重试", bundle: .module)
+                        }
                     }
+                    .buttonStyle(.corptieActionRow)
                 } else if nextCursor != nil {
-                    Button(action: loadPage) { Text("加载更多", bundle: .module) }.buttonStyle(.corptieAction)
+                    Button(action: loadPage) { Text("加载更多", bundle: .module) }.buttonStyle(.corptieActionRow)
                 } else if items.isEmpty {
                     Text("暂无启用中的计划任务", bundle: .module).foregroundStyle(.secondary)
                 }

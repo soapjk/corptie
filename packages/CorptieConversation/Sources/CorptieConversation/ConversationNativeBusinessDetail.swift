@@ -481,7 +481,7 @@ private struct NativeBusinessCard: View {
         if let message = state.pageError {
             VStack(alignment: .leading) {
                 Text(message).font(.caption).foregroundStyle(.secondary)
-                Button("重试加载") { if let api { Task { guard activity?.allows(generation: activity?.generation ?? 0) ?? true else { return }; await operationStore.loadMore(cardID: state.id, api: api, retry: true) } } }.buttonStyle(.corptieAction)
+                Button("重试加载") { if let api { Task { guard activity?.allows(generation: activity?.generation ?? 0) ?? true else { return }; await operationStore.loadMore(cardID: state.id, api: api, retry: true) } } }.buttonStyle(.corptieActionRow)
                     .font(.caption).disabled(state.loading || api == nil || !store.isCurrent)
             }
         } else if card.kind == "memoryHits", card.nextCursor != nil {
@@ -521,7 +521,7 @@ private struct NativeBusinessCard: View {
                     Text(state.loading ? "正在加载…" : "加载更多")
                 }
             }
-            .buttonStyle(.corptieAction)
+            .buttonStyle(.corptieActionRow)
             .font(.caption)
             .disabled(state.loading || api == nil || !store.isCurrent)
             .accessibilityLabel("加载更多")
