@@ -1,4 +1,6 @@
+import CoreText
 import Foundation
+import Observation
 import SwiftUI
 
 /// Deterministic gradient palette shared by every objective avatar (Project, Agent, Session).
@@ -76,7 +78,7 @@ public struct DefaultAvatarGradientStyle: Equatable, Hashable, Sendable {
         return remainder >= 0 ? remainder : remainder + divisor
     }
 
-    private static func stableHash(_ seed: String) -> UInt64 {
+    fileprivate static func stableHash(_ seed: String) -> UInt64 {
         let hash = seed.utf8.reduce(UInt64(14_695_981_039_346_656_037)) { hash, byte in
             (hash ^ UInt64(byte)) &* 1_099_511_628_211
         }
@@ -175,27 +177,172 @@ public enum ObjectiveAvatarGeometry {
     }
 }
 
-/// Objective (Project / Agent) avatar: identical gradient, initials, squircle and
-/// 0.86 visual inset on every platform. Only the raster image leaf is injected,
-/// because file paths (macOS) and gateway-fetched bytes (iPad) differ in origin.
+public enum ObjectiveAvatarStyle: Sendable {
+    case appIcon
+    /// Generate a project circle, preserving the inset app-icon treatment for uploaded artwork.
+    case project
+    case projectCircle
+}
+
+/// Each project gets a stable arrangement of overlapping, softly diffused colors.
+struct ProjectAvatarPattern: Equatable {
+    struct Spectrum {
+        let tail: Gradient
+        let middle: Gradient
+        let tip: Gradient
+
+        // Sample a Gaussian once. No blur pass, offscreen image or per-row stop generation.
+        private static let falloff = (0...16).map { step in
+            let radius = Double(step) / 16
+            return exp(-6 * radius * radius)
+        }
+
+        init(_ tailHue: Double, _ middleHue: Double, _ tipHue: Double, saturation: Double = 0.93) {
+            let body = Color(hue: middleHue / 360, saturation: saturation, brightness: 0.83)
+            let light = Color(hue: tipHue / 360, saturation: min(saturation, 0.78), brightness: 0.98)
+            // The far glow fades to an opaque ink color underneath the two brighter ones.
+            tail = Gradient(colors: Self.falloff.map {
+                Color(hue: tailHue / 360, saturation: 0.86, brightness: 0.032 + 0.54 * $0)
+            })
+            middle = Gradient(colors: Self.falloff.map { body.opacity($0) })
+            tip = Gradient(colors: Self.falloff.map { light.opacity($0) })
+        }
+    }
+
+    static let spectra = [
+        Spectrum(252, 224, 171), // Cobalt and mint
+        Spectrum(271, 338, 34),  // Raspberry and apricot
+        Spectrum(228, 276, 323), // Violet and pink
+        Spectrum(277, 205, 166, saturation: 0.68), // Ocean blue and seafoam
+        Spectrum(338, 12, 46),   // Vermilion and amber
+        Spectrum(316, 241, 195), // Ultramarine and ice blue
+        Spectrum(15, 326, 280),  // Magenta and lilac
+        Spectrum(212, 181, 75, saturation: 0.69)  // Aqua and citron
+    ]
+
+    let spectrumIndex: Int
+    let start: UnitPoint
+    private let middle: UnitPoint
+    private let tip: UnitPoint
+
+    init(projectID: String) {
+        let seed = DefaultAvatarGradientStyle.stableHash(projectID)
+        spectrumIndex = Int(seed % UInt64(Self.spectra.count))
+        let right = seed & 0x100 != 0
+        let top = seed & 0x200 != 0
+        let offset = CGFloat((seed >> 10) & 7) / 7
+        func point(_ x: CGFloat, _ y: CGFloat) -> UnitPoint {
+            UnitPoint(x: right ? x : 1 - x, y: top ? y : 1 - y)
+        }
+        start = point(0.21, 0.80)
+        middle = point(0.51 + 0.075 * offset, 0.20 - 0.035 * offset)
+        tip = point(0.675 + 0.08 * offset, 0.11 + 0.05 * offset)
+    }
+
+    func background(size: CGFloat) -> some View {
+        let colors = Self.spectra[spectrumIndex]
+        return Circle()
+            .fill(RadialGradient(gradient: colors.tail, center: start, startRadius: 0, endRadius: size * 0.50))
+            .fill(RadialGradient(gradient: colors.middle, center: middle, startRadius: 0, endRadius: size * 0.39))
+            .fill(RadialGradient(gradient: colors.tip, center: tip, startRadius: 0, endRadius: size * 0.34))
+    }
+}
+
+@MainActor
+@Observable
+private final class ProjectXingkai {
+    static let shared = ProjectXingkai()
+    private static let name = "STXingkaiSC-Bold"
+    private(set) var face: CTFont?
+
+    private static func installedFace() -> CTFont? {
+        let font = CTFontCreateWithName(name as CFString, 16, nil)
+        return CTFontCopyPostScriptName(font) as String == name ? font : nil
+    }
+
+    private init() {
+        face = Self.installedFace()
+        guard face == nil else { return }
+        // One system request for the entire list. Only rows using Chinese initials observe it.
+        let descriptor = CTFontDescriptorCreateWithNameAndSize(Self.name as CFString, 16)
+        CTFontDescriptorMatchFontDescriptorsWithProgressHandler([descriptor] as CFArray, nil) { @Sendable state, _ in
+            if state == .didFinish {
+                Task { @MainActor in ProjectXingkai.shared.face = ProjectXingkai.installedFace() }
+            }
+            return true
+        }
+    }
+}
+
+@MainActor
+enum ProjectAvatarLettering {
+    // Load once on first use, without registering the font for other parts of the app.
+    static let monoton: CTFontDescriptor? = {
+        guard let url = Bundle.module.url(forResource: "Monoton-Regular", withExtension: "ttf",
+                                          subdirectory: "Monoton") else { return nil }
+        return (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor])?.first
+    }()
+
+    static func font(for initials: String, size: CGFloat) -> Font {
+        if initials.utf8.allSatisfy({ $0 < 128 }), let monoton {
+            let pointSize = max(10, size * (initials.utf8.count == 1 ? 0.48 : 0.41))
+            return Font(CTFontCreateWithFontDescriptor(monoton, pointSize, nil))
+        }
+        if initials.unicodeScalars.contains(where: { $0.properties.isIdeographic }),
+           let face = ProjectXingkai.shared.face {
+            return Font(CTFontCreateCopyWithAttributes(face, max(8, size * 0.39), nil, nil))
+        }
+        return .system(size: max(8, size * 0.35), weight: .medium)
+    }
+}
+
+/// Callers supply the image leaf. All platforms share the generated project mark.
 public struct ObjectiveAvatarView<Picture: View>: View {
     public let objectiveID: String
     public let name: String
     public let size: CGFloat
     private let picture: Picture?
+    private let style: ObjectiveAvatarStyle
 
-    /// `picture` is nil when the objective has no custom avatar; the shared
-    /// gradient + initials fallback then renders identically on both platforms.
-    public init(objectiveID: String, name: String, size: CGFloat, picture: Picture?) {
+    public init(objectiveID: String, name: String, size: CGFloat, picture: Picture?,
+                style: ObjectiveAvatarStyle = .project) {
         self.objectiveID = objectiveID
         self.name = name
         self.size = size
         self.picture = picture
+        self.style = style
     }
 
     public var body: some View {
+        switch style {
+        case .project where picture == nil: projectCircle
+        case .appIcon, .project: appIcon
+        case .projectCircle: projectCircle
+        }
+    }
+
+    @ViewBuilder private var projectCircle: some View {
+        if let picture {
+            // Fit even the corners of a square logo inside the circle.
+            picture.frame(width: size * 0.70, height: size * 0.70)
+                .frame(width: size, height: size)
+                .background(Color.secondary.opacity(0.14), in: Circle())
+        } else {
+            let initials = DefaultAvatarInitials.make(from: name, fallback: "?")
+            Text(initials)
+                .font(ProjectAvatarLettering.font(for: initials, size: size))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, size * 0.12)
+                .frame(width: size, height: size)
+                .background { ProjectAvatarPattern(projectID: objectiveID).background(size: size) }
+        }
+    }
+
+    private var appIcon: some View {
         let displaySize = ObjectiveAvatarGeometry.displaySize(for: size)
-        ZStack {
+        return ZStack {
             if let picture {
                 picture
             } else {
@@ -219,7 +366,7 @@ public struct ObjectiveAvatarView<Picture: View>: View {
 }
 
 extension ObjectiveAvatarView where Picture == EmptyView {
-    public init(objectiveID: String, name: String, size: CGFloat) {
-        self.init(objectiveID: objectiveID, name: name, size: size, picture: nil)
+    public init(objectiveID: String, name: String, size: CGFloat, style: ObjectiveAvatarStyle = .project) {
+        self.init(objectiveID: objectiveID, name: name, size: size, picture: nil, style: style)
     }
 }

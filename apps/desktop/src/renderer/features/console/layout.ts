@@ -10,9 +10,9 @@ export function column(value: number, min: number, max: number) {
   return Math.round(Math.min(max, Math.max(min, value)))
 }
 // MainWindowMinimumSizePolicy and ConsoleSplitController on macOS.
-export const sidebar = { min: 189, initial: 284, max: 900 }
+export const sidebar = { min: 312, initial: 352, max: 900 }
 export function sidebarLimit(width: number) {
-  return Math.max(0, Math.min(sidebar.max, width - 64 - 360))
+  return width < sidebar.min + 360 ? 0 : Math.min(sidebar.max, width - 360)
 }
 export function fit(preferred: number, width: number) {
   return column(preferred, sidebar.min, sidebarLimit(width))

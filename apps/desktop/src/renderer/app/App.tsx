@@ -1,24 +1,22 @@
 import { useEffect, useState } from 'react'
-import { RailIcon } from '../ui/SidebarIcons'
+import { Lights } from '../ui/common'
+import { SidebarLayout, pages, type Tab } from './Sidebar'
+import { DeviceProvider } from '../features/console/Devices'
+import { AccountProvider } from '../features/settings/Account'
 import type { Boot, Theme } from '../../bridge/api'
-import { cn, IconButton, Lights } from '../ui/common'
 import { Workbench, type Navigation } from '../features/console/Workbench'
 import { clearDrafts } from '../features/conversation/Composer'
 import { Conversation } from '../features/conversation/Conversation'
 import { Manage } from '../features/management/Manage'
 import { Settings } from '../features/settings/Settings'
 
-const pages = [
-  ['console','工作台'], ['automations','自动化'], ['worktrees','Worktree'],
-  ['resources','资源管理'], ['settings','设置']
-] as const
-type Tab = typeof pages[number][0]
 const api = window.desktop
 function savedTheme(): Theme {
   const t = localStorage.getItem('appearance')
   return t === 'light' || t === 'dark' ? t : 'system'
 }
 export function App({ initial }: { initial: Boot }) {
+  const [accountRequest, request] = useState(0)
   const [host, setHost] = useState(initial.host)
   const [current, select] = useState<Tab>('console')
   const [mounted, visit] = useState<Set<Tab>>(new Set(['console']))
@@ -30,11 +28,14 @@ export function App({ initial }: { initial: Boot }) {
     showLabels(on)
   }
   const { floating } = initial
+  const [online, setOnline] = useState(true)
   const [label, updateLabel] = useState(initial.label)
   function show(tab: Tab) {
     select(tab)
     visit(prev => prev.has(tab) ? prev : new Set([...prev, tab]))
   }
+  function account() { show('settings'); request(v => v + 1) }
+  function archive() { show('console'); go({ archive: true, token: performance.now() }) }
   function thread(id?: string) {
     show('console')
     go({ id, query: !id, token: performance.now() })
@@ -43,6 +44,7 @@ export function App({ initial }: { initial: Boot }) {
     if (e.kind === 'host') {
       clearDrafts(); setHost(e.host); go(undefined); visit(new Set(['console'])); select('console')
     }
+    if (e.kind === 'availability' && floating) setOnline(e.online)
     if (e.kind === 'renamed' && e.id === floating) updateLabel(old => old && { ...old, title: e.title })
     if (e.kind === 'theme') setTheme(e.theme)
   }), [])
@@ -61,23 +63,24 @@ export function App({ initial }: { initial: Boot }) {
     document.addEventListener('keydown', shortcut)
     return () => document.removeEventListener('keydown', shortcut)
   }, [floating])
+  if (floating && !online) return <div className="floating">
+    <header className="thread-top">{initial.platform !== 'win32' && <Lights/>}</header>
+    <div className="empty" role="status"><h2>设备已离线</h2><p>草稿已保留，请在工作台刷新设备。</p></div>
+  </div>
   if (floating && label) return <div className="floating">
-    <Conversation item={{ id: floating, title: label.title }} project={label.project}
+    <Conversation item={{ id: floating, title: label.title, deviceName: host.demo ? undefined : host.name }} project={label.project}
       scope={host.scope} demo={host.demo} floating/>
   </div>
-  return <div className="shell">
-    <nav className={cn("rail", labels && "labeled")} aria-label="主导航"><Lights/>
-      {pages.map(([key, name]) =>
-        <IconButton key={key} label={name} aria-current={current === key ? 'page' : undefined}
-          className={cn('nav-button', current === key && 'selected')} onClick={() => show(key)}><RailIcon tab={key}/>{labels && <span>{name}</span>}</IconButton>)}
-    </nav>
+  return <AccountProvider><SidebarLayout {...{ current, show, labels }} platform={initial.platform}>
+    <DeviceProvider key={host.scope} scope={host.scope}>
     <div className="manage-notices"/>
     <div className="pages" key={host.scope}>
       {pages.map(([key]) => mounted.has(key) && <div className="page" key={key} hidden={current !== key}>
-        {key === 'console' ? <Workbench host={host} navigation={nav}/> :
-          key === 'settings' ? <Settings labels={labels} changeLabels={changeLabels} host={host} theme={theme} change={setTheme}/> :
+        {key === 'console' ? <Workbench host={host} navigation={nav} account={account}/> :
+          key === 'settings' ? <Settings accountRequest={accountRequest} archive={archive} labels={labels} changeLabels={changeLabels} host={host} theme={theme} change={setTheme}/> :
           <Manage host={host} type={key} open={thread}/>}
       </div>)}
     </div>
-  </div>
+    </DeviceProvider>
+  </SidebarLayout></AccountProvider>
 }

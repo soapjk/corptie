@@ -281,6 +281,8 @@ private struct PendingGitOperationAction: Identifiable {
 
 struct WorktreeManagementView: View {
     private let router = AppTabRouter.shared
+    private let directory = AppStateStore.shared.deviceProjects
+    @State private var coverage = AppStateStore.shared.deviceProjects.coverage
     @ObservedObject private var language = AppLanguageController.shared
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient = BackendClient.shared
@@ -336,11 +338,16 @@ struct WorktreeManagementView: View {
         Button { Task { await client.loadRepositories(forceSelectedReload: true) } } label: {
             Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
         }.buttonStyle(.corptieInline).help(L10n("Refresh")).accessibilityLabel(L10n("Refresh"))
+            .disabled(!coverage.local)
     }
 
     var body: some View {
         GeometryReader { geometry in
-            pageColumns
+            VStack(spacing: 0) {
+                DesktopLocalInventoryNotice(coverage: coverage, title: L10n("Worktree 管理"))
+                if coverage.local { pageColumns }
+            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onChange(of: geometry.size.width, initial: true) { _, width in
                     let next = layoutMode.resized(to: width - 2)
                     if next != layoutMode { layoutMode = next }
@@ -350,10 +357,12 @@ struct WorktreeManagementView: View {
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
         .mainWindowPageHeader {
             MainWindowPageHeader(
-                title: client.repositories.first(where: { $0.id == client.selection.repositoryId })?.name ?? AppTab.worktrees.title
+                title: coverage.local ? client.repositories.first(where: { $0.id == client.selection.repositoryId })?.name
+                    ?? AppTab.worktrees.title : AppTab.worktrees.title
             ) {
                 Button(action: openRepositories) { Image(systemName: "chevron.down").frame(width: 26, height: 26) }
                     .buttonStyle(.corptieInline)
+                    .disabled(!coverage.local)
                     .accessibilityLabel(L10n("Repositories"))
                     .accessibilityIdentifier("worktree.show-repositories")
                 if sharedSidebar.collapsed { refreshRepositoriesButton }
@@ -361,8 +370,12 @@ struct WorktreeManagementView: View {
         }
         .mainSidebar(.worktrees, configuration: MainSidebarConfiguration(
             placeholder: L10n("Search repositories"), identifier: "worktree.repository.search",
-            text: $repositoryQuery, tools: AnyView(refreshRepositoriesButton)
+            text: $repositoryQuery, tools: AnyView(refreshRepositoriesButton),
+            deviceFilter: AnyView(ConsoleDeviceFilter(directory: directory, loadProjects: false))
         )) { repositoryColumn }
+        .onReceive(directory.coverageUpdates) { next in
+            if next != coverage { coverage = next }
+        }
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
@@ -431,6 +444,7 @@ struct WorktreeManagementView: View {
             OperationNotificationManager.shared.visibleJobID = id
         }
         .task(id: worktreeReloadTrigger) {
+            guard coverage.local else { return }
             guard isBackendOnline else {
                 client.dismissError()
                 return
@@ -601,7 +615,7 @@ struct WorktreeManagementView: View {
         }
         .environment(\.locale, language.locale)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let error = client.errorMessage {
+            if coverage.local, let error = client.errorMessage {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Label(L10n("Worktree operation failed"), systemImage: "exclamationmark.triangle.fill")
@@ -680,20 +694,22 @@ struct WorktreeManagementView: View {
     }
 
     private var worktreeReloadTrigger: String {
-        "\(isBackendOnline):\(sidebarState.isSelected)"
+        "\(isBackendOnline):\(sidebarState.isSelected):\(coverage.local)"
     }
 
     private var worktreeNavigationTrigger: WorktreeNavigationTaskTrigger {
         WorktreeNavigationTaskTrigger(
             requestId: pendingNavigationID,
             isBackendOnline: isBackendOnline,
-            isTabSelected: sidebarState.isSelected
+            isTabSelected: sidebarState.isSelected && coverage.local
         )
     }
 
     private var repositoryColumn: some View {
         VStack(spacing: 0) {
-            if client.repositories.isEmpty && client.isLoading {
+            if !coverage.local {
+                Text(L10n("所选设备不支持仓库管理")).font(.callout).foregroundStyle(.secondary).padding()
+            } else if client.repositories.isEmpty && client.isLoading {
                 ProgressView(L10n("Loading repositories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if client.repositories.isEmpty && client.errorMessage != nil {
                 ContentUnavailableView {

@@ -16,6 +16,11 @@ function subscribe(fn: () => void) {
   return () => { listeners.delete(fn) }
 }
 export function clearDrafts() { drafts.clear() }
+// Seed only a newly acknowledged, device-scoped session in this renderer.
+// Opening a session never sends its draft or overwrites an existing one.
+export function seedDraft(key: string, text: string) {
+  if (text.trim() && !drafts.has(key)) save(key, { ...empty, text })
+}
 function save(key: string, value: Draft) {
   if (value.text || value.files.length || value.request || value.mentions.length || value.voice || value.runAt != null)
     drafts.set(key, value)
@@ -44,11 +49,11 @@ function Thumbnail({ file }: { file: File }) {
   return <img alt={file.name} src={url}/>
 }
 
-export function Composer({ ref, feed, quick, demo, scope, sent, projects, sessions }: {
-  ref: Ref<Insert>; feed: Feed; quick: string[]; demo: boolean; scope: string; sent: () => void
+export function Composer({ ref, feed, quick, demo, sent, projects, sessions }: {
+  ref: Ref<Insert>; feed: Feed; quick: string[]; demo: boolean; sent: () => void
   projects: Project[]; sessions: Session[]
 }) {
-  const key = scope + '/' + feed.sessionId
+  const key = feed.sessionId
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const draft = useSyncExternalStore(subscribe, () => drafts.get(key) ?? empty)

@@ -71,6 +71,8 @@ private struct AutomationTarget: Equatable {
 
 struct AutomationsView: View {
     private let router = AppTabRouter.shared
+    private let directory = AppStateStore.shared.deviceProjects
+    @State private var coverage = AppStateStore.shared.deviceProjects.coverage
     @ObservedObject private var sharedSidebar = MainSidebar.shared
     @EnvironmentObject private var sidebarState: TabSidebarState
     private let backendClient = BackendClient.shared
@@ -86,7 +88,7 @@ struct AutomationsView: View {
     @AppStorage("ui.automations.cards", store: CorptieAppEnvironment.userDefaults) private var showsCards = false
 
     private func tasks(in category: AutomationCategory) -> [ScheduledSessionTask] {
-        scheduling.categoryItems[category] ?? []
+        coverage.local ? (scheduling.categoryItems[category] ?? []) : []
     }
 
     private func updateVisibleAutomations() {
@@ -97,10 +99,11 @@ struct AutomationsView: View {
     }
 
     private func updateTargets() {
+        guard coverage.local else { return }
         var next: [String: AutomationTarget] = [:]
         // AppStateStore already caches its stable Session order. Preserve the
         // existing first matching active Session when aliases overlap.
-        for session in backendClient.sessions {
+        for session in backendClient.sessions where !ClientWorkspaceScope.isScoped(session.id) {
             let key = session.external?.logicalSessionId ?? session.id
             if next[key] == nil { next[key] = AutomationTarget(sessionID: session.id, title: session.title) }
         }
@@ -130,7 +133,8 @@ struct AutomationsView: View {
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 120)
                     }.padding(.horizontal, 16).padding(.bottom, 12)
                     Divider()
-                    content
+                    DesktopLocalInventoryNotice(coverage: coverage, title: L10n("自动化任务"))
+                    if coverage.local { content }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(WorkbenchStyle.canvas)
@@ -139,10 +143,11 @@ struct AutomationsView: View {
         .mainWindowPageHeader { pageHeader }
         .mainSidebar(.automations, configuration: MainSidebarConfiguration(
             placeholder: L10n("搜索自动化名称、消息或会话"), identifier: "automations.search", text: $searchText,
-            primary: AnyView(createButton), tools: AnyView(refreshButton)
+            primary: AnyView(createButton), tools: AnyView(refreshButton),
+            deviceFilter: AnyView(ConsoleDeviceFilter(directory: directory, loadProjects: false))
         )) { categoryList }
         .safeAreaInset(edge: .bottom) {
-            if let error = scheduling.automationsError {
+            if coverage.local, let error = scheduling.automationsError {
                 HStack {
                     Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled)
                     Spacer()
@@ -151,8 +156,16 @@ struct AutomationsView: View {
                 }.font(WorkbenchTypography.font(for: .help)).padding(12).background(WorkbenchStyle.canvas)
             }
         }
-        .task(id: sidebarState.isSelected) {
-            if sidebarState.isSelected { await scheduling.loadAutomations() }
+        .onReceive(directory.coverageUpdates) { next in
+            guard coverage != next else { return }
+            let returningToLocal = !coverage.local && next.local
+            coverage = next
+            if returningToLocal { updateTargets() }
+            updateVisibleAutomations()
+            focusPendingAutomation()
+        }
+        .task(id: sidebarState.isSelected && coverage.local) {
+            if sidebarState.isSelected && coverage.local { await scheduling.loadAutomations() }
         }
         .onChange(of: scheduling.overviewRevision, initial: true) { _, _ in
             updateVisibleAutomations()
@@ -205,7 +218,7 @@ struct AutomationsView: View {
             systemImage: AutomationCategory.all.symbol
         ) {
             if sharedSidebar.collapsed { createButton }
-            if scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
+            if coverage.local && scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
             if sharedSidebar.collapsed { refreshButton }
         }
     }
@@ -215,6 +228,7 @@ struct AutomationsView: View {
             Label(L10n("创建自动化"), systemImage: "plus").labelStyle(.iconOnly)
         }
             .buttonStyle(.corptieAction)
+            .disabled(!coverage.local)
             .conversationCard(isPresented: $showsCreationHelp) {
                 creationHelpPopover
             }
@@ -230,6 +244,7 @@ struct AutomationsView: View {
                 .frame(width: 28, height: 28)
         }
         .buttonStyle(.corptieInline)
+        .disabled(!coverage.local)
         .help(L10n("Refresh"))
         .accessibilityIdentifier("automations.refresh")
     }
@@ -308,7 +323,7 @@ struct AutomationsView: View {
     }
 
     private func focusPendingAutomation() {
-        guard let id = router.pendingAutomationId,
+        guard coverage.local, let id = router.pendingAutomationId,
               scheduling.automations.contains(where: { $0.id == id }) else { return }
         category = tasks(in: .history).contains(where: { $0.id == id }) ? .history : .all
         searchText = ""

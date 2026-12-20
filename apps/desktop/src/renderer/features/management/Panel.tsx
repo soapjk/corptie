@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { CircleCheck, CircleAlert, RefreshCw, X } from 'lucide-react'
+import { Popover } from '@base-ui/react/popover'
+import { ChevronDown, CircleCheck, CircleAlert, RefreshCw, X } from 'lucide-react'
 import type { Listing } from '../../../bridge/api'
 import { cn, explain, IconButton, Modal, Status, useLoad } from '../../ui/common'
-import { Split } from '../console/Split'
+import { Boundary, useSidebar } from '../../app/Sidebar'
+import { DeviceSelector, useDevices } from '../console/Devices'
 
 const labels: Record<string,string> = { active: '启用中', ready: '就绪', available: '可用', disabled: '未启用',
   unavailable: '不可用', failed: '执行失败', running: '执行中', completed: '已完成', error: '异常', cancelled: '已取消',
@@ -14,20 +16,36 @@ export function label(status?: string) { return status ? labels[status] ?? statu
 export function date(value?: string) {
   return value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
 }
-export function Panel({ name, navigation, children }: { name: string; navigation: ReactNode; children: ReactNode }) {
-  const [width, setWidth] = useState(() => Math.max(216, Math.min(276, Math.round(innerWidth * .225))))
-  return <div className="manage" style={{ gridTemplateColumns: width + 'px 0 minmax(0,1fr)' }}>
-    <aside hidden={!width}>{navigation}</aside>
-    <div className={cn('boundary', !width && 'folded')}>
-      <Split name={name + '侧栏'} min={204} max={330} width={width} change={setWidth}/>
+export function Panel({ name, refresh, tools, navigation, children }: {
+  name: string; refresh?: () => void; tools?: ReactNode; navigation: ReactNode; children: ReactNode
+}) {
+  const { folded } = useSidebar()
+  const { direct, remote } = useDevices()
+  const [open, show] = useState(false)
+  const scoped = name !== '设置'
+  const category = name === '设置' ? '分类' : name === 'Worktree' ? '仓库' : name === '自动化' ? '计划' : '资源'
+  const label = name === '设置' ? '设置分类' : '选择' + category
+  const notice = scoped && direct && remote && <p className="device-notice">{name}仅支持直连主机，未列出共享设备。</p>
+  const header = <header className={folded ? 'compact-tools' : 'panel-tools'}>
+    {folded ? <Popover.Root open={open} onOpenChange={show}>
+      <Popover.Trigger className="category-trigger" aria-label={label}>{category}<ChevronDown size={13}/></Popover.Trigger>
+      <Popover.Portal><Popover.Positioner sideOffset={6} align="start" className="toolbar-layer">
+        <Popover.Popup className="toolbar-popup panel-picker" aria-label={label}
+          onClick={e => { if ((e.target as Element).closest('.nav-row')) show(false) }}>
+          {navigation}
+        </Popover.Popup>
+      </Popover.Positioner></Popover.Portal>
+    </Popover.Root> : <h2>{name}</h2>}
+    {scoped && <DeviceSelector/>}
+    <div className="manage-actions">{tools}
+      {refresh && <IconButton label="刷新" onClick={refresh}><RefreshCw size={15}/></IconButton>}
     </div>
-    <main>{children}</main>
+  </header>
+  return <div className="manage">
+    {folded ? header : <aside>{header}{notice}{navigation}</aside>}
+    <Boundary name={name + '侧栏'}/>
+    <main>{folded && notice}{children}</main>
   </div>
-}
-export function Header({ title, refresh, children }: { title: string; refresh?: () => void; children?: ReactNode }) {
-  return <header><h2>{title}</h2><div className="manage-actions">{children}
-    {refresh && <IconButton label="刷新" onClick={refresh}><RefreshCw size={15}/></IconButton>}
-  </div></header>
 }
 export function Confirm({ title, confirm, close, children }: { title: string; confirm: () => void; close: () => void; children: ReactNode }) {
   return <Modal label={title} close={close}>

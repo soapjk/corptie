@@ -3,25 +3,112 @@ import UIKit
 
 final class ConversationNavigationTests: XCTestCase {
     @MainActor
-    func testPhoneWorkbenchExposesLayoutAndSortTogetherAboveTheTabBar() throws {
+    func testPhoneAccountReturnsToWorkbenchAndSettingsHasItsOwnRoute() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        guard app.buttons["project-outline-create"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("Requires a paired workspace")
+        }
+        let account = app.buttons["workbench-account"]
+        XCTAssertTrue(account.isHittable)
+        XCTAssertGreaterThanOrEqual(account.frame.height, 44)
+        XCTAssertFalse(account.label.isEmpty)
+        XCTAssertFalse(account.label.hasPrefix("工作台，"))
+        app.buttons["project-outline-search"].tap()
+        let field = app.textFields["搜索项目和会话"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.typeText("meeting")
+        account.tap()
+        let title = app.navigationBars["我的账号"]
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        title.buttons.firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertEqual(field.value as? String, "meeting")
+        app.buttons["关闭搜索"].tap()
+        let settings = app.buttons["tab-5"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 3))
+        settings.tap()
+        let row = app.descendants(matching: .any)["settings.account"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 3))
+        title.buttons.firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["settings.tab.devices"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testPhoneDeviceButtonIsOutsideConfiguredTabsAndKeepsSelection() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        guard app.buttons["project-outline-create"].waitForExistence(timeout: 10) else {
+            throw XCTSkip("Requires a paired workspace")
+        }
+        let bar = app.tabBars["phone-tab-bar"]
+        let selector = app.descendants(matching: .any)["phone-device-selector"].firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        XCTAssertTrue(selector.isHittable)
+        XCTAssertTrue((2...5).contains(bar.buttons.count))
+        XCTAssertLessThanOrEqual(bar.frame.maxX, selector.frame.minX)
+        XCTAssertEqual(bar.frame.midY, selector.frame.midY, accuracy: 2)
+        XCTAssertFalse(bar.descendants(matching: .any)["phone-device-selector"].firstMatch.exists)
+        let outline = app.scrollViews["project-outline-scroll"]
+        XCTAssertTrue(outline.waitForExistence(timeout: 3))
+        XCTAssertGreaterThanOrEqual(outline.frame.maxY, max(bar.frame.maxY, selector.frame.maxY))
+        let resume = app.buttons["project-outline-resume"]
+        if resume.exists {
+            XCTAssertTrue(resume.isHittable)
+            XCTAssertLessThanOrEqual(resume.frame.maxY, min(bar.frame.minY, selector.frame.minY))
+        }
+        let workbench = bar.buttons["tab-0"]
+        XCTAssertTrue(workbench.isSelected)
+        selector.tap()
+        XCTAssertTrue(workbench.isSelected)
+    }
+
+    @MainActor
+    func testPhoneWorkbenchOpensLayoutAndSortFromMoreMenu() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
         let app = XCUIApplication()
         app.launch()
         let create = app.buttons["project-outline-create"]
         guard create.waitForExistence(timeout: 10) else { throw XCTSkip("Requires a paired workspace") }
+        let more = app.buttons["project-outline-more"]
         let options = app.buttons["project-outline-view"]
-        XCTAssertTrue(options.isHittable)
-        XCTAssertGreaterThan(options.frame.minY, create.frame.maxY)
-        let tabs = app.tabBars.firstMatch
-        XCTAssertTrue(tabs.exists)
-        XCTAssertLessThanOrEqual(options.frame.maxY, tabs.frame.minY + 1)
+        XCTAssertTrue(app.tabBars.firstMatch.exists)
+        XCTAssertFalse(options.exists)
+        XCTAssertTrue(more.isHittable)
+        more.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 3))
         options.tap()
         for label in ["项目分组", "平铺卡片", "紧凑列表", "默认顺序", "消息时间", "名称"] {
             XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 3), label)
         }
         app.buttons["完成"].tap()
-        XCTAssertTrue(options.waitForExistence(timeout: 3))
+        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        XCTAssertFalse(options.exists)
     }
+    @MainActor
+    func testPhoneProjectHeaderKeepsCreationInLongPressMenu() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        let app = XCUIApplication()
+        app.launch()
+        let header = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "project-header-")).firstMatch
+        guard header.waitForExistence(timeout: 10), header.isHittable else {
+            throw XCTSkip("Requires a paired iPhone showing a project group")
+        }
+        XCTAssertTrue(app.buttons["project-outline-create"].isHittable)
+        let perProject = NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "在", "新建任务会话")
+        XCTAssertFalse(app.buttons.matching(perProject).firstMatch.exists)
+        let menuItem = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "新建会话", "project-outline-create")).firstMatch
+        XCTAssertFalse(menuItem.exists)
+        header.press(forDuration: 0.8)
+        XCTAssertTrue(menuItem.waitForExistence(timeout: 3))
+    }
+
     @MainActor
     func testOutlinePlusOpensCreationComposerDirectly() throws {
         let app = XCUIApplication()

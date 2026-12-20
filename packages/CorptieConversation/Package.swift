@@ -18,7 +18,7 @@ let package = Package(
             .product(name: "Nuke", package: "Nuke"),
             .product(name: "Markdown", package: "swift-markdown"),
             .product(name: "SwiftMath", package: "SwiftMath")
-        ], resources: [.copy("Resources/DetailWeb"), .process("Resources/Localization")]),
+        ], resources: [.copy("Resources/DetailWeb"), .process("Resources/Localization"), .copy("Resources/Monoton")]),
         .testTarget(name: "CorptieConversationTests", dependencies: ["CorptieConversation"])
     ]
 )

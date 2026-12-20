@@ -24,6 +24,27 @@ private actor RemoteRequests {
             (Data(value.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
         }
         if denied { return try json(#"{"code":"HOST_ACCESS_DENIED"}"#, status: 403) }
+        if path == "/client/v1/search" {
+            XCTAssertTrue(url.query?.contains("projectId=p") == true)
+            XCTAssertFalse(url.query?.contains("workspace") == true)
+            return try json("""
+            {"schemaVersion":1,"query":"Chat","indexState":"ready","items":[
+              {"id":"session:b","kind":"session","resourceId":"b","sessionId":"b","projectId":"p","title":"Project Chat",
+               "snippet":"","createdAt":"now","archived":false}
+            ]}
+            """)
+        }
+        if path == "/client/v1/sessions", url.query?.contains("archived=true") == true {
+            return try json("""
+            {"schemaVersion":1,"items":[
+              {"id":"archived","title":"Archived","sessionKind":"worker","taskId":"task:1","projectId":"p",
+               "archived":true,"executionStatus":"complete","updatedAt":"now"},
+              {"id":"active","title":"Active","sessionKind":"assistantChat","executionStatus":"complete","updatedAt":"now"},
+              {"id":"shadow","title":"Hidden","sessionKind":"worker","sessionPurpose":"coordinationShadow",
+               "archived":true,"executionStatus":"complete","updatedAt":"now"}
+            ],"hasMore":false}
+            """)
+        }
         if path == "/client/v1/sessions" {
             return try json("""
             {"schemaVersion":1,"items":[
@@ -148,9 +169,9 @@ private actor RemoteRequests {
 }
 
 final class RemoteProjectFlowTests: XCTestCase {
-    func testDeviceFilterSupportsMultipleHostsAndNeverHidesEverything() {
-        var filter = SidebarDeviceSelection()
-        let local = SidebarDeviceSelection.local
+    @MainActor func testDeviceFilterSupportsMultipleHostsAndNeverHidesEverything() {
+        var filter = DeviceScopeSelection()
+        let local = DesktopProjectDirectory.localID
         let available: Set<String> = [local, "a", "b"]
         XCTAssertTrue(filter.includes(local))
         filter.select(["a", "b"], available: available)
@@ -160,9 +181,106 @@ final class RemoteProjectFlowTests: XCTestCase {
         filter.select(filter.ids, available: [local, "a"])
         XCTAssertEqual(filter.ids, ["a"])
         filter.select(filter.ids, available: [local, "b"])
-        XCTAssertEqual(filter.ids, [local])
+        XCTAssertNil(filter.ids)
         filter.select(available, available: available)
         XCTAssertNil(filter.ids)
+    }
+
+    @MainActor func testDeviceScopePersistsAndRequiresAuthoritativeRemovalWithoutOpeningSSH() async throws {
+        let suite = "RemoteProjectFlowTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = ProjectDevice.configured(.init(connectionId: "ssh:one", label: "Build", hostIdentity: "A", hostAlias: "one"))
+        let other = ProjectDevice.configured(.init(connectionId: "ssh:two", label: "Build", hostIdentity: "B", hostAlias: "two"))
+        let first = AppStateStore(deviceDefaults: defaults).deviceProjects
+        await first.discover { [host, other] }
+        first.selectDevices([host.id])
+        await Task.yield()
+        await first.load(host.id)
+        XCTAssertNil(first.pages[host.id])
+        XCTAssertNil(first.connection(to: host))
+        XCTAssertFalse(first.allowsCreation(in: nil))
+        XCTAssertEqual(first.coverage, .init(local: false, remote: true))
+
+        let directory = AppStateStore(deviceDefaults: defaults).deviceProjects
+        XCTAssertEqual(directory.selection.ids, [host.id])
+        await directory.discover { throw URLError(.notConnectedToInternet) }
+        XCTAssertNotNil(directory.discoveryError)
+        XCTAssertEqual(directory.selection.ids, [host.id])
+        XCTAssertFalse(directory.includesLocal)
+        directory.selectDevices([host.id, DesktopProjectDirectory.localID])
+        XCTAssertEqual(DesktopProjectDirectory(defaults: defaults).selection.ids, [host.id, DesktopProjectDirectory.localID])
+        directory.selectDevices([host.id])
+        await directory.discover {
+            XCTAssertEqual(directory.selection.ids, [host.id])
+            return [host, other]
+        }
+        XCTAssertNil(directory.discoveryError)
+        XCTAssertEqual(directory.visibleHosts.map(\.id), [host.id])
+        XCTAssertTrue(directory.includesDevice(host))
+        XCTAssertFalse(directory.includesDevice(other))
+        let previous = directory.revision
+        await directory.discover(refresh: false) { XCTFail("Repeated tab discovery"); return [] }
+        directory.selectDevices([host.id])
+        XCTAssertEqual(directory.revision, previous)
+        await directory.discover { [other] }
+        XCTAssertNil(directory.selection.ids)
+        XCTAssertEqual(directory.coverage, .init(local: true, remote: true))
+        XCTAssertNil(DesktopProjectDirectory(defaults: defaults).selection.ids)
+        directory.selectDevices([DesktopProjectDirectory.localID])
+        XCTAssertEqual(directory.coverage, .init(local: true, remote: false))
+        XCTAssertTrue(directory.allowsCreation(in: nil))
+        XCTAssertNil(AppStateStore().deviceProjects.selection.ids)
+    }
+
+    @MainActor func testRemoteSearchAndArchiveUseOnlyTheSelectedWorkspace() async throws {
+        let log = RemoteRequests()
+        let base = BackendTransport(endpoint: try BackendEndpoint(XCTUnwrap(URL(string: "http://127.0.0.1"))),
+            data: { try await log.reply($0) }, bytes: { _ in throw ClientConnectionError.invalidResponse })
+        let store = AppStateStore()
+        let directory = store.deviceProjects
+        let shared = ClientSharedHost(hostId: UUID(), name: "Server", scope: "workspace", principalId: UUID())
+        let host = ProjectDevice.shared(shared)
+        let route = try base.workspaceTransport(to: shared)
+        let scope = try XCTUnwrap(route.workspaceScope)
+        let project = try directory.insert(.init(host: host, transport: route, id: "p", name: "Demo"))
+        directory.selectDevices([host.id], loadProjects: false)
+        XCTAssertTrue(directory.allowsCreation(in: project.id))
+        XCTAssertFalse(directory.allowsCreation(in: "p"))
+        await directory.load(DesktopProjectDirectory.chatsKey(host.id))
+        let query = UnifiedSearchRequest(query: "Chat", scope: "titles", projectID: project.id)
+        let source = try XCTUnwrap(DeviceSearchSource(host: host, route: route, request: query))
+        XCTAssertNil(DeviceSearchSource(host: host, route: route,
+            request: .init(query: "Chat", scope: "titles", projectID: "p")))
+        let other = ClientSharedHost(hostId: shared.id, name: "Server", scope: "workspace", principalId: UUID())
+        XCTAssertNil(DeviceSearchSource(host: .shared(other), route: try base.workspaceTransport(to: other), request: query))
+        let page = try await source.fetch(source.request, nil)
+        let hit = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(directory.searchTarget(hit, on: host), scope.scopedID("logical:project"))
+        let before = store.activeSessions.map(\.id)
+        await directory.load(DesktopProjectDirectory.archiveKey(host.id))
+        XCTAssertEqual(directory.archives[host.id]?.map(\.id), ["archived"])
+        XCTAssertEqual(store.activeSessions.map(\.id), before)
+        XCTAssertTrue(store.state.sessions.isEmpty)
+        let principals = await log.principals
+        XCTAssertEqual(principals, Array(repeating: shared.principalId?.uuidString.lowercased(), count: 3))
+        directory.selectDevices([DesktopProjectDirectory.localID])
+        XCTAssertNil(directory.searchTarget(hit, on: host))
+        XCTAssertFalse(directory.allowsCreation(in: project.id))
+        XCTAssertTrue(try directory.route(for: project.id) === route)
+        directory.selectDevices([host.id], loadProjects: false)
+        let renamed = ClientSharedHost(hostId: shared.id, name: "Renamed", scope: "workspace", principalId: shared.principalId)
+        await directory.discover(loadProjects: false) { [.shared(renamed)] }
+        XCTAssertTrue(directory.includesDevice(host))
+        XCTAssertTrue(try directory.route(for: project.id) === route)
+        await directory.discover(loadProjects: false) { [.shared(other)] }
+        XCTAssertEqual(directory.selection.ids, [host.id])
+        XCTAssertFalse(directory.includesDevice(host))
+        XCTAssertTrue(directory.includesDevice(.shared(other)))
+        XCTAssertNil(directory.connection(to: host))
+        XCTAssertNil(directory.searchTarget(hit, on: host))
+        XCTAssertThrowsError(try directory.route(for: project.id))
+        XCTAssertNil(directory.archives[host.id])
     }
 
     @MainActor func testRemoteChatsKeepTheirDeviceAndSurviveProjectRefresh() async throws {
@@ -195,12 +313,12 @@ final class RemoteProjectFlowTests: XCTestCase {
         }
         XCTAssertNotEqual(ids[0], ids[1])
         XCTAssertEqual(store.activeSessions.count, 6)
-        directory.selectDevices([SidebarDeviceSelection.local, hosts[0].id.uuidString])
+        directory.selectDevices([DesktopProjectDirectory.localID, hosts[0].id.uuidString], loadProjects: false)
         XCTAssertTrue(directory.includes("session:local"))
         XCTAssertTrue(directory.includes(ids[0]))
         XCTAssertFalse(directory.includes(ids[1]))
         XCTAssertNil(directory.deviceName(for: "session:local"))
-        directory.selectDevices([SidebarDeviceSelection.local])
+        directory.selectDevices([DesktopProjectDirectory.localID])
         XCTAssertFalse(directory.includes(ids[0]))
         XCTAssertNotNil(try directory.route(for: ids[0]))
         XCTAssertThrowsError(try directory.route(for: "session:local"))

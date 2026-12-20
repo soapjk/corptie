@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { ArrowDown, ArrowUpRight, ChevronDown, GitBranch, Pin, SquareArrowOutUpRight, WifiOff } from 'lucide-react'
+import { rawID } from '../../../bridge/devices'
 import type { Message, Project, Session } from '../../../bridge/api'
 import { Badge, cn, explain, IconButton, Lights, Status } from '../../ui/common'
 import { docked } from '../console/layout'
@@ -45,16 +46,42 @@ const Timeline = memo(function Timeline({ data, load, jump, atEnd, handle, locat
     className="timeline" increaseViewportBy={180} defaultItemHeight={80}/>
 })
 
-export function Conversation({ item, project, projects, sessions, demo, scope, floating = false, anchor, openFloating, floatingDone }: {
+export const Conversation = memo(function Conversation({ item, project, projects, sessions, demo, scope, floating = false, anchor, openFloating, floatingDone, updateRow }: {
   item: Session; project: Project; projects?: Project[]; sessions?: Session[]; demo: boolean; scope: string; floating?: boolean
   openFloating?: boolean; floatingDone?: (error?: string) => void
+  updateRow?: (id: string, transform: (row: Session) => Session) => void
   anchor?: { session: string; id: string; nonce: number }
 }) {
   const { data, earlier, error, jump, resume, retry, quick } = useFeed(item.id, scope, anchor)
+  const ref = useRef<HTMLDivElement>(null)
   const [atEnd, setEnd] = useState(true)
+  // Only reflect actual turn transitions in the outline. Streaming deltas
+  // keep updating the virtualized timeline without rebuilding the sidebar.
+  const active = data?.live && !data.isolated ? !!data.active : undefined
+  const running = useRef(false)
+  useEffect(() => {
+    if (active === undefined || active === running.current) return
+    running.current = active
+    updateRow?.(item.id, row => active ? { ...row, executionStatus: 'running' } :
+      row.executionStatus === 'running' ? { ...row, executionStatus: 'idle' } : row)
+  }, [active, item.id, updateRow])
+  const through = !floating && data && !data.isolated && atEnd && !anchor ? item.unreadThrough : undefined
+  useEffect(() => {
+    if (!through || !updateRow) return
+    let submitted = false
+    const mark = () => {
+      if (submitted || !document.hasFocus() || !ref.current?.getClientRects().length) return
+      submitted = true
+      void window.desktop.acknowledge(item.id, through).then(() =>
+        updateRow(item.id, row => row.unreadThrough === through ? { ...row, unread: false, unreadThrough: undefined } : row)).catch(() => { submitted = false })
+    }
+    const frame = requestAnimationFrame(mark)
+    window.addEventListener('focus', mark)
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('focus', mark) }
+  }, [through, item.id, updateRow])
   const started = useRef(false)
   const detach = useCallback(async () => {
-    try { await window.desktop.float(item.id, item.title, project.name, project.id); floatingDone?.() }
+    try { await window.desktop.float(item.id, item.title, project.name, rawID(project.id)); floatingDone?.() }
     catch (e) { floatingDone?.(explain(e)) }
   }, [item.id, item.title, project.name, project.id, floatingDone])
   useEffect(() => {
@@ -67,11 +94,10 @@ export function Conversation({ item, project, projects, sessions, demo, scope, f
   const [detail, expand] = useState(false)
   const [dock, setDock] = useState<boolean>()
   const drag = useRef<{ x: number; open: boolean } | null>(null)
-  const ref = useRef<HTMLDivElement>(null)
   const handle = useRef<VirtuosoHandle>(null)
   const composer = useRef<Insert>(null)
   const insert = useCallback<Insert>((text, quote) => composer.current?.(text, quote), [])
-  const location = scope + '/' + item.id
+  const location = item.id
   useLayoutEffect(() => {
     if (!ref.current) return
     const observer = new ResizeObserver(([entry]) => {
@@ -94,10 +120,10 @@ export function Conversation({ item, project, projects, sessions, demo, scope, f
   return <div className={cn('thread', detail && 'details-open', detail && dock && 'docked')} ref={ref}>
     <div className="lane">
       <header className="thread-top">
-        {floating && <Lights/>}
+        {floating && document.documentElement.dataset.platform !== 'win32' && <Lights/>}
         <div className="title-block">
           <h2 className="clip">{item.title}</h2>
-          <div className="crumb"><Badge project={project} small/><span className="clip">{project.name}</span>
+          <div className="crumb">{item.deviceName && <span className="clip">{item.deviceName} · </span>}<Badge project={project} small/><span className="clip">{project.name}</span>
             {!floating && project.maintenanceBranch && <><GitBranch size={11}/>{project.maintenanceBranch}</>}</div>
         </div>
         <div className="thread-actions">
@@ -112,9 +138,10 @@ export function Conversation({ item, project, projects, sessions, demo, scope, f
         <div className="history">
           {!data.items.length ? <div className="empty"><Badge project={project}/><h2>开始对话</h2><span>在下方输入第一条消息</span></div> :
             <Timeline key={data.isolated ? 'result-' + jump : 'latest'} data={data} load={earlier} jump={jump} location={location} insert={insert} atEnd={setEnd} handle={handle}/>}
-          {(!atEnd || data.isolated) && <button className="jump" onClick={latest}><ArrowDown size={14}/>{data.isolated ? '返回最新会话' : '回到底部'}</button>}
+          {data.isolated ? <button className="jump" onClick={latest}><ArrowDown size={14}/>返回最新会话</button> :
+            !atEnd && <IconButton className="jump jump-icon" label="回到底部" onClick={latest}><ArrowDown size={14}/></IconButton>}
         </div>
-        <Composer ref={composer} projects={projects ?? [project]} sessions={sessions ?? []} feed={data} quick={quick} demo={demo} scope={scope} sent={latest}/>
+        <Composer ref={composer} projects={projects ?? [project]} sessions={sessions ?? []} feed={data} quick={quick} demo={demo} sent={latest}/>
       </>}
     </div>
     {!floating && <>
@@ -130,7 +157,7 @@ export function Conversation({ item, project, projects, sessions, demo, scope, f
         onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') expand(e.key === 'ArrowLeft') }}/>
       <aside className="details" inert={!detail}>
         <h2>会话详情</h2>
-        <section><Badge project={project}/><h3>{project.name}</h3><span>{item.title}</span></section>
+        <section><Badge project={project}/><h3>{project.name}</h3><span>{item.title}</span>{item.deviceName && <span>{item.deviceName}</span>}</section>
         <section><h3>当前状态</h3><span>{!data?.live ? '连接中' : data.active ? '运行中' : '空闲'}</span>
           <span>{data?.actions.provider}</span><span>{data?.actions.model}</span>
           {project.maintenanceBranch && <span><GitBranch size={13}/> 项目主分支 · {project.maintenanceBranch}</span>}</section>
@@ -141,4 +168,4 @@ export function Conversation({ item, project, projects, sessions, demo, scope, f
       </aside>
     </>}
   </div>
-}
+})

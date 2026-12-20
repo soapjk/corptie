@@ -7,29 +7,93 @@ struct PadControlView: View {
     let connection: PadConnection
     @Bindable var store: PadControlStore
     let openSession: (String) -> Void
+    var active = true
     @State private var preferredCompactColumn = NavigationSplitViewColumn.sidebar
     @State private var selectedDay: Date?
+    @State private var otherAutomation: PadControlSelection?
+    @State private var repositoryHost: String?
+    @State private var openedSession: HostSession?
+
+    private struct HostSession: Identifiable {
+        let id: String
+        let source: PadPhoneControlSource
+    }
+
     private var isPhone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
-    private var selection: Binding<PadControlSelection?> {
-        Binding(get: { store.routes[tab] }, set: { value in
+    private func selection(in scope: PadPhoneControlScope?) -> Binding<PadControlSelection?> {
+        Binding(get: {
+            if let otherAutomation {
+                return scope?.sources.contains(where: { $0.hostID == otherAutomation.hostID }) == true ? otherAutomation : nil
+            }
+            return connection.showsCurrentDevice ? store.routes[tab] : nil
+        }, set: { value in
+            if value?.hostID != nil || (value == nil && otherAutomation != nil) {
+                if value != nil { store.routes[tab] = nil }
+                otherAutomation = value
+                return
+            }
+            guard connection.showsCurrentDevice else { return }
+            otherAutomation = nil
             store.routes[tab] = value
             if let value { store.selections[value.kind] = value.id }
         })
     }
     var body: some View {
-        if isPhone && tab == .worktrees {
-            phoneRepositories
+        if isPhone, !connection.supportsHostManagement {
+            ContentUnavailableView("当前转接路径不支持\(tab.title)", systemImage: "desktopcomputer",
+                                   description: Text("请直连该主机后查看。"))
+        } else if isPhone {
+            let scope = PadPhoneControlScope(connection: connection, store: store)
+            let devices = scope.sources.map(\.device)
+            Group {
+                if tab == .worktrees {
+                    phoneRepositories(scope)
+                } else {
+                    controlPages(scope)
+                }
+            }
+            .task(id: active ? devices : []) {
+                guard active, let kind = tab.resources.first else { return }
+                await scope.refresh(kind, automatically: true)
+            }
+            .onChange(of: store.automationNavigationRevision) { _, _ in otherAutomation = nil }
+            .onChange(of: store.worktrees.pendingNotificationWorktreeID) { _, value in
+                if value != nil { repositoryHost = nil }
+            }
+            .sheet(item: $openedSession) { target in
+                PadHostProjectWorkspace(connection: target.source.connection, project: nil,
+                                        hostName: target.source.device.name, initialSession: target.id)
+            }
         } else {
-            controlPages
+            controlPages(nil)
         }
     }
 
-    private var controlPages: some View {
-        NavigationSplitView(preferredCompactColumn: $preferredCompactColumn) {
+    @ViewBuilder private func limits(_ scope: PadPhoneControlScope) -> some View {
+        if scope.sources.isEmpty && scope.restricted.isEmpty {
+            PadPhoneDeviceEmptyState(connection: connection)
+        }
+        if let first = scope.restricted.first {
+            let name = scope.restricted.count == 1 ? first.name : "\(scope.restricted.count) 台设备"
+            Text("\(name) 的转接路径不提供\(tab.title)，请直连该主机后查看。")
+                .font(.footnote).foregroundStyle(.secondary)
+                .lineLimit(3)
+        }
+    }
+
+    private func controlPages(_ scope: PadPhoneControlScope?) -> some View {
+        let selection = self.selection(in: scope)
+        return NavigationSplitView(preferredCompactColumn: $preferredCompactColumn) {
             ScrollViewReader { proxy in
             List(selection: selection) {
-                if isPhone && tab == .automations {
-                    phoneAgenda(store.visibleItems(.automations))
+                if let scope, tab == .automations {
+                    limits(scope)
+                    ForEach(scope.sources) { source in
+                        if scope.sources.count > 1 || source.hostID != nil {
+                            Label(source.device.name, systemImage: "desktopcomputer").font(.headline)
+                        }
+                        phoneAgenda(source)
+                    }
                 } else {
                     ForEach(tab.resources, id: \.self) { kind in
                         Section(kind == .skills ? "Skills" : tab.title) {
@@ -77,7 +141,10 @@ struct PadControlView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("刷新", systemImage: "arrow.clockwise") {
-                        Task { for kind in tab.resources { await store.refresh(kind, connection: connection) } }
+                        Task {
+                            if let scope { await scope.refresh(.automations, automatically: false) }
+                            else { for kind in tab.resources { await store.refresh(kind, connection: connection) } }
+                        }
                     }
                     .buttonStyle(.corptieInline)
                 }
@@ -85,9 +152,11 @@ struct PadControlView: View {
             }
         } detail: {
             if let route = selection.wrappedValue {
-                if let item = store.visibleItems(route.kind).first(where: { $0.id == route.id }) {
-                    detail(item, kind: route.kind)
-                } else if store.items[route.kind] == nil || store.loading.contains(route.kind) {
+                let source = scope?.sources.first { $0.hostID == route.hostID }
+                let owner = source?.store ?? store
+                if let item = owner.visibleItems(route.kind).first(where: { $0.id == route.id }) {
+                    detail(item, kind: route.kind, source: source)
+                } else if owner.items[route.kind] == nil || owner.loading.contains(route.kind) {
                     ProgressView("正在同步…")
                 } else {
                     ContentUnavailableView("此项目已不在当前列表中", systemImage: "doc.questionmark")
@@ -105,39 +174,39 @@ struct PadControlView: View {
         }
     }
 
-    @ViewBuilder private var phoneRepositories: some View {
-        let repositories = store.visibleItems(.repositories)
-        let requested = selection.wrappedValue?.id
+    @ViewBuilder private func phoneRepositories(_ scope: PadPhoneControlScope) -> some View {
+        let source = scope.sources.first { $0.id == repositoryHost } ?? scope.sources.first
+        let repositories = source?.store.visibleItems(.repositories) ?? []
+        let requested = source?.store.routes[.worktrees]?.id
+        let choices = PadPhoneRepositoryChoices(sources: scope.sources, selectedHost: source?.id) { host, id in
+            repositoryHost = host.id
+            host.store.selections[.repositories] = id
+            host.store.routes[.worktrees] = .init(kind: .repositories, id: id)
+        }
         NavigationStack {
-            if let item = requested == nil ? repositories.first : repositories.first(where: { $0.id == requested }) {
-                PadWorktreeManagementView(repository: item, connection: connection, manager: store.worktrees,
-                                          openSession: openSession, phoneStore: store)
-                    .id(item.id)
+            if let source, let item = requested == nil ? repositories.first : repositories.first(where: { $0.id == requested }) {
+                PadWorktreeManagementView(repository: item, connection: source.connection, manager: source.store.worktrees,
+                                          openSession: { open($0, on: source) }, phoneStore: source.store,
+                                          repositoryChoices: choices)
+                    .id([source.id, item.id])
                     .onAppear {
-                        if selection.wrappedValue == nil {
-                            selection.wrappedValue = PadControlSelection(kind: .repositories, id: item.id)
+                        if source.store.routes[.worktrees] == nil {
+                            source.store.selections[.repositories] = item.id
+                            source.store.routes[.worktrees] = .init(kind: .repositories, id: item.id)
                         }
                     }
+                    .safeAreaInset(edge: .top, spacing: 0) { limits(scope) }
             } else {
                 List {
-                    if let error = store.errors[.repositories] { Text(error).foregroundStyle(.red) }
-                    if store.loading.contains(.repositories) { ProgressView() }
-                    else if repositories.isEmpty { Text("暂无可用仓库").foregroundStyle(.secondary) }
-                    else if requested != nil { Text("所选仓库不在当前列表中").foregroundStyle(.secondary) }
-                    ForEach(repositories) { item in
-                        Button(item.name) { selection.wrappedValue = .init(kind: .repositories, id: item.id) }
-                            .buttonStyle(.corptieRow)
-                    }
-                    if store.cursors[.repositories] != nil {
-                        Button("加载更多") { Task { await store.refresh(.repositories, connection: connection, more: true) } }
-                            .buttonStyle(.corptieRow).disabled(store.loading.contains(.repositories))
-                    }
+                    limits(scope)
+                    if requested != nil { Text("所选仓库不在当前列表中").foregroundStyle(.secondary) }
+                    choices
                 }
                 .navigationTitle("Worktree")
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("刷新", systemImage: "arrow.clockwise") {
-                            Task { await store.refresh(.repositories, connection: connection) }
+                            Task { await scope.refresh(.repositories, automatically: false) }
                         }.buttonStyle(.corptieInline)
                     }
                 }
@@ -145,7 +214,9 @@ struct PadControlView: View {
         }
     }
 
-    @ViewBuilder private func phoneAgenda(_ items: [ClientControlItem]) -> some View {
+    @ViewBuilder private func phoneAgenda(_ source: PadPhoneControlSource) -> some View {
+        let store = source.store
+        let items = store.visibleItems(.automations)
         let agenda = PhoneAutomationAgenda(items)
         let filtered = selectedDay.flatMap { agenda.scheduled[$0] == nil ? nil : $0 }
         if let error = store.errors[.automations] { Text(error).font(.footnote).foregroundStyle(.red) }
@@ -157,13 +228,13 @@ struct PadControlView: View {
             if filtered == nil || filtered == day {
                 let title = day.formatted(.dateTime.month().day().weekday())
                 scheduleSection(Calendar.current.isDateInToday(day) ? "今天 · " + title : title,
-                                entries: agenda.scheduled[day] ?? [], symbol: "clock", timed: true)
+                                entries: agenda.scheduled[day] ?? [], symbol: "clock", hostID: source.hostID, timed: true)
             }
         }
         if filtered == nil {
-            scheduleSection("等待触发", entries: agenda.waiting, symbol: "scope")
-            scheduleSection("已暂停", entries: agenda.paused, symbol: "pause.circle")
-            scheduleSection("其他计划", entries: agenda.other, symbol: "calendar")
+            scheduleSection("等待触发", entries: agenda.waiting, symbol: "scope", hostID: source.hostID)
+            scheduleSection("已暂停", entries: agenda.paused, symbol: "pause.circle", hostID: source.hostID)
+            scheduleSection("其他计划", entries: agenda.other, symbol: "calendar", hostID: source.hostID)
         }
         if store.loading.contains(.automations) {
             ProgressView().accessibilityLabel("正在同步")
@@ -171,7 +242,7 @@ struct PadControlView: View {
             ContentUnavailableView("暂无自动化任务", systemImage: "calendar")
         }
         if store.cursors[.automations] != nil {
-            Button("加载更多") { Task { await store.refresh(.automations, connection: connection, more: true) } }
+            Button("加载更多") { Task { await source.refresh(.automations, more: true) } }
                 .buttonStyle(.corptieRow).disabled(store.loading.contains(.automations))
         }
     }
@@ -203,11 +274,11 @@ struct PadControlView: View {
     }
 
     @ViewBuilder private func scheduleSection(_ title: String, entries: [PhoneAutomationAgenda.Entry],
-                                              symbol: String, timed: Bool = false) -> some View {
+                                              symbol: String, hostID: String?, timed: Bool = false) -> some View {
         if !entries.isEmpty {
             Section {
                 ForEach(entries) { entry in
-                    let route = PadControlSelection(kind: .automations, id: entry.id)
+                    let route = PadControlSelection(kind: .automations, id: entry.id, hostID: hostID)
                     NavigationLink(value: route) {
                         HStack(spacing: 14) {
                             if timed, let time = entry.time {
@@ -238,7 +309,14 @@ struct PadControlView: View {
             }
         }
     }
-    @ViewBuilder private func detail(_ item: ClientControlItem, kind: ClientControlKind) -> some View {
+    private func open(_ id: String, on source: PadPhoneControlSource?) {
+        if let source, source.hostID != nil {
+            openedSession = HostSession(id: id, source: source)
+        } else { openSession(id) }
+    }
+
+    @ViewBuilder private func detail(_ item: ClientControlItem, kind: ClientControlKind,
+                                     source: PadPhoneControlSource?) -> some View {
         if kind == .repositories {
             PadWorktreeManagementView(repository: item, connection: connection,
                                       manager: store.worktrees, openSession: openSession)
@@ -273,7 +351,7 @@ struct PadControlView: View {
                     }
                     if isPhone, let id = item.sessionId {
                         Section("目标任务会话") {
-                            Button { openSession(id) } label: {
+                            Button { open(id, on: source) } label: {
                                 Label("进入目标任务会话", systemImage: "bubble.left")
                             }.buttonStyle(.corptieRow)
                         }

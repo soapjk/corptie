@@ -3,7 +3,7 @@ import { FileText, Plus, Bookmark, FilePlus2 } from 'lucide-react'
 import type { Host, Project } from '../../../bridge/api'
 import { isText, type Resource, type ResourceFilter, type ResourceEdit, type ResourceDraft, type Version } from '../../../bridge/management'
 import { cn, Field, IconButton, Modal, Status, useLoad } from '../../ui/common'
-import { date, Header, label, Panel, usePages, type Operation } from './Panel'
+import { date, label, Panel, usePages, type Operation } from './Panel'
 
 const filters: [ResourceFilter, string][] = [['all','全部'],['draft','草稿'],['approved','已批准'],['delivered','已交付'],['kept','已保留']]
 type Props = { host: Host; open: (id: string) => void; operation: Operation; tabs: ReactNode }
@@ -47,10 +47,8 @@ export function Library({ host, open, operation, tabs }: Props) {
       }
     }, refresh)
   }
-  return <Panel name="资源管理" navigation={<>
-    <Header title="资源管理" refresh={refresh}>{canCreate &&
-      <IconButton label="新建交付物" disabled={operation.busy || !!recovery} onClick={() => edit(newDraft())}><Plus size={16}/></IconButton>}
-    </Header>
+  return <Panel name="资源管理" refresh={refresh} tools={canCreate &&
+      <IconButton label="新建交付物" disabled={operation.busy || !!recovery} onClick={() => edit(newDraft())}><Plus size={16}/></IconButton>} navigation={<>
     {tabs}
     <Field label="搜索交付物" value={q} onChange={search}/>
     <select className="manage-filter" aria-label="交付物状态" value={status} onChange={e => filter(e.target.value as ResourceFilter)}>
@@ -62,6 +60,7 @@ export function Library({ host, open, operation, tabs }: Props) {
         aria-pressed={row === item} onClick={() => select(row.id)}>
         <FileText size={16}/><span className="clip"><strong className="clip">{row.title}</strong>
           <small className="clip">{row.projectName} · v{row.currentVersion}</small></span></button>)}
+      {page.value && !page.items.length && <p className="no-rows">{debounced ? '没有匹配的交付物' : '暂无交付物'}</p>}
       {page.footer}
     </div>
   </>}>

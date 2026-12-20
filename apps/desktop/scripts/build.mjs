@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile, copyFile } from 'node:fs/promises'
 
 await rm('dist', { recursive: true, force: true })
 await mkdir('dist')
-await Promise.all(['main', 'preload'].map(target => bundle({
+await Promise.all(['main', 'preload', 'qr'].map(target => bundle({
   entryPoints: ['src/' + target + '/index.ts'], bundle: true, platform: 'node',
   target: 'node22', format: 'cjs', outfile: 'dist/' + target + '.cjs',
   external: ['electron', 'bufferutil', 'utf-8-validate'],
@@ -16,7 +16,7 @@ await build({
     rollupOptions: { input: 'src/renderer/index.tsx', output: {
       entryFileNames: 'app.js', assetFileNames: '[name][extname]',
       manualChunks(id) {
-        if (id.includes('node_modules') && !id.includes('jsqr')) return 'vendor'
+        if (id.includes('node_modules')) return 'vendor'
       }
     }}
   }

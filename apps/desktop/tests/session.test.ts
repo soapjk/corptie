@@ -161,13 +161,15 @@ test('Mac dock hysteresis and compact transcript floor', () => {
   const series: boolean[] = []
   for (const w of [1160,1130,1100,1130,1148]) { mode = docked(w, mode); series.push(mode) }
   assert.deepEqual(series, [true,true,false,false,true])
-  assert.equal(fit(sidebar.initial, 1360), 284)
+  assert.equal(fit(sidebar.initial, 1360), 352)
   assert.equal(fit(0, 1360), 0)
-  assert.equal(fit(160, 820), 189)
+  assert.equal(fit(160, 820), 312)
+  assert.equal(fit(352, 671), 0)
+  assert.equal(fit(352, 672), 312)
   for (const width of [620,820,900,1100,1440]) {
     const size = fit(900, width)
     assert.equal(size, sidebarLimit(width))
-    assert.ok(width - size - 64 >= 360)
+    assert.ok(width - size >= 360)
   }
 })
 test('outline keeps independent chats, discussions and child sessions in one project list', async () => {

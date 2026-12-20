@@ -20,6 +20,107 @@ enum PadPhoneNavigationLayout {
     }
 }
 
+/// A server can be reached by several paths. Its Cloud registration, address
+/// and the paired client's device ID are not workspace identities.
+struct PadWorkspaceDevice: Identifiable, Equatable, Sendable {
+    enum Route: Equatable, Sendable {
+        case current
+        case paired(serverID: String, fallback: ClientSharedHost?)
+        case relay(ClientSharedHost)
+    }
+    let id: String
+    let name: String
+    let route: Route
+
+    static func key(_ serverID: String) -> String {
+        UUID(uuidString: serverID)?.uuidString.lowercased() ?? serverID
+    }
+
+    var canOpenSessions: Bool {
+        if case .relay(let host) = route { return host.canOperate }
+        return true
+    }
+    var supportsManagement: Bool {
+        if case .relay = route { return false }
+        return true
+    }
+
+    /// A page cursor belongs to one host, route, grant and inventory.
+    func sessionPageKey(gateway: String, archived: Bool) -> [String] {
+        var parts = [gateway, id, name, String(archived)]
+        let grant: ClientSharedHost?
+        switch route {
+        case .current: return parts + ["current"]
+        case .paired(let serverID, let fallback):
+            parts += ["paired", serverID]
+            grant = fallback
+        case .relay(let host):
+            parts.append("relay")
+            grant = host
+        }
+        if let grant { parts += [grant.scope ?? "", grant.principalId?.uuidString ?? "", grant.connectionId ?? ""] }
+        return parts
+    }
+
+    static func directory(serverID: String, name: String, paired: [String: String],
+                          shared: [ClientSharedHost]) -> [Self] {
+        let current = key(serverID)
+        var result: [Self] = []
+        var seen: Set<String> = [current]
+        if !current.isEmpty { result.append(Self(id: current, name: name, route: .current)) }
+        let relays = Dictionary(shared.map { ($0.id.uuidString.lowercased(), $0) },
+                                uniquingKeysWith: { first, _ in first })
+        var direct: [Self] = []
+        for raw in paired.keys.sorted() {
+            let id = key(raw)
+            guard !id.isEmpty, seen.insert(id).inserted, let address = paired[raw] else { continue }
+            direct.append(Self(id: id, name: address, route: .paired(serverID: raw, fallback: relays[id])))
+        }
+        for host in shared {
+            let id = host.id.uuidString.lowercased()
+            if seen.insert(id).inserted { result.append(Self(id: id, name: host.name, route: .relay(host))) }
+        }
+        return result + direct
+    }
+}
+
+/// Owned by the root phone connection, outside the tab and session lifetimes.
+/// Only a complete directory for the selecting gateway can retire an absent ID.
+@MainActor @Observable
+final class PadPhoneDeviceScope {
+    private static let key = "corptie.mobile.deviceScope.v1"
+    private static let ownerKey = key + ".gateway"
+    private let defaults: UserDefaults
+    private(set) var selection: DeviceScopeSelection
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        selection = DeviceScopeSelection.load(from: defaults, key: Self.key)
+    }
+
+    func select(_ ids: Set<String>?, available: Set<String>, gateway: String) {
+        var next = selection
+        next.select(ids, available: available)
+        guard next != selection else { return }
+        selection = next
+        next.save(to: defaults, key: Self.key)
+        if next.ids == nil { defaults.removeObject(forKey: Self.ownerKey) }
+        else { defaults.set(gateway, forKey: Self.ownerKey) }
+    }
+
+    func reconcile(available: Set<String>, gateway: String) {
+        guard let ids = selection.ids, !ids.isSubset(of: available),
+              defaults.string(forKey: Self.ownerKey) == gateway else { return }
+        select(ids.intersection(available), available: available, gateway: gateway)
+    }
+
+    func remove(_ id: String, available: Set<String>, gateway: String) {
+        guard let ids = selection.ids, ids.contains(id), !available.contains(id) else { return }
+        let remaining = ids.subtracting([id])
+        select(remaining, available: available.union(remaining), gateway: gateway)
+    }
+}
+
 /// Constant-time geometry for the drag-only message scrollbar. Track taps
 /// have no mapping to a content offset; only a relative thumb drag does.
 struct PadTimelineScrollbarGeometry {
@@ -431,6 +532,18 @@ extension ProjectOutlineSort {
             return query.isEmpty || session.title.localizedCaseInsensitiveContains(query)
                 || projectName(projectID)?.localizedCaseInsensitiveContains(query) == true
         }
+    }
+
+    func phoneHostSessions(_ items: [ClientSession], archived: Bool, query: String) -> [ClientSession] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workers = Self.filteredWorkerSessions(items, showingArchived: archived, focusedProjectID: nil,
+                                                  query: term, projectName: { _ in nil })
+        let chats = items.filter {
+            $0.archived == archived && $0.projectId == nil && ($0.sessionPurpose ?? .ordinary) == .ordinary
+                && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
+        }
+        return ordered(chats + workers, id: { $0.id }, title: { $0.title },
+                       updatedAt: { _ in "" }, activityAt: { $0.lastMessageAt })
     }
 
     func tasks(_ items: [ClientTask], latestSessionActivity: [String: String] = [:],

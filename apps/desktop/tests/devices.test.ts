@@ -1,0 +1,195 @@
+import { strict as assert } from 'node:assert'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { includes, normalize, rawID, scoped, scopeOf, toggleDevice, type Device } from '../src/bridge/devices'
+import { Connection, grants, type Grant } from '../src/main/connection'
+import { DeviceDirectory } from '../src/main/directory'
+import { Hub } from '../src/main/hub'
+import { readHealth } from '../src/main/management'
+import { Remote } from '../src/main/remote'
+import { projectRow, searchRow, sessionRow, combine } from '../src/renderer/features/console/inventory'
+import { outline } from '../src/renderer/features/console/outline'
+
+test('all, multiple selection, partial discovery and restored IDs follow DeviceScopeSelection', () => {
+  const ids = ['direct','a','b']
+  assert.deepEqual(toggleDevice(null, 'direct', ids), ['a','b'])
+  assert.deepEqual(toggleDevice(['a','b'], 'a', ids), ['b'])
+  assert.equal(toggleDevice(['b'], 'b', ids), null)
+  assert.equal(toggleDevice(['b','a'], 'direct', ids), null)
+  assert.deepEqual(normalize(['a','a','removed'], ids), ['a'])
+  assert.equal(normalize(['removed'], ids), null)
+  assert.deepEqual(normalize(['a'], ['direct'], false), ['a'])
+  assert.deepEqual(toggleDevice(['a'], 'direct', ['direct'], false), ['a','direct'])
+  assert.equal(includes(['a'],'direct'), false)
+  assert.equal(includes(null, 'new-device'), true)
+})
+
+test('only a matching gateway and explicit workspace principal can produce a writable grant', () => {
+  const gatewayId = randomUUID(), hostId = randomUUID(), principalId = randomUUID()
+  const data = { schemaVersion: 1, gatewayId, hosts: [{ hostId, scope: 'workspace', name: 'A', principalId, key: 'private' }] }
+  assert.deepEqual(grants(data, gatewayId), [{ hostId, principalId, name: 'A' }])
+  assert.throws(() => grants(data, randomUUID()), /IDENTITY_MISMATCH/)
+  assert.throws(() => grants({ ...data, hosts: [...data.hosts, ...data.hosts] }, gatewayId))
+  assert.deepEqual(grants({ ...data, hosts: [{ hostId, name: 'A', scope: 'workspace' }] }, gatewayId), [])
+  assert.throws(() => grants({ ...data, hosts: [{ hostId: '../other', name: 'A' }] }, gatewayId))
+})
+
+test('read-only and missing capabilities never enable unsupported writes or message streams', async () => {
+  const flags = await readHealth({ async call() {
+    return { service: 'corptie', inventoryLists: true, readOnly: true, messages: true,
+      taskManagement: true, chatCreation: true, automationCreation: true, worktreeSync: true, controlWrite: true }
+  } })
+  assert.equal(flags.chat || flags.tasks || flags.messages || flags.worktrees || flags.automationCreation, false)
+  const device: Device = { ...flags, id: 'direct', name: 'Reader', kind: 'direct', scope: randomUUID(), demo: false, online: true }
+  assert.equal(projectRow(device, { id: 'w', name: 'Read' }).canCreate, false)
+  assert.equal(sessionRow(device, { id: 's', title: 'Read' }).summaryOnly, true)
+  const minimal = await readHealth({ async call() { return { service: 'corptie', inventoryLists: true } } })
+  assert.equal(minimal.search || minimal.messages || minimal.controls, false)
+})
+
+class Gateway extends Connection {
+  constructor(private key: string, private route?: Grant) { super('https://gateway.test', {}) }
+  override get serverID() { return this.key }
+  available: Grant[] = []
+  outage = false
+  requests = 0
+  override async discover() {
+    this.requests++
+    if (this.outage) throw new Error('OFFLINE')
+    return this.available
+  }
+  override workspace(grant: Grant): Connection { return new Gateway(this.key, grant) }
+  override async call(path: string, body?: unknown) {
+    if (path === 'sessions/same/read-receipt') {
+      assert.deepEqual(body, { throughSequence: 2 })
+      return { schemaVersion: 1, sessionId: 'same', lastReadMessageSequence: 2 }
+    }
+    if (path === 'capabilities') return { service: 'corptie', inventoryLists: true, messages: true, search: { schemaVersion: 1 }, chatCreation: true, taskManagement: true, controlRead: true, automationDetails: true, resourceLibrary: true }
+    if (path.startsWith('search?')) return { items: [
+      { id: 'active-hit', kind: 'message', sessionId: 'not-yet-paged', resourceId: 'msg', title: 'Shared' },
+      { id: 'archived-hit', kind: 'session', sessionId: 'archived', resourceId: 'archived', archived: true }
+    ] }
+    if (path.startsWith('sessions?')) return {
+      items: [{ id: 'same', title: this.route?.name ?? 'Root', executionStatus: 'complete',
+        lastReadMessageSequence: 1, lastAgentMessageSequence: 2, verificationPause: { private: 'sensitive' } }]
+    }
+    throw new Error('unexpected route')
+  }
+}
+
+test('discovery shares in-flight work, isolates same IDs and rotates subscriptions when the principal changes', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'corptie-device-preference-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const gateway = new Gateway(randomUUID())
+  const hostId = randomUUID()
+  const remote = { hostId, name: 'Remote', principalId: randomUUID() }
+  gateway.available = [remote, { hostId: randomUUID(), name: 'Reader' }]
+  const removed: string[] = []
+  const make = async () => new DeviceDirectory(await Remote.create(gateway), folder,
+    source => new Hub(source, () => {}), scope => removed.push(scope))
+  const directory = await make()
+  const [all, same] = await Promise.all([directory.list(true), directory.list(true)])
+  assert.equal(gateway.requests, 1)
+  assert.deepEqual(same, all)
+  assert.equal(all.devices.length, 3)
+  assert.equal(all.devices[2].kind, 'projects')
+  assert.equal(all.devices[2].tasks, false)
+  assert.equal(JSON.stringify(all).includes(remote.principalId), false)
+  const [direct, workspace] = all.devices
+  assert.equal(direct.controls, true)
+  assert.equal(workspace.search, true)
+  assert.equal(workspace.controls, false)
+  assert.equal(workspace.resources, false)
+  assert.equal(workspace.automationDetails, false)
+  const primary = directory.resolve(direct.scope)
+  const source = directory.resolve(workspace.scope).source
+  assert.ok(source instanceof Remote)
+  assert.throws(() => source.open('unadvertised', () => {}), /CAPABILITY_UNSUPPORTED/)
+  const row = (await source.sessions(null)).items[0]
+  assert.equal(row.unreadThrough, 2)
+  await assert.rejects(source.acknowledge(row.id, 3), /TARGET_CHANGED/)
+  await source.acknowledge(row.id, 2)
+  await assert.rejects(source.acknowledge(row.id, 2), /TARGET_CHANGED/)
+  assert.deepEqual((await source.search('Shared', null)).items.map(item => item.id), ['active-hit'])
+  assert.throws(() => source.open('archived', () => {}), /CAPABILITY_UNSUPPORTED/)
+  source.open('not-yet-paged', () => {}).close()
+  assert.equal(row.title, 'Remote')
+  assert.equal(row.unread, true)
+  assert.equal(row.paused, true)
+  assert.doesNotMatch(JSON.stringify(row), /sensitive/)
+  await assert.rejects(source.changeSession(row.id, { action: 'archive', archived: true }), /CAPABILITY_UNSUPPORTED/)
+  await assert.rejects(directory.select(['not-discovered']), /TARGET_CHANGED/)
+  await directory.select([hostId])
+  assert.throws(() => directory.resolve(direct.scope), /TARGET_CHANGED/)
+  assert.equal(directory.resolve(direct.scope, true), primary)
+  const files = await readdir(folder)
+  assert.equal(files.length, 1)
+  assert.deepEqual(JSON.parse(await readFile(join(folder, files[0]), 'utf8')), [hostId])
+  const restored = await make()
+  assert.deepEqual(restored.snapshot().selection, [hostId])
+  gateway.outage = true
+  const unavailable = await directory.list(true)
+  assert.equal(unavailable.error, 'discovery')
+  assert.equal(removed.includes(workspace.scope), false)
+  assert.deepEqual(unavailable.selection, [hostId])
+  assert.throws(() => directory.resolve(workspace.scope), /OFFLINE/)
+  gateway.outage = false
+  remote.name = 'Renamed'
+  const recovered = await directory.list(true)
+  assert.equal(recovered.devices[1].name, 'Renamed')
+  assert.equal(directory.resolve(workspace.scope).source, source)
+  gateway.available = [{ ...remote, principalId: randomUUID() }]
+  const replaced = await directory.list(true)
+  assert.ok(removed.includes(workspace.scope))
+  assert.throws(() => directory.resolve(workspace.scope), /TARGET_CHANGED/)
+  assert.notEqual(replaced.devices[1].scope, workspace.scope)
+  assert.deepEqual(replaced.selection, [hostId])
+  gateway.available = [{ ...gateway.available[0], name: 'Duplicate' },
+    { hostId: randomUUID(), name: 'Duplicate', principalId: randomUUID() }]
+  const duplicates = await directory.list(true)
+  assert.notEqual(duplicates.devices[1].name, duplicates.devices[2].name)
+  assert.equal(duplicates.devices[2].deferred, true)
+  const both = await directory.select(null)
+  assert.equal(both.devices[2].online, true)
+  directory.unavailable(both.devices[1].scope, 'discovery')
+  assert.throws(() => directory.resolve(both.devices[1].scope), /OFFLINE/)
+  assert.equal(directory.resolve(direct.scope), primary)
+  const count = gateway.requests
+  await directory.list(false)
+  assert.equal(gateway.requests, count)
+  directory.unavailable(direct.scope, 'authorization')
+  assert.throws(() => directory.resolve(both.devices[2].scope, true), /OFFLINE/)
+  assert.equal(directory.snapshot().error, 'authorization')
+  assert.ok(removed.includes(direct.scope))
+  gateway.available = []
+  assert.equal((await directory.list(true)).selection, null)
+  directory.close()
+  restored.close()
+})
+
+test('filtered project, session, archive and search projections never collide across scopes', () => {
+  const host = (name: string): Device => ({ name, id: randomUUID(), scope: randomUUID(), kind: 'workspace',
+    chat: true, tasks: true, demo: false, online: true })
+  const a = host('A'), b = host('B')
+  const record = { id: 'session:s', projectId: 'work:p', logicalSessionId: 'logical:s', title: 'Repeated' }
+  const projects = [a,b].map(d => projectRow(d, { id: 'work:p', name: 'Repeated' }))
+  const sessions = [a,b].map(d => sessionRow(d, record))
+  const child = sessionRow(b, { ...record, id: 'session:t', logicalSessionId: 'logical:t', parentLogicalSessionId: record.logicalSessionId })
+  const index = outline(projects, [...sessions,child], 'standard', [])
+  assert.equal(index.groups.length, 2)
+  assert.equal(index.parents.get(child.id), sessions[1].id)
+  assert.equal(scopeOf(child.id), b.scope)
+  assert.equal(rawID(child.id), 'session:t')
+  assert.notEqual(sessions[0].id, sessions[1].id)
+  assert.equal(combine(sessions, [child,sessions[0]]).length, 3)
+  assert.equal(sessionRow(a, record, true).summaryOnly, true)
+  assert.equal(sessionRow({ ...b, kind: 'direct' }, record, true).summaryOnly, false)
+  const result = searchRow(b, { id:'result', kind:'message', title:'x', snippet:'y', sessionId:record.id,
+    projectId:record.projectId, resourceId:'message:1' })
+  assert.equal(result.sessionId, scoped(b.scope, record.id))
+  assert.equal(result.projectId, projects[1].id)
+  assert.equal(result.resourceId, 'message:1')
+})

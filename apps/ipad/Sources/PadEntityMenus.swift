@@ -177,6 +177,7 @@ struct PadCreateProjectSheet: View {
     }
     private var canCreate: Bool {
         options != nil && loadedHost == hostKey && name.canSubmit && host.connected && journal.matches(host)
+            && connection.includesDevice(host.serverID)
             && !selectedRoles.isEmpty && !journal.isBusy && !submitted
             && (options?.directoryBrowsing != true || directory != nil) && gitState.isReady(for: gitSource)
     }
@@ -186,9 +187,11 @@ struct PadCreateProjectSheet: View {
             Form {
                 Section("所在设备") {
                     Menu {
-                        Button(connection.connectedCloudMacName ?? connection.address) { switchHost(nil) }
+                        if connection.showsCurrentDevice {
+                            Button(connection.connectedCloudMacName ?? connection.address) { switchHost(nil) }
+                        }
                         if onCreated != nil {
-                            ForEach(PadProjectHost.alternatives(to: connection)) { item in
+                            ForEach(PadProjectHost.alternatives(to: connection, forCreation: true)) { item in
                                 Button(item.name) { switchHost(item.resolve()) }
                             }
                         }

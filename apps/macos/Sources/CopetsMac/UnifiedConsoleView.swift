@@ -164,12 +164,6 @@ struct UnifiedConsoleView: View {
         .environment(\.isLiquidGlass, false)
         .modifier(ConversationSkinHost())
 
-        .task(id: sidebarState.isSelected && backendClient.isOnline) {
-            if sidebarState.isSelected && backendClient.isOnline { await deviceProjects.discover() }
-        }
-        .onChange(of: deviceProjects.includesLocal) { _, includesLocal in
-            if !includesLocal && isShowingWorkerArchive { isShowingWorkerArchive = false }
-        }
         .task(id: outlinePreparationKey) { await prepareOutline() }
         .task(id: entityGroupingRevision) {
             await sessionIndexStore.updateProjectTasks(entityClient.tasks)
@@ -213,9 +207,13 @@ struct UnifiedConsoleView: View {
                 markOpenedSessionRead(sessionIndexStore.row(id: selectedSessionID)?.session)
             }
         }
+        .task(id: sidebarState.isSelected && isShowingWorkerArchive && deviceProjects.includesLocal) {
+            guard sidebarState.isSelected, isShowingWorkerArchive, deviceProjects.includesLocal else { return }
+            await backendClient.refreshArchivedSessions(sessionKind: .worker)
+        }
         .onReceive(archivedSessionState.$sessions) { sessions in
             archivedSessionIndexStore.replaceAll(with: sessions)
-            guard !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil,
+            guard deviceProjects.includesLocal, !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil,
                   isShowingWorkerArchive else { return }
             restoreSelection(for: .worker)
         }
@@ -406,8 +404,9 @@ struct UnifiedConsoleView: View {
     }
 
     var normalConsoleNavigationContent: some View {
-        HStack(spacing: 0) {
-            if navigationMode == .projectOutline {
+        let archiveList = isShowingWorkerArchive && deviceProjects.coverage.remote
+        return HStack(spacing: 0) {
+            if navigationMode == .projectOutline || (navigationMode == .taskCards && archiveList) {
                 unifiedProjectOutlineSidebar
                     .frame(maxWidth: .infinity)
             }
@@ -417,10 +416,10 @@ struct UnifiedConsoleView: View {
             }
             cardWorkspaceSidebar
                 .frame(maxWidth: .infinity)
-                .frame(width: navigationMode == .taskCards ? nil : 0)
+                .frame(width: navigationMode == .taskCards && !archiveList ? nil : 0)
                 .clipped()
-                .allowsHitTesting(navigationMode == .taskCards)
-                .accessibilityHidden(navigationMode != .taskCards)
+                .allowsHitTesting(navigationMode == .taskCards && !archiveList)
+                .accessibilityHidden(navigationMode != .taskCards || archiveList)
         }
         .frame(maxHeight: .infinity)
         .modifier(ConsoleTopEdgeEffectModifier())
@@ -458,10 +457,9 @@ struct UnifiedConsoleView: View {
             }
             .pickerStyle(.inline)
             Divider()
-            Button(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看本机归档会话")) {
+            Button(isShowingWorkerArchive ? L10n("返回活动会话") : L10n("查看归档会话")) {
                 setWorkerArchiveVisible(!isShowingWorkerArchive)
             }
-            .disabled(!isShowingWorkerArchive && !deviceProjects.includesLocal)
             .accessibilityIdentifier("project-outline-archive")
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 13, weight: .regular))
@@ -504,7 +502,7 @@ struct UnifiedConsoleView: View {
                     }
                 }
             }
-            ConsoleCardWorkspace(isActive: navigationMode == .taskCards,
+            ConsoleCardWorkspace(isActive: navigationMode == .taskCards && !(isShowingWorkerArchive && deviceProjects.coverage.remote),
                 projects: navigationMode == .taskCards ? (deviceProjects.includesLocal ? entityClient.projects : []) + visibleDeviceProjects : [],
                 tasks: navigationMode == .taskCards ? (deviceProjects.includesLocal ? entityClient.tasks : [])
                     + deviceProjects.tasks.values.filter { deviceProjects.includes($0.id) } : [],
@@ -558,25 +556,25 @@ struct UnifiedConsoleView: View {
         guard selectionController.selectedSessionID == nil else { return }
         restoreInitialSessionIfAvailable(backendClient.sessions)
         guard selectionController.selectedSessionID == nil else { return }
-        selectedProjectId = entityClient.projects.first?.id
+        selectedProjectId = entityClient.projects.first(where: { deviceProjects.includes($0.id) })?.id
         selectedCategory = selectedProjectId == nil ? .assistant : .worker
         selectDefaultContentForCurrentSpace()
     }
 
     private func restoreInitialSessionIfAvailable(_ sessions: [TaskSession]) {
-        guard !showNewSessionCreation, !didResolveInitialSession, !sessions.isEmpty else { return }
+        guard !showNewSessionCreation, !isShowingWorkerArchive, !didResolveInitialSession, !sessions.isEmpty else { return }
         didResolveInitialSession = true
         guard router.pendingSessionId == nil, selectionController.selectedSessionID == nil else { return }
         // Restore the existing recent-selection history before any default or
         // development preview. Explicit navigation/current selection still wins.
         if let restoredID = SessionSelectionRecoveryPolicy.restoring(
-            recentSessionIDs: Self.restoredRecentSessionIds(), sessions: sessions),
+            recentSessionIDs: Self.restoredRecentSessionIds().filter { deviceProjects.includes($0) }, sessions: sessions),
            let session = sessions.first(where: { $0.id == restoredID }) {
             selectSessionAfterHighlight(session)
             return
         }
         guard let previewID = ProcessInfo.processInfo.environment["CORPTIE_DEVELOPMENT_PREVIEW_SESSION_ID"],
-              let session = sessions.first(where: { $0.id == previewID }) else { return }
+              deviceProjects.includes(previewID), let session = sessions.first(where: { $0.id == previewID }) else { return }
         selectSessionAfterHighlight(session)
     }
 
@@ -615,6 +613,7 @@ struct UnifiedConsoleView: View {
             }
             return
         }
+        guard let selectedProjectId, deviceProjects.includes(selectedProjectId) else { return }
         if let task = visibleProjectTasks.first {
             selectedTaskId = task.id
             if let session = workerSession(for: task) {
@@ -638,6 +637,8 @@ struct UnifiedConsoleView: View {
             synchronizeConsoleSelection(with: session)
             return
         }
+        // An empty archive has no active session to restore when returning from Settings.
+        guard !isShowingWorkerArchive else { return }
         // Keep an unresolved selected identity while its data is hydrating.
         guard selectionController.selectedSessionID == nil else { return }
         restoreInitialSessionIfAvailable(backendClient.sessions)
@@ -797,7 +798,7 @@ struct UnifiedConsoleView: View {
         let index = visibleSessionIndexStore
         let targetId = resolvedSessionSelection(
             category: category,
-            rows: index.rows,
+            rows: scopedRows(index.rows),
             selectedSessionId: backendClient.selectedSession?.id,
             lastSelectedId: Self.restoredSessionId(for: category),
             workerScope: workerSessionScope
@@ -893,7 +894,7 @@ struct UnifiedConsoleView: View {
         }
         let targetId = resolvedSessionSelection(
             category: category,
-            rows: sessionIndexStore.rows,
+            rows: scopedRows(sessionIndexStore.rows),
             selectedSessionId: backendClient.selectedSession?.id,
             lastSelectedId: Self.restoredSessionId(for: category),
             workerScope: workerSessionScope
@@ -922,7 +923,12 @@ struct UnifiedConsoleView: View {
 
     private func beginCreation(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
         backgroundSubmittedCreation()
-        creationDraft.prepare(context, parentTaskID: parentTaskID)
+        if deviceProjects.allowsCreation(in: context.projectID) {
+            creationDraft.prepare(context, parentTaskID: parentTaskID)
+        } else {
+            // Do not carry a role, provider or child task across devices.
+            creationDraft.prepare(.init())
+        }
         showNewSessionCreation = true
     }
 
@@ -935,19 +941,12 @@ struct UnifiedConsoleView: View {
             selectedTaskId = nil
             backendClient.closeDetail()
         } label: {
-            HStack(spacing: 9) {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 13, weight: .light))
-                    .foregroundStyle(Color(nsColor: WorkbenchStyle.sidebarControlTint))
-                    .frame(width: 16)
-                Text(L10n("Create")).lineLimit(1)
-            }
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: MainWindowPageLayoutMetrics.sidebarActionHeight)
-            .contentShape(Rectangle())
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(.primary)
+                .frame(width: 28, height: 28)
+                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.corptieInline)
         .help(L10n("新建会话"))
@@ -957,64 +956,6 @@ struct UnifiedConsoleView: View {
 
     func presentTaskCreation(for projectID: String?) {
         taskCreationTarget = TaskCreationTarget(projectID: projectID)
-    }
-
-    var workerSessionFunctionBar: some View {
-        HStack(spacing: 7) {
-            Menu {
-                ForEach(WorkerSessionGroupingMode.allCases) { mode in
-                    Button {
-                        workerGroupingModeRawValue = mode.rawValue
-                    } label: {
-                        if mode == workerGroupingMode {
-                            Label(mode.title, systemImage: "checkmark")
-                        } else {
-                            Text(mode.title)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "rectangle.3.group")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(workerGroupingMode.title)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.secondary)
-                }
-                .foregroundStyle(.primary)
-                .padding(.leading, 10)
-                .padding(.trailing, 6)
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .corptieIconMenuStyle()
-            .frame(maxWidth: .infinity)
-            .help(L10n("Project Session Grouping"))
-
-            Divider()
-                .frame(height: 16)
-
-            Button {
-                setWorkerArchiveVisible(true)
-            } label: {
-                Image(systemName: "archivebox")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.corptieInline)
-            .help(L10n("View Archived Project Sessions"))
-        }
-        .font(.system(size: 11, weight: .semibold))
-        .padding(.leading, 3)
-        .padding(.trailing, 3)
-        .frame(height: 38)
-        .contentShape(Capsule())
-        .modifier(SessionSidebarFunctionBarGlassModifier())
     }
 
     func sessionRow(_ row: SessionRowModel, showsHoverFeedback: Bool = true) -> some View {
@@ -1113,12 +1054,11 @@ struct UnifiedConsoleView: View {
         searchText = ""
         sidebarQuery = ""
         if isVisible {
-            if archivedSessionIndexStore.rows.isEmpty {
+            if !deviceProjects.includesLocal || archivedSessionIndexStore.rows.isEmpty {
                 backendClient.closeDetail()
             } else {
                 restoreSelection(for: .worker)
             }
-            Task { await backendClient.refreshArchivedSessions(sessionKind: .worker) }
         } else {
             restoreSelection(for: .worker)
         }
@@ -1145,9 +1085,13 @@ struct UnifiedConsoleView: View {
         }
     }
 
+    private func scopedRows(_ rows: [SessionRowModel]) -> [SessionRowModel] {
+        deviceProjects.selection.ids == nil ? rows : rows.filter { deviceProjects.includes($0.id) }
+    }
+
     // 按搜索词筛选当前 Tab 下的会话（匹配标题/摘要/Agent/工作目录）。
     var searchFilteredRows: [SessionRowModel] {
-        filteredSessionRows(visibleSessionIndexStore.rows, query: searchText)
+        filteredSessionRows(scopedRows(visibleSessionIndexStore.rows), query: searchText)
     }
 
     var visibleSessionIndexStore: SessionIndexStore {

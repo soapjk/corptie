@@ -5,7 +5,7 @@ extension UnifiedConsoleView {
     var flatSessionSidebar: some View {
         VStack(spacing: 0) {
             projectOutlineList
-            if isShowingWorkerArchive,
+            if isShowingWorkerArchive, deviceProjects.includesLocal,
                backendClient.archivedSessionsHasMore
                 || backendClient.isLoadingMoreArchivedSessions
                 || backendClient.archivedSessionsLoadError != nil {

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
+import { memo, useMemo, useEffect, useRef, useState, type ReactNode, type ButtonHTMLAttributes } from 'react'
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 import { Dialog } from '@base-ui/react/dialog'
 import { MessageCircle, Minus, Plus, Search, X } from 'lucide-react'
 import type { Project } from '../../bridge/api'
-import { ProjectFolder } from './SidebarIcons'
+import { rawID } from '../../bridge/devices'
+import { initials, avatarBackground } from './avatar'
 
 export const cn = (...values: ClassValue[]) => twMerge(clsx(values))
 export function IconButton({ label, children, className, ...attrs }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
@@ -16,14 +17,17 @@ export function Lights() {
       <IconButton key={op} label={title} className={op} onClick={() => void window.desktop.windowAction(op)}><Icon/></IconButton>)}
   </div>
 }
-export function Badge({ project, small = false, open = false }: { project: Project; small?: boolean; open?: boolean }) {
+export const Avatar = memo(function Avatar({ seed, name, url }: { seed: string; name: string; url?: string }) {
   const [failed, setFailed] = useState<string>()
-  const icon = project.icon
+  const background = useMemo(() => avatarBackground(seed), [seed])
+  return url && url !== failed ? <img alt="" loading="lazy" decoding="async" draggable={false} src={url}
+    onError={() => setFailed(url)}/> : <span aria-hidden="true" className="initials" style={{ background }}>{initials(name)}</span>
+})
+export const Badge = memo(function Badge({ project, small = false }: { project: Project; small?: boolean }) {
   return <span className={cn('badge', small && 'small')} aria-hidden="true">
-    {icon && icon !== failed ? <img alt="" loading="lazy" draggable={false} src={icon} onError={() => setFailed(icon)}/> :
-      project.id ? <ProjectFolder open={open}/> : <MessageCircle size={small ? 12 : 16}/>}
+    {project.id ? <Avatar seed={rawID(project.id)} name={project.name} url={project.icon}/> : <MessageCircle size={small ? 12 : 16}/>}
   </span>
-}
+})
 export function Field({ value, onChange, label = '搜索', autoFocus = false }:
   { value: string; onChange: (next: string) => void; label?: string; autoFocus?: boolean }) {
   return <label className="filter"><Search size={14}/><input type="search" maxLength={200}
@@ -50,7 +54,13 @@ export function useLoad<T>(load: () => Promise<T>, key: string) {
 }
 export function explain(error: unknown) {
   const messages: Record<string, string> = {
-    AUTH_REQUIRED: '授权已失效，请重新配对。', PAIRING_NOT_APPROVED: '请在 Mac 上批准设备后再连接。',
+    ACCOUNT_VERIFY: '无法打开 Cloud 验证页，请检查网络后重试。', ACCOUNT_BUSY: '正在处理账号操作，请稍后重试。',
+    ACCOUNT_CANCELLED: '已取消账号验证。', ACCOUNT_CHANGED: '账号已变化，请刷新并使用同一账号验证。',
+    ACCOUNT_REJECTED: 'Cloud 未接受修改，请检查输入后重试。', DEVICE_CHANGED: '设备已变化，请刷新后重试。',
+    RECENT_AUTHENTICATION_REQUIRED: '撤销设备需要最近 5 分钟内登录。请退出后重新登录并核对设备。',
+    HOST_ACCESS_DENIED: '设备授权已变化，请刷新设备。', HOST_UNREACHABLE: '共享设备离线，请检查连接并重试。',
+    HOST_OPERATION_UNAVAILABLE: '该共享设备不支持此操作。',
+    DEVICE_REVOKED: '授权已撤销，请重新配对。', AUTH_REQUIRED: '授权已失效，请重新配对。', PAIRING_NOT_APPROVED: '请在 Mac 上批准设备后再连接。',
     PAIRING_EXPIRED: '二维码已过期，请重新生成。', PAIRING_DENIED: '设备申请已被拒绝。',
     PAIRING_INVALID: '配对信息无效或已使用，请重新生成。', INVALID_INVITATION: '请使用 Corptie 提供的有效配对二维码。',
     INVALID_SCHEDULE: '请选择未来的有效时间。', SCHEDULE_UNAVAILABLE: '该会话目前无法定时发送，请检查会话状态和执行引擎。',

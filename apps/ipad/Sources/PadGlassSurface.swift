@@ -1,4 +1,5 @@
 import SwiftUI
+import CorptieClientCore
 import CorptieConversation
 
 /// Tablet project headers and session names scale together with Dynamic Type.
@@ -18,45 +19,136 @@ enum PadOutlineMetrics {
     }
 }
 
+struct PadPhoneChildProgress: View {
+    let hierarchy: TaskHierarchySummary?
+    let count: Int
+    let isActive: Bool
+
+    var warning: String? {
+        guard let hierarchy else { return nil }
+        if let batch = hierarchy.reclamationBatch, batch.total > batch.completed {
+            return hierarchy.disclosureSummary()
+        }
+        return (hierarchy.decisionChildCount ?? 0) > 0 ? hierarchy.disclosureSummary() : nil
+    }
+
+    var progress: String? { count > 0 ? "\(hierarchy?.completedChildCount ?? 0)/\(count)" : nil }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let warning {
+                Text(warning).foregroundStyle(.orange)
+            } else {
+                if (hierarchy?.runningChildCount ?? 0) > 0 {
+                    TaskActivityIndicator(activity: .processing, isActive: isActive, runningColor: .green)
+                        .accessibilityHidden(true)
+                }
+                Text("子会话")
+                if let progress { Text(progress) }
+            }
+        }
+        .font(.caption.monospacedDigit())
+    }
+}
+
 /// Keep content insets inside the primary button and all feedback outside it.
 struct PadSessionListRow: ViewModifier {
     static let titleInset = TaskActivityIndicator.size + ProjectOutlineMetrics.rowSpacing
     static let avatarSize: CGFloat = 38
+    static let phoneGroupInset: CGFloat = 16
     let grouped: Bool
     let selected: Bool
     let showsSeparator: Bool
     var tablet = false
     var depth = 0
     var showsProjectAvatar = false
+    var nextDepth: Int?
     @Environment(\.pixelLength) private var pixelLength
 
-    private var leading: CGFloat {
+    var phoneGroup: Bool { grouped && !tablet }
+
+    private func leadingInset(for depth: Int) -> CGFloat {
+        let nesting = CGFloat(min(depth, 6)) * ConsoleProjectOutlineMetrics.childIndent
+        if phoneGroup { return Self.phoneGroupInset + nesting }
         // On iPad, center the status indicator under the start of the project title.
-        let groupInset = tablet
-            ? ProjectOutlineMetrics.disclosureChevronSize.width + PadOutlineMetrics.avatarSize - TaskActivityIndicator.size / 2
-            : ConsoleProjectOutlineMetrics.childIndent
-        return ProjectOutlineMetrics.rowSpacing + (grouped ? groupInset : 0)
-            + CGFloat(min(depth, 6)) * ConsoleProjectOutlineMetrics.childIndent
+        let groupInset = ProjectOutlineMetrics.disclosureChevronSize.width + PadOutlineMetrics.avatarSize
+            - TaskActivityIndicator.size / 2
+        return ProjectOutlineMetrics.rowSpacing + (grouped ? groupInset : 0) + nesting
+    }
+
+    private var separatorInset: CGFloat {
+        if phoneGroup { return leadingInset(for: nextDepth ?? depth) }
+        return leadingInset(for: depth) + (showsProjectAvatar ? Self.avatarSize + ProjectOutlineMetrics.rowSpacing : Self.titleInset)
     }
 
     func label<Label: View>(@ViewBuilder _ content: () -> Label) -> some View {
         content()
-            .padding(.leading, leading)
+            .padding(.leading, leadingInset(for: depth))
             .padding(.trailing, ProjectOutlineMetrics.rowSpacing)
             .frame(maxWidth: .infinity, minHeight: PadOutlineMetrics.minimumHeight, alignment: .leading)
             .contentShape(Rectangle())
     }
 
+    /// Keep the title independent of the width of the child-session controls.
+    func phoneContent<Time: View, Status: View, Actions: View>(
+        _ title: String, largeText: Bool,
+        @ViewBuilder time: () -> Time,
+        @ViewBuilder status: () -> Status,
+        @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        let metadata = largeText ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
+                                 : AnyLayout(HStackLayout(spacing: 6))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.callout.weight(depth > 0 ? .medium : .semibold))
+                    .multilineTextAlignment(.leading).lineLimit(largeText ? 2 : 1)
+                Spacer(minLength: 0)
+                time().layoutPriority(1)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            metadata {
+                status()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                actions()
+            }
+            .frame(minHeight: PadOutlineMetrics.minimumHeight)
+        }
+        .padding(.top, 10)
+        .padding(.leading, leadingInset(for: depth))
+        .padding(.trailing, Self.phoneGroupInset)
+    }
+
     func body(content: Content) -> some View {
         content
             .projectOutlineRowFeedback(selected: selected)
+            .overlay(alignment: .topLeading) {
+                if phoneGroup && depth > 0 {
+                    Path { path in
+                        path.move(to: .zero)
+                        path.addLine(to: CGPoint(x: 0, y: 11))
+                        path.addQuadCurve(to: CGPoint(x: 7, y: 18), control: CGPoint(x: 0, y: 18))
+                        path.addLine(to: CGPoint(x: 11, y: 18))
+                    }
+                    .stroke(.tertiary, lineWidth: 1)
+                    .frame(width: 11, height: 18)
+                    .padding(.leading, leadingInset(for: depth) - 19)
+                    .padding(.top, 6)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
             .overlay(alignment: .bottom) {
                 if showsSeparator {
                     Rectangle()
-                        .fill(.primary.opacity(0.15))
+                        .fill(.primary.opacity(phoneGroup ? 0.11 : 0.15))
                         .frame(height: pixelLength)
-                        .padding(.leading, leading + (showsProjectAvatar
-                            ? Self.avatarSize + ProjectOutlineMetrics.rowSpacing : Self.titleInset))
+                        .padding(.leading, separatorInset)
+                        .padding(.trailing, phoneGroup ? Self.phoneGroupInset : 0)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

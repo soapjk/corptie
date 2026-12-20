@@ -1,0 +1,76 @@
+import CorptieClientCore
+import Foundation
+import SwiftUI
+import Testing
+@testable import CorptieConversation
+
+@MainActor
+struct GlobalDeviceSelectorTests {
+    private let devices = [
+        GlobalDeviceOption(id: "local", name: "Mac"),
+        GlobalDeviceOption(id: "a", name: "Build", symbol: "server.rack", detail: "SSH"),
+        GlobalDeviceOption(id: "b", name: "Build", symbol: "network", detail: "需手动连接"),
+        GlobalDeviceOption(id: "c", name: String(repeating: "Remote", count: 40))
+    ]
+
+    @Test func searchOnlyFiltersDisplayedRowsAndNamesNeedNotBeUnique() {
+        #expect(GlobalDeviceOption.matching(" build ", in: devices).map(\.id) == ["a", "b"])
+        #expect(GlobalDeviceOption.matching("连接", in: devices).map(\.id) == ["b"])
+        #expect(GlobalDeviceOption.matching("", in: devices) == devices)
+        #expect(GlobalDeviceOption.matching("missing", in: devices).isEmpty)
+        let selected = GlobalDeviceSelector.toggling("b", in: nil, devices: devices)
+        #expect(selected == ["local", "a", "c"])
+        #expect(GlobalDeviceSelector.toggling("b", in: selected, devices: devices) == nil)
+        #expect(GlobalDeviceSelector.toggling("c", in: ["c"], devices: devices) == nil)
+        #expect(GlobalDeviceSelector.toggling("a", in: ["b", "offline"], devices: devices) == ["a", "b", "offline"])
+        #expect(GlobalDeviceSelector.preview(devices, selection: nil).map(\.id) == ["local", "a", "b"])
+        #expect(GlobalDeviceSelector.preview(devices, selection: ["b", "c"]).map(\.id) == ["b", "c"])
+        #expect(GlobalDeviceSelector.preview([], selection: ["offline"]).isEmpty)
+    }
+
+    @Test func bothButtonSizesAreStableAcrossCountsAndAppearances() throws {
+        for options in [[], Array(devices.prefix(1)), devices] {
+            for scheme in [ColorScheme.light, .dark] {
+                for compact in [true, false] {
+                    let button = GlobalDeviceSelector(devices: options, selection: .constant(nil), compact: compact)
+                        .environment(\.colorScheme, scheme)
+                    let renderer = ImageRenderer(content: button)
+                    renderer.scale = 1
+                    let image = try #require(renderer.cgImage)
+                    #expect(image.height == (compact ? 28 : 44))
+                    if compact { #expect(image.width <= 100) }
+                    else { #expect(image.width == 44) }
+                }
+            }
+        }
+        #expect(AccountIdentityLabel.Style.phoneWorkbench.avatarSize == 44)
+        #expect(AccountIdentityLabel.Style.desktopWorkbench.avatarSize <= 28)
+    }
+
+    @Test func accountOverviewPrioritizesTheCurrentAndConnectedDevicesOnlyOnce() throws {
+        let devices = try (1...5).map { index in
+            let json = """
+            {"id":"00000000-0000-0000-0000-00000000000\(index)","kind":"mac","displayName":"Mac",
+             "publicKeyAlgorithm":"X25519","publicKey":"key","authEpoch":1,
+             "createdAt":0,"updatedAt":0,"lastSeenAt":0}
+            """
+            return try JSONDecoder().decode(CloudDevice.self, from: Data(json.utf8))
+        }
+        let preview = CorptieAccountView.preview(devices, current: devices[4].id, connected: devices[3].id)
+        #expect(preview == [devices[4], devices[3], devices[0]])
+        let same = CorptieAccountView.preview(devices, current: devices[1].id, connected: devices[1].id)
+        #expect(same == [devices[1], devices[0], devices[2]])
+        #expect(CorptieAccountView.preview([], current: nil, connected: nil).isEmpty)
+    }
+
+    @Test func hostSignaturesSupportGuestRecoveryAndAuthorizedViews() {
+        _ = AccountIdentityLabel(signedIn: false, style: .phoneWorkbench)
+        _ = AccountIdentityLabel(signedIn: true, style: .desktopWorkbench, needsLogin: true)
+        _ = AccountIdentityLabel(signedIn: false, style: .settings)
+        _ = GlobalDeviceSelector(devices: devices, selection: .constant(["local"]), compact: false, refresh: {})
+        _ = CorptieAccountView(signedIn: true, busy: false, devices: [], currentDeviceID: UUID(),
+            connectedDeviceID: nil, signIn: {}, signOut: {}, manageDevices: {})
+        _ = CorptieAccountView(signedIn: false, busy: true, devices: [], currentDeviceID: nil,
+            connectedDeviceID: UUID(), signIn: {}, signOut: {}, manageDevices: {}, notice: "重试", retry: {})
+    }
+}

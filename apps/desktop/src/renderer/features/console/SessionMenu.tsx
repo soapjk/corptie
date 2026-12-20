@@ -6,14 +6,14 @@ import { Modal } from '../../ui/common'
 
 export type MenuPoint = { session: Session; origin: HTMLButtonElement; x: number; y: number }
 export type MenuAction = 'rename' | 'pin' | 'archive' | 'float' | 'refresh' | 'copy'
-export function SessionMenu({ point, pinned, archived, busy, manage, close, run }: {
-  point: MenuPoint; pinned: boolean; archived: boolean; busy: boolean; manage: boolean
+export function SessionMenu({ point, pinned, archived, busy, manage, shared, close, run }: {
+  point: MenuPoint; pinned: boolean; archived: boolean; busy: boolean; manage: boolean; shared: boolean
   close: () => void; run: (action: MenuAction) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const { session, x, y, origin } = point
-  const standalone = !session.projectId && session.sessionKind === 'assistantChat'
-  const owned = session.projectId && session.sessionKind !== 'projectChat' && manage
+  const standalone = !shared && !session.projectId && session.sessionKind === 'assistantChat'
+  const owned = !shared && session.projectId && session.sessionKind !== 'projectChat' && manage
   useLayoutEffect(() => {
     const menu = ref.current!
     const place = () => {

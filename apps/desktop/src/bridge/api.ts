@@ -1,11 +1,13 @@
+import type { Account, AccountAction } from './account'
+import type { Directory, Selection as DeviceSelection } from './devices'
 import type { Management } from './management'
 export type Theme = 'system' | 'light' | 'dark'
-export type Host = { demo: boolean; name: string; scope: string; online: boolean; chat: boolean; tasks: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
+export type Host = { demo: boolean; name: string; scope: string; online: boolean; chat: boolean; tasks: boolean; search?: boolean; readOnly?: boolean; controls?: boolean; messages?: boolean; automationDetails?: boolean; automationCreation?: boolean; resources?: boolean; worktrees?: boolean }
 export type Boot = { host: Host; floating: string | null; platform: string; label?: { title: string; project: Project } }
-export type Project = { id: string; name: string; maintenanceBranch?: string; icon?: string; updatedAt?: string }
+export type Project = { id: string; name: string; deviceName?: string; canCreate?: boolean; maintenanceBranch?: string; icon?: string; updatedAt?: string }
 export type Session = {
   id: string; title: string; projectId?: string | null; taskId?: string | null
-  executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
+  unreadThrough?: number; unread?: boolean; scheduled?: number; paused?: boolean; deviceName?: string; summary?: string; summaryOnly?: boolean; executionStatus?: string; updatedAt?: string; sessionKind?: string; branch?: string
   logicalSessionId?: string; parentLogicalSessionId?: string
 }
 export type SessionChange = { action: 'rename'; title: string } | { action: 'archive'; archived: boolean }
@@ -79,20 +81,26 @@ export type Listing<T> = { items: T[]; nextCursor: string | null }
 export type WindowAction = 'close' | 'minimize' | 'maximize' | 'pin'
 export type Event =
   | { kind: 'feed'; value: Update; scope: string }
-  | { kind: 'refresh' }
+  | { kind: 'directoryChanged' }
+  | { kind: 'availability'; online: boolean }
   | { kind: 'renamed'; id: string; title: string }
   | { kind: 'host'; host: Host }
   | { kind: 'theme'; theme: Theme }
 export interface Desktop extends Management {
   copy(text: string): Promise<void>
   boot(): Promise<Boot>
-  projects(cursor: string | null): Promise<Listing<Project>>
-  sessions(cursor: string | null, archived?: boolean): Promise<Listing<Session>>
-  search(q: string, cursor: string | null): Promise<Listing<Hit>>
+  accountPicture(revision: string): Promise<string>
+  account(action: AccountAction): Promise<Account>
+  directory(scope: string, refresh: boolean): Promise<Directory>
+  selectDevices(scope: string, selection: DeviceSelection): Promise<Directory>
+  projects(cursor: string | null, scope?: string): Promise<Listing<Project>>
+  sessions(cursor: string | null, archived?: boolean, scope?: string): Promise<Listing<Session>>
+  search(q: string, cursor: string | null, scope: string): Promise<Listing<Hit>>
   control(category: Category, cursor: string | null): Promise<Listing<Control>>
   cancelPair(): Promise<void>
-  catalog(project: string | null, provider?: string): Promise<Catalog>
-  create(input: Draft): Promise<string>
+  catalog(project: string | null, provider: string | undefined, scope: string): Promise<Catalog>
+  create(input: Draft, scope: string): Promise<string>
+  acknowledge(id: string, through: number): Promise<void>
   subscribe(id: string): Promise<Feed>
   unsubscribe(id: string): Promise<void>
   history(id: string, anchor: string, around: boolean): Promise<Page>
@@ -110,7 +118,7 @@ export interface Desktop extends Management {
   quick(id: string): Promise<string[]>
   float(id: string, title: string, projectName: string, project: string): Promise<void>
   windowAction(action: WindowAction): Promise<boolean>
-  pair(code: string): Promise<string>
+  pair(): Promise<string | null>
   connect(): Promise<void>
   disconnect(): Promise<void>
   theme(value: Theme): Promise<void>

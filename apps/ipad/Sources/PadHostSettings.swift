@@ -499,8 +499,28 @@ struct PadArchivedSettings: View {
     @State private var revision = 0
 
     var body: some View {
+        let devices = connection.phoneScope == nil ? [] : connection.visibleWorkspaceDevices
+        if connection.phoneScope != nil && !(devices.count == 1 && devices.first?.route == .current) {
+            List {
+                if devices.isEmpty {
+                    PadPhoneDeviceEmptyState(connection: connection)
+                }
+                ForEach(devices) { device in
+                    PadPhoneHostSessions(device: device, gateway: connection, active: active,
+                                         archived: true, query: "", sort: .standard, workspace: workspace)
+                        .id(device.sessionPageKey(gateway: connection.automationNotificationScope, archived: true))
+                }
+            }
+            .id(revision)
+            .refreshable { revision &+= 1 }
+        } else {
+            singleHostArchive
+        }
+    }
+
+    private var singleHostArchive: some View {
         let commands = connection.projectCommands()
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if commands.pending?.kind == "task_archive" {
                 Button("核对恢复结果") { Task { await commands.reconcile(connection) } }
                     .buttonStyle(.corptieInline).disabled(commands.checking || commands.submitting)
@@ -512,29 +532,7 @@ struct PadArchivedSettings: View {
                 let page = try await ClientInventory(transport: connection.transport()).sessions(cursor: cursor, archived: true)
                 return (page.items, page.nextCursor)
             } row: { session in
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(session.title).lineLimit(2)
-                        Text(session.sessionKind == "worker" ? "任务会话" : "聊天")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let logicalID = session.logicalSessionId {
-                        Button("恢复") {
-                            Task {
-                                _ = await commands.run(connection, target: .session(logicalID),
-                                    kind: "task_archive", label: "恢复会话") { api, requestID in
-                                    try await api.taskCommand(logicalSessionID: logicalID, command: .archive,
-                                        body: ClientTaskArchive(requestId: requestID, archived: false))
-                                }
-                            }
-                        }
-                        .buttonStyle(.corptieAction)
-                        .disabled(commands.isBusy || !active)
-                    } else {
-                        Text("请在 Mac 恢复").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                PadArchivedSessionRow(session: session, connection: connection, active: active)
             }
             .id(revision)
         }
@@ -542,6 +540,39 @@ struct PadArchivedSettings: View {
             guard value?.pending.kind == "task_archive", value?.status == "completed" else { return }
             revision &+= 1
             Task { await workspace.inventory(connection) }
+        }
+    }
+}
+
+struct PadArchivedSessionRow: View {
+    let session: ClientSession
+    let connection: PadConnection
+    let active: Bool
+
+    var body: some View {
+        let commands = connection.projectCommands()
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(session.title).lineLimit(2)
+                Text(session.sessionKind == "worker" ? "任务会话" : "聊天")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let logicalID = session.logicalSessionId, connection.supportsHostManagement {
+                Button("恢复") {
+                    Task {
+                        _ = await commands.run(connection, target: .session(logicalID),
+                            kind: "task_archive", label: "恢复会话") { api, requestID in
+                            try await api.taskCommand(logicalSessionID: logicalID, command: .archive,
+                                body: ClientTaskArchive(requestId: requestID, archived: false))
+                        }
+                    }
+                }
+                .buttonStyle(.corptieAction)
+                .disabled(commands.isBusy || !active)
+            } else {
+                Text("请在 Mac 恢复").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

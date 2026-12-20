@@ -65,7 +65,7 @@ struct PadConversationInspector: View {
         return VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 10) {
                 if let project {
-                    ObjectiveAvatarView(objectiveID: project.id, name: project.displayName, size: 34)
+                    ObjectiveAvatarView(objectiveID: project.id, name: project.name, size: 34)
                 }
                 Text(session.title).font(.title3.bold()).textSelection(.enabled)
             }

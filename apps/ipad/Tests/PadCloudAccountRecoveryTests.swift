@@ -22,7 +22,26 @@ struct PadCloudAccountRecoveryTests {
         #expect(connection.cloudAccountState == .temporarilyUnavailable)
         #expect(connection.cloudCurrentDeviceID == credential.identity.id)
         #expect(connection.cloudAccountNeedsRecovery)
+        #expect(!connection.cloudNeedsLogin)
+        #expect(connection.accountNotice == connection.cloudAccountStatus)
         #expect(writes == 0)
+    }
+
+    @Test func cloudSignOutPreservesOnlyAnIndependentLANPairing() throws {
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
+            data: { _ in throw URLError(.cancelled) }, bytes: { _ in throw URLError(.cancelled) })
+        var credentials = DeviceCredentials(serverId: "server", deviceId: "mobile", accessToken: "",
+                                            refreshToken: "", accessExpiresAt: 0, refreshExpiresAt: 0)
+        let lan = PadConnection(transportOverride: transport, credentials: credentials)
+        lan.connected = true
+        #expect(lan.hasIndependentLANPairing)
+        let cloud = PadConnection(transportOverride: transport, cloudTargetMacID: UUID(), credentials: credentials)
+        cloud.connected = true
+        #expect(!cloud.hasIndependentLANPairing)
+        credentials.cloudValidatedAt = 1
+        let grant = PadConnection(transportOverride: transport, credentials: credentials)
+        grant.connected = true
+        #expect(!grant.hasIndependentLANPairing)
     }
 
     @Test func keychainFailureIsNotSignedOutAndMissingIsDistinct() async {
@@ -31,10 +50,12 @@ struct PadCloudAccountRecoveryTests {
         await unavailable.restoreCloudConnection()
         #expect(unavailable.cloudAccountState == .storageUnavailable)
         #expect(unavailable.cloudAccountNeedsRecovery)
+        #expect(unavailable.accountNotice == unavailable.cloudAccountStatus)
         let absent = PadConnection(cloudAuthDependencies: .init(load: { _ in nil }, save: { _, _ in }, refresh: { tokens, _ in tokens }))
         await absent.restoreCloudConnection()
         #expect(absent.cloudAccountState == .signedOut)
         #expect(!absent.cloudAccountNeedsRecovery)
+        #expect(absent.accountNotice == nil)
     }
 
     @Test func onlyDefinitiveRefreshDenialRequestsLogin() async throws {
@@ -51,6 +72,8 @@ struct PadCloudAccountRecoveryTests {
             refresh: { _, _ in throw CloudOAuthRefreshError.invalidGrant }))
         await rejected.restoreCloudConnection()
         #expect(rejected.cloudAccountState == .reauthenticationRequired)
+        #expect(rejected.cloudNeedsLogin)
+        #expect(rejected.accountNotice == rejected.cloudAccountStatus)
         #expect(!rejected.cloudAccountNeedsRecovery)
     }
 

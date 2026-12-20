@@ -483,7 +483,7 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func navigationControlsUseTopRowWithoutTrafficLightClearance() throws {
+    func navigationControlsUseNativeTrafficLightGeometryAndOneActionRow() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(AppTab.console.extendsUnderTransparentTitlebar)
         let controls = try self.source(named: "MainSidebarController.swift")
@@ -493,14 +493,18 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(controls.contains("SidebarEditor(field: search"))
         #expect(controls.contains("project-outline-search-toggle"))
         #expect(controls.contains("configuration?.deviceFilter"))
-        #expect(controls.contains("if showsSearch {"))
-        #expect(controls.contains("configuration?.primary?.padding"))
+        #expect(controls.contains("if tab != .console || showsSearch {"))
+        #expect(controls.contains("configuration?.primary?.fixedSize()"))
+        #expect(!controls.contains("configuration?.primary?.padding"))
+        #expect(controls.contains("sidebar.controls.inset"))
+        #expect(controls.contains("sidebar.controls.centerY"))
+        #expect(controls.contains("style: .desktopWorkbench"))
         #expect(controls.contains("if let cancel"))
         #expect(!source.contains("var taskArchiveToggle:"))
         #expect(controls.contains("ConsoleToolbarGlyph.search"))
         #expect(controls.contains(".onTapGesture { search.window?.makeFirstResponder(search) }"))
         #expect(controls.contains(".frame(height: MainWindowLayoutMetrics.titlebarHeight)"))
-        #expect(controls.contains(".frame(height: MainWindowPageLayoutMetrics.sidebarActionHeight)"))
+        #expect(controls.contains("MainWindowPageLayoutMetrics.sidebarActionHeight"))
         #expect(controls.contains("SidebarMotion.search, value: showsSearch"))
         #expect(!controls.contains("isSearching"))
         #expect(MainWindowPageLayoutMetrics.headerRowHeight == 52)
@@ -528,10 +532,10 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test @MainActor
-    func groupedViewGlyphKeepsAllThreePanesUnfilled() throws {
+    func searchGlyphPreservesTheTitlebarTargetAndOpenLens() throws {
         let edge = PlatformProjectOutlineToolbarDensity.titlebar.controlSurfaceDiameter
         for scheme in [ColorScheme.light, .dark] {
-            let renderer = ImageRenderer(content: ConsoleToolbarGlyph.view(.projectOutline)
+            let renderer = ImageRenderer(content: ConsoleToolbarGlyph.search
                 .environment(\.colorScheme, scheme))
             renderer.scale = 4
             let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
@@ -543,25 +547,25 @@ struct UnifiedConsoleControlSurfaceTests {
                                            y: Int((center + y) * renderer.scale))
                 return try #require(color).alphaComponent
             }
-            // Sample each pane's left edge and interior relative to the button center.
+            // Lens centre, left stroke and handle in the 20-point canvas.
+            #expect(try alpha(-1, -1) == 0)
             #expect(try alpha(-6, 0) > 0.9)
-            #expect(try alpha(-4, 0) == 0)
-            for y: CGFloat in [-3.5, 3.5] {
-                #expect(try alpha(1.5, y) > 0.9)
-                #expect(try alpha(4, y) == 0)
-            }
+            let handle = try max(alpha(4, 4), alpha(4, -4))
+            #expect(handle > 0.9)
         }
     }
 
     @Test @MainActor
-    func consoleHeaderPlacesCreateBelowSearchAndOptions() async throws {
+    func consoleHeaderKeepsAccountDevicesSearchOptionsAndCreateOnOneLine() async throws {
         _ = NSApplication.shared
         let devices = DesktopProjectDirectory()
         let base = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1")!),
             data: { _ in throw ClientConnectionError.invalidResponse }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-        let remote = ClientSharedHost(hostId: UUID(), name: "Build server", scope: "workspace", principalId: UUID())
-        _ = try devices.insert(.init(host: .shared(remote), transport: try base.workspaceTransport(to: remote),
-                                     id: "demo", name: "Demo"))
+        for index in 1...3 {
+            let remote = ClientSharedHost(hostId: UUID(), name: "Build server \(index)", scope: "workspace", principalId: UUID())
+            _ = try devices.insert(.init(host: .shared(remote), transport: try base.workspaceTransport(to: remote),
+                                         id: "demo", name: "Demo"))
+        }
         var configuration = UnifiedConsoleView().sidebarConfiguration
         configuration.deviceFilter = AnyView(ConsoleDeviceFilter(directory: devices))
         let host = NSHostingView(rootView: MainSidebarHeader(tab: .console,
@@ -597,7 +601,7 @@ struct UnifiedConsoleControlSurfaceTests {
             (MainWindowMinimumSizePolicy.projectColumnDefaultWidth, .darkAqua),
             (540, .aqua)
         ]
-        var previousCreateWidth: CGFloat = 0
+        #expect(height == MainWindowLayoutMetrics.titlebarHeight)
         for (width, appearance) in cases {
             window.appearance = NSAppearance(named: appearance)
             window.setContentSize(.init(width: width, height: height))
@@ -605,7 +609,7 @@ struct UnifiedConsoleControlSurfaceTests {
             _ = host.accessibilityChildrenInNavigationOrder()
             try await Task.sleep(for: .milliseconds(60))
             let views = descendants(host)
-            // The shared window header owns the sidebar control.
+            // The native divider owns collapse and expansion.
             #expect(!views.compactMap { $0 as? NSButton }.contains {
                 $0.accessibilityIdentifier() == "project-outline-collapse"
                     || $0.accessibilityIdentifier() == "main-window.sidebar"
@@ -616,26 +620,37 @@ struct UnifiedConsoleControlSurfaceTests {
             let editor = views.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
             #expect(editor == nil)
             let row = window.convertToScreen(host.convert(host.bounds, to: nil))
+            let account = try #require(frames["project-outline-account"])
+            #expect(account.minX >= row.minX + MainSidebar.shared.controls.inset - 1)
             let device = try #require(frames["project-outline-devices"])
+            #expect(device.height == 28 && device.width <= 100)
+            #expect(account.width >= 20 && account.maxX <= device.minX)
             let search = try #require(frames["project-outline-search-toggle"])
             #expect(device.width > 20 && device.maxX <= search.minX)
             let options = try #require(frames["project-outline-view"])
             let create = try #require(frames["project-outline-create"])
-            #expect(search.maxX <= options.minX && options.maxX <= row.maxX)
-            #expect(abs(search.midY - options.midY) < 1)
-            #expect(create.maxY <= search.minY)
-            #expect(create.width > previousCreateWidth && create.width >= width - 24)
-            #expect(create.height == 34)
-            previousCreateWidth = create.width
+            #expect(search.maxX <= options.minX && options.maxX <= create.minX)
+            #expect(create.maxX <= row.maxX)
+            #expect(create.width >= 28 && create.height == 28)
+            for frame in [account, device, options, create] {
+                #expect(abs(frame.midY - search.midY) < 1)
+            }
         }
 
         let button = try #require(searchButton)
         let pressed = (button as AnyObject).accessibilityPerformPress?()
         #expect(pressed == true)
         try await Task.sleep(for: .milliseconds(220))
+        window.setContentSize(.init(width: 540, height: host.fittingSize.height))
+        host.layoutSubtreeIfNeeded()
         let fields = descendants(host).compactMap { $0 as? NSTextField }
         let editor = try #require(fields.first { $0.isEditable })
-        #expect(host.fittingSize.height == height)
+        #expect(host.fittingSize.height > height)
+        var expandedFrames: [String: NSRect] = [:]
+        collectSwiftUIFrames(host, into: &expandedFrames)
+        let create = try #require(expandedFrames["project-outline-create"])
+        let toggle = try #require(expandedFrames["project-outline-search-toggle"])
+        #expect(abs(create.midY - toggle.midY) < 1)
         let handled = editor.delegate?.control?(editor, textView: NSTextView(),
                                                  doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         #expect(handled == true)

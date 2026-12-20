@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { Gauge, X } from 'lucide-react'
+import { rawID } from '../../../bridge/devices'
 import type { Actions, Mention, Project, Session } from '../../../bridge/api'
 import { Field, Modal, Status, useLoad } from '../../ui/common'
 
@@ -17,10 +18,10 @@ export function Mentions({ id, projects, sessions, selected, pick, close }: {
   const { value, error } = useLoad(() => window.desktop.abilities(id), id + '/' + version)
   const candidates = useMemo(() => {
     const result: Candidate[] = []
-    for (const p of projects) if (p.id) result.push({ targetType: 'project', targetId: p.id, displayName: p.name })
+    for (const p of projects) if (p.id) result.push({ targetType: 'project', targetId: rawID(p.id), displayName: p.name })
     const names = new Map(projects.map(p => [p.id, p.name]))
     for (const s of sessions) if (s.id !== id) result.push({ targetType: 'session',
-      targetId: s.logicalSessionId ?? s.id, displayName: s.title, hint: s.projectId ? names.get(s.projectId) : '聊天' })
+      targetId: rawID(s.logicalSessionId ?? s.id), displayName: s.title, hint: s.projectId ? names.get(s.projectId) : '聊天' })
     for (const item of value ?? []) if (item.available) result.push({ targetType: item.kind,
       targetId: item.id, displayName: item.name, hint: item.disabled ? '发送时启用' : '' })
     return result.filter(m => m.targetId.length <= 200 && m.displayName.length > 0 && m.displayName.length <= 200)

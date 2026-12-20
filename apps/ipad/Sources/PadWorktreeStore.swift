@@ -54,6 +54,12 @@ private struct PadWorktreeStepFailure: Error {
 
 @MainActor @Observable
 final class PadWorktreeStore {
+    private let notifications: PadOperationNotifications
+
+    init(notifications: PadOperationNotifications = .shared) {
+        self.notifications = notifications
+    }
+
     var detail: ClientManagedRepositoryDetail?
     var service: ClientDevelopmentServiceStatus?
     var job: ClientWorktreeJob?
@@ -92,7 +98,7 @@ final class PadWorktreeStore {
     }
 
     func load(_ repositoryID: String, connection: PadConnection, force: Bool = false, afterOperation: String? = nil) async {
-        PadOperationNotifications.shared.setScope("\(connection.serverID)|\(connection.address)")
+        notifications.setScope("\(connection.serverID)|\(connection.address)")
         let nextKey = "corptie.worktree.job:\(connection.serverID):\(connection.address):\(repositoryID)"
         if jobRecoveryKey != nextKey {
             reset()
@@ -290,7 +296,7 @@ final class PadWorktreeStore {
         var finished = false
         let notificationScope = "\(connection.serverID)|\(connection.address)"
         defer {
-            PadOperationNotifications.shared.complete(.init(category: .worktree,
+            notifications.complete(.init(category: .worktree,
                 outcome: !finished || Task.isCancelled ? (removed.isEmpty ? .cancelled : .partial)
                     : (failed.isEmpty ? .succeeded : (removed.isEmpty ? .failed : .partial)),
                 name: "Worktree cleanup", summary: "已删除 \(removed.count) 个，未完成 \(failed.count) 个", repositoryID: repositoryID),
@@ -346,7 +352,7 @@ final class PadWorktreeStore {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             try await api.developmentServiceAction(repositoryId: repositoryID, action: actionName, profileId: profileID)
             if ["start", "restart", "stop"].contains(actionName) {
-                PadOperationNotifications.shared.complete(.init(category: .developmentService, outcome: .succeeded,
+                notifications.complete(.init(category: .developmentService, outcome: .succeeded,
                     name: "Development service operation", repositoryID: repositoryID), expectedScope: notificationScope)
             }
             guard scope == operationScope else { return }
@@ -360,7 +366,7 @@ final class PadWorktreeStore {
                 notice = "开发服务操作已提交，但状态读取失败。\n" + PadWorktreeFailure.describe(error, stage: "读取开发服务")
             }
         } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.serviceAction");
-            PadOperationNotifications.shared.complete(.init(category: .developmentService, outcome: OperationNotificationOutcome.errorOutcome(error),
+            notifications.complete(.init(category: .developmentService, outcome: OperationNotificationOutcome.errorOutcome(error),
                 name: "Development service operation", repositoryID: repositoryID), expectedScope: notificationScope)
             guard scope == operationScope else { return }
             errorMessage = PadWorktreeFailure.describe(error, stage: "开发服务操作", mutation: true)
@@ -424,7 +430,7 @@ final class PadWorktreeStore {
                   action != "confirm" || live.planFingerprint == job.planFingerprint,
                   reviewedJob == nil || action != "cancel" || live.status == "awaiting_confirmation" else { return false }
             let updated: ClientWorktreeJob
-            if ["confirm", "retry", "resolve-conflict"].contains(action) { PadOperationNotifications.shared.track(job.id, resourceName: detail?.repository.name) }
+            if ["confirm", "retry", "resolve-conflict"].contains(action) { notifications.track(job.id, resourceName: detail?.repository.name) }
             switch action {
             case "confirm": updated = try await api.confirm(job: job, decisions: decisions)
             case "cancel": updated = try await api.cancel(jobId: job.id)
@@ -438,9 +444,9 @@ final class PadWorktreeStore {
             }
             guard token == operationScope, self.job?.id == job.id, updated.id == job.id || action == "repreflight" else { return false }
             if ["confirm", "retry", "resolve-conflict"].contains(action) {
-                PadOperationNotifications.shared.track(updated.id, resourceName: detail?.repository.name)
+                notifications.track(updated.id, resourceName: detail?.repository.name)
             }
-            if let snapshot = updated.notification { PadOperationNotifications.shared.observe(snapshot) }
+            if let snapshot = updated.notification { notifications.observe(snapshot) }
             replaceJob(updated)
             startPollingIfNeeded(job.repositoryId, connection: connection)
             return true
@@ -510,7 +516,7 @@ final class PadWorktreeStore {
             }
             guard token == operationScope, job?.id == jobID else { return false }
             replaceJob(updated)
-            if let snapshot = updated.notification { PadOperationNotifications.shared.observe(snapshot) }
+            if let snapshot = updated.notification { notifications.observe(snapshot) }
             startPollingIfNeeded(updated.repositoryId, connection: connection)
             return true
         } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.handleMarkdown");
@@ -571,7 +577,7 @@ final class PadWorktreeStore {
                 discardChanges: discardChanges, includeAdditionalCommits: includeAdditionalCommits)
             guard token == operationScope, job?.id == jobID else { throw rollbackFailure("任务已变化，请核对当前状态。") }
             replaceJob(result)
-            if let snapshot = result.notification { PadOperationNotifications.shared.observe(snapshot) }
+            if let snapshot = result.notification { notifications.observe(snapshot) }
             if result.status != "canceled" { throw rollbackFailure(result.diagnosticText ?? result.error ?? "回滚未完成，请刷新范围后继续。") }
             notice = nil
             await load(result.repositoryId, connection: connection, force: true, afterOperation: notice)
@@ -606,7 +612,7 @@ final class PadWorktreeStore {
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             let completed = try await operation(api, repositoryID)
-            PadOperationNotifications.shared.complete(.init(category: category, outcome: .succeeded,
+            notifications.complete(.init(category: category, outcome: .succeeded,
                 name: category == .gitPush ? "Git push" : "Worktree operation", summary: worktree.branchName ?? "", repositoryID: repositoryID,
                 worktreeID: worktree.worktreeId), expectedScope: notificationScope)
             guard token == operationScope else { return }
@@ -615,7 +621,7 @@ final class PadWorktreeStore {
         } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.action");
             if !Task.isCancelled {
                 let step = error as? PadWorktreeStepFailure
-                PadOperationNotifications.shared.complete(.init(category: category,
+                notifications.complete(.init(category: category,
                     outcome: step?.completed.isEmpty == false ? .partial : OperationNotificationOutcome.errorOutcome(error),
                     name: category == .gitPush ? "Git push" : "Worktree operation", summary: worktree.branchName ?? "", repositoryID: repositoryID,
                     worktreeID: worktree.worktreeId), expectedScope: notificationScope)
@@ -632,14 +638,14 @@ final class PadWorktreeStore {
 
     func acceptStartedIntegration(_ job: ClientWorktreeJob, connection: PadConnection) {
         guard detail?.repository.id == job.repositoryId else { return }
-        PadOperationNotifications.shared.track(job.id, resourceName: detail?.repository.name)
+        notifications.track(job.id, resourceName: detail?.repository.name)
         replaceJob(job)
         startPollingIfNeeded(job.repositoryId, connection: connection)
     }
 
     private func replaceJob(_ job: ClientWorktreeJob) {
         if self.job?.id != job.id || job.phase != "rollback_review" { rollbackReview = nil }
-        if let snapshot = job.notification { PadOperationNotifications.shared.observe(snapshot) }
+        if let snapshot = job.notification { notifications.observe(snapshot) }
         // A command response supersedes any inventory read started before it.
         generation += 1
         loading = false
